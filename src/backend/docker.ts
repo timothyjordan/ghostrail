@@ -1,0 +1,49 @@
+import type { ExecOptions } from "./types.js";
+
+/** The image used when a container backend config gives none. */
+export const DEFAULT_CONTAINER_IMAGE = "alpine:3";
+
+/** Working directory inside every container. */
+export const CONTAINER_WORKDIR = "/work";
+
+/**
+ * Build `docker run` args for a long-lived, detached container that idles until
+ * torn down. The container is named `name`, works out of {@link CONTAINER_WORKDIR},
+ * and runs `sleep infinity` so commands can be `docker exec`'d into it.
+ */
+export function dockerRunArgs(name: string, image: string): string[] {
+  return ["run", "-d", "--name", name, "-w", CONTAINER_WORKDIR, image, "sleep", "infinity"];
+}
+
+/**
+ * Build `docker exec` args to run `command` inside container `name`.
+ * A relative `options.cwd` is resolved under {@link CONTAINER_WORKDIR}; each
+ * `options.env` entry becomes a `-e KEY=VALUE` flag, in insertion order.
+ */
+export function dockerExecArgs(
+  name: string,
+  command: readonly string[],
+  options: ExecOptions = {},
+): string[] {
+  const args = ["exec"];
+  const workdir =
+    options.cwd !== undefined ? `${CONTAINER_WORKDIR}/${options.cwd}` : CONTAINER_WORKDIR;
+  args.push("-w", workdir);
+  if (options.env) {
+    for (const [key, value] of Object.entries(options.env)) {
+      args.push("-e", `${key}=${value}`);
+    }
+  }
+  args.push(name, ...command);
+  return args;
+}
+
+/** Build `docker cp` args to copy host `source` into `name`'s work dir. */
+export function dockerCpArgs(source: string, name: string): string[] {
+  return ["cp", source, `${name}:${CONTAINER_WORKDIR}`];
+}
+
+/** Build `docker rm -f` args to force-remove container `name`. */
+export function dockerRmArgs(name: string): string[] {
+  return ["rm", "-f", name];
+}

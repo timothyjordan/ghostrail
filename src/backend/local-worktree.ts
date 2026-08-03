@@ -1,0 +1,84 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnCollect } from "./proc.js";
+import type {
+  Backend,
+  ExecOptions,
+  ExecResult,
+  LogLine,
+  ProvisionSpec,
+  Workspace,
+} from "./types.js";
+
+const KIND = "local-worktree";
+
+/**
+ * The zero-infrastructure default backend: a git worktree in the current
+ * environment. Fastest and least isolated, best for a trusted solo repo. Each
+ * provision adds a worktree on a fresh branch off the base; teardown removes it.
+ */
+export class LocalWorktreeBackend implements Backend {
+  readonly kind = KIND;
+  /** repoPath per workspace id, needed to remove the worktree at teardown. */
+  private readonly repoByWorkspace = new Map<string, string>();
+
+  async provision(spec: ProvisionSpec): Promise<Workspace> {
+    const id = randomUUID();
+    const dir = join(tmpdir(), "ghostrail-wt", id);
+    await mkdir(join(tmpdir(), "ghostrail-wt"), { recursive: true });
+
+    const result = await spawnCollect([
+      "git",
+      "-C",
+      spec.repoPath,
+      "worktree",
+      "add",
+      "-b",
+      spec.branch,
+      dir,
+      spec.baseBranch,
+    ]);
+    if (result.exitCode !== 0) {
+      throw new Error(
+        `local-worktree provision failed: ${result.stderr.trim() || result.stdout.trim()}`,
+      );
+    }
+
+    this.repoByWorkspace.set(id, spec.repoPath);
+    return { id, backend: KIND, ref: dir, branch: spec.branch };
+  }
+
+  exec(
+    workspace: Workspace,
+    command: readonly string[],
+    options: ExecOptions = {},
+  ): Promise<ExecResult> {
+    return spawnCollect(command, this.execOptions(workspace, options));
+  }
+
+  stream(
+    workspace: Workspace,
+    command: readonly string[],
+    onLog: (line: LogLine) => void,
+    options: ExecOptions = {},
+  ): Promise<ExecResult> {
+    return spawnCollect(command, { ...this.execOptions(workspace, options), onLog });
+  }
+
+  async teardown(workspace: Workspace): Promise<void> {
+    const repoPath = this.repoByWorkspace.get(workspace.id);
+    if (repoPath !== undefined) {
+      await spawnCollect(["git", "-C", repoPath, "worktree", "remove", "--force", workspace.ref]);
+      await spawnCollect(["git", "-C", repoPath, "worktree", "prune"]);
+      this.repoByWorkspace.delete(workspace.id);
+    }
+    await rm(workspace.ref, { recursive: true, force: true });
+  }
+
+  private execOptions(workspace: Workspace, options: ExecOptions): ExecOptions {
+    const cwd = options.cwd !== undefined ? join(workspace.ref, options.cwd) : workspace.ref;
+    return { ...options, cwd };
+  }
+}
