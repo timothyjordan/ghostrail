@@ -1,0 +1,191 @@
+import { writeWorkspaceFile } from "../backend/fs.js";
+import type { Backend, Workspace } from "../backend/types.js";
+import type { AgentConfig, Guardrails } from "../config/schema.js";
+import type { Agent, AgentOutcome, Logger, WorkItem } from "../loop/ports.js";
+import { GHOSTRAIL_MARKER, type GitHost, type OpenPr, type PrComment } from "../publish/githost.js";
+import { latestTimestamp, selectNewComments } from "./select.js";
+import type { WatermarkStore } from "./store.js";
+
+/** Where the respond pass drops the human feedback for the agent to read. */
+export const FEEDBACK_PATH = ".ghostrail/feedback.md";
+
+const nullLogger: Logger = { info: () => {}, warn: () => {} };
+
+export interface RespondDeps {
+  repoPath: string;
+  host: GitHost;
+  backend: Backend;
+  agent: Agent;
+  watermarks: WatermarkStore;
+  logger?: Logger;
+}
+
+export interface RespondConfig {
+  /** Label that marks factory PRs, e.g. "ghostrail". */
+  label: string;
+  /** Bot logins whose comments are ignored. */
+  selfLogins: readonly string[];
+  /** Agent config for the respond prompt (its `prompt` is the respond template). */
+  agent: AgentConfig;
+  guardrails: Guardrails;
+}
+
+export type RespondState = "responded" | "blocked" | "noop" | "failed";
+
+export interface RespondResult {
+  prNumber: number;
+  state: RespondState;
+  summary?: string;
+}
+
+/** Render fresh human comments into the feedback document the agent reads. */
+export function renderFeedback(comments: readonly PrComment[]): string {
+  const blocks = comments.map((c) => `> from @${c.author} at ${c.createdAt}\n\n${c.body.trim()}`);
+  return `# New feedback to address\n\n${blocks.join("\n\n---\n\n")}\n`;
+}
+
+/** Comment body ghostrail posts, always carrying the marker so it never re-reads its own. */
+function markedComment(body: string): string {
+  return `${body}\n\n${GHOSTRAIL_MARKER}`;
+}
+
+/**
+ * The respond pass: for every open factory PR, act only on human comments newer
+ * than the per-PR watermark that do not carry the ghostrail marker (so it never
+ * acts on its own). For each such PR it checks out the PR branch, hands the
+ * agent the new feedback, and — on a successful change — commits, pushes to the
+ * same branch, and posts a summary comment; it never opens a new PR and never
+ * merges. The watermark advances once a PR's new comments have been handled.
+ */
+export async function respondTick(
+  deps: RespondDeps,
+  config: RespondConfig,
+): Promise<RespondResult[]> {
+  const logger = deps.logger ?? nullLogger;
+  const prs = await deps.host.listOpenPrs(config.label);
+  logger.info(`respond: ${prs.length} open ${config.label} PR(s)`);
+
+  const results: RespondResult[] = [];
+  for (const pr of prs) {
+    results.push(await respondToPr(deps, config, pr, logger));
+  }
+  return results;
+}
+
+async function respondToPr(
+  deps: RespondDeps,
+  config: RespondConfig,
+  pr: OpenPr,
+  logger: Logger,
+): Promise<RespondResult> {
+  const comments = await deps.host.listComments(pr.number);
+  const since = await deps.watermarks.get(pr.number);
+  const fresh = selectNewComments(comments, {
+    selfLogins: config.selfLogins,
+    marker: GHOSTRAIL_MARKER,
+    ...(since === undefined ? {} : { since }),
+  });
+  if (fresh.length === 0) {
+    return { prNumber: pr.number, state: "noop" };
+  }
+
+  let workspace: Workspace | undefined;
+  try {
+    workspace = await deps.backend.provision({
+      repoPath: deps.repoPath,
+      baseBranch: pr.headBranch,
+      branch: pr.headBranch,
+      mode: "attach",
+    });
+    await writeWorkspaceFile(deps.backend, workspace, FEEDBACK_PATH, renderFeedback(fresh));
+
+    const item: WorkItem = {
+      id: `PR-${pr.number}`,
+      title: `respond to PR #${pr.number}`,
+      url: pr.url,
+    };
+    const outcome = await deps.agent.run({
+      backend: deps.backend,
+      workspace,
+      item,
+      agent: config.agent,
+      guardrails: config.guardrails,
+    });
+    const result = await routeRespond(deps, pr, workspace, outcome, logger);
+
+    const mark = latestTimestamp(fresh);
+    if (mark !== undefined) await deps.watermarks.set(pr.number, mark);
+    return result;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn(`respond #${pr.number}: errored: ${message}`);
+    return { prNumber: pr.number, state: "failed", summary: message };
+  } finally {
+    if (workspace !== undefined) {
+      try {
+        await deps.backend.teardown(workspace);
+      } catch {
+        // best-effort
+      }
+    }
+  }
+}
+
+async function routeRespond(
+  deps: RespondDeps,
+  pr: OpenPr,
+  workspace: Workspace,
+  outcome: AgentOutcome,
+  logger: Logger,
+): Promise<RespondResult> {
+  switch (outcome.status) {
+    case "blocked":
+      await deps.host.postComment(pr.number, markedComment(outcome.questions));
+      return { prNumber: pr.number, state: "blocked", summary: outcome.questions };
+
+    case "failed":
+      await deps.host.postComment(
+        pr.number,
+        markedComment(`The factory hit an error addressing the latest feedback: ${outcome.error}`),
+      );
+      return { prNumber: pr.number, state: "failed", summary: outcome.error };
+
+    case "noop":
+      await deps.host.postComment(
+        pr.number,
+        markedComment("No changes were needed for the latest feedback."),
+      );
+      return { prNumber: pr.number, state: "noop" };
+
+    case "done": {
+      const committed = await commitAndPush(deps.backend, workspace);
+      if (!committed) {
+        await deps.host.postComment(
+          pr.number,
+          markedComment("No changes were needed for the latest feedback."),
+        );
+        return { prNumber: pr.number, state: "noop" };
+      }
+      await deps.host.postComment(pr.number, markedComment(outcome.summary));
+      logger.info(`respond #${pr.number}: pushed an update`);
+      return { prNumber: pr.number, state: "responded", summary: outcome.summary };
+    }
+  }
+}
+
+/** Commit and push the agent's changes to the PR branch. Returns false if there was nothing to commit. */
+async function commitAndPush(backend: Backend, workspace: Workspace): Promise<boolean> {
+  await backend.exec(workspace, ["git", "add", "-A"]);
+  const commit = await backend.exec(workspace, [
+    "git",
+    "commit",
+    "-m",
+    "respond: address review feedback",
+  ]);
+  if (commit.exitCode !== 0) return false;
+  const push = await backend.exec(workspace, ["git", "push", "origin", workspace.branch]);
+  if (push.exitCode !== 0) {
+    throw new Error(`git push failed: ${push.stderr.trim() || push.stdout.trim()}`);
+  }
+  return true;
+}

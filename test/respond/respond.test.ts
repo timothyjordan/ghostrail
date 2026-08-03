@@ -1,0 +1,147 @@
+import { describe, expect, it, vi } from "vitest";
+import type { Backend, ExecResult, ProvisionSpec, Workspace } from "../../src/backend/types.js";
+import type { AgentConfig, Guardrails } from "../../src/config/index.js";
+import type { AgentContext, AgentOutcome } from "../../src/loop/index.js";
+import {
+  GHOSTRAIL_MARKER,
+  type GitHost,
+  type OpenPr,
+  type PrComment,
+} from "../../src/publish/index.js";
+import {
+  MemoryWatermarkStore,
+  type RespondConfig,
+  type RespondDeps,
+  respondTick,
+} from "../../src/respond/index.js";
+
+const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false };
+
+function fakeBackend(execImpl?: (cmd: readonly string[]) => ExecResult) {
+  const provisions: ProvisionSpec[] = [];
+  const exec = vi.fn(
+    async (_ws: Workspace, cmd: readonly string[]): Promise<ExecResult> =>
+      execImpl ? execImpl(cmd) : ok,
+  );
+  const teardown = vi.fn(async () => {});
+  const backend: Backend = {
+    kind: "fake",
+    provision: vi.fn(async (spec: ProvisionSpec): Promise<Workspace> => {
+      provisions.push(spec);
+      return { id: "w", backend: "fake", ref: "/w", branch: spec.branch };
+    }),
+    exec,
+    stream: vi.fn(async () => ok),
+    teardown,
+  };
+  return { backend, provisions, exec, teardown };
+}
+
+function fakeHost(comments: PrComment[], prs: OpenPr[]) {
+  const posted: { prNumber: number; body: string }[] = [];
+  const host: GitHost = {
+    openPr: vi.fn(async () => ({ number: 0, url: "" })),
+    listOpenPrs: vi.fn(async () => prs),
+    listComments: vi.fn(async () => comments),
+    postComment: vi.fn(async (prNumber: number, body: string) => {
+      posted.push({ prNumber, body });
+    }),
+  };
+  return { host, posted };
+}
+
+const PR: OpenPr = { number: 7, url: "http://x/7", headBranch: "fix/x" };
+const agentConfig: AgentConfig = { kind: "claude-code", prompt: "respond.md", allowedTools: [] };
+const guardrails: Guardrails = {
+  maxItemsPerRun: 3,
+  budgetUsdPerItem: 3,
+  timeoutMs: 1000,
+  maxCostUsdPerRun: 5,
+  claimTtlMs: 1000,
+};
+
+function deps(host: GitHost, backend: Backend, agentOutcome: AgentOutcome): RespondDeps {
+  const agent = { run: vi.fn(async (_ctx: AgentContext) => agentOutcome) };
+  return { repoPath: "/repo", host, backend, agent, watermarks: new MemoryWatermarkStore() };
+}
+
+const config: RespondConfig = {
+  label: "ghostrail",
+  selfLogins: ["ghostrail-bot"],
+  agent: agentConfig,
+  guardrails,
+};
+
+const human = (createdAt: string): PrComment => ({
+  author: "alice",
+  body: "please tweak",
+  createdAt,
+});
+
+describe("respondTick", () => {
+  it("does nothing when there are no fresh human comments", async () => {
+    const own: PrComment = {
+      author: "ghostrail-bot",
+      body: `hi ${GHOSTRAIL_MARKER}`,
+      createdAt: "2026-01-01T00:00:00Z",
+    };
+    const { host, posted } = fakeHost([own], [PR]);
+    const { backend } = fakeBackend();
+    const results = await respondTick(deps(host, backend, { status: "noop" }), config);
+    expect(results).toEqual([{ prNumber: 7, state: "noop" }]);
+    expect(backend.provision).not.toHaveBeenCalled();
+    expect(posted).toHaveLength(0);
+  });
+
+  it("attaches to the PR branch, pushes on done, and posts a marked summary", async () => {
+    const { host, posted } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
+    const { backend, provisions, exec, teardown } = fakeBackend();
+    const watermarks = new MemoryWatermarkStore();
+    const agent = {
+      run: vi.fn(async () => ({ status: "done" as const, summary: "done tweaking" })),
+    };
+    const results = await respondTick(
+      { repoPath: "/repo", host, backend, agent, watermarks },
+      config,
+    );
+    expect(results).toEqual([{ prNumber: 7, state: "responded", summary: "done tweaking" }]);
+    // Attached to the existing PR branch, not a new one.
+    expect(provisions[0]).toMatchObject({ branch: "fix/x", baseBranch: "fix/x", mode: "attach" });
+    // Committed + pushed via the backend.
+    const cmds = exec.mock.calls.map((c) => (c[1] as string[]).join(" "));
+    expect(cmds.some((c) => c.startsWith("git commit"))).toBe(true);
+    expect(cmds.some((c) => c.startsWith("git push origin fix/x"))).toBe(true);
+    // Posted a summary carrying the marker.
+    expect(posted[0]?.body).toContain("done tweaking");
+    expect(posted[0]?.body).toContain(GHOSTRAIL_MARKER);
+    // Watermark advanced to the latest handled comment.
+    expect(await watermarks.get(7)).toBe("2026-02-01T00:00:00Z");
+    expect(teardown).toHaveBeenCalledOnce();
+  });
+
+  it("posts the questions and does not push when the agent is blocked", async () => {
+    const { host, posted } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
+    const { backend, exec } = fakeBackend();
+    const results = await respondTick(
+      deps(host, backend, { status: "blocked", questions: "which one?" }),
+      config,
+    );
+    expect(results[0]?.state).toBe("blocked");
+    expect(posted[0]?.body).toContain("which one?");
+    expect(exec.mock.calls.some((c) => (c[1] as string[]).includes("push"))).toBe(false);
+  });
+
+  it("treats a done outcome with no committable change as a noop", async () => {
+    const { host, posted } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
+    // git commit returns non-zero (nothing to commit); everything else succeeds.
+    const { backend } = fakeBackend((cmd) =>
+      cmd[0] === "git" && cmd[1] === "commit" ? { ...ok, exitCode: 1 } : ok,
+    );
+    const results = await respondTick(
+      deps(host, backend, { status: "done", summary: "x" }),
+      config,
+    );
+    expect(results[0]?.state).toBe("noop");
+    expect(posted[0]?.body).toContain("No changes were needed");
+  });
+});
