@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { GhostrailConfig } from "../config/schema.js";
+import type { EventSink, RunEvent } from "../store/events.js";
 import { branchName } from "./branch.js";
 import type {
   Agent,
@@ -24,12 +26,54 @@ export interface LoopDeps {
   publisher: Publisher;
   lock: Lock;
   logger?: Logger;
+  /** Optional run-event sink (the store). Omit to record nothing. */
+  events?: EventSink;
 }
 
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
 
 /** Branch prefix for factory work. */
 const BRANCH_PREFIX = "fix";
+
+/** Emit an event to the sink if present; recording never breaks a run. */
+async function emitEvent(sink: EventSink | undefined, event: RunEvent): Promise<void> {
+  if (sink === undefined) return;
+  try {
+    await sink.emit(event);
+  } catch {
+    // recording is best-effort
+  }
+}
+
+/** Emit the gate steps, PR, and outcome captured in a finished item's result. */
+async function recordResult(
+  sink: EventSink | undefined,
+  runId: string,
+  result: RunResult,
+): Promise<void> {
+  if (sink === undefined) return;
+  const ts = Date.now();
+  for (const step of result.gate?.steps ?? []) {
+    await emitEvent(sink, { type: "gate_step", runId, ts, ...step });
+  }
+  if (result.prUrl !== undefined) {
+    const match = result.prUrl.match(/\/pull\/(\d+)/);
+    await emitEvent(sink, {
+      type: "pr_opened",
+      runId,
+      ts,
+      prNumber: match ? Number(match[1]) : 0,
+      prUrl: result.prUrl,
+    });
+  }
+  await emitEvent(sink, {
+    type: "outcome",
+    runId,
+    ts,
+    state: result.state,
+    ...(result.error === undefined ? {} : { error: result.error }),
+  });
+}
 
 /** Swallow errors from a best-effort cleanup call so it can't mask the real outcome. */
 async function ignoreErrors(action: () => Promise<unknown>): Promise<void> {
@@ -85,18 +129,34 @@ async function runItem(
   logger: Logger,
 ): Promise<RunResult> {
   let workspace: Workspace | undefined;
+  const runId = randomUUID();
   try {
     const claimed = await deps.source.claim(item);
     if (!claimed) {
       logger.info(`${item.id}: claim lost, skipping`);
       return { itemId: item.id, state: "skipped" };
     }
+    await emitEvent(deps.events, {
+      type: "claimed",
+      runId,
+      ts: Date.now(),
+      itemId: item.id,
+      title: item.title,
+    });
 
     workspace = await deps.backend.provision({
       repoPath: deps.repoPath,
       baseBranch: config.factory.baseBranch,
       branch: branchName(BRANCH_PREFIX, item.id, item.title),
     });
+    await emitEvent(deps.events, {
+      type: "provisioned",
+      runId,
+      ts: Date.now(),
+      backend: workspace.backend,
+      branch: workspace.branch,
+    });
+
     const outcome = await deps.agent.run({
       backend: deps.backend,
       workspace,
@@ -104,11 +164,27 @@ async function runItem(
       agent: config.agent,
       guardrails: config.guardrails,
     });
-    return await route(deps, config, item, workspace, outcome, logger);
+    await emitEvent(deps.events, {
+      type: "agent_finished",
+      runId,
+      ts: Date.now(),
+      status: outcome.status,
+    });
+
+    const result = await route(deps, config, item, workspace, outcome, logger);
+    await recordResult(deps.events, runId, result);
+    return result;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn(`${item.id}: errored, resetting: ${message}`);
     await ignoreErrors(() => deps.source.reset(item));
+    await emitEvent(deps.events, {
+      type: "outcome",
+      runId,
+      ts: Date.now(),
+      state: "failed",
+      error: message,
+    });
     return { itemId: item.id, state: "failed", error: message };
   } finally {
     if (workspace !== undefined) {

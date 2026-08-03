@@ -1,13 +1,15 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import process from "node:process";
+import { createBoardServer } from "../board/server.js";
 import { parseConfig } from "../config/load.js";
-import { buildLoopDeps, buildRespondDeps } from "../factory/build.js";
+import { STORE_DIR, buildLoopDeps, buildRespondDeps } from "../factory/build.js";
 import { FileLock } from "../lock/file-lock.js";
 import { runTick } from "../loop/engine.js";
 import type { Logger } from "../loop/ports.js";
 import { respondTick } from "../respond/respond.js";
 import { redactSecrets } from "../secrets/redact.js";
+import { FileStore } from "../store/file-store.js";
 
 export interface CommandStreams {
   out: (text: string) => void;
@@ -131,4 +133,72 @@ export async function cmdRespond(
   const results = await respondTick(deps, respondConfig);
   streams.out(`${redactSecrets(JSON.stringify(results, null, 2), secrets)}\n`);
   return results.some((r) => r.state === "failed") ? 1 : 0;
+}
+
+interface BoardFlags {
+  repo: string;
+  port: number;
+  bind: string;
+  token?: string;
+}
+
+/** Parse `board` flags: `--repo`, `--port`, `--bind`, `--token`. */
+export function parseBoardFlags(argv: readonly string[], defaults: BoardFlags): BoardFlags {
+  const flags: BoardFlags = { ...defaults };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const next = argv[i + 1];
+    if (next === undefined) continue;
+    if (arg === "--repo" || arg === "-C") {
+      flags.repo = next;
+      i++;
+    } else if (arg === "--port" || arg === "-p") {
+      if (Number.isFinite(Number(next))) flags.port = Number(next);
+      i++;
+    } else if (arg === "--bind") {
+      flags.bind = next;
+      i++;
+    } else if (arg === "--token") {
+      flags.token = next;
+      i++;
+    }
+  }
+  return flags;
+}
+
+/** `ghostrail board`: serve the run store as a dashboard. Runs until stopped. */
+export function cmdBoard(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  cwd = process.cwd(),
+): Promise<number> {
+  const flags = parseBoardFlags(argv, {
+    repo: cwd,
+    port: 4369,
+    bind: "127.0.0.1",
+    ...(env.GHOSTRAIL_BOARD_TOKEN === undefined ? {} : { token: env.GHOSTRAIL_BOARD_TOKEN }),
+  });
+
+  const store = new FileStore(join(flags.repo, STORE_DIR));
+  let server: ReturnType<typeof createBoardServer>;
+  try {
+    server = createBoardServer(store, {
+      bind: flags.bind,
+      ...(flags.token === undefined ? {} : { token: flags.token }),
+    });
+  } catch (error) {
+    streams.err(`${error instanceof Error ? error.message : String(error)}\n`);
+    return Promise.resolve(1);
+  }
+
+  return new Promise<number>((resolve) => {
+    server.on("error", (error) => {
+      streams.err(`board error: ${error.message}\n`);
+      resolve(1);
+    });
+    server.listen(flags.port, flags.bind, () => {
+      streams.out(`ghostrail board on http://${flags.bind}:${flags.port}/\n`);
+    });
+  });
 }

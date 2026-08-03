@@ -1,0 +1,133 @@
+/**
+ * The append-only event is the source of truth (research Appendix C). A run row
+ * is a fold over its events, so a crashed mid-stage run still leaves a trail and
+ * the row is always rebuildable. `ts` is an epoch-millis timestamp stamped by
+ * the emitter.
+ */
+export type RunEvent =
+  | { type: "claimed"; runId: string; ts: number; itemId: string; title?: string; kind?: string }
+  | { type: "provisioned"; runId: string; ts: number; backend: string; branch: string }
+  | {
+      type: "agent_finished";
+      runId: string;
+      ts: number;
+      status: string;
+      costUsd?: number;
+      tokensIn?: number;
+      tokensOut?: number;
+    }
+  | {
+      type: "gate_step";
+      runId: string;
+      ts: number;
+      name: string;
+      exitCode: number;
+      durationMs: number;
+    }
+  | { type: "pr_opened"; runId: string; ts: number; prNumber: number; prUrl: string }
+  | { type: "artifact"; runId: string; ts: number; name: string; hash: string }
+  | { type: "outcome"; runId: string; ts: number; state: string; error?: string };
+
+/** A sink the loop emits run events to. A no-op sink means "don't record". */
+export interface EventSink {
+  emit(event: RunEvent): Promise<void>;
+}
+
+export interface GateStepRow {
+  name: string;
+  exitCode: number;
+  durationMs: number;
+}
+
+export interface ArtifactRef {
+  name: string;
+  hash: string;
+}
+
+/** The current run-row schema version, so stored rows can be migrated later. */
+export const ROW_SCHEMA_VERSION = 1;
+
+/** A run row: the folded, board-renderable view of one run's events. */
+export interface RunRow {
+  schemaVersion: number;
+  runId: string;
+  itemId?: string;
+  title?: string;
+  kind?: string;
+  backend?: string;
+  branch?: string;
+  /** Final outcome state (done/blocked/failed/noop/skipped), once known. */
+  state?: string;
+  costUsd?: number;
+  tokensIn?: number;
+  tokensOut?: number;
+  gate: GateStepRow[];
+  prNumber?: number;
+  prUrl?: string;
+  error?: string;
+  artifacts: ArtifactRef[];
+  /** Epoch millis of the first and last events seen. */
+  startedAt?: number;
+  finishedAt?: number;
+  /** Number of events folded into this row. */
+  events: number;
+}
+
+/** An empty row for a run id, before any event is applied. */
+export function emptyRow(runId: string): RunRow {
+  return { schemaVersion: ROW_SCHEMA_VERSION, runId, gate: [], artifacts: [], events: 0 };
+}
+
+/**
+ * Apply one event to a run row, returning the updated row (does not mutate the
+ * input). `startedAt` tracks the earliest `ts`, `finishedAt` the latest, and
+ * `events` counts applications. Later same-kind fields overwrite earlier ones;
+ * gate steps and artifacts accumulate in arrival order.
+ */
+export function applyEvent(row: RunRow, event: RunEvent): RunRow {
+  const next: RunRow = {
+    ...row,
+    events: row.events + 1,
+    startedAt: row.startedAt === undefined ? event.ts : Math.min(row.startedAt, event.ts),
+    finishedAt: row.finishedAt === undefined ? event.ts : Math.max(row.finishedAt, event.ts),
+    gate: [...row.gate],
+    artifacts: [...row.artifacts],
+  };
+
+  switch (event.type) {
+    case "claimed":
+      next.itemId = event.itemId;
+      if (event.title !== undefined) next.title = event.title;
+      if (event.kind !== undefined) next.kind = event.kind;
+      break;
+    case "provisioned":
+      next.backend = event.backend;
+      next.branch = event.branch;
+      break;
+    case "agent_finished":
+      if (event.costUsd !== undefined) next.costUsd = event.costUsd;
+      if (event.tokensIn !== undefined) next.tokensIn = event.tokensIn;
+      if (event.tokensOut !== undefined) next.tokensOut = event.tokensOut;
+      break;
+    case "gate_step":
+      next.gate.push({ name: event.name, exitCode: event.exitCode, durationMs: event.durationMs });
+      break;
+    case "pr_opened":
+      next.prNumber = event.prNumber;
+      next.prUrl = event.prUrl;
+      break;
+    case "artifact":
+      next.artifacts.push({ name: event.name, hash: event.hash });
+      break;
+    case "outcome":
+      next.state = event.state;
+      if (event.error !== undefined) next.error = event.error;
+      break;
+  }
+  return next;
+}
+
+/** Fold a run's events (in order) into its row. */
+export function foldRun(runId: string, events: readonly RunEvent[]): RunRow {
+  return events.reduce(applyEvent, emptyRow(runId));
+}

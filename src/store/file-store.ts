@@ -1,0 +1,208 @@
+import { createHash } from "node:crypto";
+import { appendFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { type EventSink, type RunEvent, type RunRow, applyEvent, emptyRow } from "./events.js";
+
+export interface RunFilter {
+  state?: string;
+  /** Only runs whose startedAt is at or after this epoch-millis timestamp. */
+  since?: number;
+}
+
+export interface RetentionPolicy {
+  /** Drop run rows older than this many ms (by startedAt). */
+  retainRunsMs?: number;
+  /** Drop events older than this many ms (by ts). */
+  retainEventsMs?: number;
+  /** Drop artifacts older than this many ms (by mtime). */
+  retainArtifactsMs?: number;
+  /** Cap total artifact bytes; oldest are removed first when over. */
+  maxArtifactBytes?: number;
+}
+
+/**
+ * The local-by-default run store (research Appendix C). `events.ndjson` is the
+ * append-only source of truth; each run's row (`runs/<id>.json`) is the fold
+ * over its events, updated on every append; artifacts are content-addressed
+ * blobs under `artifacts/<sha256>`. Rows are rebuildable from the events, so a
+ * lost row is a re-fold, not an incident. Retention is tuned per tier.
+ *
+ * A derived SQLite index for O(1) history queries is a drop-in optimization over
+ * this same event log (Appendix C) and is deferred to a later phase.
+ */
+export class FileStore implements EventSink {
+  private readonly eventsPath: string;
+  private readonly runsDir: string;
+  private readonly artifactsDir: string;
+
+  constructor(dir: string) {
+    this.eventsPath = join(dir, "events.ndjson");
+    this.runsDir = join(dir, "runs");
+    this.artifactsDir = join(dir, "artifacts");
+  }
+
+  emit(event: RunEvent): Promise<void> {
+    return this.append(event);
+  }
+
+  /** Append an event and fold it into the run's row. */
+  async append(event: RunEvent): Promise<void> {
+    await mkdir(this.runsDir, { recursive: true });
+    await appendFile(this.eventsPath, `${JSON.stringify(event)}\n`, "utf8");
+    const current = (await this.getRun(event.runId)) ?? emptyRow(event.runId);
+    await writeFile(
+      this.rowPath(event.runId),
+      `${JSON.stringify(applyEvent(current, event))}\n`,
+      "utf8",
+    );
+  }
+
+  async getRun(runId: string): Promise<RunRow | undefined> {
+    try {
+      return JSON.parse(await readFile(this.rowPath(runId), "utf8")) as RunRow;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Rows matching the filter, newest first. */
+  async listRuns(filter: RunFilter = {}): Promise<RunRow[]> {
+    let names: string[];
+    try {
+      names = await readdir(this.runsDir);
+    } catch {
+      return [];
+    }
+    const rows: RunRow[] = [];
+    for (const name of names) {
+      if (!name.endsWith(".json")) continue;
+      try {
+        rows.push(JSON.parse(await readFile(join(this.runsDir, name), "utf8")) as RunRow);
+      } catch {
+        // skip an unreadable row
+      }
+    }
+    const filtered = rows.filter(
+      (row) =>
+        (filter.state === undefined || row.state === filter.state) &&
+        (filter.since === undefined || (row.startedAt ?? 0) >= filter.since),
+    );
+    filtered.sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+    return filtered;
+  }
+
+  /** The events for one run, in order (read from the source-of-truth log). */
+  async getEvents(runId: string): Promise<RunEvent[]> {
+    let raw: string;
+    try {
+      raw = await readFile(this.eventsPath, "utf8");
+    } catch {
+      return [];
+    }
+    const events: RunEvent[] = [];
+    for (const line of raw.split("\n")) {
+      if (line.length === 0) continue;
+      try {
+        const event = JSON.parse(line) as RunEvent;
+        if (event.runId === runId) events.push(event);
+      } catch {
+        // skip a corrupt line
+      }
+    }
+    return events;
+  }
+
+  /** Store a blob by content hash and return the sha256 hex id. */
+  async putArtifact(content: string | Buffer): Promise<string> {
+    const buffer = typeof content === "string" ? Buffer.from(content, "utf8") : content;
+    const hash = createHash("sha256").update(buffer).digest("hex");
+    await mkdir(this.artifactsDir, { recursive: true });
+    await writeFile(join(this.artifactsDir, hash), buffer);
+    return hash;
+  }
+
+  async getArtifact(hash: string): Promise<Buffer | undefined> {
+    try {
+      return await readFile(join(this.artifactsDir, hash));
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Apply retention: drop old rows, old events, and old/oversized artifacts. */
+  async prune(policy: RetentionPolicy, now: number): Promise<void> {
+    if (policy.retainRunsMs !== undefined) {
+      const cutoff = now - policy.retainRunsMs;
+      for (const row of await this.listRuns()) {
+        if ((row.startedAt ?? 0) < cutoff) await rm(this.rowPath(row.runId), { force: true });
+      }
+    }
+    if (policy.retainEventsMs !== undefined) {
+      await this.pruneEvents(now - policy.retainEventsMs);
+    }
+    await this.pruneArtifacts(policy, now);
+  }
+
+  private async pruneEvents(cutoff: number): Promise<void> {
+    let raw: string;
+    try {
+      raw = await readFile(this.eventsPath, "utf8");
+    } catch {
+      return;
+    }
+    const kept = raw
+      .split("\n")
+      .filter((line) => {
+        if (line.length === 0) return false;
+        try {
+          return (JSON.parse(line) as RunEvent).ts >= cutoff;
+        } catch {
+          return false;
+        }
+      })
+      .join("\n");
+    await writeFile(this.eventsPath, kept.length > 0 ? `${kept}\n` : "", "utf8");
+  }
+
+  private async pruneArtifacts(policy: RetentionPolicy, now: number): Promise<void> {
+    let names: string[];
+    try {
+      names = await readdir(this.artifactsDir);
+    } catch {
+      return;
+    }
+    const entries: { hash: string; mtimeMs: number; size: number }[] = [];
+    for (const hash of names) {
+      try {
+        const info = await stat(join(this.artifactsDir, hash));
+        entries.push({ hash, mtimeMs: info.mtimeMs, size: info.size });
+      } catch {
+        // skip
+      }
+    }
+
+    let survivors = entries;
+    if (policy.retainArtifactsMs !== undefined) {
+      const cutoff = now - policy.retainArtifactsMs;
+      survivors = [];
+      for (const entry of entries) {
+        if (entry.mtimeMs < cutoff) await rm(join(this.artifactsDir, entry.hash), { force: true });
+        else survivors.push(entry);
+      }
+    }
+
+    if (policy.maxArtifactBytes !== undefined) {
+      survivors.sort((a, b) => a.mtimeMs - b.mtimeMs); // oldest first
+      let total = survivors.reduce((sum, e) => sum + e.size, 0);
+      for (const entry of survivors) {
+        if (total <= policy.maxArtifactBytes) break;
+        await rm(join(this.artifactsDir, entry.hash), { force: true });
+        total -= entry.size;
+      }
+    }
+  }
+
+  private rowPath(runId: string): string {
+    return join(this.runsDir, `${encodeURIComponent(runId)}.json`);
+  }
+}

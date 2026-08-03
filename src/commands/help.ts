@@ -14,6 +14,7 @@ export function renderHelp(): string {
     "Commands:",
     "  run         Drain eligible work once: claim, isolate, run, gate, open PRs",
     "  respond     Fold new human PR comments back into their branches",
+    "  board       Serve the run store as a local dashboard",
     "  help        Show this help",
     "  version     Show the ghostrail version",
     "",

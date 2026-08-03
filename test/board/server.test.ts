@@ -1,0 +1,79 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import type { Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createBoardServer } from "../../src/board/server.js";
+import { FileStore } from "../../src/store/file-store.js";
+
+async function listen(server: Server): Promise<string> {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address !== null ? address.port : 0;
+  return `http://127.0.0.1:${port}`;
+}
+
+describe("board server", () => {
+  let dir: string;
+  let store: FileStore;
+  const servers: Server[] = [];
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "ghostrail-board-"));
+    store = new FileStore(dir);
+    await store.append({ type: "claimed", runId: "r1", ts: 1000, itemId: "TJ-1", title: "Bug" });
+    await store.append({ type: "outcome", runId: "r1", ts: 1200, state: "done" });
+  });
+
+  afterEach(async () => {
+    for (const server of servers.splice(0)) await new Promise((r) => server.close(r));
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  function start(options = {}): Promise<string> {
+    const server = createBoardServer(store, options);
+    servers.push(server);
+    return listen(server);
+  }
+
+  it("serves the page, runs, run detail, stats, artifacts, and 404s", async () => {
+    const base = await start();
+    const hash = await store.putArtifact("transcript");
+
+    const page = await fetch(`${base}/`);
+    expect(page.status).toBe(200);
+    expect(page.headers.get("content-type")).toContain("text/html");
+
+    const runs = (await (await fetch(`${base}/api/runs`)).json()) as { runId: string }[];
+    expect(runs.map((r) => r.runId)).toEqual(["r1"]);
+
+    const detail = (await (await fetch(`${base}/api/runs/r1`)).json()) as {
+      row: { state: string };
+      events: unknown[];
+    };
+    expect(detail.row.state).toBe("done");
+    expect(detail.events).toHaveLength(2);
+
+    const stats = (await (await fetch(`${base}/api/stats`)).json()) as { total: number };
+    expect(stats.total).toBe(1);
+
+    const artifact = await fetch(`${base}/api/artifacts/${hash}`);
+    expect(await artifact.text()).toBe("transcript");
+
+    expect((await fetch(`${base}/api/runs/missing`)).status).toBe(404);
+    expect((await fetch(`${base}/api/nope`)).status).toBe(404);
+  });
+
+  it("requires the token when one is configured", async () => {
+    const base = await start({ token: "s3cr3t" });
+    expect((await fetch(`${base}/api/runs`)).status).toBe(401);
+    const ok = await fetch(`${base}/api/runs`, { headers: { "x-ghostrail-token": "s3cr3t" } });
+    expect(ok.status).toBe(200);
+    const viaQuery = await fetch(`${base}/api/runs?token=s3cr3t`);
+    expect(viaQuery.status).toBe(200);
+  });
+
+  it("refuses to bind a non-loopback address without a token", () => {
+    expect(() => createBoardServer(store, { bind: "0.0.0.0" })).toThrow(/token/);
+  });
+});
