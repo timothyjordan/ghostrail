@@ -1,20 +1,22 @@
+import type { Backend, Workspace } from "../backend/types.js";
 import type { GhostrailConfig } from "../config/schema.js";
+import { branchName } from "./branch.js";
 import type {
   Agent,
   AgentOutcome,
-  Backend,
   Gate,
   Lock,
   Logger,
   Publisher,
   Source,
   WorkItem,
-  Workspace,
 } from "./ports.js";
 import type { RunResult, TickResult } from "./record.js";
 
 /** The adapters and services a tick runs against. */
 export interface LoopDeps {
+  /** Absolute path to the source git repository the factory provisions from. */
+  repoPath: string;
   source: Source;
   backend: Backend;
   agent: Agent;
@@ -25,6 +27,9 @@ export interface LoopDeps {
 }
 
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
+
+/** Branch prefix for factory work. */
+const BRANCH_PREFIX = "fix";
 
 /** Swallow errors from a best-effort cleanup call so it can't mask the real outcome. */
 async function ignoreErrors(action: () => Promise<unknown>): Promise<void> {
@@ -44,8 +49,9 @@ async function ignoreErrors(action: () => Promise<unknown>): Promise<void> {
  * is already held, nothing runs.
  *
  * The loop owns no tracker, git, or agent specifics: every side effect goes
- * through the injected ports. Auto-merge is never performed here; a green run
- * ends at an open pull request.
+ * through the injected ports, and the agent and gate run their commands through
+ * the backend. Auto-merge is never performed here; a green run ends at an open
+ * pull request.
  */
 export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<TickResult> {
   const logger = deps.logger ?? nullLogger;
@@ -86,8 +92,18 @@ async function runItem(
       return { itemId: item.id, state: "skipped" };
     }
 
-    workspace = await deps.backend.provision(item, config.factory.baseBranch);
-    const outcome = await deps.agent.run({ item, workspace });
+    workspace = await deps.backend.provision({
+      repoPath: deps.repoPath,
+      baseBranch: config.factory.baseBranch,
+      branch: branchName(BRANCH_PREFIX, item.id, item.title),
+    });
+    const outcome = await deps.agent.run({
+      backend: deps.backend,
+      workspace,
+      item,
+      agent: config.agent,
+      guardrails: config.guardrails,
+    });
     return await route(deps, config, item, workspace, outcome, logger);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -141,7 +157,12 @@ async function routeDone(
   logger: Logger,
 ): Promise<RunResult> {
   if (config.gate.commands.length > 0) {
-    const gate = await deps.gate.run(workspace);
+    const gate = await deps.gate.run({
+      backend: deps.backend,
+      workspace,
+      commands: config.gate.commands,
+      timeoutMs: config.guardrails.timeoutMs,
+    });
     if (!gate.passed) {
       const failed = gate.steps.find((step) => step.exitCode !== 0);
       const reason = failed ? `gate failed at step "${failed.name}"` : "gate failed";

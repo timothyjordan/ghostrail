@@ -1,8 +1,12 @@
+import type { Backend, Workspace } from "../backend/types.js";
+import type { AgentConfig, Guardrails } from "../config/schema.js";
+
 /**
  * The adapter ports the loop engine orchestrates. The engine depends only on
  * these interfaces (dependency inversion); the concrete Linear source, the
- * claude-code agent, the backends, the gate runner, and the publisher are
- * implemented against them in their own sub-issues.
+ * claude-code agent, and the gate runner implement them. Isolation is the
+ * five-verb {@link Backend} from `../backend`; the agent and gate run their
+ * commands through it, so they work the same on every backend.
  */
 
 /** A unit of work drawn from a tracker. */
@@ -29,20 +33,6 @@ export interface Source {
   reset(item: WorkItem): Promise<void>;
 }
 
-/** An isolated working copy produced by a backend. */
-export interface Workspace {
-  /** Absolute path to the isolated working directory. */
-  dir: string;
-  /** Branch the work happens on. */
-  branch: string;
-}
-
-/** Isolation backend (worktree, container, microVM, remote). */
-export interface Backend {
-  provision(item: WorkItem, baseBranch: string): Promise<Workspace>;
-  teardown(workspace: Workspace): Promise<void>;
-}
-
 /** The outcome an agent reports after working an item. */
 export type AgentOutcome =
   | { status: "done"; summary: string }
@@ -50,9 +40,18 @@ export type AgentOutcome =
   | { status: "failed"; error: string }
   | { status: "noop" };
 
+/** Everything an agent needs to work one item in its provisioned workspace. */
+export interface AgentContext {
+  backend: Backend;
+  workspace: Workspace;
+  item: WorkItem;
+  agent: AgentConfig;
+  guardrails: Guardrails;
+}
+
 /** The inner loop: a coding agent that only ever writes files in the workspace. */
 export interface Agent {
-  run(context: { item: WorkItem; workspace: Workspace }): Promise<AgentOutcome>;
+  run(context: AgentContext): Promise<AgentOutcome>;
 }
 
 export interface GateStepResult {
@@ -66,9 +65,18 @@ export interface GateResult {
   steps: GateStepResult[];
 }
 
-/** The oracle: runs the CI-mirror commands in the workspace. */
+/** Inputs for one gate run in a provisioned workspace. */
+export interface GateContext {
+  backend: Backend;
+  workspace: Workspace;
+  commands: readonly string[];
+  /** Per-command wall-clock cap. */
+  timeoutMs?: number;
+}
+
+/** The oracle: runs the CI-mirror commands in the workspace, in order. */
 export interface Gate {
-  run(workspace: Workspace): Promise<GateResult>;
+  run(context: GateContext): Promise<GateResult>;
 }
 
 export interface PullRequest {

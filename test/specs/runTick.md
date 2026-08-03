@@ -7,9 +7,12 @@ where `TickResult = { lockAcquired: boolean; results: RunResult[] }` and each
 `RunResult = { itemId: string; state: RunState; prUrl?: string; gate?: GateResult; summary?: string; error?: string }`
 with `RunState = "done" | "blocked" | "failed" | "noop" | "skipped"`.
 
-`deps` supplies the ports `source`, `backend`, `agent`, `gate`, `publisher`,
-`lock`, and optional `logger`. The engine performs every side effect through
-these ports and owns no tracker/git/agent specifics.
+`deps` supplies `repoPath` (the source git repo path) and the ports `source`,
+`backend`, `agent`, `gate`, `publisher`, `lock`, and optional `logger`. The
+engine performs every side effect through these ports and owns no
+tracker/git/agent specifics. The `backend` is the five-verb backend
+(`provision`, `exec`, `stream`, `teardown`); the loop calls `provision` and
+`teardown` and hands the backend to the agent and gate.
 
 ## Locking
 

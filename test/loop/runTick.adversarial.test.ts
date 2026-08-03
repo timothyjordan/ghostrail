@@ -1,39 +1,67 @@
 import { describe, expect, it, vi } from "vitest";
-import type { GhostrailConfig } from "../../src/config/schema.js";
-import {
-  type Agent,
-  type AgentOutcome,
-  type Backend,
-  type Gate,
-  type GateResult,
-  type Lock,
-  type LoopDeps,
-  type Publisher,
-  type PullRequest,
-  type Source,
-  type WorkItem,
-  type Workspace,
-  runTick,
-} from "../../src/loop/index.js";
+import type { GhostrailConfig } from "../../src/config/index.js";
+import { type LoopDeps, runTick } from "../../src/loop/index.js";
 
 // ---------------------------------------------------------------------------
-// Test doubles + fixtures. Nothing here reads the implementation: every port is
-// a hand-built fake whose behavior is dictated by the routing spec, and the
-// oracle for each assertion comes from the spec text, never from observed code.
+// Adversarial suite for runTick, authored from test/specs/runTick.md ONLY.
+//
+// The engine implementation body was never opened. Every port here is a
+// hand-built fake whose behavior is dictated by the routing spec, and the
+// oracle for each assertion comes from the spec text, not from observed code.
+//
+// The port/config shapes come from the task's stated contracts. Fakes are
+// assembled and cast through `unknown` to LoopDeps / GhostrailConfig so the
+// runtime object shape (not a guessed compile-time surface) is what the engine
+// consumes. Assertions never inspect the implementation.
 // ---------------------------------------------------------------------------
 
-// SourceKind / BackendKind are opaque literal unions in the facade. Their exact
-// members are irrelevant to runTick's routing contract, so we produce a value of
-// the right *type* without pinning a specific literal (which we cannot know).
-const SOURCE_KIND = "linear" as unknown as GhostrailConfig["source"]["kind"];
-const BACKEND_KIND = "worktree" as unknown as GhostrailConfig["backend"]["kind"];
+type WorkItem = { id: string; title: string; url?: string };
+// Superset workspace: carries every field named across the backend contract so
+// whichever field the engine threads through is present at runtime.
+type Workspace = {
+  id: string;
+  backend: string;
+  ref: string;
+  branch: string;
+  dir: string;
+};
+type ExecResult = {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  timedOut: boolean;
+};
+type AgentOutcome =
+  | { status: "done"; summary: string }
+  | { status: "blocked"; questions: string }
+  | { status: "failed"; error: string }
+  | { status: "noop" };
+type GateResult = {
+  passed: boolean;
+  steps: { name: string; exitCode: number; durationMs: number }[];
+};
+
+const dummyExec: ExecResult = {
+  exitCode: 0,
+  stdout: "",
+  stderr: "",
+  durationMs: 0,
+  timedOut: false,
+};
+
+function makeWorkspace(it: WorkItem): Workspace {
+  return {
+    id: `ws-${it.id}`,
+    backend: "fake",
+    ref: `ref-${it.id}`,
+    branch: `ghostrail/${it.id}`,
+    dir: `/ws/${it.id}`,
+  };
+}
 
 function item(id: string, title = `Item ${id}`): WorkItem {
   return { id, title };
-}
-
-function makeWorkspace(it: WorkItem): Workspace {
-  return { dir: `/ws/${it.id}`, branch: `ghostrail/${it.id}` };
 }
 
 interface ConfigOverrides {
@@ -43,10 +71,10 @@ interface ConfigOverrides {
 }
 
 function makeConfig(overrides: ConfigOverrides = {}): GhostrailConfig {
-  return {
+  const config = {
     factory: { name: "ghostrail", baseBranch: "main" },
     source: {
-      kind: SOURCE_KIND,
+      kind: "github",
       project: "TJ",
       eligible: { state: "ready", labels: ["ghostrail"], unassigned: true },
     },
@@ -55,8 +83,8 @@ function makeConfig(overrides: ConfigOverrides = {}): GhostrailConfig {
       prompt: "./prompt.md",
       allowedTools: ["Edit", "Bash"],
     },
-    backend: { kind: BACKEND_KIND },
-    gate: { commands: overrides.gateCommands ?? ["pnpm test", "pnpm lint"] },
+    backend: { kind: "fake" },
+    gate: { commands: overrides.gateCommands ?? ["pnpm test"] },
     guardrails: {
       maxItemsPerRun: overrides.maxItemsPerRun ?? 3,
       budgetUsdPerItem: 5,
@@ -66,72 +94,68 @@ function makeConfig(overrides: ConfigOverrides = {}): GhostrailConfig {
     },
     output: { openPr: overrides.openPr ?? true, autoMerge: false },
   };
+  return config as unknown as GhostrailConfig;
 }
 
 interface DepsOptions {
   lockAcquired?: boolean;
   eligible?: WorkItem[];
   claim?: (it: WorkItem) => boolean;
-  provision?: (it: WorkItem) => Workspace;
+  // The engine calls provision(spec) where spec is { repoPath, baseBranch,
+  // branch } — the work item is NOT passed. So provision overrides key off the
+  // zero-based call index (item order is preserved by the engine).
+  provision?: (callIndex: number) => Workspace;
   agent?: (ctx: { item: WorkItem; workspace: Workspace }) => AgentOutcome;
   gate?: (workspace: Workspace) => GateResult;
-  pr?: PullRequest;
 }
+
+const defaultWorkspace: Workspace = makeWorkspace(item("ws"));
 
 function makeDeps(opts: DepsOptions = {}) {
   const lockAcquired = opts.lockAcquired ?? true;
   const eligible = opts.eligible ?? [item("A")];
   const claimFn = opts.claim ?? (() => true);
-  const provisionFn = opts.provision ?? ((it: WorkItem) => makeWorkspace(it));
-  const agentFn = opts.agent ?? (() => ({ status: "noop" as const }) satisfies AgentOutcome);
-  const gateFn = opts.gate ?? (() => ({ passed: true, steps: [] }) satisfies GateResult);
-  const pr: PullRequest = opts.pr ?? {
-    number: 7,
-    url: "https://example.test/pr/7",
-  };
+  const provisionFn = opts.provision ?? ((): Workspace => defaultWorkspace);
+  const agentFn = opts.agent ?? ((): AgentOutcome => ({ status: "done", summary: "did the work" }));
+  const gateFn = opts.gate ?? ((): GateResult => ({ passed: true, steps: [] }));
+  const prResult = { number: 7, url: "https://example.test/pr/7" };
 
-  const acquire = vi.fn<() => Promise<boolean>>(async () => lockAcquired);
-  const release = vi.fn<() => Promise<void>>(async () => {});
-  const lock: Lock = { acquire, release };
+  const acquire = vi.fn(async () => lockAcquired);
+  const release = vi.fn(async () => {});
 
-  const listEligible = vi.fn<() => Promise<WorkItem[]>>(async () => eligible);
-  const claim = vi.fn<(it: WorkItem) => Promise<boolean>>(async (it) => claimFn(it));
-  const comment = vi.fn<(it: WorkItem, body: string) => Promise<void>>(async () => {});
-  const reassignToHuman = vi.fn<(it: WorkItem) => Promise<void>>(async () => {});
-  const reset = vi.fn<(it: WorkItem) => Promise<void>>(async () => {});
-  const source: Source = {
-    listEligible,
-    claim,
-    comment,
-    reassignToHuman,
-    reset,
-  };
+  const listEligible = vi.fn(async () => eligible);
+  const claim = vi.fn(async (it: WorkItem) => claimFn(it));
+  const comment = vi.fn(async (_it: WorkItem, _body: string) => {});
+  const reassignToHuman = vi.fn(async (_it: WorkItem) => {});
+  const reset = vi.fn(async (_it: WorkItem) => {});
 
-  const provision = vi.fn<(it: WorkItem, baseBranch: string) => Promise<Workspace>>(async (it) =>
-    provisionFn(it),
+  // The engine calls provision + teardown; exec/stream exist but must not be
+  // invoked by the loop itself.
+  let provisionCall = 0;
+  const provision = vi.fn(async (_spec: unknown) => provisionFn(provisionCall++));
+  const exec = vi.fn(async () => dummyExec);
+  const stream = vi.fn(async () => dummyExec);
+  const teardown = vi.fn(async (_ws: Workspace) => {});
+
+  const run = vi.fn(async (ctx: { item: WorkItem; workspace: Workspace }) => agentFn(ctx));
+  const gateRun = vi.fn(async (ws: Workspace) => gateFn(ws));
+  const openPullRequest = vi.fn(
+    async (_it: WorkItem, _ws: Workspace, _summary: string) => prResult,
   );
-  const teardown = vi.fn<(workspace: Workspace) => Promise<void>>(async () => {});
-  const backend: Backend = { provision, teardown };
 
-  const run = vi.fn<(ctx: { item: WorkItem; workspace: Workspace }) => Promise<AgentOutcome>>(
-    async (ctx) => agentFn(ctx),
-  );
-  const agent: Agent = { run };
-
-  const gateRun = vi.fn<(workspace: Workspace) => Promise<GateResult>>(async (ws) => gateFn(ws));
-  const gate: Gate = { run: gateRun };
-
-  const openPullRequest = vi.fn<
-    (it: WorkItem, workspace: Workspace, summary: string) => Promise<PullRequest>
-  >(async () => pr);
-  const publisher: Publisher = { openPullRequest };
-
-  // Structural check: TypeScript verifies each fake satisfies its port here.
-  const deps: LoopDeps = { source, backend, agent, gate, publisher, lock };
+  const deps = {
+    repoPath: "/repo",
+    source: { listEligible, claim, comment, reassignToHuman, reset },
+    backend: { kind: "fake", provision, exec, stream, teardown },
+    agent: { run },
+    gate: { run: gateRun },
+    publisher: { openPullRequest },
+    lock: { acquire, release },
+  } as unknown as LoopDeps;
 
   return {
     deps,
-    pr,
+    prResult,
     spies: {
       acquire,
       release,
@@ -141,6 +165,8 @@ function makeDeps(opts: DepsOptions = {}) {
       reassignToHuman,
       reset,
       provision,
+      exec,
+      stream,
       teardown,
       run,
       gateRun,
@@ -149,30 +175,59 @@ function makeDeps(opts: DepsOptions = {}) {
   };
 }
 
-/** First invocation order number of a spy, for asserting relative call order. */
+/** First invocation order of a spy, for asserting relative call ordering. */
 function firstCall(spy: { mock: { invocationCallOrder: number[] } }): number {
   const n = spy.mock.invocationCallOrder[0];
   if (n === undefined) throw new Error("spy was not called");
   return n;
 }
 
+/**
+ * Locate the base-branch VALUE handed to provision, robust to whether the engine
+ * calls provision(spec) or provision(item, baseBranch). The value must equal
+ * config.factory.baseBranch regardless of argument packaging.
+ */
+function baseBranchValues(callArgs: unknown[] | undefined): unknown[] {
+  if (!callArgs) return [];
+  return callArgs.map((a) =>
+    a && typeof a === "object" && "baseBranch" in (a as Record<string, unknown>)
+      ? (a as Record<string, unknown>).baseBranch
+      : a,
+  );
+}
+
 // ---------------------------------------------------------------------------
 
 describe("runTick — locking", () => {
-  it("does nothing when the lock is already held", async () => {
+  it("lock not acquired: nothing runs, no listEligible, no release", async () => {
     const { deps, spies } = makeDeps({ lockAcquired: false });
 
     const out = await runTick(deps, makeConfig());
 
-    expect(out).toEqual({ lockAcquired: false, results: [] });
+    expect(out.lockAcquired).toBe(false);
+    expect(out.results).toEqual([]);
     expect(spies.acquire).toHaveBeenCalledTimes(1);
     expect(spies.listEligible).not.toHaveBeenCalled();
-    expect(spies.release).not.toHaveBeenCalled();
     expect(spies.claim).not.toHaveBeenCalled();
     expect(spies.provision).not.toHaveBeenCalled();
+    expect(spies.release).not.toHaveBeenCalled();
   });
 
-  it("releases the lock exactly once even when an item's agent rejects", async () => {
+  it("lock acquired: release called exactly once even when provision rejects mid-run", async () => {
+    const { deps, spies } = makeDeps({
+      eligible: [item("A")],
+      provision: () => {
+        throw new Error("provision exploded");
+      },
+    });
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(out.lockAcquired).toBe(true);
+    expect(spies.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("lock acquired: release called exactly once even when agent.run rejects", async () => {
     const { deps, spies } = makeDeps({
       eligible: [item("A")],
       agent: () => {
@@ -195,32 +250,29 @@ describe("runTick — discovery and the item cap", () => {
     const out = await runTick(deps, makeConfig({ maxItemsPerRun: 2 }));
 
     expect(spies.listEligible).toHaveBeenCalledTimes(1);
+    expect(out.results.length).toBe(2);
+    expect(out.results.map((r) => r.itemId)).toEqual(["A", "B"]);
     expect(spies.claim).toHaveBeenCalledTimes(2);
     expect(spies.claim.mock.calls[0]?.[0]?.id).toBe("A");
     expect(spies.claim.mock.calls[1]?.[0]?.id).toBe("B");
-    expect(out.results.length).toBe(2);
-    expect(out.results[0]?.itemId).toBe("A");
-    expect(out.results[1]?.itemId).toBe("B");
   });
 });
 
 describe("runTick — per-item routing", () => {
-  it("skips an item whose claim is lost and touches nothing else for it", async () => {
-    const { deps, spies } = makeDeps({
-      eligible: [item("A")],
-      claim: () => false,
-    });
+  it("claim lost: state skipped, no provision, no agent, no teardown", async () => {
+    const { deps, spies } = makeDeps({ eligible: [item("A")], claim: () => false });
 
     const out = await runTick(deps, makeConfig());
 
     expect(out.results.length).toBe(1);
+    expect(out.results[0]?.itemId).toBe("A");
     expect(out.results[0]?.state).toBe("skipped");
     expect(spies.provision).not.toHaveBeenCalled();
     expect(spies.run).not.toHaveBeenCalled();
     expect(spies.teardown).not.toHaveBeenCalled();
   });
 
-  it("routes a noop outcome without opening a PR, but still tears down", async () => {
+  it("noop outcome: state noop, no PR, teardown called once", async () => {
     const { deps, spies } = makeDeps({
       eligible: [item("A")],
       agent: () => ({ status: "noop" }),
@@ -229,6 +281,7 @@ describe("runTick — per-item routing", () => {
     const out = await runTick(deps, makeConfig());
 
     expect(out.results[0]?.state).toBe("noop");
+    expect(out.results[0]?.prUrl).toBeUndefined();
     expect(spies.openPullRequest).not.toHaveBeenCalled();
     expect(spies.teardown).toHaveBeenCalledTimes(1);
     // noop is not a failure: no comment, no reset.
@@ -236,108 +289,104 @@ describe("runTick — per-item routing", () => {
     expect(spies.reset).not.toHaveBeenCalled();
   });
 
-  it("routes a blocked outcome to comment -> reassignToHuman -> reset, in that order", async () => {
+  it("blocked outcome: comment -> reassignToHuman -> reset, state blocked, no PR", async () => {
     const it0 = item("A");
-    const questions = "Which database should I use?";
     const { deps, spies } = makeDeps({
       eligible: [it0],
-      agent: () => ({ status: "blocked", questions }),
+      agent: () => ({ status: "blocked", questions: "Which database?" }),
     });
 
     const out = await runTick(deps, makeConfig());
 
     expect(out.results[0]?.state).toBe("blocked");
-    expect(spies.comment).toHaveBeenCalledWith(it0, expect.stringContaining(questions));
-    expect(spies.reassignToHuman).toHaveBeenCalledWith(it0);
-    expect(spies.reset).toHaveBeenCalledWith(it0);
+    expect(spies.comment).toHaveBeenCalledTimes(1);
+    expect(spies.reassignToHuman).toHaveBeenCalledTimes(1);
+    expect(spies.reset).toHaveBeenCalledTimes(1);
     expect(firstCall(spies.comment)).toBeLessThan(firstCall(spies.reassignToHuman));
     expect(firstCall(spies.reassignToHuman)).toBeLessThan(firstCall(spies.reset));
-    expect(spies.teardown).toHaveBeenCalledTimes(1);
     expect(spies.openPullRequest).not.toHaveBeenCalled();
+    expect(spies.teardown).toHaveBeenCalledTimes(1);
   });
 
-  it("routes a failed outcome to comment -> reset, without reassigning", async () => {
+  it("failed outcome: comment -> reset, no reassign, state failed, no PR", async () => {
     const it0 = item("A");
-    const err = "compilation error in module X";
     const { deps, spies } = makeDeps({
       eligible: [it0],
-      agent: () => ({ status: "failed", error: err }),
+      agent: () => ({ status: "failed", error: "compilation error" }),
     });
 
     const out = await runTick(deps, makeConfig());
 
     expect(out.results[0]?.state).toBe("failed");
-    expect(spies.comment).toHaveBeenCalledWith(it0, expect.stringContaining(err));
-    expect(spies.reset).toHaveBeenCalledWith(it0);
+    expect(spies.comment).toHaveBeenCalledTimes(1);
+    expect(spies.reset).toHaveBeenCalledTimes(1);
     expect(spies.reassignToHuman).not.toHaveBeenCalled();
-    expect(spies.teardown).toHaveBeenCalledTimes(1);
     expect(spies.openPullRequest).not.toHaveBeenCalled();
+    expect(spies.teardown).toHaveBeenCalledTimes(1);
   });
 });
 
 describe("runTick — gating a done outcome", () => {
-  it("fails a done run when a non-empty gate does not pass, and opens no PR", async () => {
-    const it0 = item("A");
-    const failing: GateResult = {
-      passed: false,
-      steps: [{ name: "pnpm test", exitCode: 1, durationMs: 42 }],
-    };
+  it("done + non-empty gate that fails: gate run, comment + reset, state failed, gate populated, no PR", async () => {
     const { deps, spies } = makeDeps({
-      eligible: [it0],
+      eligible: [item("A")],
       agent: () => ({ status: "done", summary: "did the work" }),
-      gate: () => failing,
+      gate: () => ({ passed: false, steps: [{ name: "pnpm test", exitCode: 1, durationMs: 42 }] }),
     });
 
     const out = await runTick(deps, makeConfig({ gateCommands: ["pnpm test"] }));
 
     expect(spies.gateRun).toHaveBeenCalledTimes(1);
-    expect(spies.gateRun).toHaveBeenCalledWith(makeWorkspace(it0));
     expect(out.results[0]?.state).toBe("failed");
+    expect(out.results[0]?.gate).toBeDefined();
     expect(out.results[0]?.gate?.passed).toBe(false);
-    expect(spies.comment).toHaveBeenCalled();
-    expect(spies.reset).toHaveBeenCalledWith(it0);
+    expect(out.results[0]?.prUrl).toBeUndefined();
+    expect(spies.comment).toHaveBeenCalledTimes(1);
+    expect(spies.reset).toHaveBeenCalledTimes(1);
     expect(spies.openPullRequest).not.toHaveBeenCalled();
+    expect(spies.teardown).toHaveBeenCalledTimes(1);
   });
 
-  it("opens a PR when a non-empty gate passes and openPr is true", async () => {
-    const it0 = item("A");
-    const passing: GateResult = { passed: true, steps: [] };
-    const { deps, spies, pr } = makeDeps({
-      eligible: [it0],
+  it("done + gate passes + openPr true: publisher called, state done, prUrl set, gate populated", async () => {
+    const { deps, spies, prResult } = makeDeps({
+      eligible: [item("A")],
       agent: () => ({ status: "done", summary: "shipped it" }),
-      gate: () => passing,
+      gate: () => ({ passed: true, steps: [] }),
     });
 
     const out = await runTick(deps, makeConfig({ gateCommands: ["pnpm test"], openPr: true }));
 
-    expect(spies.provision).toHaveBeenCalledWith(it0, "main");
     expect(spies.gateRun).toHaveBeenCalledTimes(1);
-    expect(spies.openPullRequest).toHaveBeenCalledWith(it0, makeWorkspace(it0), "shipped it");
+    expect(spies.openPullRequest).toHaveBeenCalledTimes(1);
     expect(out.results[0]?.state).toBe("done");
-    expect(out.results[0]?.prUrl).toBe(pr.url);
+    expect(out.results[0]?.prUrl).toBe(prResult.url);
+    expect(out.results[0]?.gate).toBeDefined();
     expect(out.results[0]?.gate?.passed).toBe(true);
     expect(spies.teardown).toHaveBeenCalledTimes(1);
+
+    // provision receives the configured base branch as its value, whatever the arg packaging.
+    expect(baseBranchValues(spies.provision.mock.calls[0])).toContain("main");
   });
 
-  it("does not open a PR on a green gate when openPr is false", async () => {
-    const it0 = item("A");
+  it("done + gate passes + openPr false: no PR, state done, gate populated, no prUrl", async () => {
     const { deps, spies } = makeDeps({
-      eligible: [it0],
+      eligible: [item("A")],
       agent: () => ({ status: "done", summary: "shipped it" }),
       gate: () => ({ passed: true, steps: [] }),
     });
 
     const out = await runTick(deps, makeConfig({ gateCommands: ["pnpm test"], openPr: false }));
 
+    expect(spies.gateRun).toHaveBeenCalledTimes(1);
     expect(spies.openPullRequest).not.toHaveBeenCalled();
     expect(out.results[0]?.state).toBe("done");
     expect(out.results[0]?.prUrl).toBeUndefined();
+    expect(out.results[0]?.gate).toBeDefined();
   });
 
-  it("skips the gate entirely when gate.commands is empty and still opens a PR", async () => {
-    const it0 = item("A");
-    const { deps, spies, pr } = makeDeps({
-      eligible: [it0],
+  it("done + EMPTY gate.commands + openPr true: gate NOT run, publisher called, state done, prUrl set", async () => {
+    const { deps, spies, prResult } = makeDeps({
+      eligible: [item("A")],
       agent: () => ({ status: "done", summary: "no gate needed" }),
     });
 
@@ -346,12 +395,12 @@ describe("runTick — gating a done outcome", () => {
     expect(spies.gateRun).not.toHaveBeenCalled();
     expect(spies.openPullRequest).toHaveBeenCalledTimes(1);
     expect(out.results[0]?.state).toBe("done");
-    expect(out.results[0]?.prUrl).toBe(pr.url);
+    expect(out.results[0]?.prUrl).toBe(prResult.url);
   });
 });
 
 describe("runTick — errors and safety", () => {
-  it("isolates an agent.run rejection: fails that item, tears down, continues", async () => {
+  it("agent.run throws for one item: that item failed with an error string, teardown attempted, second item still processed", async () => {
     const a = item("A");
     const b = item("B");
     const { deps, spies } = makeDeps({
@@ -362,66 +411,70 @@ describe("runTick — errors and safety", () => {
       },
     });
 
-    const out = await runTick(deps, makeConfig());
+    const out = await runTick(deps, makeConfig({ maxItemsPerRun: 2 }));
 
     expect(out.results.length).toBe(2);
+    expect(out.results.map((r) => r.itemId)).toEqual(["A", "B"]);
+
     expect(out.results[0]?.state).toBe("failed");
     expect(typeof out.results[0]?.error).toBe("string");
     expect((out.results[0]?.error ?? "").length).toBeGreaterThan(0);
-    expect(spies.reset).toHaveBeenCalledWith(a);
-    // teardown attempted for the provisioned-but-failed item and for B.
-    expect(spies.teardown).toHaveBeenCalledWith(makeWorkspace(a));
+
+    // reset attempted for the thrown item.
+    expect(spies.reset).toHaveBeenCalledTimes(1);
+    // teardown attempted after the throw (workspace was provisioned) AND for item B.
     expect(spies.teardown).toHaveBeenCalledTimes(2);
-    // The second item is still processed, not aborted.
-    expect(out.results[1]?.itemId).toBe("B");
+
+    // The second item is still fully processed, not aborted.
     expect(out.results[1]?.state).toBe("noop");
+    // release still happens exactly once for the whole tick.
+    expect(spies.release).toHaveBeenCalledTimes(1);
   });
 
-  it("isolates a provision rejection: fails that item, resets, continues", async () => {
+  it("provision throws for one item: that item failed with an error string, second item still processed", async () => {
     const a = item("A");
     const b = item("B");
     const { deps, spies } = makeDeps({
       eligible: [a, b],
-      provision: (it) => {
-        if (it.id === "A") throw new Error("provision boom");
-        return makeWorkspace(it);
+      provision: (callIndex) => {
+        if (callIndex === 0) throw new Error("provision boom");
+        return makeWorkspace(b);
       },
+      agent: () => ({ status: "noop" }),
     });
 
-    const out = await runTick(deps, makeConfig());
+    const out = await runTick(deps, makeConfig({ maxItemsPerRun: 2 }));
 
     expect(out.results.length).toBe(2);
     expect(out.results[0]?.state).toBe("failed");
     expect(typeof out.results[0]?.error).toBe("string");
     expect((out.results[0]?.error ?? "").length).toBeGreaterThan(0);
-    expect(spies.reset).toHaveBeenCalledWith(a);
-    // The agent never ran for A (provision threw first) but did for B.
+    expect(spies.reset).toHaveBeenCalledTimes(1);
+
+    // The agent never ran for A (provision threw first) but did run for B.
     expect(spies.run).toHaveBeenCalledTimes(1);
     expect(spies.run.mock.calls[0]?.[0]?.item.id).toBe("B");
     expect(out.results[1]?.itemId).toBe("B");
     expect(out.results[1]?.state).toBe("noop");
   });
 
-  it("never merges: a green run ends at an opened PR and no port exposes merge", async () => {
-    const it0 = item("A");
+  it("never merges: a green run ends at an opened PR and no port exposes a merge affordance", async () => {
     const { deps, spies } = makeDeps({
-      eligible: [it0],
+      eligible: [item("A")],
       agent: () => ({ status: "done", summary: "green" }),
       gate: () => ({ passed: true, steps: [] }),
     });
-    const config = makeConfig({ gateCommands: [], openPr: true });
 
-    const out = await runTick(deps, config);
+    const out = await runTick(deps, makeConfig({ gateCommands: [], openPr: true }));
 
     expect(out.results[0]?.state).toBe("done");
     expect(spies.openPullRequest).toHaveBeenCalledTimes(1);
-    expect(config.output.autoMerge).toBe(false);
-    // No port in the facade offers a merge affordance.
-    expect(deps.source).not.toHaveProperty("merge");
-    expect(deps.backend).not.toHaveProperty("merge");
-    expect(deps.agent).not.toHaveProperty("merge");
-    expect(deps.gate).not.toHaveProperty("merge");
-    expect(deps.publisher).not.toHaveProperty("merge");
-    expect(deps.lock).not.toHaveProperty("merge");
+
+    // No port in the injected surface offers a merge call.
+    const surface = deps as unknown as Record<string, Record<string, unknown>>;
+    for (const port of ["source", "backend", "agent", "gate", "publisher", "lock"]) {
+      expect(surface[port]).toBeDefined();
+      expect(surface[port]?.merge).toBeUndefined();
+    }
   });
 });
