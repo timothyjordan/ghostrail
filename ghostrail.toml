@@ -1,0 +1,37 @@
+# Ghostrail's own factory config: ghostrail builds itself (dogfood / self-host).
+# Label an eligible issue `factory`, set it Todo and unassigned, then run
+# `ghostrail run` from this repo with LINEAR_API_KEY set and gh authenticated.
+
+[factory]
+name = "ghostrail"
+base_branch = "main"
+
+[source]
+kind = "linear"
+project = "TJ"                 # the timothyjordan team key
+eligible = { state = "Todo", label = "factory", unassigned = true }
+
+[agent]
+kind = "claude-code"
+prompt = "prompts/fix-bug.md"
+
+[backend]
+kind = "local-worktree"
+
+[gate]                         # ghostrail's own CI, mirrored
+commands = [
+  "pnpm install --frozen-lockfile",
+  "pnpm lint",
+  "pnpm typecheck",
+  "pnpm test:unit",
+  "pnpm build",
+]
+
+[guardrails]
+max_items_per_run = 2
+budget_usd_per_item = 5
+timeout = "30m"
+
+[output]
+open_pr = true
+auto_merge = false             # a human owns every merge

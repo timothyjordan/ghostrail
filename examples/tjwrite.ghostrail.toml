@@ -1,0 +1,39 @@
+# Ghostrail config to replace the tjwrite content factory (draft-queue.sh).
+# Content mode: the agent writes a draft, there is no code gate, the PR is a
+# draft, and the shared writing artifacts come from the global store.
+
+# Shared writing references, staged into each run from ~/.config/ghostrail/artifacts/.
+artifacts = [
+  "voice-and-style-profile",
+  "content-strategy-playbook",
+  "just-evil-enough-notes",
+  "viral-formats-book",
+]
+
+[factory]
+name = "tjwrite"
+base_branch = "main"
+
+[source]
+kind = "linear"
+project = "TJ"
+eligible = { state = "Todo", label = "draft", unassigned = true }
+
+[agent]
+kind = "claude-code"
+prompt = "prompts/draft.md"     # port from the draft-queue prompt
+
+[backend]
+kind = "local-worktree"
+
+# No [gate]: a content factory has no code oracle; a human reviews the draft.
+
+[guardrails]
+max_items_per_run = 3
+budget_usd_per_item = 3
+timeout = "30m"
+
+[output]
+open_pr = true
+draft = true
+auto_merge = false
