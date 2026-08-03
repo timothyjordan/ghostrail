@@ -51,15 +51,12 @@ export class ContainerBackend implements Backend {
     try {
       const clone = await spawnCollect(["git", "clone", "--quiet", spec.repoPath, hostClone]);
       if (clone.exitCode !== 0) throw new Error(`git clone failed: ${clone.stderr.trim()}`);
-      const branch = await spawnCollect([
-        "git",
-        "-C",
-        hostClone,
-        "checkout",
-        "-B",
-        spec.branch,
-        spec.baseBranch,
-      ]);
+      // "create" makes a new branch off the base; "attach" checks out an existing branch.
+      const checkoutArgs =
+        spec.mode === "attach"
+          ? ["checkout", spec.branch]
+          : ["checkout", "-B", spec.branch, spec.baseBranch];
+      const branch = await spawnCollect(["git", "-C", hostClone, ...checkoutArgs]);
       if (branch.exitCode !== 0) throw new Error(`git checkout failed: ${branch.stderr.trim()}`);
 
       const run = await docker(dockerRunArgs(name, image));

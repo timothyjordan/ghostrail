@@ -29,17 +29,12 @@ export class LocalWorktreeBackend implements Backend {
     const dir = join(tmpdir(), "ghostrail-wt", id);
     await mkdir(join(tmpdir(), "ghostrail-wt"), { recursive: true });
 
-    const result = await spawnCollect([
-      "git",
-      "-C",
-      spec.repoPath,
-      "worktree",
-      "add",
-      "-b",
-      spec.branch,
-      dir,
-      spec.baseBranch,
-    ]);
+    // "create" makes a new branch off the base; "attach" checks out an existing branch.
+    const addArgs =
+      spec.mode === "attach"
+        ? ["worktree", "add", dir, spec.branch]
+        : ["worktree", "add", "-b", spec.branch, dir, spec.baseBranch];
+    const result = await spawnCollect(["git", "-C", spec.repoPath, ...addArgs]);
     if (result.exitCode !== 0) {
       throw new Error(
         `local-worktree provision failed: ${result.stderr.trim() || result.stdout.trim()}`,

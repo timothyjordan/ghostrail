@@ -13,10 +13,15 @@
 export interface ProvisionSpec {
   /** Absolute path to the source git repository on the host. */
   repoPath: string;
-  /** Existing ref to branch from (e.g. "main"). */
+  /** Existing ref to branch from (e.g. "main"). Ignored when `mode` is "attach". */
   baseBranch: string;
-  /** New branch to create for the work (e.g. "fix/tj-123"). */
+  /** The branch to work on: created when `mode` is "create", checked out when "attach". */
   branch: string;
+  /**
+   * "create" (default) makes a new `branch` off `baseBranch`; "attach" checks out
+   * an existing `branch` (e.g. a PR's head branch, for the respond pass).
+   */
+  mode?: "create" | "attach";
   /** Container image, for backends that need one. Ignored by local-worktree. */
   image?: string;
 }
