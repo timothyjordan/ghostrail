@@ -1,0 +1,89 @@
+import { describe, expect, it } from "vitest";
+import { ContainerBackend } from "../../src/backend/container.js";
+import { LocalWorktreeBackend } from "../../src/backend/local-worktree.js";
+import type { GhostrailConfig } from "../../src/config/index.js";
+import {
+  type BuildContext,
+  buildBackend,
+  buildLoopDeps,
+  buildSource,
+} from "../../src/factory/build.js";
+import type { Lock } from "../../src/loop/index.js";
+
+const lock: Lock = { acquire: async () => true, release: async () => {} };
+
+function makeConfig(overrides: Partial<GhostrailConfig> = {}): GhostrailConfig {
+  return {
+    factory: { name: "f", baseBranch: "main" },
+    source: { kind: "linear", project: "TJ", eligible: { labels: ["factory"], unassigned: true } },
+    agent: { kind: "claude-code", prompt: "prompts/fix.md", allowedTools: ["Read"] },
+    backend: { kind: "local-worktree" },
+    gate: { commands: [] },
+    guardrails: {
+      maxItemsPerRun: 3,
+      budgetUsdPerItem: 3,
+      timeoutMs: 1000,
+      maxCostUsdPerRun: 5,
+      claimTtlMs: 1000,
+    },
+    output: { openPr: true, autoMerge: false },
+    ...overrides,
+  };
+}
+
+const ctx: BuildContext = { repoPath: "/repo", linearApiKey: "linear-key-123456", lock };
+
+describe("buildBackend", () => {
+  it("builds the backend named by the config", () => {
+    expect(buildBackend(makeConfig())).toBeInstanceOf(LocalWorktreeBackend);
+    expect(buildBackend(makeConfig({ backend: { kind: "container" } }))).toBeInstanceOf(
+      ContainerBackend,
+    );
+  });
+
+  it("throws for a backend not available in Phase 0", () => {
+    expect(() => buildBackend(makeConfig({ backend: { kind: "firecracker" } }))).toThrow(
+      /firecracker/,
+    );
+  });
+});
+
+describe("buildSource", () => {
+  it("builds a Linear source with a listEligible method", () => {
+    const source = buildSource(makeConfig(), ctx);
+    expect(typeof source.listEligible).toBe("function");
+  });
+
+  it("throws for a non-Linear source", () => {
+    expect(() =>
+      buildSource(
+        makeConfig({
+          source: { kind: "github-issues", eligible: { labels: [], unassigned: true } },
+        }),
+        ctx,
+      ),
+    ).toThrow(/github-issues/);
+  });
+
+  it("throws when the Linear source has no project (team key)", () => {
+    expect(() =>
+      buildSource(
+        makeConfig({ source: { kind: "linear", eligible: { labels: [], unassigned: true } } }),
+        ctx,
+      ),
+    ).toThrow(/project/);
+  });
+});
+
+describe("buildLoopDeps", () => {
+  it("assembles a full set of loop deps from the config", () => {
+    const deps = buildLoopDeps(makeConfig(), ctx);
+    expect(deps.repoPath).toBe("/repo");
+    expect(deps.backend.kind).toBe("local-worktree");
+    expect(typeof deps.source.listEligible).toBe("function");
+    expect(typeof deps.agent.run).toBe("function");
+    expect(typeof deps.gate.run).toBe("function");
+    expect(typeof deps.publisher.openPullRequest).toBe("function");
+    expect(deps.lock).toBe(lock);
+  });
+});

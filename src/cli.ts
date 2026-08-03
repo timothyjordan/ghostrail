@@ -1,5 +1,6 @@
 import process from "node:process";
 import { parseArgs } from "./args.js";
+import { cmdRespond, cmdRun } from "./cli/commands.js";
 import { renderHelp } from "./commands/help.js";
 import { VERSION } from "./version.js";
 
@@ -16,12 +17,21 @@ const defaultStreams: Streams = {
 
 /**
  * Execute the ghostrail CLI for the given arguments (argv with the node binary
- * and script path already stripped) and return the intended process exit code.
+ * and script path already stripped) and resolve the intended process exit code.
+ * Subcommands (`run`, `respond`) dispatch to their handlers; otherwise the
+ * top-level flags (`help`, `version`) are handled here.
  *
  * `run` performs no process-level side effects beyond writing to the provided
- * streams, so it is safe to call directly from tests.
+ * streams and whatever the dispatched command does.
  */
-export function run(argv: readonly string[], streams: Streams = defaultStreams): number {
+export async function run(
+  argv: readonly string[],
+  streams: Streams = defaultStreams,
+): Promise<number> {
+  const [first, ...rest] = argv;
+  if (first === "run") return cmdRun(rest, streams);
+  if (first === "respond") return cmdRespond(rest, streams);
+
   const parsed = parseArgs(argv);
   switch (parsed.command) {
     case "version":
