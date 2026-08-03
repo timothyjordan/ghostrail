@@ -9,6 +9,8 @@ export interface PublisherOptions {
   labels?: readonly string[];
   /** Conventional-commit type for the commit + PR title. Defaults to `fix`. */
   commitType?: string;
+  /** Open PRs as drafts (the content-factory default). */
+  draft?: boolean;
 }
 
 /**
@@ -23,6 +25,7 @@ export class GitHubPublisher implements Publisher {
   private readonly baseBranch: string;
   private readonly labels: readonly string[];
   private readonly commitType: string;
+  private readonly draft: boolean;
 
   constructor(backend: Backend, host: GitHost, options: PublisherOptions) {
     this.backend = backend;
@@ -30,6 +33,7 @@ export class GitHubPublisher implements Publisher {
     this.baseBranch = options.baseBranch;
     this.labels = options.labels ?? ["ghostrail"];
     this.commitType = options.commitType ?? "fix";
+    this.draft = options.draft ?? false;
   }
 
   async openPullRequest(
@@ -58,6 +62,7 @@ export class GitHubPublisher implements Publisher {
       title: commitMessage(item.id, item.title, this.commitType),
       body: prBody(item, summary),
       labels: this.labels,
+      draft: this.draft,
     });
   }
 

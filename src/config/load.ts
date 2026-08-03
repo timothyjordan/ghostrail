@@ -258,15 +258,21 @@ function validateGuardrails(ctx: Ctx, root: Record<string, unknown>): Guardrails
 
 function validateOutput(ctx: Ctx, root: Record<string, unknown>): OutputConfig {
   const table = root.output;
-  if (table === undefined) return { openPr: true, autoMerge: false };
+  const defaults: OutputConfig = { openPr: true, draft: false, autoMerge: false };
+  if (table === undefined) return defaults;
   if (!isTable(table)) {
     ctx.add("output", "must be a table");
-    return { openPr: true, autoMerge: false };
+    return defaults;
   }
   return {
     openPr: ctx.optionalBool(table, "open_pr", "output", true),
+    draft: ctx.optionalBool(table, "draft", "output", false),
     autoMerge: ctx.optionalBool(table, "auto_merge", "output", false),
   };
+}
+
+function validateArtifacts(ctx: Ctx, root: Record<string, unknown>): string[] {
+  return ctx.stringArray(root, "artifacts", "") ?? [];
 }
 
 /**
@@ -288,7 +294,11 @@ export function parseConfig(toml: string): Result<GhostrailConfig> {
   if (!isTable(root)) {
     return err([{ path: "", message: "config must be a TOML table" }]);
   }
+  return validateConfigObject(root);
+}
 
+/** Validate an already-parsed config object (used after merging global settings). */
+export function validateConfigObject(root: Record<string, unknown>): Result<GhostrailConfig> {
   const ctx = new Ctx();
   const config: GhostrailConfig = {
     factory: validateFactory(ctx, root),
@@ -298,7 +308,54 @@ export function parseConfig(toml: string): Result<GhostrailConfig> {
     gate: validateGate(ctx, root),
     guardrails: validateGuardrails(ctx, root),
     output: validateOutput(ctx, root),
+    artifacts: validateArtifacts(ctx, root),
   };
-
   return ctx.errors.length > 0 ? err(ctx.errors) : ok(config);
+}
+
+/**
+ * Deep-merge two TOML tables, with `override` winning: nested tables merge
+ * recursively; arrays and scalars from `override` replace those in `base`. Used
+ * to layer a repo's config over the global account defaults.
+ */
+export function deepMerge(
+  base: Record<string, unknown>,
+  override: Record<string, unknown>,
+): Record<string, unknown> {
+  const result: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(override)) {
+    const existing = result[key];
+    if (isTable(existing) && isTable(value)) {
+      result[key] = deepMerge(existing, value);
+    } else {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+/**
+ * Parse a repo config layered over optional global account settings (repo wins),
+ * then validate the merged result. A TOML syntax error in either document is
+ * reported at the root path.
+ */
+export function parseMergedConfig(repoToml: string, globalToml?: string): Result<GhostrailConfig> {
+  const repo = parseTomlTable(repoToml, "config");
+  if (!repo.ok) return repo;
+  if (globalToml === undefined) return validateConfigObject(repo.value);
+  const global = parseTomlTable(globalToml, "global settings");
+  if (!global.ok) return global;
+  return validateConfigObject(deepMerge(global.value, repo.value));
+}
+
+function parseTomlTable(toml: string, label: string): Result<Record<string, unknown>> {
+  let root: unknown;
+  try {
+    root = parseToml(toml);
+  } catch (error) {
+    const message = error instanceof TomlError ? error.message : String(error);
+    return err([{ path: "", message: `invalid TOML in ${label}: ${message}` }]);
+  }
+  if (!isTable(root)) return err([{ path: "", message: `${label} must be a TOML table` }]);
+  return ok(root);
 }

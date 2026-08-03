@@ -1,0 +1,44 @@
+# Ghostrail
+
+Open source software factory for coding agents. Config-driven loops, pluggable
+isolation backends, and a human merge gate.
+
+A repo becomes a factory by dropping in one config file (`ghostrail.toml`) and one
+prompt. Ghostrail finds eligible work in your tracker, isolates it, runs a
+sandboxed coding agent that only writes files, gates the result against a mirror
+of your CI, and opens a pull request. It never merges.
+
+## Quickstart
+
+```bash
+npm i -g ghostrail
+ghostrail init fix-bugs-local     # or: content-loop
+export LINEAR_API_KEY=...          # a Linear personal API key
+ghostrail run                      # one tick: claim, isolate, run, gate, open PRs
+ghostrail board                    # watch runs at http://127.0.0.1:4369/
+```
+
+## How it works
+
+A tick discovers eligible tracker items and, for each (up to a guardrail), claims
+it, provisions an isolated workspace, runs the agent, gates a successful change,
+and routes the outcome to a PR (done), back to a human (blocked), or a reset
+(failed/noop). A separate `ghostrail respond` folds new human PR comments back
+into their branches. Everything runs under a single global lock.
+
+## The adapter seams
+
+- **Source** — where work comes from. Linear today; GitHub Issues and Beads later.
+- **Agent** — the inner loop. `claude-code` headless today; Strands and ACP later.
+- **Backend** — isolation, five verbs. `local-worktree` and `container` today;
+  Firecracker, E2B, and remote sandboxes later.
+- **Gate** — the oracle: your CI commands, run in the workspace.
+
+## Global artifacts
+
+Shared references (writing guidelines, formats, strategy) live once in your
+global store (`~/.config/ghostrail/artifacts/`) and are staged into every run,
+so the same voice and rules apply across all your factory instances. List them
+with `ghostrail artifacts`.
+
+See [`SPEC.md`](../SPEC.md) for the full config surface.

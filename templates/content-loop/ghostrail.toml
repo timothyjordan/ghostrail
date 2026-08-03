@@ -1,0 +1,36 @@
+# content-loop: the tjwrite/research shape. The agent writes a draft file, there
+# is no code gate, and the PR opens as a draft. Shared writing artifacts (voice,
+# formats) come from your global store.
+
+# Shared artifacts staged into each run's workspace from the global store
+# (~/.config/ghostrail/artifacts/<name>.md). See `ghostrail artifacts`.
+# (A root-level key must come before any [table] header.)
+artifacts = ["voice-and-style-profile", "content-strategy-playbook"]
+
+[factory]
+name = "content"
+base_branch = "main"
+
+[source]
+kind = "linear"
+project = "TJ"                 # your Linear team key
+eligible = { state = "Todo", label = "draft", unassigned = true }
+
+[agent]
+kind = "claude-code"
+prompt = "prompts/draft.md"
+
+[backend]
+kind = "local-worktree"
+
+# No [gate]: a content factory has no code oracle. A human reviews the draft.
+
+[guardrails]
+max_items_per_run = 3
+budget_usd_per_item = 3
+timeout = "30m"
+
+[output]
+open_pr = true
+draft = true                   # content PRs open as drafts
+auto_merge = false

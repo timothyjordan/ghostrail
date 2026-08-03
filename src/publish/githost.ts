@@ -9,6 +9,8 @@ export interface PrSpec {
   title: string;
   body: string;
   labels: readonly string[];
+  /** Open as a draft PR (the content-factory default). */
+  draft?: boolean;
 }
 
 export interface PrRef {

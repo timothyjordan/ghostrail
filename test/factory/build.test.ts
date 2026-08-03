@@ -26,7 +26,8 @@ function makeConfig(overrides: Partial<GhostrailConfig> = {}): GhostrailConfig {
       maxCostUsdPerRun: 5,
       claimTtlMs: 1000,
     },
-    output: { openPr: true, autoMerge: false },
+    output: { openPr: true, draft: false, autoMerge: false },
+    artifacts: [],
     ...overrides,
   };
 }
