@@ -1,9 +1,11 @@
+export { branchName, slugify } from "./branch.js";
 export { type LoopDeps, runTick } from "./engine.js";
 export type {
   Agent,
+  AgentContext,
   AgentOutcome,
-  Backend,
   Gate,
+  GateContext,
   GateResult,
   GateStepResult,
   Logger,
@@ -12,6 +14,6 @@ export type {
   PullRequest,
   Source,
   WorkItem,
-  Workspace,
 } from "./ports.js";
 export type { RunResult, RunState, TickResult } from "./record.js";
+export type { Backend, Workspace } from "../backend/types.js";
