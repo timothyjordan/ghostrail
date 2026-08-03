@@ -1,0 +1,275 @@
+import { describe, expect, it } from "vitest";
+import { applyEvent, emptyRow, foldRun } from "../../src/store/index.js";
+import type { RunEvent, RunRow } from "../../src/store/index.js";
+
+describe("emptyRow", () => {
+  it("returns a fresh row with only the base fields set", () => {
+    expect(emptyRow("r1")).toEqual({
+      schemaVersion: 1,
+      runId: "r1",
+      gate: [],
+      artifacts: [],
+      events: 0,
+    });
+  });
+
+  it("returns distinct gate/artifacts arrays across calls", () => {
+    const a = emptyRow("r1");
+    const b = emptyRow("r1");
+    expect(a.gate).not.toBe(b.gate);
+    expect(a.artifacts).not.toBe(b.artifacts);
+  });
+});
+
+describe("applyEvent", () => {
+  it("applies a claimed event with title", () => {
+    const event: RunEvent = {
+      type: "claimed",
+      runId: "r",
+      ts: 5,
+      itemId: "TJ-1",
+      title: "T",
+    };
+    const row = applyEvent(emptyRow("r"), event);
+    expect(row.itemId).toBe("TJ-1");
+    expect(row.title).toBe("T");
+    expect(row.events).toBe(1);
+    expect(row.startedAt).toBe(5);
+    expect(row.finishedAt).toBe(5);
+  });
+
+  it("sets kind only when present on claimed", () => {
+    const withKind = applyEvent(emptyRow("r"), {
+      type: "claimed",
+      runId: "r",
+      ts: 1,
+      itemId: "TJ-1",
+      kind: "bug",
+    });
+    expect(withKind.kind).toBe("bug");
+    expect(withKind.title).toBeUndefined();
+  });
+
+  it("does not mutate the input row", () => {
+    const input = emptyRow("r");
+    const output = applyEvent(input, {
+      type: "gate_step",
+      runId: "r",
+      ts: 5,
+      name: "lint",
+      exitCode: 0,
+      durationMs: 100,
+    });
+    expect(input.events).toBe(0);
+    expect(input.gate).toEqual([]);
+    expect(input.artifacts).toEqual([]);
+    expect(input.gate).not.toBe(output.gate);
+    expect(output.events).toBe(1);
+  });
+
+  it("does not share the artifacts array with the input", () => {
+    const input = emptyRow("r");
+    const output = applyEvent(input, {
+      type: "artifact",
+      runId: "r",
+      ts: 5,
+      name: "log",
+      hash: "abc",
+    });
+    expect(input.artifacts).not.toBe(output.artifacts);
+    expect(input.artifacts).toEqual([]);
+  });
+
+  it("tracks startedAt/finishedAt as min/max regardless of order", () => {
+    const first = applyEvent(emptyRow("r"), {
+      type: "outcome",
+      runId: "r",
+      ts: 10,
+      state: "running",
+    });
+    const second = applyEvent(first, {
+      type: "outcome",
+      runId: "r",
+      ts: 3,
+      state: "running",
+    });
+    expect(second.startedAt).toBe(3);
+    expect(second.finishedAt).toBe(10);
+  });
+
+  it("accumulates gate steps in order", () => {
+    const a = applyEvent(emptyRow("r"), {
+      type: "gate_step",
+      runId: "r",
+      ts: 1,
+      name: "lint",
+      exitCode: 0,
+      durationMs: 100,
+    });
+    const b = applyEvent(a, {
+      type: "gate_step",
+      runId: "r",
+      ts: 2,
+      name: "test",
+      exitCode: 1,
+      durationMs: 200,
+    });
+    expect(b.gate).toEqual([
+      { name: "lint", exitCode: 0, durationMs: 100 },
+      { name: "test", exitCode: 1, durationMs: 200 },
+    ]);
+  });
+
+  it("accumulates artifacts in order", () => {
+    const a = applyEvent(emptyRow("r"), {
+      type: "artifact",
+      runId: "r",
+      ts: 1,
+      name: "one",
+      hash: "h1",
+    });
+    const b = applyEvent(a, {
+      type: "artifact",
+      runId: "r",
+      ts: 2,
+      name: "two",
+      hash: "h2",
+    });
+    expect(b.artifacts).toEqual([
+      { name: "one", hash: "h1" },
+      { name: "two", hash: "h2" },
+    ]);
+  });
+
+  it("leaves optional fields absent when the event omits them", () => {
+    const row = applyEvent(emptyRow("r"), {
+      type: "claimed",
+      runId: "r",
+      ts: 1,
+      itemId: "TJ-1",
+    });
+    expect(row.itemId).toBe("TJ-1");
+    expect(row.title).toBeUndefined();
+    expect(row.kind).toBeUndefined();
+  });
+
+  it("sets backend and branch from provisioned", () => {
+    const row = applyEvent(emptyRow("r"), {
+      type: "provisioned",
+      runId: "r",
+      ts: 1,
+      backend: "docker",
+      branch: "feature/x",
+    });
+    expect(row.backend).toBe("docker");
+    expect(row.branch).toBe("feature/x");
+  });
+
+  it("sets cost/token fields from agent_finished only when present", () => {
+    const withAll = applyEvent(emptyRow("r"), {
+      type: "agent_finished",
+      runId: "r",
+      ts: 1,
+      status: "ok",
+      costUsd: 0.5,
+      tokensIn: 100,
+      tokensOut: 200,
+    });
+    expect(withAll.costUsd).toBe(0.5);
+    expect(withAll.tokensIn).toBe(100);
+    expect(withAll.tokensOut).toBe(200);
+
+    const withNone = applyEvent(emptyRow("r"), {
+      type: "agent_finished",
+      runId: "r",
+      ts: 1,
+      status: "ok",
+    });
+    expect(withNone.costUsd).toBeUndefined();
+    expect(withNone.tokensIn).toBeUndefined();
+    expect(withNone.tokensOut).toBeUndefined();
+  });
+
+  it("sets prNumber and prUrl from pr_opened", () => {
+    const row = applyEvent(emptyRow("r"), {
+      type: "pr_opened",
+      runId: "r",
+      ts: 1,
+      prNumber: 42,
+      prUrl: "https://example.com/pr/42",
+    });
+    expect(row.prNumber).toBe(42);
+    expect(row.prUrl).toBe("https://example.com/pr/42");
+  });
+
+  it("sets state from outcome and error only when present", () => {
+    const withError = applyEvent(emptyRow("r"), {
+      type: "outcome",
+      runId: "r",
+      ts: 1,
+      state: "failed",
+      error: "boom",
+    });
+    expect(withError.state).toBe("failed");
+    expect(withError.error).toBe("boom");
+
+    const withoutError = applyEvent(emptyRow("r"), {
+      type: "outcome",
+      runId: "r",
+      ts: 1,
+      state: "done",
+    });
+    expect(withoutError.state).toBe("done");
+    expect(withoutError.error).toBeUndefined();
+  });
+});
+
+describe("foldRun", () => {
+  it("folds an empty sequence to emptyRow", () => {
+    expect(foldRun("r", [])).toEqual(emptyRow("r"));
+  });
+
+  it("is equivalent to reducing applyEvent over emptyRow", () => {
+    const events: RunEvent[] = [
+      { type: "claimed", runId: "r", ts: 1, itemId: "TJ-1" },
+      { type: "gate_step", runId: "r", ts: 2, name: "lint", exitCode: 0, durationMs: 5 },
+      { type: "outcome", runId: "r", ts: 3, state: "done" },
+    ];
+    const reduced = events.reduce<RunRow>((acc, ev) => applyEvent(acc, ev), emptyRow("r"));
+    expect(foldRun("r", events)).toEqual(reduced);
+  });
+
+  it("folds a full sequence to a complete row", () => {
+    const events: RunEvent[] = [
+      { type: "claimed", runId: "r", ts: 1, itemId: "TJ-1" },
+      { type: "provisioned", runId: "r", ts: 2, backend: "docker", branch: "feature/x" },
+      { type: "gate_step", runId: "r", ts: 3, name: "lint", exitCode: 0, durationMs: 50 },
+      { type: "pr_opened", runId: "r", ts: 4, prNumber: 7, prUrl: "https://example.com/pr/7" },
+      { type: "outcome", runId: "r", ts: 5, state: "done" },
+    ];
+    const row = foldRun("r", events);
+    expect(row).toMatchObject({
+      runId: "r",
+      itemId: "TJ-1",
+      backend: "docker",
+      branch: "feature/x",
+      state: "done",
+      prNumber: 7,
+      prUrl: "https://example.com/pr/7",
+      events: 5,
+      startedAt: 1,
+      finishedAt: 5,
+    });
+    expect(row.gate).toEqual([{ name: "lint", exitCode: 0, durationMs: 50 }]);
+  });
+
+  it("preserves gate step order across a fold", () => {
+    const events: RunEvent[] = [
+      { type: "gate_step", runId: "r", ts: 1, name: "a", exitCode: 0, durationMs: 1 },
+      { type: "gate_step", runId: "r", ts: 2, name: "b", exitCode: 0, durationMs: 2 },
+      { type: "gate_step", runId: "r", ts: 3, name: "c", exitCode: 0, durationMs: 3 },
+    ];
+    const row = foldRun("r", events);
+    expect(row.gate.map((g) => g.name)).toEqual(["a", "b", "c"]);
+  });
+});

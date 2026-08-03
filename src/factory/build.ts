@@ -12,6 +12,10 @@ import { GhHost, type GhRunner } from "../publish/gh.js";
 import { GitHubPublisher } from "../publish/github-publisher.js";
 import type { RespondConfig, RespondDeps } from "../respond/respond.js";
 import { FileWatermarkStore } from "../respond/store.js";
+import { FileStore } from "../store/file-store.js";
+
+/** The store directory inside a repo (gitignored). */
+export const STORE_DIR = ".factory";
 import { LinearSource, createFetchRequester } from "../source/linear.js";
 
 /** Runtime inputs the config cannot supply: paths, secrets, and injectables. */
@@ -77,6 +81,7 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
     gate: new CommandGate(),
     publisher,
     lock: ctx.lock,
+    events: new FileStore(join(ctx.repoPath, STORE_DIR)),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
   };
 }

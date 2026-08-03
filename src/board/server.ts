@@ -1,0 +1,131 @@
+import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
+import type { FileStore, RunFilter } from "../store/file-store.js";
+import { PAGE_HTML } from "./page.js";
+import { computeStats } from "./stats.js";
+
+export type Route =
+  | { kind: "page" }
+  | { kind: "runs" }
+  | { kind: "run"; id: string }
+  | { kind: "events"; id: string }
+  | { kind: "stats" }
+  | { kind: "artifact"; hash: string }
+  | { kind: "notfound" };
+
+/** Map a request pathname to a board route. Pure. */
+export function parseRoute(pathname: string): Route {
+  if (pathname === "/" || pathname === "") return { kind: "page" };
+  const parts = pathname.split("/").filter((p) => p.length > 0);
+  if (parts[0] !== "api") return { kind: "notfound" };
+
+  if (parts[1] === "runs") {
+    if (parts.length === 2) return { kind: "runs" };
+    const id = decodeURIComponent(parts[2] ?? "");
+    if (parts.length === 3) return { kind: "run", id };
+    if (parts.length === 4 && parts[3] === "events") return { kind: "events", id };
+    return { kind: "notfound" };
+  }
+  if (parts[1] === "stats" && parts.length === 2) return { kind: "stats" };
+  if (parts[1] === "artifacts" && parts.length === 3) {
+    return { kind: "artifact", hash: decodeURIComponent(parts[2] ?? "") };
+  }
+  return { kind: "notfound" };
+}
+
+export interface BoardOptions {
+  /** Address to bind. Defaults to loopback. */
+  bind?: string;
+  /** When set, requests must present this token (header `x-ghostrail-token` or `?token=`). */
+  token?: string;
+}
+
+function isLoopback(bind: string): boolean {
+  return bind === "127.0.0.1" || bind === "::1" || bind === "localhost";
+}
+
+function sendJson(res: ServerResponse, status: number, data: unknown): void {
+  const body = JSON.stringify(data);
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(body);
+}
+
+/**
+ * Build the board's HTTP server over the store: a static page plus a small read
+ * API (`/api/runs`, `/api/runs/:id`, `/api/runs/:id/events`, `/api/stats`,
+ * `/api/artifacts/:hash`). When a token is configured (required whenever the
+ * bind is not loopback), every request must present it.
+ */
+export function createBoardServer(store: FileStore, options: BoardOptions = {}): Server {
+  const bind = options.bind ?? "127.0.0.1";
+  if (!isLoopback(bind) && options.token === undefined) {
+    throw new Error("a token is required to bind the board to a non-loopback address");
+  }
+
+  return createServer((req, res) => {
+    handle(store, options, req, res).catch(() => {
+      if (!res.headersSent) sendJson(res, 500, { error: "internal error" });
+    });
+  });
+}
+
+async function handle(
+  store: FileStore,
+  options: BoardOptions,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  const url = new URL(req.url ?? "/", "http://localhost");
+
+  if (options.token !== undefined) {
+    const presented = req.headers["x-ghostrail-token"] ?? url.searchParams.get("token") ?? "";
+    if (presented !== options.token) {
+      sendJson(res, 401, { error: "unauthorized" });
+      return;
+    }
+  }
+
+  const route = parseRoute(url.pathname);
+  switch (route.kind) {
+    case "page":
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(PAGE_HTML);
+      return;
+    case "runs": {
+      const filter: RunFilter = {};
+      const state = url.searchParams.get("state");
+      const since = url.searchParams.get("since");
+      if (state !== null) filter.state = state;
+      if (since !== null && Number.isFinite(Number(since))) filter.since = Number(since);
+      sendJson(res, 200, await store.listRuns(filter));
+      return;
+    }
+    case "run": {
+      const row = await store.getRun(route.id);
+      if (row === undefined) {
+        sendJson(res, 404, { error: "not found" });
+        return;
+      }
+      sendJson(res, 200, { row, events: await store.getEvents(route.id) });
+      return;
+    }
+    case "events":
+      sendJson(res, 200, await store.getEvents(route.id));
+      return;
+    case "stats":
+      sendJson(res, 200, computeStats(await store.listRuns()));
+      return;
+    case "artifact": {
+      const blob = await store.getArtifact(route.hash);
+      if (blob === undefined) {
+        sendJson(res, 404, { error: "not found" });
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/octet-stream" });
+      res.end(blob);
+      return;
+    }
+    case "notfound":
+      sendJson(res, 404, { error: "not found" });
+      return;
+  }
+}
