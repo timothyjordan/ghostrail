@@ -20,6 +20,7 @@ export function ghOpenPrArgs(spec: PrSpec): string[] {
     "--body",
     spec.body,
   ];
+  if (spec.draft === true) args.push("--draft");
   for (const label of spec.labels) args.push("--label", label);
   return args;
 }

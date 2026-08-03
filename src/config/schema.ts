@@ -68,6 +68,8 @@ export interface Guardrails {
 
 export interface OutputConfig {
   openPr: boolean;
+  /** Open the PR as a draft (the content-factory default). */
+  draft: boolean;
   /** Hard-defaults to false. A human owns every merge. */
   autoMerge: boolean;
 }
@@ -80,6 +82,8 @@ export interface GhostrailConfig {
   gate: GateConfig;
   guardrails: Guardrails;
   output: OutputConfig;
+  /** Names of global shared artifacts to stage into each run's workspace. */
+  artifacts: string[];
 }
 
 /** Default agent tool allowlist: read + write files and run shell/search only. */

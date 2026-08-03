@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { GhostrailConfig } from "../config/schema.js";
+import { stageArtifacts } from "../global/stage.js";
+import type { GlobalStore } from "../global/store.js";
 import type { EventSink, RunEvent } from "../store/events.js";
 import { branchName } from "./branch.js";
 import type {
@@ -28,6 +30,8 @@ export interface LoopDeps {
   logger?: Logger;
   /** Optional run-event sink (the store). Omit to record nothing. */
   events?: EventSink;
+  /** Optional global store for staging shared artifacts into the workspace. */
+  globalStore?: GlobalStore;
 }
 
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
@@ -156,6 +160,10 @@ async function runItem(
       backend: workspace.backend,
       branch: workspace.branch,
     });
+
+    if (deps.globalStore !== undefined && config.artifacts.length > 0) {
+      await stageArtifacts(deps.backend, workspace, deps.globalStore, config.artifacts, logger);
+    }
 
     const outcome = await deps.agent.run({
       backend: deps.backend,

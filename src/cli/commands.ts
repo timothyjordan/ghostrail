@@ -1,9 +1,13 @@
-import { readFile } from "node:fs/promises";
+import { cp, readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 import { createBoardServer } from "../board/server.js";
-import { parseConfig } from "../config/load.js";
+import { parseMergedConfig } from "../config/load.js";
+import type { GhostrailConfig } from "../config/schema.js";
 import { STORE_DIR, buildLoopDeps, buildRespondDeps } from "../factory/build.js";
+import { GlobalStore, resolveGlobalDir } from "../global/store.js";
 import { FileLock } from "../lock/file-lock.js";
 import { runTick } from "../loop/engine.js";
 import type { Logger } from "../loop/ports.js";
@@ -53,24 +57,45 @@ function makeLogger(streams: CommandStreams, secrets: readonly string[]): Logger
   };
 }
 
-/** Load and validate config from `<repo>/<config>`; print errors and return undefined on failure. */
-async function loadConfig(flags: CommandFlags, streams: CommandStreams) {
+interface LoadedConfig {
+  config: GhostrailConfig;
+  globalStore: GlobalStore;
+}
+
+/**
+ * Load the repo config layered over the global account settings, and resolve the
+ * global store. Prints errors and returns undefined on failure.
+ */
+async function loadConfig(
+  flags: CommandFlags,
+  streams: CommandStreams,
+  env: CommandEnv,
+): Promise<LoadedConfig | undefined> {
   const configPath = isAbsolute(flags.config) ? flags.config : join(flags.repo, flags.config);
-  let toml: string;
+  let repoToml: string;
   try {
-    toml = await readFile(configPath, "utf8");
+    repoToml = await readFile(configPath, "utf8");
   } catch {
     streams.err(`cannot read config file: ${configPath}\n`);
     return undefined;
   }
-  const parsed = parseConfig(toml);
+
+  const globalStore = new GlobalStore(
+    resolveGlobalDir(
+      { GHOSTRAIL_HOME: env.GHOSTRAIL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
+      homedir(),
+    ),
+  );
+  const globalToml = await globalStore.readSettings();
+
+  const parsed = parseMergedConfig(repoToml, globalToml);
   if (!parsed.ok) {
     for (const error of parsed.errors) {
       streams.err(`config error at ${error.path || "(root)"}: ${error.message}\n`);
     }
     return undefined;
   }
-  return parsed.value;
+  return { config: parsed.value, globalStore };
 }
 
 /** `ghostrail run`: drain eligible work once. */
@@ -81,8 +106,9 @@ export async function cmdRun(
   cwd = process.cwd(),
 ): Promise<number> {
   const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
-  const config = await loadConfig(flags, streams);
-  if (config === undefined) return 1;
+  const loaded = await loadConfig(flags, streams, env);
+  if (loaded === undefined) return 1;
+  const { config, globalStore } = loaded;
 
   const linearApiKey = env.LINEAR_API_KEY;
   if (linearApiKey === undefined || linearApiKey.length === 0) {
@@ -96,6 +122,7 @@ export async function cmdRun(
     repoPath: flags.repo,
     linearApiKey,
     lock,
+    globalStore,
     logger: makeLogger(streams, secrets),
   });
 
@@ -112,8 +139,9 @@ export async function cmdRespond(
   cwd = process.cwd(),
 ): Promise<number> {
   const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
-  const config = await loadConfig(flags, streams);
-  if (config === undefined) return 1;
+  const loaded = await loadConfig(flags, streams, env);
+  if (loaded === undefined) return 1;
+  const { config } = loaded;
 
   const linearApiKey = env.LINEAR_API_KEY ?? "";
   const secrets = linearApiKey.length > 0 ? [linearApiKey] : [];
@@ -201,4 +229,73 @@ export function cmdBoard(
       streams.out(`ghostrail board on http://${flags.bind}:${flags.port}/\n`);
     });
   });
+}
+
+/** `ghostrail artifacts`: list the shared artifacts available in the global store. */
+export async function cmdArtifacts(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+): Promise<number> {
+  const dir = resolveGlobalDir(
+    { GHOSTRAIL_HOME: env.GHOSTRAIL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
+    homedir(),
+  );
+  const names = await new GlobalStore(dir).listArtifacts();
+  streams.out(`global store: ${dir}\n`);
+  if (names.length === 0) {
+    streams.out(
+      `no artifacts yet. add .md files under ${join(dir, "artifacts")}/ to share them.\n`,
+    );
+    return 0;
+  }
+  streams.out(`artifacts:\n${names.map((name) => `  ${name}`).join("\n")}\n`);
+  return 0;
+}
+
+/** The quickstart templates bundled with the package. */
+export const TEMPLATES = ["fix-bugs-local", "content-loop"] as const;
+
+function templatesDir(): string {
+  return fileURLToPath(new URL("../../templates", import.meta.url));
+}
+
+/** `ghostrail init <template>`: scaffold a repo from a quickstart template. */
+export async function cmdInit(
+  argv: readonly string[],
+  streams: CommandStreams,
+  cwd = process.cwd(),
+): Promise<number> {
+  let template: string | undefined;
+  let repo = cwd;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const next = argv[i + 1];
+    if ((arg === "--repo" || arg === "-C") && next !== undefined) {
+      repo = next;
+      i++;
+    } else if (arg !== undefined && !arg.startsWith("-")) {
+      template ??= arg;
+    }
+  }
+
+  if (template === undefined || !(TEMPLATES as readonly string[]).includes(template)) {
+    streams.err(
+      `usage: ghostrail init <template> [--repo <path>]\ntemplates: ${TEMPLATES.join(", ")}\n`,
+    );
+    return 1;
+  }
+
+  try {
+    await cp(join(templatesDir(), template), repo, {
+      recursive: true,
+      force: false,
+      errorOnExist: false,
+    });
+  } catch (error) {
+    streams.err(`init failed: ${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
+  streams.out(`initialized ${template} in ${repo}\n`);
+  return 0;
 }

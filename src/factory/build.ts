@@ -6,6 +6,7 @@ import { spawnCollect } from "../backend/proc.js";
 import type { Backend } from "../backend/types.js";
 import type { GhostrailConfig } from "../config/schema.js";
 import { CommandGate } from "../gate/gate.js";
+import type { GlobalStore } from "../global/store.js";
 import type { LoopDeps } from "../loop/engine.js";
 import type { Lock, Logger, Source } from "../loop/ports.js";
 import { GhHost, type GhRunner } from "../publish/gh.js";
@@ -28,6 +29,8 @@ export interface BuildContext {
   lock: Lock;
   /** Bot logins whose PR comments the respond pass ignores. */
   selfLogins?: readonly string[];
+  /** Global store for staging shared artifacts. */
+  globalStore?: GlobalStore;
   logger?: Logger;
   fetchImpl?: typeof fetch;
   ghRunner?: GhRunner;
@@ -72,7 +75,10 @@ export function repoGhRunner(repoPath: string): GhRunner {
 export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopDeps {
   const backend = buildBackend(config);
   const host = new GhHost(ctx.ghRunner ?? repoGhRunner(ctx.repoPath));
-  const publisher = new GitHubPublisher(backend, host, { baseBranch: config.factory.baseBranch });
+  const publisher = new GitHubPublisher(backend, host, {
+    baseBranch: config.factory.baseBranch,
+    draft: config.output.draft,
+  });
   return {
     repoPath: ctx.repoPath,
     source: buildSource(config, ctx),
@@ -82,6 +88,7 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
     publisher,
     lock: ctx.lock,
     events: new FileStore(join(ctx.repoPath, STORE_DIR)),
+    ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
   };
 }

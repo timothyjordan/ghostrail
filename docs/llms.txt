@@ -1,0 +1,18 @@
+# Ghostrail
+
+> Open source software factory for coding agents. Config-driven loops, pluggable isolation backends (worktree, container, Firecracker, E2B), and a human merge gate. A repo becomes a factory by dropping in one config file and one prompt.
+
+Ghostrail finds eligible work in your tracker, isolates it, runs a sandboxed coding agent that only writes files, gates the result against a mirror of your CI, and opens a pull request. It never merges; that stays your call. It runs locally and simply by default, with cloud backends and a hosted board as opt-in.
+
+## Docs
+- [Overview](https://ghostrail.dev/index.md): what ghostrail is, the loop, and the adapter seams
+- [Spec](https://ghostrail.dev/SPEC.md): the config surface and the loop stages
+- [Quickstart: fix-bugs-local](https://ghostrail.dev/templates/fix-bugs-local): a code factory on your own hardware
+- [Quickstart: content-loop](https://ghostrail.dev/templates/content-loop): a content factory (agent writes files, draft PRs)
+
+## Concepts
+- Source adapter: where work comes from (Linear today; GitHub Issues, Beads later)
+- Agent adapter: the inner loop (claude-code headless today; Strands, ACP later)
+- Backend adapter: isolation, five verbs (provision, exec, stream, result, teardown) — local-worktree and container today
+- Gate: the oracle, your CI commands run in the workspace
+- Store + board: append-only events, folded run rows, a local dashboard
