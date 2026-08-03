@@ -1,0 +1,17 @@
+node_modules/
+dist/
+coverage/
+*.log
+
+# Local factory state (Appendix C): rows, events, artifacts, sqlite index
+.factory/
+
+# testbotpro generation work dir (ephemeral; committed specs/tests live in test/)
+.testbotpro/
+
+# Env / secrets
+.env
+.env.*
+!.env.example
+
+.DS_Store
