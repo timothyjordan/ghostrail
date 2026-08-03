@@ -1,0 +1,42 @@
+# Example ghostrail factory config. Copy to `ghostrail.toml` and edit.
+# Only [factory], [source], and [agent] are required; everything else has a
+# local, simple default so a first run needs no extra setup.
+
+[factory]
+name = "fix-bugs"
+base_branch = "main"          # default: "main"
+
+[source]                       # where work comes from
+kind = "linear"                # linear | github-issues | beads
+project = "echotime"
+eligible = { state = "Todo", label = "factory", unassigned = true }
+
+[agent]                        # the inner loop; the agent only ever writes files
+kind = "claude-code"           # claude-code | strands | acp | pty:<cmd>
+prompt = "prompts/fix-bug.md"
+# default allowed_tools: ["Read", "Edit", "Write", "Bash", "Grep", "Glob"]
+allowed_tools = ["Read", "Edit", "Write", "Bash", "Grep", "Glob"]
+
+[backend]                      # isolation; default: local-worktree (zero infra)
+kind = "local-worktree"        # local-worktree | container | firecracker | e2b | remote
+# image = "node:22"            # for the container backend
+
+[gate]                         # the oracle, mirrors CI; omit for a content factory
+commands = [
+  "pnpm install --frozen-lockfile",
+  "pnpm lint",
+  "pnpm typecheck",
+  "pnpm test:unit",
+  "pnpm build",
+]
+
+[guardrails]                   # all optional; defaults shown
+max_items_per_run = 3
+budget_usd_per_item = 3
+timeout = "30m"
+max_cost_usd_per_run = 5
+claim_ttl = "2h"
+
+[output]
+open_pr = true
+auto_merge = false             # hard default; a human owns every merge
