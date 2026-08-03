@@ -1,0 +1,105 @@
+/**
+ * The typed ghostrail configuration, normalized from `ghostrail.toml`.
+ *
+ * The TOML uses snake_case keys (`base_branch`, `allowed_tools`, ...); parsing
+ * normalizes them to the camelCase fields below. Only the Phase 0 surface is
+ * modeled here; `[store]` and `[board]` arrive in later phases.
+ */
+
+export const SOURCE_KINDS = ["linear", "github-issues", "beads"] as const;
+export type SourceKind = (typeof SOURCE_KINDS)[number];
+
+export const BACKEND_KINDS = [
+  "local-worktree",
+  "container",
+  "firecracker",
+  "e2b",
+  "remote",
+] as const;
+export type BackendKind = (typeof BACKEND_KINDS)[number];
+
+export interface FactoryConfig {
+  name: string;
+  baseBranch: string;
+}
+
+export interface EligibleFilter {
+  state?: string;
+  /** One or more labels an item must carry to be eligible. */
+  labels: string[];
+  unassigned: boolean;
+}
+
+export interface SourceConfig {
+  kind: SourceKind;
+  /** Tracker project/repo identifier the source reads from. */
+  project?: string;
+  eligible: EligibleFilter;
+}
+
+export interface AgentConfig {
+  /** `claude-code` today; `strands`, `acp`, or `pty:<cmd>` in later phases. */
+  kind: string;
+  /** Path to the prompt file, relative to the config file. */
+  prompt: string;
+  allowedTools: string[];
+}
+
+export interface BackendConfig {
+  kind: BackendKind;
+  /** Container image, for backends that use one. */
+  image?: string;
+}
+
+export interface GateConfig {
+  /** CI-mirror commands, run in order inside the workspace. */
+  commands: string[];
+}
+
+export interface Guardrails {
+  maxItemsPerRun: number;
+  budgetUsdPerItem: number;
+  /** Per-item wall-clock cap, in milliseconds (parsed from e.g. `"30m"`). */
+  timeoutMs: number;
+  maxCostUsdPerRun: number;
+  /** Claim time-to-live, in milliseconds (parsed from e.g. `"2h"`). */
+  claimTtlMs: number;
+}
+
+export interface OutputConfig {
+  openPr: boolean;
+  /** Hard-defaults to false. A human owns every merge. */
+  autoMerge: boolean;
+}
+
+export interface GhostrailConfig {
+  factory: FactoryConfig;
+  source: SourceConfig;
+  agent: AgentConfig;
+  backend: BackendConfig;
+  gate: GateConfig;
+  guardrails: Guardrails;
+  output: OutputConfig;
+}
+
+/** Default agent tool allowlist: read + write files and run shell/search only. */
+export const DEFAULT_ALLOWED_TOOLS: readonly string[] = [
+  "Read",
+  "Edit",
+  "Write",
+  "Bash",
+  "Grep",
+  "Glob",
+];
+
+/** Guardrail defaults, carried over from the reference factory. */
+export const DEFAULT_GUARDRAILS: Guardrails = {
+  maxItemsPerRun: 3,
+  budgetUsdPerItem: 3,
+  timeoutMs: 30 * 60_000,
+  maxCostUsdPerRun: 5,
+  claimTtlMs: 2 * 3_600_000,
+};
+
+export const DEFAULT_BASE_BRANCH = "main";
+export const DEFAULT_BACKEND_KIND: BackendKind = "local-worktree";
