@@ -1,0 +1,49 @@
+{
+  "name": "ghostrail",
+  "version": "0.0.0",
+  "description": "Open source software factory for coding agents. Config-driven loops, pluggable isolation backends, human merge gate.",
+  "keywords": [
+    "ai-agents",
+    "coding-agent",
+    "agent-orchestration",
+    "software-factory",
+    "claude-code",
+    "self-hosted"
+  ],
+  "license": "Apache-2.0",
+  "author": "Timothy Jordan <timothy@timothyjordan.com>",
+  "homepage": "https://ghostrail.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/timothyjordan/ghostrail.git"
+  },
+  "bugs": {
+    "url": "https://github.com/timothyjordan/ghostrail/issues"
+  },
+  "type": "module",
+  "bin": {
+    "ghostrail": "dist/bin.js"
+  },
+  "files": ["dist", "LICENSE", "NOTICE", "README.md"],
+  "engines": {
+    "node": ">=22"
+  },
+  "packageManager": "pnpm@9.15.9",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "format": "biome format --write .",
+    "test": "vitest run",
+    "test:unit": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "1.9.4",
+    "@types/node": "^22.10.2",
+    "fast-check": "^4.9.0",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
