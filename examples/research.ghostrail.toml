@@ -1,0 +1,32 @@
+# Ghostrail config to replace the research content factory (draft-queue.sh).
+# Same content shape as tjwrite; the agent writes a research report file.
+
+artifacts = ["research-rules", "content-strategy-playbook"]
+
+[factory]
+name = "research"
+base_branch = "main"
+
+[source]
+kind = "linear"
+project = "TJ"
+eligible = { state = "Todo", label = "research", unassigned = true }
+
+[agent]
+kind = "claude-code"
+prompt = "prompts/research.md"
+
+[backend]
+kind = "local-worktree"
+
+# No [gate]: a human reviews the report.
+
+[guardrails]
+max_items_per_run = 2
+budget_usd_per_item = 5
+timeout = "45m"
+
+[output]
+open_pr = true
+draft = true
+auto_merge = false

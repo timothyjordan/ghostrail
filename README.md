@@ -4,7 +4,7 @@ Config-driven loops, pluggable isolation backends (worktree, container, Firecrac
 
 Ghostrail turns a repo into a factory by dropping in one config file and one prompt. It finds eligible work in your tracker, isolates it, runs a sandboxed coding agent that only writes files, gates the result against a mirror of your CI, and opens a pull request. It never merges. That stays your call.
 
-> **Status: pre-alpha.** Phase 0 (the MVP that self-hosts and replaces a bespoke bash factory) is under active construction. This scaffold is the first sub-issue; the loop, adapters, store, and board land next. See [`SPEC.md`](./SPEC.md) for the design.
+> **Status: pre-alpha.** Phase 0 (the MVP that self-hosts and replaces a bespoke bash factory) is complete: the config-driven loop, the Linear source, the claude-code agent, the worktree and container backends, the gate, the git publisher, the respond pass, the run store, and the board all ship. See [`SPEC.md`](./SPEC.md) for the design.
 
 ## Why
 
@@ -18,12 +18,26 @@ A software factory is thin glue over three primitive layers: where work comes fr
 
 ## Quickstart
 
-Not yet published to npm. When Phase 0 lands:
-
 ```bash
 npm i -g ghostrail
-ghostrail --help
+ghostrail init fix-bugs-local     # or: content-loop
+export LINEAR_API_KEY=...          # a Linear personal API key; gh must be authed
+ghostrail run                      # one tick: claim, isolate, run, gate, open PRs
+ghostrail respond                  # fold new human PR comments back into branches
+ghostrail board                    # watch runs at http://127.0.0.1:4369/
 ```
+
+`ghostrail artifacts` lists the shared references in your global store
+(`~/.config/ghostrail/artifacts/`), staged into each run so the same voice and
+rules apply across every factory instance.
+
+## Self-host and cutover
+
+Ghostrail builds itself: [`ghostrail.toml`](./ghostrail.toml) +
+[`prompts/fix-bug.md`](./prompts/fix-bug.md) point the factory at its own repo.
+To replace the bespoke bash factories in `echotime`, `tjwrite`, and `research`,
+see [`docs/cutover.md`](./docs/cutover.md) and the configs in
+[`examples/`](./examples/).
 
 ## Development
 
