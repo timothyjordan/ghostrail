@@ -86,6 +86,7 @@ describe("end-to-end tick", () => {
         claim: async () => true,
         comment: async () => {},
         reassignToHuman: async () => {},
+        listComments: async () => [],
         reset,
       },
       backend,

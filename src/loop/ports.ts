@@ -17,6 +17,15 @@ export interface WorkItem {
   url?: string;
 }
 
+/** A comment on a tracker item (shape shared with PR comments). */
+export interface Comment {
+  /** Author handle/name. */
+  author: string;
+  body: string;
+  /** ISO-8601 timestamp. */
+  createdAt: string;
+}
+
 /** Where work comes from (Linear, GitHub Issues, Beads). */
 export interface Source {
   /** Items currently eligible for the factory, most-ready first. */
@@ -27,6 +36,8 @@ export interface Source {
    */
   claim(item: WorkItem): Promise<boolean>;
   comment(item: WorkItem, body: string): Promise<void>;
+  /** Comments on the item, oldest-first, for the respond pass to fold in. */
+  listComments(item: WorkItem): Promise<Comment[]>;
   /** Hand the item back to a human (reassign) when a decision is needed. */
   reassignToHuman(item: WorkItem): Promise<void>;
   /** Return the item to the eligible pool (e.g. after a failure). */

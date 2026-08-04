@@ -1,5 +1,6 @@
 import type { EligibleFilter } from "../config/schema.js";
-import type { Source, WorkItem } from "../loop/ports.js";
+import type { Comment, Source, WorkItem } from "../loop/ports.js";
+import { GHOSTRAIL_MARKER } from "../publish/githost.js";
 
 /**
  * Issues a Linear GraphQL operation and resolves the `data` payload. Injectable
@@ -140,6 +141,31 @@ mutation CommentCreate($input: CommentCreateInput!) {
   commentCreate(input: $input) { success }
 }`;
 
+const ISSUE_COMMENTS_QUERY = `
+query IssueComments($id: String!) {
+  issue(id: $id) {
+    comments(first: 100) {
+      nodes { body createdAt user { displayName } }
+    }
+  }
+}`;
+
+/** Extract comments from an `issue.comments` payload, oldest-first as returned. */
+export function parseComments(data: Record<string, unknown>): Comment[] {
+  const issue = data.issue as { comments?: { nodes?: unknown } } | undefined;
+  const nodes = Array.isArray(issue?.comments?.nodes) ? issue.comments.nodes : [];
+  const out: Comment[] = [];
+  for (const node of nodes) {
+    if (node === null || typeof node !== "object") continue;
+    const record = node as Record<string, unknown>;
+    const { body, createdAt } = record;
+    if (typeof body !== "string" || typeof createdAt !== "string") continue;
+    const author = (record.user as { displayName?: unknown } | null | undefined)?.displayName;
+    out.push({ author: typeof author === "string" ? author : "unknown", body, createdAt });
+  }
+  return out;
+}
+
 const ISSUE_HISTORY_QUERY = `
 query IssueHistory($id: String!) {
   issue(id: $id) {
@@ -270,7 +296,18 @@ export class LinearSource implements Source {
   }
 
   async comment(item: WorkItem, body: string): Promise<void> {
-    await this.request(COMMENT_CREATE, { input: { issueId: await this.uuidFor(item), body } });
+    // Carry the marker so the respond pass never treats the bot's own comments
+    // as human feedback to act on.
+    await this.request(COMMENT_CREATE, {
+      input: { issueId: await this.uuidFor(item), body: `${body}\n\n${GHOSTRAIL_MARKER}` },
+    });
+  }
+
+  async listComments(item: WorkItem): Promise<Comment[]> {
+    // Linear's `issue(id:)` resolves the human identifier (e.g. "TJ-123"), so
+    // this works in the respond pass without a prior listEligible.
+    const data = await this.request(ISSUE_COMMENTS_QUERY, { id: item.id });
+    return parseComments(data);
   }
 
   async reassignToHuman(item: WorkItem): Promise<void> {

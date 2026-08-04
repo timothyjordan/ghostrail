@@ -150,6 +150,8 @@ export function buildRespondDeps(
     backend,
     agent: new ClaudeCodeAgent(ctx.claudeProfileDir),
     watermarks: new FileWatermarkStore(join(ctx.repoPath, ".factory", "watermarks.json")),
+    // Fold in tracker (Linear) comments too, not just PR comments.
+    source: buildSource(config, ctx),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
   };
   const respondConfig: RespondConfig = {

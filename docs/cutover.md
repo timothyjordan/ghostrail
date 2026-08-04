@@ -9,7 +9,7 @@ and `research` with one config-driven CLI. The mapping is direct.
 | `factory/bin/factory respond` | `ghostrail respond` |
 | `factory/bin/factory board` | `ghostrail board` |
 | `factory/lib/linear.sh` | the Linear source adapter |
-| `factory/lib/git.sh` + `comments.sh` | the git publisher + respond pass |
+| `factory/lib/git.sh` + `comments.sh` | the git publisher + respond pass (folds PR *and* Linear issue comments) |
 | `factory/lib/gates.sh` | the `[gate]` command list |
 | `factory/lib/iterations.sh` + status board | the run store + board |
 | `factory/prompts/*.md` | your `prompts/*.md`, referenced from `[agent]` |

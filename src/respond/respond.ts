@@ -1,7 +1,7 @@
 import { writeWorkspaceFile } from "../backend/fs.js";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, Guardrails } from "../config/schema.js";
-import type { Agent, AgentOutcome, Logger, WorkItem } from "../loop/ports.js";
+import type { Agent, AgentOutcome, Comment, Logger, Source, WorkItem } from "../loop/ports.js";
 import { GHOSTRAIL_MARKER, type GitHost, type OpenPr, type PrComment } from "../publish/githost.js";
 import { latestTimestamp, selectNewComments } from "./select.js";
 import type { WatermarkStore } from "./store.js";
@@ -17,7 +17,23 @@ export interface RespondDeps {
   backend: Backend;
   agent: Agent;
   watermarks: WatermarkStore;
+  /** Optional tracker source; when set, the respond pass also folds in new
+   * tracker (e.g. Linear) comments on the PR's issue, not just PR comments. */
+  source?: Source;
   logger?: Logger;
+}
+
+/** Match the issue id a branch was built for: `<prefix>/<team-number>[-slug]`. */
+const ISSUE_ID_RE = /^[^/]+\/([a-z][a-z0-9]*-\d+)(?:-|$)/;
+
+/**
+ * Recover the tracker issue id (e.g. "TJ-123") from a factory branch name, or
+ * undefined when the branch does not encode one (so the respond pass simply
+ * skips tracker comments for it).
+ */
+export function extractIssueId(headBranch: string): string | undefined {
+  const id = ISSUE_ID_RE.exec(headBranch)?.[1];
+  return id === undefined ? undefined : id.toUpperCase();
 }
 
 export interface RespondConfig {
@@ -72,13 +88,40 @@ export async function respondTick(
   return results;
 }
 
+/**
+ * New tracker (e.g. Linear) comments on the issue a PR was opened for, or an
+ * empty list when there is no source or the branch encodes no issue id.
+ * Best-effort: a lookup failure logs and yields nothing rather than failing the
+ * whole PR (its GitHub comments are still handled).
+ */
+async function listTrackerComments(
+  deps: RespondDeps,
+  pr: OpenPr,
+  logger: Logger,
+): Promise<Comment[]> {
+  if (deps.source === undefined) return [];
+  const issueId = extractIssueId(pr.headBranch);
+  if (issueId === undefined) return [];
+  try {
+    return await deps.source.listComments({ id: issueId, title: `issue ${issueId}`, url: pr.url });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn(
+      `respond #${pr.number}: could not read tracker comments for ${issueId}: ${message}`,
+    );
+    return [];
+  }
+}
+
 async function respondToPr(
   deps: RespondDeps,
   config: RespondConfig,
   pr: OpenPr,
   logger: Logger,
 ): Promise<RespondResult> {
-  const comments = await deps.host.listComments(pr.number);
+  const prComments = await deps.host.listComments(pr.number);
+  const trackerComments = await listTrackerComments(deps, pr, logger);
+  const comments = [...prComments, ...trackerComments];
   const since = await deps.watermarks.get(pr.number);
   const fresh = selectNewComments(comments, {
     selfLogins: config.selfLogins,
