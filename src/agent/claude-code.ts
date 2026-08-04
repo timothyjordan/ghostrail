@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, Guardrails } from "../config/schema.js";
 import type { Agent, AgentContext, AgentOutcome } from "../loop/ports.js";
@@ -22,6 +23,8 @@ export interface ClaudeArgsOptions {
   maxBudgetUsd?: number;
   /** `--model`, when set. */
   model?: string;
+  /** Explicit settings file for the run, passed as `--settings`. */
+  settingsPath?: string;
 }
 
 /**
@@ -41,6 +44,9 @@ export function buildClaudeArgs(options: ClaudeArgsOptions): string[] {
     "--add-dir",
     options.addDir,
   ];
+  if (options.settingsPath !== undefined) {
+    args.push("--settings", options.settingsPath);
+  }
   if (options.allowedTools.length > 0) {
     args.push("--allowedTools", options.allowedTools.join(","));
   }
@@ -71,6 +77,14 @@ async function readFile(
  * and parses. Budget and timeout come from the guardrails.
  */
 export class ClaudeCodeAgent implements Agent {
+  /**
+   * @param profileDir Optional ghostrail Claude profile. When set, the run uses
+   * it as Claude's config home (via `HOME`/`CLAUDE_CONFIG_DIR`) and its
+   * settings.json, so factory runs get the pinned skills/CLAUDE.md and never the
+   * user's interactive config.
+   */
+  constructor(private readonly profileDir?: string) {}
+
   async run(context: AgentContext): Promise<AgentOutcome> {
     const { backend, workspace, item, agent, guardrails } = context;
 
@@ -84,10 +98,16 @@ export class ClaudeCodeAgent implements Agent {
       allowedTools: agent.allowedTools,
       addDir: ".",
       maxBudgetUsd: guardrails.budgetUsdPerItem,
+      ...(this.profileDir === undefined
+        ? {}
+        : { settingsPath: join(this.profileDir, ".claude", "settings.json") }),
     });
 
     const run = await backend.exec(workspace, ["claude", ...args], {
       timeoutMs: guardrails.timeoutMs,
+      ...(this.profileDir === undefined
+        ? {}
+        : { env: { HOME: this.profileDir, CLAUDE_CONFIG_DIR: join(this.profileDir, ".claude") } }),
     });
     if (run.timedOut) {
       return { status: "failed", error: "agent timed out" };

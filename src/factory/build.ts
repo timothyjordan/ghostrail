@@ -13,11 +13,11 @@ import { GhHost, type GhRunner } from "../publish/gh.js";
 import { GitHubPublisher } from "../publish/github-publisher.js";
 import type { RespondConfig, RespondDeps } from "../respond/respond.js";
 import { FileWatermarkStore } from "../respond/store.js";
+import { LinearSource, createFetchRequester } from "../source/linear.js";
 import { FileStore } from "../store/file-store.js";
 
 /** The store directory inside a repo (gitignored). */
 export const STORE_DIR = ".factory";
-import { LinearSource, createFetchRequester } from "../source/linear.js";
 
 /** Runtime inputs the config cannot supply: paths, secrets, and injectables. */
 export interface BuildContext {
@@ -31,6 +31,8 @@ export interface BuildContext {
   selfLogins?: readonly string[];
   /** Global store for staging shared artifacts. */
   globalStore?: GlobalStore;
+  /** ghostrail Claude profile dir; when set the agent runs against it, not the user's config. */
+  claudeProfileDir?: string;
   logger?: Logger;
   fetchImpl?: typeof fetch;
   ghRunner?: GhRunner;
@@ -83,7 +85,7 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
     repoPath: ctx.repoPath,
     source: buildSource(config, ctx),
     backend,
-    agent: new ClaudeCodeAgent(),
+    agent: new ClaudeCodeAgent(ctx.claudeProfileDir),
     gate: new CommandGate(),
     publisher,
     lock: ctx.lock,
@@ -104,7 +106,7 @@ export function buildRespondDeps(
     repoPath: ctx.repoPath,
     host,
     backend,
-    agent: new ClaudeCodeAgent(),
+    agent: new ClaudeCodeAgent(ctx.claudeProfileDir),
     watermarks: new FileWatermarkStore(join(ctx.repoPath, ".factory", "watermarks.json")),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
   };

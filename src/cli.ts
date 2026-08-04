@@ -1,6 +1,13 @@
 import process from "node:process";
 import { parseArgs } from "./args.js";
-import { cmdArtifacts, cmdBoard, cmdInit, cmdRespond, cmdRun } from "./cli/commands.js";
+import {
+  cmdArtifacts,
+  cmdBoard,
+  cmdClaudeSetup,
+  cmdInit,
+  cmdRespond,
+  cmdRun,
+} from "./cli/commands.js";
 import { renderHelp } from "./commands/help.js";
 import { VERSION } from "./version.js";
 
@@ -34,6 +41,7 @@ export async function run(
   if (first === "board") return cmdBoard(rest, streams);
   if (first === "init") return cmdInit(rest, streams);
   if (first === "artifacts") return cmdArtifacts(rest, streams);
+  if (first === "claude-setup") return cmdClaudeSetup(rest, streams);
 
   const parsed = parseArgs(argv);
   switch (parsed.command) {
