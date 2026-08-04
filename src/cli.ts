@@ -7,6 +7,7 @@ import {
   cmdInit,
   cmdRespond,
   cmdRun,
+  cmdTriage,
   cmdWatch,
 } from "./cli/commands.js";
 import { renderHelp } from "./commands/help.js";
@@ -39,6 +40,7 @@ export async function run(
   const [first, ...rest] = argv;
   if (first === "run") return cmdRun(rest, streams);
   if (first === "watch") return cmdWatch(rest, streams);
+  if (first === "triage") return cmdTriage(rest, streams);
   if (first === "respond") return cmdRespond(rest, streams);
   if (first === "board") return cmdBoard(rest, streams);
   if (first === "init") return cmdInit(rest, streams);

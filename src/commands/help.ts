@@ -15,6 +15,7 @@ export function renderHelp(): string {
     "  init <t>    Scaffold a repo from a template (fix-bugs-local, content-loop)",
     "  run         Drain eligible work once: claim, isolate, run, gate, open PRs",
     "  watch       Run ticks on an interval until interrupted (no cron needed)",
+    "  triage      Decompose large issues in the triage queue into sub-issues",
     "  respond     Fold new human PR comments back into their branches",
     "  board       Serve the run store as a local dashboard",
     "  artifacts   List shared artifacts in the global store",

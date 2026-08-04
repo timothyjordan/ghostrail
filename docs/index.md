@@ -30,7 +30,9 @@ Everything runs under a single global lock.
 
 `ghostrail run` does one tick and exits (pair it with cron for scheduling), while
 `ghostrail watch --interval 5m` runs ticks on a loop until interrupted, the
-built-in alternative to cron.
+built-in alternative to cron. `ghostrail triage` is a separate stage that
+decomposes large issues into ordered sub-issues (the agent writes a plan;
+ghostrail creates the sub-issues), enabled by a `[triage]` config section.
 
 ## The adapter seams
 

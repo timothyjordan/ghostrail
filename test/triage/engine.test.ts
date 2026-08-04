@@ -1,0 +1,229 @@
+import { describe, expect, it, vi } from "vitest";
+import type { Backend, ExecResult, ProvisionSpec, Workspace } from "../../src/backend/types.js";
+import type { GhostrailConfig } from "../../src/config/index.js";
+import type { Agent, AgentOutcome, Lock, TriageSource } from "../../src/loop/ports.js";
+import type { TriageResult } from "../../src/triage/apply.js";
+import { TRIAGE_PLAN_PATH, type TriageDeps, triageTick } from "../../src/triage/engine.js";
+
+const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false };
+
+/** Config mirrors emit.test.ts's makeConfig, plus a triage stage. */
+function makeConfig(): GhostrailConfig {
+  return {
+    factory: { name: "f", baseBranch: "main" },
+    source: { kind: "linear", team: "TJ", eligible: { labels: [] } },
+    agent: { kind: "claude-code", prompt: "p.md", allowedTools: [] },
+    backend: { kind: "local-worktree" },
+    gate: { commands: ["pnpm test"] },
+    guardrails: {
+      maxItemsPerRun: 3,
+      budgetUsdPerItem: 3,
+      timeoutMs: 1000,
+      maxCostUsdPerRun: 5,
+      claimTtlMs: 1000,
+      concurrency: 1,
+    },
+    output: { openPr: true, draft: false, autoMerge: false },
+    artifacts: [],
+    triage: { prompt: "prompts/triage.md", eligible: { labels: [] } },
+  };
+}
+
+/** A config with no triage stage set (for the "requires triage" contract). */
+function makeConfigNoTriage(): GhostrailConfig {
+  const cfg = makeConfig();
+  cfg.triage = undefined;
+  return cfg;
+}
+
+/**
+ * A backend whose exec returns the given plan text for `cat TRIAGE_PLAN_PATH`
+ * and a generic ok result otherwise. provision returns a Workspace; stream and
+ * teardown are stubs. All are vi.fn so callers can assert on them.
+ */
+function makeBackend(planStdout: string): Backend {
+  const exec = vi.fn(async (_ws: Workspace, command: readonly string[]): Promise<ExecResult> => {
+    if (command.length === 2 && command[0] === "cat" && command[1] === TRIAGE_PLAN_PATH) {
+      return { exitCode: 0, stdout: planStdout, stderr: "", durationMs: 1, timedOut: false };
+    }
+    return ok;
+  });
+  const provision = vi.fn(
+    async (spec: ProvisionSpec): Promise<Workspace> => ({
+      id: "w",
+      backend: "fake",
+      ref: "/w",
+      branch: spec.branch,
+    }),
+  );
+  const teardown = vi.fn(async (_ws: Workspace) => {});
+  return {
+    kind: "fake",
+    provision,
+    exec,
+    stream: vi.fn(async () => ok),
+    teardown,
+  };
+}
+
+/** A recording TriageSource with one eligible item and configurable claim result. */
+function makeSource(opts?: { claim?: boolean }): TriageSource {
+  let subCount = 0;
+  return {
+    listEligible: vi.fn(async () => [{ id: "TJ-1", title: "Bug" }]),
+    claim: vi.fn(async () => opts?.claim ?? true),
+    comment: vi.fn(async () => {}),
+    listComments: vi.fn(async () => []),
+    reassignToHuman: vi.fn(async () => {}),
+    reset: vi.fn(async () => {}),
+    createSubIssue: vi.fn(async (_parent, spec) => {
+      subCount += 1;
+      return { id: `SUB-${subCount}`, title: spec.title };
+    }),
+    linkBlockedBy: vi.fn(async () => {}),
+    markDecomposed: vi.fn(async () => {}),
+  };
+}
+
+function makeAgent(outcome: AgentOutcome): Agent {
+  return { run: vi.fn(async () => outcome) };
+}
+
+function makeLock(acquired: boolean): Lock {
+  return { acquire: vi.fn(async () => acquired), release: vi.fn(async () => {}) };
+}
+
+function makeDeps(over: Partial<TriageDeps>): TriageDeps {
+  return {
+    repoPath: "/repo",
+    source: over.source ?? makeSource(),
+    backend: over.backend ?? makeBackend(""),
+    agent: over.agent ?? makeAgent({ status: "done", summary: "ok" }),
+    lock: over.lock ?? makeLock(true),
+    ...over,
+  };
+}
+
+describe("triageTick", () => {
+  it("throws when config.triage is not set", async () => {
+    const deps = makeDeps({});
+    await expect((async () => await triageTick(deps, makeConfigNoTriage()))()).rejects.toThrow();
+  });
+
+  it("returns { lockAcquired: false, results: [] } and does nothing when the lock is not acquired", async () => {
+    const source = makeSource();
+    const backend = makeBackend("");
+    const deps = makeDeps({ source, backend, lock: makeLock(false) });
+
+    const result = await triageTick(deps, makeConfig());
+
+    expect(result).toEqual({ lockAcquired: false, results: [] });
+    expect(source.listEligible).not.toHaveBeenCalled();
+    expect(backend.provision).not.toHaveBeenCalled();
+  });
+
+  it("splits on a valid split plan: creates a sub-issue per entry and tears down", async () => {
+    const source = makeSource();
+    const plan = JSON.stringify({
+      status: "split",
+      subIssues: [{ title: "Part A" }, { title: "Part B", dependsOn: [0] }],
+    });
+    const backend = makeBackend(plan);
+    const deps = makeDeps({
+      source,
+      backend,
+      agent: makeAgent({ status: "done", summary: "planned" }),
+    });
+
+    const result = await triageTick(deps, makeConfig());
+
+    expect(result.lockAcquired).toBe(true);
+    expect(result.results).toHaveLength(1);
+    const r = result.results[0] as TriageResult;
+    expect(r.itemId).toBe("TJ-1");
+    expect(r.state).toBe("split");
+    expect(r.createdIds).toHaveLength(2);
+    expect(source.createSubIssue).toHaveBeenCalledTimes(2);
+    expect(backend.teardown).toHaveBeenCalled();
+  });
+
+  it("marks decomposed on a valid noop plan and creates no sub-issues", async () => {
+    const source = makeSource();
+    const backend = makeBackend(JSON.stringify({ status: "noop" }));
+    const deps = makeDeps({
+      source,
+      backend,
+      agent: makeAgent({ status: "done", summary: "atomic" }),
+    });
+
+    const result = await triageTick(deps, makeConfig());
+
+    const r = result.results[0] as TriageResult;
+    expect(r.state).toBe("noop");
+    expect(source.markDecomposed).toHaveBeenCalled();
+    expect(source.createSubIssue).not.toHaveBeenCalled();
+  });
+
+  it("fails and resets when the plan file is empty (no plan written)", async () => {
+    const source = makeSource();
+    const backend = makeBackend("   ");
+    const deps = makeDeps({
+      source,
+      backend,
+      agent: makeAgent({ status: "done", summary: "done but no plan" }),
+    });
+
+    const result = await triageTick(deps, makeConfig());
+
+    const r = result.results[0] as TriageResult;
+    expect(r.state).toBe("failed");
+    expect(source.reset).toHaveBeenCalled();
+    expect(source.createSubIssue).not.toHaveBeenCalled();
+  });
+
+  it("fails and resets when the plan file is invalid JSON", async () => {
+    const source = makeSource();
+    const backend = makeBackend("not json at all {{{");
+    const deps = makeDeps({
+      source,
+      backend,
+      agent: makeAgent({ status: "done", summary: "done but garbage plan" }),
+    });
+
+    const result = await triageTick(deps, makeConfig());
+
+    const r = result.results[0] as TriageResult;
+    expect(r.state).toBe("failed");
+    expect(source.reset).toHaveBeenCalled();
+    expect(source.createSubIssue).not.toHaveBeenCalled();
+  });
+
+  it("routes a blocked agent to noop and reassigns to a human", async () => {
+    const source = makeSource();
+    const backend = makeBackend("");
+    const deps = makeDeps({
+      source,
+      backend,
+      agent: makeAgent({ status: "blocked", questions: "need a decision" }),
+    });
+
+    const result = await triageTick(deps, makeConfig());
+
+    const r = result.results[0] as TriageResult;
+    expect(r.state).toBe("noop");
+    expect(source.reassignToHuman).toHaveBeenCalled();
+  });
+
+  it("returns noop and never provisions when claim returns false", async () => {
+    const source = makeSource({ claim: false });
+    const backend = makeBackend("");
+    const deps = makeDeps({ source, backend });
+
+    const result = await triageTick(deps, makeConfig());
+
+    const r = result.results[0] as TriageResult;
+    expect(r.itemId).toBe("TJ-1");
+    expect(r.state).toBe("noop");
+    expect(backend.provision).not.toHaveBeenCalled();
+  });
+});

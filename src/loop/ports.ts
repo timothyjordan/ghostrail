@@ -44,6 +44,26 @@ export interface Source {
   reset(item: WorkItem): Promise<void>;
 }
 
+/** A sub-issue to create under a parent during triage. */
+export interface SubIssueSpec {
+  title: string;
+  description?: string;
+}
+
+/**
+ * A source that also supports the triage write operations. Kept separate from
+ * {@link Source} so the run/respond loops never depend on issue-mutation verbs;
+ * only `ghostrail triage` requires it.
+ */
+export interface TriageSource extends Source {
+  /** Create a sub-issue under `parent` (same team), unassigned. Returns its item. */
+  createSubIssue(parent: WorkItem, spec: SubIssueSpec): Promise<WorkItem>;
+  /** Record that `blocked` is blocked by `blocker`. */
+  linkBlockedBy(blocked: WorkItem, blocker: WorkItem): Promise<void>;
+  /** Mark the parent as handled by triage: unassign it so it leaves the queue. */
+  markDecomposed(parent: WorkItem): Promise<void>;
+}
+
 /** The outcome an agent reports after working an item. */
 export type AgentOutcome =
   | { status: "done"; summary: string }

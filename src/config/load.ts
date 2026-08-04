@@ -19,6 +19,7 @@ import {
   SOURCE_KINDS,
   type SourceConfig,
   type SourceKind,
+  type TriageConfig,
 } from "./schema.js";
 
 /** True for a plain object (a TOML table), excluding arrays and null. */
@@ -324,7 +325,22 @@ export function validateConfigObject(root: Record<string, unknown>): Result<Ghos
     output: validateOutput(ctx, root),
     artifacts: validateArtifacts(ctx, root),
   };
+  const triage = validateTriage(ctx, root);
+  if (triage !== undefined) config.triage = triage;
   return ctx.errors.length > 0 ? err(ctx.errors) : ok(config);
+}
+
+/** Validate the optional `[triage]` block; undefined when absent. */
+function validateTriage(ctx: Ctx, root: Record<string, unknown>): TriageConfig | undefined {
+  const table = root.triage;
+  if (table === undefined) return undefined;
+  if (!isTable(table)) {
+    ctx.add("triage", "must be a table");
+    return undefined;
+  }
+  const prompt = ctx.requiredString(table, "prompt", "triage") ?? "";
+  const eligible = validateEligible(ctx, table);
+  return { prompt, eligible };
 }
 
 /**
