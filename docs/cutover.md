@@ -42,7 +42,8 @@ on a throwaway copy, and tears it down. Nothing lingers between runs.
 source = "https://github.com/timothyjordan/echotime.git"   # or "git@github.com:..."
 
 [backend]
-kind = "container"        # a clean, disposable container per item
+kind  = "container"                 # a clean, disposable container per item
+image = "ghostrail-factory:local"   # the toolchain image (below)
 ```
 
 Pair this with the `container` backend and the run is fully isolated: a fresh
@@ -56,6 +57,27 @@ image.
 
 The `local-worktree` backend also honors `source`: it clones instead of adding a
 worktree, so you still get a disposable copy off a remote without a container.
+
+### The factory image
+
+The agent and the gate run *inside* the workspace, so a container run needs the
+toolchain, not a bare shell: node + pnpm (gate), git + gh (publish), and the
+Claude CLI (agent). `alpine:3` (the conformance default) has none of these. Build
+the factory image once and point `[backend].image` at it:
+
+```bash
+scripts/build-factory-image.sh          # builds ghostrail-factory:local
+```
+
+Then `git push` runs from inside the container against the clone's real `origin`,
+and `gh pr create` runs on the host but targets the repo explicitly with
+`--repo owner/repo` (derived from `source`, or the local `origin`), so the PR
+opens even with no local checkout.
+
+Two limits to know for the container path today: the run uses `ANTHROPIC_API_KEY`
+for the agent rather than a host Claude profile (a host profile dir is not visible
+inside the container), and a live end-to-end container run needs a machine with a
+built image and real credentials. `local-worktree` remains the zero-setup default.
 
 ## The self-improvement loop
 

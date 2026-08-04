@@ -7,7 +7,7 @@ import { createBoardServer } from "../board/server.js";
 import { buildProposal, writeProfile } from "../claude-profile/index.js";
 import { parseMergedConfig } from "../config/load.js";
 import type { GhostrailConfig } from "../config/schema.js";
-import { STORE_DIR, buildLoopDeps, buildRespondDeps } from "../factory/build.js";
+import { STORE_DIR, buildLoopDeps, buildRespondDeps, resolveRepoSlug } from "../factory/build.js";
 import { GlobalStore, resolveGlobalDir } from "../global/store.js";
 import { FileLock } from "../lock/file-lock.js";
 import { runTick } from "../loop/engine.js";
@@ -155,6 +155,7 @@ export async function cmdRun(
   }
 
   const claudeProfileDir = await resolveClaudeProfile(env);
+  const repoSlug = await resolveRepoSlug(config, flags.repo);
   const lock = new FileLock(join(flags.repo, ".factory", "lock"), config.guardrails.claimTtlMs);
   const deps = buildLoopDeps(config, {
     repoPath: flags.repo,
@@ -162,6 +163,7 @@ export async function cmdRun(
     lock,
     globalStore,
     ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
+    ...(repoSlug === undefined ? {} : { repoSlug }),
     logger: makeLogger(streams, secrets),
   });
 
@@ -190,12 +192,14 @@ export async function cmdRespond(
     .filter((login) => login.length > 0);
 
   const claudeProfileDir = await resolveClaudeProfile(env);
+  const repoSlug = await resolveRepoSlug(config, flags.repo);
   const { deps, config: respondConfig } = buildRespondDeps(config, {
     repoPath: flags.repo,
     linearApiKey,
     lock: { acquire: async () => true, release: async () => {} },
     selfLogins,
     ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
+    ...(repoSlug === undefined ? {} : { repoSlug }),
     logger: makeLogger(streams, secrets),
   });
 

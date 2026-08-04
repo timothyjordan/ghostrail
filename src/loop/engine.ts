@@ -154,6 +154,7 @@ async function runItem(
       baseBranch: config.factory.baseBranch,
       branch: branchName(BRANCH_PREFIX, item.id, item.title),
       ...(source === undefined ? {} : { clone: true }),
+      ...(config.backend.image === undefined ? {} : { image: config.backend.image }),
     });
     await emitEvent(deps.events, {
       type: "provisioned",

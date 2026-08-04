@@ -9,7 +9,7 @@ import { CommandGate } from "../gate/gate.js";
 import type { GlobalStore } from "../global/store.js";
 import type { LoopDeps } from "../loop/engine.js";
 import type { Lock, Logger, Source } from "../loop/ports.js";
-import { GhHost, type GhRunner } from "../publish/gh.js";
+import { GhHost, type GhRunner, parseRepoSlug } from "../publish/gh.js";
 import { GitHubPublisher } from "../publish/github-publisher.js";
 import type { RespondConfig, RespondDeps } from "../respond/respond.js";
 import { FileWatermarkStore } from "../respond/store.js";
@@ -46,6 +46,11 @@ export interface BuildContext {
   globalStore?: GlobalStore;
   /** ghostrail Claude profile dir; when set the agent runs against it, not the user's config. */
   claudeProfileDir?: string;
+  /**
+   * `owner/repo` for `gh` to target explicitly. Needed when the host has no
+   * checkout (fully-ephemeral runs) or the branch was pushed from a container.
+   */
+  repoSlug?: string;
   logger?: Logger;
   fetchImpl?: typeof fetch;
   ghRunner?: GhRunner;
@@ -86,10 +91,29 @@ export function repoGhRunner(repoPath: string): GhRunner {
   return (args) => spawnCollect(["gh", ...args], { cwd: repoPath });
 }
 
+/**
+ * Resolve the `owner/repo` slug for `gh` to target explicitly: from
+ * `[factory].source` when it is a recognizable remote, otherwise from the local
+ * repo's `origin` remote. Returns undefined when neither yields a slug, in which
+ * case `gh` falls back to inferring the repo from the local checkout.
+ */
+export async function resolveRepoSlug(
+  config: GhostrailConfig,
+  repoPath: string,
+): Promise<string | undefined> {
+  const source = config.factory.source;
+  if (source !== undefined) {
+    const fromSource = parseRepoSlug(source);
+    if (fromSource !== undefined) return fromSource;
+  }
+  const origin = await spawnCollect(["git", "-C", repoPath, "remote", "get-url", "origin"]);
+  return origin.exitCode === 0 ? parseRepoSlug(origin.stdout) : undefined;
+}
+
 /** Assemble the loop dependencies for `ghostrail run`. */
 export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopDeps {
   const backend = buildBackend(config);
-  const host = new GhHost(ctx.ghRunner ?? repoGhRunner(ctx.repoPath));
+  const host = new GhHost(ctx.ghRunner ?? repoGhRunner(ctx.repoPath), ctx.repoSlug);
   const publisher = new GitHubPublisher(backend, host, {
     baseBranch: config.factory.baseBranch,
     draft: config.output.draft,
@@ -114,7 +138,7 @@ export function buildRespondDeps(
   ctx: BuildContext,
 ): { deps: RespondDeps; config: RespondConfig } {
   const backend = buildBackend(config);
-  const host = new GhHost(ctx.ghRunner ?? repoGhRunner(ctx.repoPath));
+  const host = new GhHost(ctx.ghRunner ?? repoGhRunner(ctx.repoPath), ctx.repoSlug);
   const deps: RespondDeps = {
     repoPath: ctx.repoPath,
     host,
