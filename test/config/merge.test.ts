@@ -8,7 +8,7 @@ const REPO = `
 name="f"
 [source]
 kind="linear"
-project="TJ"
+team = "TJ"
 eligible={state="Todo",label="x",unassigned=true}
 [agent]
 kind="claude-code"

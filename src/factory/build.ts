@@ -79,12 +79,13 @@ export function buildSource(config: GhostrailConfig, ctx: BuildContext): Source 
   if (config.source.kind !== "linear") {
     throw new Error(`source "${config.source.kind}" is not available yet (Phase 0 ships linear)`);
   }
-  if (config.source.project === undefined) {
-    throw new Error("source.project is required for the Linear source (used as the team key)");
+  if (config.source.team.length === 0) {
+    throw new Error('source.team is required for the Linear source (the team key, e.g. "TJ")');
   }
   const requester = createFetchRequester(ctx.linearApiKey, undefined, ctx.fetchImpl ?? fetch);
   return new LinearSource(requester, {
-    teamKey: config.source.project,
+    team: config.source.team,
+    ...(config.source.project === undefined ? {} : { project: config.source.project }),
     eligible: config.source.eligible,
     maxItems: config.guardrails.maxItemsPerRun,
   });

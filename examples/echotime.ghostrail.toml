@@ -8,8 +8,8 @@ base_branch = "main"
 
 [source]
 kind = "linear"
-project = "TJ"                 # echotime's Linear team key
-eligible = { state = "Todo", label = "factory", unassigned = true }
+team = "TJ"                 # echotime's Linear team key
+eligible = { state = "Todo", label = "factory", assignee = "unassigned" }
 
 [agent]
 kind = "claude-code"

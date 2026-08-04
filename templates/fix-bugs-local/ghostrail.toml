@@ -7,8 +7,8 @@ base_branch = "main"
 
 [source]
 kind = "linear"                # linear | github-issues (Phase 2)
-project = "TJ"                 # your Linear team key
-eligible = { state = "Todo", label = "factory", unassigned = true }
+team = "TJ"                 # your Linear team key
+eligible = { state = "Todo", label = "factory", assignee = "unassigned" }
 
 [agent]
 kind = "claude-code"

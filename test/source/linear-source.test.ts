@@ -1,0 +1,326 @@
+import { describe, expect, it } from "vitest";
+import type { EligibleFilter } from "../../src/config/schema.js";
+import type { WorkItem } from "../../src/loop/ports.js";
+import { LinearSource } from "../../src/source/linear.js";
+import type { LinearRequester } from "../../src/source/linear.js";
+
+/**
+ * These tests derive their oracle from the spec of the Linear adapter, not from
+ * its implementation. A FAKE requester dispatches on the GraphQL operation name
+ * found in the query text and returns canned payloads, recording each call so we
+ * can assert on the operations issued and the variables passed.
+ */
+
+interface RecordedCall {
+  query: string;
+  variables: Record<string, unknown>;
+}
+
+interface FakeOptions {
+  /** Nodes returned by EligibleIssues. */
+  eligibleNodes?: Array<{ id: string; identifier: string; title: string; url?: string }>;
+  /** Nodes returned by IssueHistory (issue.history.nodes). */
+  historyNodes?: Array<{
+    createdAt: string;
+    fromAssignee: { id: string } | null;
+    toAssignee: { id: string } | null;
+  }>;
+  /** Viewer id for the Bootstrap payload. */
+  viewerId?: string;
+  /** Workflow states for the Bootstrap payload. */
+  states?: Array<{ id: string; name: string }>;
+}
+
+function makeFakeRequester(opts: FakeOptions = {}): {
+  requester: LinearRequester;
+  calls: RecordedCall[];
+  /** Operation names in the order they were issued. */
+  ops: () => string[];
+  callFor: (op: string) => RecordedCall | undefined;
+} {
+  const calls: RecordedCall[] = [];
+  const viewerId = opts.viewerId ?? "bot-1";
+  const states = opts.states ?? [
+    { id: "s-inprog", name: "In Progress" },
+    { id: "s-todo", name: "Todo" },
+  ];
+  const eligibleNodes = opts.eligibleNodes ?? [];
+  const historyNodes = opts.historyNodes ?? [];
+
+  const opNameOf = (query: string): string => {
+    for (const name of [
+      "EligibleIssues",
+      "Bootstrap",
+      "IssueUpdate",
+      "CommentCreate",
+      "IssueHistory",
+    ]) {
+      if (query.includes(name)) return name;
+    }
+    return "Unknown";
+  };
+
+  const requester: LinearRequester = async (query, variables) => {
+    calls.push({ query, variables });
+    const op = opNameOf(query);
+    switch (op) {
+      case "EligibleIssues":
+        return { issues: { nodes: eligibleNodes } };
+      case "Bootstrap":
+        return { viewer: { id: viewerId }, workflowStates: { nodes: states } };
+      case "IssueUpdate":
+        return { issueUpdate: { success: true } };
+      case "CommentCreate":
+        return { commentCreate: { success: true } };
+      case "IssueHistory":
+        return { issue: { history: { nodes: historyNodes } } };
+      default:
+        throw new Error(`unexpected operation in query: ${query}`);
+    }
+  };
+
+  return {
+    requester,
+    calls,
+    ops: () => calls.map((c) => opNameOf(c.query)),
+    callFor: (op) => calls.find((c) => opNameOf(c.query) === op),
+  };
+}
+
+const baseEligible: EligibleFilter = { labels: [] };
+
+describe("LinearSource.listEligible", () => {
+  it("maps EligibleIssues nodes to WorkItem[] keyed by identifier and passes first: maxItems", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [
+        { id: "uuid-a", identifier: "TJ-12", title: "Do a thing", url: "https://x/TJ-12" },
+        { id: "uuid-b", identifier: "TJ-13", title: "Do another", url: "https://x/TJ-13" },
+      ],
+    });
+    const source = new LinearSource(fake.requester, {
+      team: "TJ",
+      eligible: baseEligible,
+      maxItems: 7,
+    });
+
+    const items = await source.listEligible();
+
+    expect(items).toEqual([
+      { id: "TJ-12", title: "Do a thing", url: "https://x/TJ-12" },
+      { id: "TJ-13", title: "Do another", url: "https://x/TJ-13" },
+    ]);
+
+    const call = fake.callFor("EligibleIssues");
+    expect(call).toBeDefined();
+    expect(call?.variables.first).toBe(7);
+  });
+
+  it("defaults first to maxItems=50 when not provided", async () => {
+    const fake = makeFakeRequester({ eligibleNodes: [] });
+    const source = new LinearSource(fake.requester, { team: "TJ", eligible: baseEligible });
+
+    await source.listEligible();
+
+    expect(fake.callFor("EligibleIssues")?.variables.first).toBe(50);
+  });
+
+  it("issues Bootstrap before EligibleIssues when assignee is 'me'", async () => {
+    const fake = makeFakeRequester({ eligibleNodes: [] });
+    const source = new LinearSource(fake.requester, {
+      team: "TJ",
+      eligible: { labels: [], assignee: "me" },
+    });
+
+    await source.listEligible();
+
+    const ops = fake.ops();
+    const bootstrapIdx = ops.indexOf("Bootstrap");
+    const eligibleIdx = ops.indexOf("EligibleIssues");
+    expect(bootstrapIdx).toBeGreaterThanOrEqual(0);
+    expect(eligibleIdx).toBeGreaterThanOrEqual(0);
+    expect(bootstrapIdx).toBeLessThan(eligibleIdx);
+  });
+
+  it("does not need a Bootstrap for listing when assignee is not 'me'", async () => {
+    const fake = makeFakeRequester({ eligibleNodes: [] });
+    const source = new LinearSource(fake.requester, {
+      team: "TJ",
+      eligible: { labels: [], assignee: "unassigned" },
+    });
+
+    await source.listEligible();
+
+    expect(fake.ops()).not.toContain("Bootstrap");
+    expect(fake.ops()).toContain("EligibleIssues");
+  });
+});
+
+describe("LinearSource.claim", () => {
+  it("issues IssueUpdate for the uuid, assigning the viewer and the in-progress state, and returns true", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+    });
+    const source = new LinearSource(fake.requester, { team: "TJ", eligible: baseEligible });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    const ok = await source.claim(item);
+
+    expect(ok).toBe(true);
+
+    const update = fake.callFor("IssueUpdate");
+    expect(update).toBeDefined();
+    expect(update?.variables.id).toBe("uuid-a");
+    const input = update?.variables.input as Record<string, unknown>;
+    expect(input.assigneeId).toBe("bot-1");
+    expect(input.stateId).toBe("s-inprog");
+  });
+
+  it("honors a custom inProgressState when resolving the state id", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      states: [
+        { id: "s-doing", name: "Doing" },
+        { id: "s-todo", name: "Todo" },
+      ],
+    });
+    const source = new LinearSource(fake.requester, {
+      team: "TJ",
+      eligible: baseEligible,
+      inProgressState: "Doing",
+    });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    await source.claim(item);
+
+    const input = fake.callFor("IssueUpdate")?.variables.input as Record<string, unknown>;
+    expect(input.stateId).toBe("s-doing");
+  });
+});
+
+describe("LinearSource.comment", () => {
+  it("issues CommentCreate with input { issueId: uuid, body }", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+    });
+    const source = new LinearSource(fake.requester, { team: "TJ", eligible: baseEligible });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    await source.comment(item, "hello world");
+
+    const create = fake.callFor("CommentCreate");
+    expect(create).toBeDefined();
+    const input = create?.variables.input as Record<string, unknown>;
+    expect(input.issueId).toBe("uuid-a");
+    expect(input.body).toBe("hello world");
+  });
+});
+
+describe("LinearSource.reassignToHuman", () => {
+  it("reassigns to the prior assignee from the most recent to-viewer history entry", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      historyNodes: [
+        {
+          createdAt: "2026-01-01T00:00:00.000Z",
+          fromAssignee: { id: "human-9" },
+          toAssignee: { id: "bot-1" },
+        },
+      ],
+    });
+    const source = new LinearSource(fake.requester, { team: "TJ", eligible: baseEligible });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    await source.reassignToHuman(item);
+
+    const ops = fake.ops();
+    expect(ops).toContain("IssueHistory");
+    expect(ops).toContain("IssueUpdate");
+    expect(ops.indexOf("IssueHistory")).toBeLessThan(ops.indexOf("IssueUpdate"));
+
+    expect(fake.callFor("IssueHistory")?.variables.id).toBe("uuid-a");
+    const input = fake.callFor("IssueUpdate")?.variables.input as Record<string, unknown>;
+    expect(input.assigneeId).toBe("human-9");
+  });
+
+  it("reassigns to null when the only to-viewer entry had no prior assignee", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      historyNodes: [
+        {
+          createdAt: "2026-01-01T00:00:00.000Z",
+          fromAssignee: null,
+          toAssignee: { id: "bot-1" },
+        },
+      ],
+    });
+    const source = new LinearSource(fake.requester, { team: "TJ", eligible: baseEligible });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    await source.reassignToHuman(item);
+
+    const input = fake.callFor("IssueUpdate")?.variables.input as Record<string, unknown>;
+    expect(input.assigneeId).toBeNull();
+  });
+});
+
+describe("LinearSource.reset", () => {
+  it("issues IssueUpdate with assigneeId null and the reset state id", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+    });
+    const source = new LinearSource(fake.requester, {
+      team: "TJ",
+      eligible: { labels: [], state: "Backlog" },
+      resetState: "Todo",
+    });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    await source.reset(item);
+
+    const input = fake.callFor("IssueUpdate")?.variables.input as Record<string, unknown>;
+    expect(input.assigneeId).toBeNull();
+    expect(input.stateId).toBe("s-todo");
+  });
+
+  it("defaults resetState to eligible.state when resetState is not given", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      states: [
+        { id: "s-inprog", name: "In Progress" },
+        { id: "s-backlog", name: "Backlog" },
+      ],
+    });
+    const source = new LinearSource(fake.requester, {
+      team: "TJ",
+      eligible: { labels: [], state: "Backlog" },
+    });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    await source.reset(item);
+
+    const input = fake.callFor("IssueUpdate")?.variables.input as Record<string, unknown>;
+    expect(input.stateId).toBe("s-backlog");
+  });
+});
+
+describe("LinearSource uuid guard", () => {
+  const unknownItem: WorkItem = { id: "TJ-999", title: "never listed" };
+
+  it("rejects claim for an item never returned by listEligible", async () => {
+    const fake = makeFakeRequester();
+    const source = new LinearSource(fake.requester, { team: "TJ", eligible: baseEligible });
+    await expect(source.claim(unknownItem)).rejects.toThrow();
+  });
+
+  it("rejects comment for an item never returned by listEligible", async () => {
+    const fake = makeFakeRequester();
+    const source = new LinearSource(fake.requester, { team: "TJ", eligible: baseEligible });
+    await expect(source.comment(unknownItem, "body")).rejects.toThrow();
+  });
+
+  it("rejects reset for an item never returned by listEligible", async () => {
+    const fake = makeFakeRequester();
+    const source = new LinearSource(fake.requester, { team: "TJ", eligible: baseEligible });
+    await expect(source.reset(unknownItem)).rejects.toThrow();
+  });
+});

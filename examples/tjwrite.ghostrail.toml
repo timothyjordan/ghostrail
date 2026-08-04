@@ -16,8 +16,8 @@ base_branch = "main"
 
 [source]
 kind = "linear"
-project = "TJ"
-eligible = { state = "Todo", label = "draft", unassigned = true }
+team = "TJ"
+eligible = { state = "Todo", label = "draft", assignee = "unassigned" }
 
 [agent]
 kind = "claude-code"

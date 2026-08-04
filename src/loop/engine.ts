@@ -226,8 +226,10 @@ async function route(
     case "blocked":
       logger.info(`${item.id}: blocked, handing back to a human`);
       await deps.source.comment(item, outcome.questions);
+      // Hand back to the last human and leave it there. We do NOT reset/unassign:
+      // that would either re-queue it or drop the assignment, and the point of
+      // "blocked" is that a specific person now owns the open question.
       await deps.source.reassignToHuman(item);
-      await deps.source.reset(item);
       return { itemId: item.id, state: "blocked", summary: outcome.questions };
 
     case "failed":

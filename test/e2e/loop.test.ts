@@ -20,7 +20,7 @@ async function run(command: string[]): Promise<void> {
 function config(): GhostrailConfig {
   return {
     factory: { name: "e2e", baseBranch: "main" },
-    source: { kind: "linear", project: "TJ", eligible: { labels: [], unassigned: true } },
+    source: { kind: "linear", team: "TJ", eligible: { labels: [] } },
     agent: { kind: "claude-code", prompt: "prompts/fix-bug.md", allowedTools: [] },
     backend: { kind: "local-worktree" },
     // A real gate that passes only because the agent created the file.

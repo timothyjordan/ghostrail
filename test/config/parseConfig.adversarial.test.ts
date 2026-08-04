@@ -20,6 +20,7 @@ name = "acme"
 
 [source]
 kind = "linear"
+team = "TJ"
 
 [agent]
 kind = "claude-code"
@@ -48,9 +49,10 @@ describe("parseConfig — minimal valid config + defaults", () => {
     // factory.baseBranch -> "main"
     expect(cfg.factory.baseBranch).toBe("main");
 
-    // source.eligible -> { labels: [], unassigned: true }
+    // source.team echoed; eligible -> { labels: [] } with no assignee filter by default
+    expect(cfg.source.team).toBe("TJ");
     expect(cfg.source.eligible.labels).toEqual([]);
-    expect(cfg.source.eligible.unassigned).toBe(true);
+    expect(cfg.source.eligible.assignee).toBeUndefined();
 
     // agent.allowedTools -> the 6-tool list, exactly and in order.
     expect(cfg.agent.allowedTools).toEqual(["Read", "Edit", "Write", "Bash", "Grep", "Glob"]);
@@ -92,6 +94,7 @@ base_branch = "develop"
 
 [source]
 kind = "github-issues"
+team = "TJ"
 
 [agent]
 kind = "claude-code"
@@ -128,6 +131,7 @@ name = "acme"
 
 [source]
 kind = "linear"
+team = "TJ"
 
 [source.eligible]
 label = "ready"
@@ -149,6 +153,7 @@ name = "acme"
 
 [source]
 kind = "linear"
+team = "TJ"
 
 [source.eligible]
 label = ["ready", "triaged", "p1"]
@@ -172,6 +177,7 @@ name = "acme"
 
 [source]
 kind = "linear"
+team = "TJ"
 
 [agent]
 kind = "claude-code"
@@ -193,6 +199,7 @@ name = "acme"
 
 [source]
 kind = "linear"
+team = "TJ"
 
 [agent]
 kind = "claude-code"
@@ -226,6 +233,7 @@ describe("parseConfig — error reporting with exact paths", () => {
     const toml = `
 [source]
 kind = "linear"
+team = "TJ"
 
 [agent]
 kind = "claude-code"
@@ -244,6 +252,7 @@ base_branch = "main"
 
 [source]
 kind = "linear"
+team = "TJ"
 
 [agent]
 kind = "claude-code"
@@ -280,6 +289,7 @@ name = "acme"
 
 [source]
 kind = "linear"
+team = "TJ"
 
 [agent]
 kind = "claude-code"
@@ -301,6 +311,7 @@ name = "acme"
 
 [source]
 kind = "linear"
+team = "TJ"
 
 [agent]
 kind = "claude-code"
@@ -322,6 +333,7 @@ name = "acme"
 
 [source]
 kind = "linear"
+team = "TJ"
 
 [agent]
 kind = "claude-code"

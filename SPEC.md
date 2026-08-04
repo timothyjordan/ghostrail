@@ -68,8 +68,11 @@ base_branch = "main"
 
 [source]                      # where work comes from
 kind = "linear"               # linear | github-issues | beads
-project = "echotime"
-eligible = { state = "Todo", label = "factory", unassigned = true }
+team = "TJ"                   # the Linear team key (required)
+project = "EchoTime"          # optional: scope to a Linear project
+# assignee: "unassigned" | "me" (the factory's bot user) | a user email/id.
+# Assigning issues to a dedicated bot user is the recommended enqueue signal.
+eligible = { state = "Todo", label = "factory", assignee = "unassigned" }
 
 [agent]                       # the inner loop
 kind = "claude-code"          # claude-code | strands | acp | pty:<cmd>

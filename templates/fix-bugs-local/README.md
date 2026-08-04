@@ -6,7 +6,7 @@ against your CI, and opens a pull request. It never merges.
 
 ## Setup
 1. `ghostrail init fix-bugs-local` in your repo (or copy this folder in).
-2. Edit `ghostrail.toml`: set `source.project` to your Linear team key and the
+2. Edit `ghostrail.toml`: set `source.team` to your Linear team key and the
    `eligible` filter, and set `gate.commands` to your CI steps.
 3. Export `LINEAR_API_KEY` (a Linear personal API key) and make sure `gh` is
    authenticated for your repo.

@@ -29,16 +29,27 @@ export interface FactoryConfig {
   source?: string;
 }
 
+/**
+ * Who an eligible item must be assigned to. `"unassigned"` matches items with no
+ * assignee; `"me"` matches the acting user (the factory's bot identity); any
+ * other string matches a specific user by email (contains `@`) or id. Omitted
+ * means assignee is not filtered.
+ */
+export type AssigneeFilter = string;
+
 export interface EligibleFilter {
   state?: string;
-  /** One or more labels an item must carry to be eligible. */
+  /** One or more labels an item must carry to be eligible (cumulative AND). */
   labels: string[];
-  unassigned: boolean;
+  /** Optional assignee constraint: `"unassigned"` | `"me"` | a user email or id. */
+  assignee?: AssigneeFilter;
 }
 
 export interface SourceConfig {
   kind: SourceKind;
-  /** Tracker project/repo identifier the source reads from. */
+  /** The tracker team key (required). For Linear, the team's key e.g. "TJ". */
+  team: string;
+  /** Optional project within the team to scope eligibility to (Linear project name). */
   project?: string;
   eligible: EligibleFilter;
 }

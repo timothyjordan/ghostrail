@@ -21,7 +21,7 @@ const backend: Backend = {
 function makeConfig(concurrency: number, maxItemsPerRun: number): GhostrailConfig {
   return {
     factory: { name: "f", baseBranch: "main" },
-    source: { kind: "linear", project: "TJ", eligible: { labels: [], unassigned: true } },
+    source: { kind: "linear", team: "TJ", eligible: { labels: [] } },
     agent: { kind: "claude-code", prompt: "p.md", allowedTools: [] },
     backend: { kind: "local-worktree" },
     gate: { commands: [] },
