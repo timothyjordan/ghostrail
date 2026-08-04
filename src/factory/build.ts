@@ -26,7 +26,11 @@ export const STORE_DIR = ".factory";
  * them), and unset names are simply skipped. The container inherits nothing else.
  */
 export const DEFAULT_FORWARD_ENV: readonly string[] = [
+  // Agent auth, both rails: ANTHROPIC_API_KEY bills metered API and wins if both
+  // are set; CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) bills the Pro/Max
+  // subscription when the API key is unset.
   "ANTHROPIC_API_KEY",
+  "CLAUDE_CODE_OAUTH_TOKEN",
   "GH_TOKEN",
   "GITHUB_TOKEN",
   "LINEAR_API_KEY",
