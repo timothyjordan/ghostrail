@@ -31,6 +31,32 @@ and `research` with one config-driven CLI. The mapping is direct.
 5. Delete the repo's `factory/` (or `scripts/draft-queue.sh`) and its host cron;
    replace the cron with one that runs `ghostrail run` / `ghostrail respond`.
 
+## Running fully ephemeral (no local checkout)
+
+By default the factory operates on a local `--repo`. To run without keeping a
+persisted checkout, set a clone source and each tick clones the repo fresh, works
+on a throwaway copy, and tears it down. Nothing lingers between runs.
+
+```toml
+[factory]
+source = "https://github.com/timothyjordan/echotime.git"   # or "git@github.com:..."
+
+[backend]
+kind = "container"        # a clean, disposable container per item
+```
+
+Pair this with the `container` backend and the run is fully isolated: a fresh
+clone copied into a fresh container, removed on teardown. The container inherits
+nothing from the host, so credentials are forwarded explicitly by name.
+`ANTHROPIC_API_KEY`, `GH_TOKEN`, `GITHUB_TOKEN`, and `LINEAR_API_KEY` forward by
+default (only the names that are actually set), read from the environment after
+the secrets loader has applied them (precedence: repo `.ghostrail.env` over the
+global `secrets.env` over the ambient environment). No secret is baked into the
+image.
+
+The `local-worktree` backend also honors `source`: it clones instead of adding a
+worktree, so you still get a disposable copy off a remote without a container.
+
 ## The self-improvement loop
 
 `research/scripts/improve.sh` (the only learning loop of the four) is not part of

@@ -64,6 +64,7 @@ Repo-agnostic versions of what the reference bash factory already does:
 [factory]
 name = "fix-bugs"
 base_branch = "main"
+# source = "https://github.com/o/r.git"   # optional: clone fresh per run, keep no local checkout
 
 [source]                      # where work comes from
 kind = "linear"               # linear | github-issues | beads

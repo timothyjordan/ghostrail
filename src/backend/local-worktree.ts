@@ -29,6 +29,26 @@ export class LocalWorktreeBackend implements Backend {
     const dir = join(tmpdir(), "ghostrail-wt", id);
     await mkdir(join(tmpdir(), "ghostrail-wt"), { recursive: true });
 
+    if (spec.clone === true) {
+      // A fresh full clone (repoPath may be a remote URL); teardown just deletes it.
+      const clone = await spawnCollect(["git", "clone", "--quiet", spec.repoPath, dir]);
+      if (clone.exitCode !== 0) {
+        throw new Error(
+          `local-clone provision failed: ${clone.stderr.trim() || clone.stdout.trim()}`,
+        );
+      }
+      const checkoutArgs =
+        spec.mode === "attach"
+          ? ["checkout", spec.branch]
+          : ["checkout", "-B", spec.branch, spec.baseBranch];
+      const checkout = await spawnCollect(["git", "-C", dir, ...checkoutArgs]);
+      if (checkout.exitCode !== 0) {
+        await rm(dir, { recursive: true, force: true });
+        throw new Error(`local-clone checkout failed: ${checkout.stderr.trim()}`);
+      }
+      return { id, backend: KIND, ref: dir, branch: spec.branch };
+    }
+
     // "create" makes a new branch off the base; "attach" checks out an existing branch.
     const addArgs =
       spec.mode === "attach"

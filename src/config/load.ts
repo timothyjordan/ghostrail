@@ -134,7 +134,8 @@ function validateFactory(ctx: Ctx, root: Record<string, unknown>): FactoryConfig
   }
   const name = ctx.requiredString(table, "name", "factory") ?? "";
   const baseBranch = ctx.optionalString(table, "base_branch", "factory") ?? DEFAULT_BASE_BRANCH;
-  return { name, baseBranch };
+  const source = ctx.optionalString(table, "source", "factory");
+  return source === undefined ? { name, baseBranch } : { name, baseBranch, source };
 }
 
 function validateEligible(ctx: Ctx, source: Record<string, unknown>): EligibleFilter {

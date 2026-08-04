@@ -19,6 +19,19 @@ import { FileStore } from "../store/file-store.js";
 /** The store directory inside a repo (gitignored). */
 export const STORE_DIR = ".factory";
 
+/**
+ * Host env names forwarded into every container `docker exec` by default, so the
+ * agent and gate have the credentials they need. Only names are configured;
+ * values come from the process environment (after the secrets loader has applied
+ * them), and unset names are simply skipped. The container inherits nothing else.
+ */
+export const DEFAULT_FORWARD_ENV: readonly string[] = [
+  "ANTHROPIC_API_KEY",
+  "GH_TOKEN",
+  "GITHUB_TOKEN",
+  "LINEAR_API_KEY",
+];
+
 /** Runtime inputs the config cannot supply: paths, secrets, and injectables. */
 export interface BuildContext {
   /** Absolute path to the repo the factory operates on. */
@@ -44,7 +57,7 @@ export function buildBackend(config: GhostrailConfig): Backend {
     case "local-worktree":
       return new LocalWorktreeBackend();
     case "container":
-      return new ContainerBackend();
+      return new ContainerBackend({ forwardEnv: DEFAULT_FORWARD_ENV });
     default:
       throw new Error(
         `backend "${config.backend.kind}" is not available yet (Phase 0 ships local-worktree and container)`,

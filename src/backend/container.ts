@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import process from "node:process";
 import {
   DEFAULT_CONTAINER_IMAGE,
   dockerCpArgs,
@@ -32,8 +33,44 @@ async function docker(args: readonly string[], timeoutMs?: number): Promise<Exec
  * container, so the image only needs a shell (not git); commands run via
  * `docker exec`. Teardown force-removes the container.
  */
+export interface ContainerBackendOptions {
+  /**
+   * Environment variable names to forward from the host into every `docker exec`
+   * (via `-e`), so secrets like ANTHROPIC_API_KEY / GH_TOKEN reach the agent and
+   * gate inside the container. Only names, never values, are configured; values
+   * are read from `env` at exec time.
+   */
+  forwardEnv?: readonly string[];
+  /** Source of forwarded values; defaults to the process environment. */
+  env?: Record<string, string | undefined>;
+}
+
 export class ContainerBackend implements Backend {
   readonly kind = KIND;
+  private readonly forwardEnv: readonly string[];
+  private readonly env: Record<string, string | undefined>;
+
+  constructor(options: ContainerBackendOptions = {}) {
+    this.forwardEnv = options.forwardEnv ?? [];
+    this.env = options.env ?? process.env;
+  }
+
+  /** The forwarded keys that are actually set, as a KEY=VALUE env map. */
+  private forwardedEnv(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const key of this.forwardEnv) {
+      const value = this.env[key];
+      if (value !== undefined) out[key] = value;
+    }
+    return out;
+  }
+
+  /** Merge forwarded host env under the call's own env. */
+  private withForwardedEnv(options: ExecOptions): ExecOptions {
+    const forwarded = this.forwardedEnv();
+    if (Object.keys(forwarded).length === 0) return options;
+    return { ...options, env: { ...forwarded, ...options.env } };
+  }
 
   /** True if the Docker CLI and daemon are reachable. */
   static async isAvailable(): Promise<boolean> {
@@ -79,7 +116,8 @@ export class ContainerBackend implements Backend {
     command: readonly string[],
     options: ExecOptions = {},
   ): Promise<ExecResult> {
-    return docker(dockerExecArgs(workspace.ref, command, options), options.timeoutMs);
+    const opts = this.withForwardedEnv(options);
+    return docker(dockerExecArgs(workspace.ref, command, opts), opts.timeoutMs);
   }
 
   stream(
@@ -88,7 +126,8 @@ export class ContainerBackend implements Backend {
     onLog: (line: LogLine) => void,
     options: ExecOptions = {},
   ): Promise<ExecResult> {
-    const args = dockerExecArgs(workspace.ref, command, options);
+    const opts = this.withForwardedEnv(options);
+    const args = dockerExecArgs(workspace.ref, command, opts);
     return spawnCollect(["docker", ...args], {
       onLog,
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
