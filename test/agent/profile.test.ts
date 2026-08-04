@@ -39,6 +39,7 @@ const guardrails: Guardrails = {
   timeoutMs: 1000,
   maxCostUsdPerRun: 5,
   claimTtlMs: 1000,
+  concurrency: 1,
 };
 const agentConfig: AgentConfig = { kind: "claude-code", prompt: "p.md", allowedTools: ["Read"] };
 

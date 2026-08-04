@@ -5,6 +5,7 @@ import { stageArtifacts } from "../global/stage.js";
 import type { GlobalStore } from "../global/store.js";
 import type { EventSink, RunEvent } from "../store/events.js";
 import { branchName } from "./branch.js";
+import { mapWithConcurrency } from "./concurrency.js";
 import type {
   Agent,
   AgentOutcome,
@@ -110,15 +111,20 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
     return { lockAcquired: false, results: [] };
   }
 
-  const results: RunResult[] = [];
+  let results: RunResult[] = [];
   try {
     const eligible = await deps.source.listEligible();
     const items = eligible.slice(0, config.guardrails.maxItemsPerRun);
-    logger.info(`discovered ${eligible.length} eligible item(s), taking ${items.length}`);
+    const { concurrency } = config.guardrails;
+    logger.info(
+      `discovered ${eligible.length} eligible item(s), taking ${items.length} (concurrency ${concurrency})`,
+    );
 
-    for (const item of items) {
-      results.push(await runItem(deps, config, item, logger));
-    }
+    // runItem never throws (it catches and returns a failed result), so the
+    // bounded map cannot reject and every item is accounted for, in order.
+    results = await mapWithConcurrency(items, concurrency, (item) =>
+      runItem(deps, config, item, logger),
+    );
   } finally {
     await deps.lock.release();
   }

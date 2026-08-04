@@ -70,6 +70,12 @@ export interface Guardrails {
   maxCostUsdPerRun: number;
   /** Claim time-to-live, in milliseconds (parsed from e.g. `"2h"`). */
   claimTtlMs: number;
+  /**
+   * How many items a tick processes at once. Defaults to 1 (sequential, the
+   * simple local default). Higher values provision that many isolated workspaces
+   * concurrently; the per-tick total is still bounded by `maxItemsPerRun`.
+   */
+  concurrency: number;
 }
 
 export interface OutputConfig {
@@ -109,6 +115,7 @@ export const DEFAULT_GUARDRAILS: Guardrails = {
   timeoutMs: 30 * 60_000,
   maxCostUsdPerRun: 5,
   claimTtlMs: 2 * 3_600_000,
+  concurrency: 1,
 };
 
 export const DEFAULT_BASE_BRANCH = "main";

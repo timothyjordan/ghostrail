@@ -254,6 +254,12 @@ function validateGuardrails(ctx: Ctx, root: Record<string, unknown>): Guardrails
       DEFAULT_GUARDRAILS.maxCostUsdPerRun,
     ),
     claimTtlMs: ctx.durationMs(table, "claim_ttl", "guardrails", DEFAULT_GUARDRAILS.claimTtlMs),
+    concurrency: ctx.positiveNumber(
+      table,
+      "concurrency",
+      "guardrails",
+      DEFAULT_GUARDRAILS.concurrency,
+    ),
   };
 }
 

@@ -5,13 +5,15 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { createBoardServer } from "../board/server.js";
 import { buildProposal, writeProfile } from "../claude-profile/index.js";
+import { parseDuration } from "../config/duration.js";
 import { parseMergedConfig } from "../config/load.js";
 import type { GhostrailConfig } from "../config/schema.js";
 import { STORE_DIR, buildLoopDeps, buildRespondDeps, resolveRepoSlug } from "../factory/build.js";
 import { GlobalStore, resolveGlobalDir } from "../global/store.js";
 import { FileLock } from "../lock/file-lock.js";
-import { runTick } from "../loop/engine.js";
+import { type LoopDeps, runTick } from "../loop/engine.js";
 import type { Logger } from "../loop/ports.js";
+import { watchLoop } from "../loop/watch.js";
 import { respondTick } from "../respond/respond.js";
 import {
   applyOverrides,
@@ -135,23 +137,31 @@ async function resolveClaudeProfile(env: CommandEnv): Promise<string | undefined
   }
 }
 
-/** `ghostrail run`: drain eligible work once. */
-export async function cmdRun(
-  argv: readonly string[],
+interface LoopSetup {
+  config: GhostrailConfig;
+  deps: LoopDeps;
+  secrets: string[];
+}
+
+/**
+ * Shared setup for the run/watch loops: apply secrets, load the merged config,
+ * require the Linear key, and assemble the loop deps. Prints errors and returns
+ * undefined on failure.
+ */
+async function prepareLoop(
+  flags: CommandFlags,
   streams: CommandStreams,
-  env: CommandEnv = process.env,
-  cwd = process.cwd(),
-): Promise<number> {
-  const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
+  env: CommandEnv,
+): Promise<LoopSetup | undefined> {
   const secrets = await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
-  if (loaded === undefined) return 1;
+  if (loaded === undefined) return undefined;
   const { config, globalStore } = loaded;
 
   const linearApiKey = env.LINEAR_API_KEY;
   if (linearApiKey === undefined || linearApiKey.length === 0) {
     streams.err("LINEAR_API_KEY is not set\n");
-    return 1;
+    return undefined;
   }
 
   const claudeProfileDir = await resolveClaudeProfile(env);
@@ -166,10 +176,95 @@ export async function cmdRun(
     ...(repoSlug === undefined ? {} : { repoSlug }),
     logger: makeLogger(streams, secrets),
   });
+  return { config, deps, secrets };
+}
 
-  const result = await runTick(deps, config);
-  streams.out(`${redactSecrets(JSON.stringify(result, null, 2), secrets)}\n`);
+/** `ghostrail run`: drain eligible work once. */
+export async function cmdRun(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  cwd = process.cwd(),
+): Promise<number> {
+  const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
+  const setup = await prepareLoop(flags, streams, env);
+  if (setup === undefined) return 1;
+
+  const result = await runTick(setup.deps, setup.config);
+  streams.out(`${redactSecrets(JSON.stringify(result, null, 2), setup.secrets)}\n`);
   return result.results.some((r) => r.state === "failed") ? 1 : 0;
+}
+
+interface WatchFlags {
+  intervalMs: number;
+  intervalLabel: string;
+  maxTicks?: number;
+}
+
+/**
+ * Parse `ghostrail watch` options: `--interval`/`-i <duration>` (default `60s`)
+ * and an optional `--max-ticks <n>`. Returns undefined for a malformed interval.
+ */
+export function parseWatchFlags(argv: readonly string[]): WatchFlags | undefined {
+  let intervalLabel = "60s";
+  let maxTicks: number | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const next = argv[i + 1];
+    if ((arg === "--interval" || arg === "-i") && next !== undefined) {
+      intervalLabel = next;
+      i++;
+    } else if (arg === "--max-ticks" && next !== undefined) {
+      const n = Number(next);
+      if (Number.isSafeInteger(n) && n > 0) maxTicks = n;
+      i++;
+    }
+  }
+  const intervalMs = parseDuration(intervalLabel);
+  if (intervalMs === null) return undefined;
+  return maxTicks === undefined
+    ? { intervalMs, intervalLabel }
+    : { intervalMs, intervalLabel, maxTicks };
+}
+
+/** `ghostrail watch`: run ticks on an interval until interrupted (no cron needed). */
+export async function cmdWatch(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  cwd = process.cwd(),
+): Promise<number> {
+  const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
+  const watch = parseWatchFlags(argv);
+  if (watch === undefined) {
+    streams.err('invalid --interval (use e.g. "30s", "5m", "1h")\n');
+    return 1;
+  }
+  const setup = await prepareLoop(flags, streams, env);
+  if (setup === undefined) return 1;
+
+  const controller = new AbortController();
+  const onSignal = (): void => controller.abort();
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  streams.err(`watching every ${watch.intervalLabel}; press Ctrl-C to stop\n`);
+  try {
+    const ticks = await watchLoop({
+      intervalMs: watch.intervalMs,
+      signal: controller.signal,
+      logger: makeLogger(streams, setup.secrets),
+      ...(watch.maxTicks === undefined ? {} : { maxTicks: watch.maxTicks }),
+      tick: async () => {
+        const result = await runTick(setup.deps, setup.config);
+        streams.out(`${redactSecrets(JSON.stringify(result, null, 2), setup.secrets)}\n`);
+      },
+    });
+    streams.err(`stopped after ${ticks} tick(s)\n`);
+    return 0;
+  } finally {
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+  }
 }
 
 /** `ghostrail respond`: fold new human PR comments back into their branches. */

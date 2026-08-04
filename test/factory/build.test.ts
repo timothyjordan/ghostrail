@@ -25,6 +25,7 @@ function makeConfig(overrides: Partial<GhostrailConfig> = {}): GhostrailConfig {
       timeoutMs: 1000,
       maxCostUsdPerRun: 5,
       claimTtlMs: 1000,
+      concurrency: 1,
     },
     output: { openPr: true, draft: false, autoMerge: false },
     artifacts: [],
