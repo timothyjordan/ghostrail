@@ -96,6 +96,10 @@ concurrency = 1               # items processed at once per tick (1 = sequential
 [output]
 open_pr = true
 auto_merge = false            # hard default; a human owns merge
+
+[triage]                      # optional: `ghostrail triage` splits large issues
+prompt = "prompts/triage.md"  # the agent writes a decomposition plan
+eligible = { state = "Todo", label = "triage", assignee = "me" }
 ```
 
 ## Observability

@@ -12,7 +12,8 @@ and `research` with one config-driven CLI. The mapping is direct.
 | `factory/lib/git.sh` + `comments.sh` | the git publisher + respond pass (folds PR *and* Linear issue comments) |
 | `factory/lib/gates.sh` | the `[gate]` command list |
 | `factory/lib/iterations.sh` + status board | the run store + board |
-| `factory/prompts/*.md` | your `prompts/*.md`, referenced from `[agent]` |
+| `factory/prompts/*.md` | your `prompts/*.md`, referenced from `[agent]`/`[triage]` |
+| `factory/lib/triage.sh` (split large issues) | `ghostrail triage` + `[triage]` (the agent writes a plan; ghostrail creates the sub-issues) |
 | `FACTORY_*` env vars | the `[guardrails]` block |
 | `draft-queue.sh` (tjwrite/research) | content mode: empty `[gate]`, `output.draft = true` |
 

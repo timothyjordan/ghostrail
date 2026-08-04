@@ -1,5 +1,5 @@
 import type { EligibleFilter } from "../config/schema.js";
-import type { Comment, Source, WorkItem } from "../loop/ports.js";
+import type { Comment, SubIssueSpec, TriageSource, WorkItem } from "../loop/ports.js";
 import { GHOSTRAIL_MARKER } from "../publish/githost.js";
 
 /**
@@ -126,9 +126,20 @@ export function parseIssueNodes(data: Record<string, unknown>): IssueNode[] {
 const BOOTSTRAP_QUERY = `
 query Bootstrap($teamKey: String!) {
   viewer { id }
+  teams(filter: { key: { eq: $teamKey } }) { nodes { id } }
   workflowStates(filter: { team: { key: { eq: $teamKey } } }) {
     nodes { id name }
   }
+}`;
+
+const ISSUE_CREATE = `
+mutation IssueCreate($input: IssueCreateInput!) {
+  issueCreate(input: $input) { success issue { id identifier title url } }
+}`;
+
+const ISSUE_RELATION_CREATE = `
+mutation IssueRelationCreate($input: IssueRelationCreateInput!) {
+  issueRelationCreate(input: $input) { success }
 }`;
 
 const ISSUE_UPDATE = `
@@ -216,9 +227,10 @@ export function lastAssigneeBeforeBot(history: HistoryEntry[], botId: string): s
   return mostRecent === undefined ? null : mostRecent.fromAssigneeId;
 }
 
-/** Resolved, cached identifiers for the acting user and the team's states. */
+/** Resolved, cached identifiers for the acting user, the team, and its states. */
 interface Bootstrap {
   viewerId: string;
+  teamId: string;
   stateIdByName: Map<string, string>;
 }
 
@@ -250,7 +262,7 @@ interface ResolvedOptions {
  * in-progress state and assigns it to the acting user, which removes it from the
  * eligible pool; reset returns it to the reset state, unassigned.
  */
-export class LinearSource implements Source {
+export class LinearSource implements TriageSource {
   private readonly request: LinearRequester;
   private readonly opts: ResolvedOptions;
   private bootstrap?: Bootstrap;
@@ -329,6 +341,49 @@ export class LinearSource implements Source {
     });
   }
 
+  async createSubIssue(parent: WorkItem, spec: SubIssueSpec): Promise<WorkItem> {
+    const { teamId } = await this.ensureBootstrap();
+    const parentId = await this.uuidFor(parent);
+    const input = {
+      teamId,
+      title: spec.title,
+      parentId,
+      ...(spec.description === undefined ? {} : { description: spec.description }),
+    };
+    const data = await this.request(ISSUE_CREATE, { input });
+    const issue = (data.issueCreate as { issue?: unknown } | undefined)?.issue;
+    const record = (issue ?? {}) as Record<string, unknown>;
+    const { id, identifier, title, url } = record;
+    if (typeof id !== "string" || typeof identifier !== "string") {
+      throw new Error("Linear: sub-issue create returned no identifier");
+    }
+    // Cache the new identifier so it can be linked/acted on without a re-list.
+    this.uuidByIdentifier.set(identifier, id);
+    return {
+      id: identifier,
+      title: typeof title === "string" ? title : spec.title,
+      ...(typeof url === "string" ? { url } : {}),
+    };
+  }
+
+  async linkBlockedBy(blocked: WorkItem, blocker: WorkItem): Promise<void> {
+    const blockedId = await this.uuidFor(blocked);
+    const blockerId = await this.uuidFor(blocker);
+    // "blocker blocks blocked" is the inverse of "blocked is blocked by blocker".
+    await this.request(ISSUE_RELATION_CREATE, {
+      input: { issueId: blockerId, relatedIssueId: blockedId, type: "blocks" },
+    });
+  }
+
+  async markDecomposed(parent: WorkItem): Promise<void> {
+    // Unassign only (no state change), so the parent leaves the bot's triage
+    // queue but keeps its place otherwise.
+    await this.request(ISSUE_UPDATE, {
+      id: await this.uuidFor(parent),
+      input: { assigneeId: null },
+    });
+  }
+
   private async ensureBootstrap(): Promise<Bootstrap> {
     if (this.bootstrap !== undefined) return this.bootstrap;
     const data = await this.request(BOOTSTRAP_QUERY, { teamKey: this.opts.team });
@@ -344,7 +399,10 @@ export class LinearSource implements Source {
       }
     }
     if (typeof viewer?.id !== "string") throw new Error("Linear bootstrap: no viewer id");
-    this.bootstrap = { viewerId: viewer.id, stateIdByName };
+    const teamNodes = (data.teams as { nodes?: unknown } | undefined)?.nodes;
+    const firstTeam = Array.isArray(teamNodes) ? (teamNodes[0] as { id?: unknown }) : undefined;
+    const teamId = typeof firstTeam?.id === "string" ? firstTeam.id : "";
+    this.bootstrap = { viewerId: viewer.id, teamId, stateIdByName };
     return this.bootstrap;
   }
 

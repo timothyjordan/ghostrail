@@ -73,6 +73,14 @@ export interface GateConfig {
   commands: string[];
 }
 
+/** Optional triage stage: decompose large issues into ordered sub-issues. */
+export interface TriageConfig {
+  /** Prompt file for the triage agent (which writes the decomposition plan). */
+  prompt: string;
+  /** Which issues form the triage queue (typically a `triage` label + assignee). */
+  eligible: EligibleFilter;
+}
+
 export interface Guardrails {
   maxItemsPerRun: number;
   budgetUsdPerItem: number;
@@ -107,6 +115,8 @@ export interface GhostrailConfig {
   output: OutputConfig;
   /** Names of global shared artifacts to stage into each run's workspace. */
   artifacts: string[];
+  /** Optional triage stage config; `ghostrail triage` requires it. */
+  triage?: TriageConfig;
 }
 
 /** Default agent tool allowlist: read + write files and run shell/search only. */

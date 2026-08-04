@@ -35,3 +35,7 @@ timeout = "30m"
 [output]
 open_pr = true
 auto_merge = false             # a human owns every merge
+
+[triage]                       # `ghostrail triage` decomposes large issues
+prompt = "prompts/triage.md"
+eligible = { state = "Todo", label = "triage", assignee = "unassigned" }

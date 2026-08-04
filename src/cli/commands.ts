@@ -8,7 +8,13 @@ import { buildProposal, writeProfile } from "../claude-profile/index.js";
 import { parseDuration } from "../config/duration.js";
 import { parseMergedConfig } from "../config/load.js";
 import type { GhostrailConfig } from "../config/schema.js";
-import { STORE_DIR, buildLoopDeps, buildRespondDeps, resolveRepoSlug } from "../factory/build.js";
+import {
+  STORE_DIR,
+  buildLoopDeps,
+  buildRespondDeps,
+  buildTriageDeps,
+  resolveRepoSlug,
+} from "../factory/build.js";
 import { GlobalStore, resolveGlobalDir } from "../global/store.js";
 import { FileLock } from "../lock/file-lock.js";
 import { type LoopDeps, runTick } from "../loop/engine.js";
@@ -22,6 +28,7 @@ import {
   secretValuesOf,
 } from "../secrets/index.js";
 import { FileStore } from "../store/file-store.js";
+import { triageTick } from "../triage/engine.js";
 
 export interface CommandStreams {
   out: (text: string) => void;
@@ -265,6 +272,45 @@ export async function cmdWatch(
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
   }
+}
+
+/** `ghostrail triage`: decompose large issues in the triage queue into sub-issues. */
+export async function cmdTriage(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  cwd = process.cwd(),
+): Promise<number> {
+  const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
+  const secrets = await applySecrets(flags, env);
+  const loaded = await loadConfig(flags, streams, env);
+  if (loaded === undefined) return 1;
+  const { config, globalStore } = loaded;
+  if (config.triage === undefined) {
+    streams.err("no [triage] section in the config; add one to use `ghostrail triage`\n");
+    return 1;
+  }
+
+  const linearApiKey = env.LINEAR_API_KEY;
+  if (linearApiKey === undefined || linearApiKey.length === 0) {
+    streams.err("LINEAR_API_KEY is not set\n");
+    return 1;
+  }
+
+  const claudeProfileDir = await resolveClaudeProfile(env);
+  const lock = new FileLock(join(flags.repo, ".factory", "lock"), config.guardrails.claimTtlMs);
+  const deps = buildTriageDeps(config, {
+    repoPath: flags.repo,
+    linearApiKey,
+    lock,
+    globalStore,
+    ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
+    logger: makeLogger(streams, secrets),
+  });
+
+  const result = await triageTick(deps, config);
+  streams.out(`${redactSecrets(JSON.stringify(result, null, 2), secrets)}\n`);
+  return result.results.some((r) => r.state === "failed") ? 1 : 0;
 }
 
 /** `ghostrail respond`: fold new human PR comments back into their branches. */

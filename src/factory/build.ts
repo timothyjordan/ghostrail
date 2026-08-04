@@ -15,6 +15,7 @@ import type { RespondConfig, RespondDeps } from "../respond/respond.js";
 import { FileWatermarkStore } from "../respond/store.js";
 import { LinearSource, createFetchRequester } from "../source/linear.js";
 import { FileStore } from "../store/file-store.js";
+import type { TriageDeps } from "../triage/engine.js";
 
 /** The store directory inside a repo (gitignored). */
 export const STORE_DIR = ".factory";
@@ -132,6 +133,38 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
     publisher,
     lock: ctx.lock,
     events: new FileStore(join(ctx.repoPath, STORE_DIR)),
+    ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
+    ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
+  };
+}
+
+/** Assemble the triage dependencies for `ghostrail triage`. */
+export function buildTriageDeps(config: GhostrailConfig, ctx: BuildContext): TriageDeps {
+  if (config.triage === undefined) {
+    throw new Error("triage requires a [triage] config section");
+  }
+  if (config.source.kind !== "linear") {
+    throw new Error(
+      `triage source "${config.source.kind}" is not available yet (Phase 0 ships linear)`,
+    );
+  }
+  if (config.source.team.length === 0) {
+    throw new Error('source.team is required for the Linear source (the team key, e.g. "TJ")');
+  }
+  const requester = createFetchRequester(ctx.linearApiKey, undefined, ctx.fetchImpl ?? fetch);
+  const source = new LinearSource(requester, {
+    team: config.source.team,
+    ...(config.source.project === undefined ? {} : { project: config.source.project }),
+    // The triage queue is its own eligibility filter, separate from the fix queue.
+    eligible: config.triage.eligible,
+    maxItems: config.guardrails.maxItemsPerRun,
+  });
+  return {
+    repoPath: ctx.repoPath,
+    source,
+    backend: buildBackend(config),
+    agent: new ClaudeCodeAgent(ctx.claudeProfileDir),
+    lock: ctx.lock,
     ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
   };
