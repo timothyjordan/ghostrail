@@ -13,8 +13,8 @@ base_branch = "main"
 
 [source]
 kind = "linear"
-project = "TJ"                 # your Linear team key
-eligible = { state = "Todo", label = "draft", unassigned = true }
+team = "TJ"                 # your Linear team key
+eligible = { state = "Todo", label = "draft", assignee = "unassigned" }
 
 [agent]
 kind = "claude-code"

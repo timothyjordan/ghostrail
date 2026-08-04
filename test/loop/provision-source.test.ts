@@ -8,7 +8,7 @@ const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, tim
 function makeConfig(): GhostrailConfig {
   return {
     factory: { name: "f", baseBranch: "main" },
-    source: { kind: "linear", project: "TJ", eligible: { labels: [], unassigned: true } },
+    source: { kind: "linear", team: "TJ", eligible: { labels: [] } },
     agent: { kind: "claude-code", prompt: "p.md", allowedTools: [] },
     backend: { kind: "local-worktree" },
     gate: { commands: ["pnpm test"] },

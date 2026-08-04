@@ -75,8 +75,8 @@ function makeConfig(overrides: ConfigOverrides = {}): GhostrailConfig {
     factory: { name: "ghostrail", baseBranch: "main" },
     source: {
       kind: "github",
-      project: "TJ",
-      eligible: { state: "ready", labels: ["ghostrail"], unassigned: true },
+      team: "TJ",
+      eligible: { state: "ready", labels: ["ghostrail"] },
     },
     agent: {
       kind: "claude-code",
@@ -290,7 +290,7 @@ describe("runTick — per-item routing", () => {
     expect(spies.reset).not.toHaveBeenCalled();
   });
 
-  it("blocked outcome: comment -> reassignToHuman -> reset, state blocked, no PR", async () => {
+  it("blocked outcome: comment -> reassignToHuman, no reset, state blocked, no PR", async () => {
     const it0 = item("A");
     const { deps, spies } = makeDeps({
       eligible: [it0],
@@ -302,9 +302,9 @@ describe("runTick — per-item routing", () => {
     expect(out.results[0]?.state).toBe("blocked");
     expect(spies.comment).toHaveBeenCalledTimes(1);
     expect(spies.reassignToHuman).toHaveBeenCalledTimes(1);
-    expect(spies.reset).toHaveBeenCalledTimes(1);
+    // blocked hands the issue to a human and leaves it there: no reset/unassign.
+    expect(spies.reset).not.toHaveBeenCalled();
     expect(firstCall(spies.comment)).toBeLessThan(firstCall(spies.reassignToHuman));
-    expect(firstCall(spies.reassignToHuman)).toBeLessThan(firstCall(spies.reset));
     expect(spies.openPullRequest).not.toHaveBeenCalled();
     expect(spies.teardown).toHaveBeenCalledTimes(1);
   });

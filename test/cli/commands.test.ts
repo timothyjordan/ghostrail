@@ -20,7 +20,7 @@ name = "f"
 
 [source]
 kind = "linear"
-project = "TJ"
+team = "TJ"
 eligible = { state = "Todo", label = "factory", unassigned = true }
 
 [agent]

@@ -15,7 +15,7 @@ const lock: Lock = { acquire: async () => true, release: async () => {} };
 function makeConfig(overrides: Partial<GhostrailConfig> = {}): GhostrailConfig {
   return {
     factory: { name: "f", baseBranch: "main" },
-    source: { kind: "linear", project: "TJ", eligible: { labels: ["factory"], unassigned: true } },
+    source: { kind: "linear", team: "TJ", eligible: { labels: ["factory"] } },
     agent: { kind: "claude-code", prompt: "prompts/fix.md", allowedTools: ["Read"] },
     backend: { kind: "local-worktree" },
     gate: { commands: [] },
@@ -60,20 +60,20 @@ describe("buildSource", () => {
     expect(() =>
       buildSource(
         makeConfig({
-          source: { kind: "github-issues", eligible: { labels: [], unassigned: true } },
+          source: { kind: "github-issues", team: "TJ", eligible: { labels: [] } },
         }),
         ctx,
       ),
     ).toThrow(/github-issues/);
   });
 
-  it("throws when the Linear source has no project (team key)", () => {
+  it("throws when the Linear source has no team key", () => {
     expect(() =>
       buildSource(
-        makeConfig({ source: { kind: "linear", eligible: { labels: [], unassigned: true } } }),
+        makeConfig({ source: { kind: "linear", team: "", eligible: { labels: [] } } }),
         ctx,
       ),
-    ).toThrow(/project/);
+    ).toThrow(/team/);
   });
 });
 

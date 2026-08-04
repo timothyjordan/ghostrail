@@ -19,7 +19,7 @@ and `research` with one config-driven CLI. The mapping is direct.
 ## Steps per repo
 
 1. Copy the matching example config from [`examples/`](../examples/) into the
-   repo as `ghostrail.toml` and adjust `source.project`, the `eligible` filter,
+   repo as `ghostrail.toml` and adjust `source.team` (and optional `source.project`), the `eligible` filter,
    and `gate.commands` (mirror that repo's CI, in order).
 2. Port the repo's factory prompt(s) into `prompts/` and point `[agent].prompt`
    at them.
@@ -30,6 +30,23 @@ and `research` with one config-driven CLI. The mapping is direct.
    matches what the bespoke factory produced. Watch it with `ghostrail board`.
 5. Delete the repo's `factory/` (or `scripts/draft-queue.sh`) and its host cron;
    replace the cron with one that runs `ghostrail run` / `ghostrail respond`.
+
+## Eligibility: labels vs a bot user
+
+The `[source].eligible` filter is cumulative (team + project + state + label +
+assignee all AND together). Two ways to mark work for the factory:
+
+- **A label** (`assignee = "unassigned"`, `label = "factory"`): the classic
+  approach. Simple, but the label plus a team-only scope is shared across repos,
+  so two factories on the same team can see each other's issues.
+- **A bot user** (`assignee = "me"`): create a dedicated Linear user, give the
+  factory *its* API key, and enqueue work by assigning issues to it. Each repo's
+  bot is a distinct user, so queues never collide, and the audit trail reads as
+  the bot. This is the recommended model. Set a `project` too to scope tighter.
+
+On a blocked outcome the factory hands the issue back to whoever held it just
+before the bot (from Linear's issue history) and leaves it there; it does not
+re-queue it.
 
 ## Running fully ephemeral (no local checkout)
 

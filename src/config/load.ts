@@ -140,13 +140,14 @@ function validateFactory(ctx: Ctx, root: Record<string, unknown>): FactoryConfig
 
 function validateEligible(ctx: Ctx, source: Record<string, unknown>): EligibleFilter {
   const raw = source.eligible;
-  if (raw === undefined) return { labels: [], unassigned: true };
+  if (raw === undefined) return { labels: [] };
   if (!isTable(raw)) {
     ctx.add("source.eligible", "must be a table");
-    return { labels: [], unassigned: true };
+    return { labels: [] };
   }
   const state = ctx.optionalString(raw, "state", "source.eligible");
-  const unassigned = ctx.optionalBool(raw, "unassigned", "source.eligible", true);
+  // "unassigned" | "me" | a user email/id; omitted means assignee is not filtered.
+  const assignee = ctx.optionalString(raw, "assignee", "source.eligible");
 
   let labels: string[] = [];
   const label = raw.label;
@@ -158,14 +159,18 @@ function validateEligible(ctx: Ctx, source: Record<string, unknown>): EligibleFi
     ctx.add("source.eligible.label", "must be a non-empty string or an array of non-empty strings");
   }
 
-  return state === undefined ? { labels, unassigned } : { state, labels, unassigned };
+  return {
+    labels,
+    ...(state === undefined ? {} : { state }),
+    ...(assignee === undefined ? {} : { assignee }),
+  };
 }
 
 function validateSource(ctx: Ctx, root: Record<string, unknown>): SourceConfig {
   const table = root.source;
   if (!isTable(table)) {
     ctx.add("source", "is required");
-    return { kind: "linear", eligible: { labels: [], unassigned: true } };
+    return { kind: "linear", team: "", eligible: { labels: [] } };
   }
   const kindRaw = ctx.requiredString(table, "kind", "source");
   let kind: SourceKind = "linear";
@@ -176,9 +181,11 @@ function validateSource(ctx: Ctx, root: Record<string, unknown>): SourceConfig {
       ctx.add("source.kind", `must be one of ${SOURCE_KINDS.join(", ")}`);
     }
   }
+  const team = ctx.requiredString(table, "team", "source") ?? "";
   const project = ctx.optionalString(table, "project", "source");
   const eligible = validateEligible(ctx, table);
-  return project === undefined ? { kind, eligible } : { kind, project, eligible };
+  const base: SourceConfig = { kind, team, eligible };
+  return project === undefined ? base : { ...base, project };
 }
 
 function validateAgent(ctx: Ctx, root: Record<string, unknown>): AgentConfig {

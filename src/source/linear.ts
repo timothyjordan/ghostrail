@@ -54,19 +54,47 @@ query EligibleIssues($filter: IssueFilter!, $first: Int!) {
   }
 }`;
 
+/** Scope in which to build a filter: the team key, optional project, and, when
+ * the assignee is `"me"`, the resolved viewer id to match. */
+export interface FilterScope {
+  teamKey?: string;
+  project?: string;
+  viewerId?: string;
+}
+
 /**
- * Build the Linear `IssueFilter` for an eligibility spec: state name, each label
- * (via `and`), unassigned, and optionally scoped to a team key. Only the
- * provided fields are included.
+ * Translate an assignee constraint into a Linear `assignee` sub-filter, or
+ * undefined when there is nothing to filter. `"unassigned"` matches a null
+ * assignee; `"me"` matches `viewerId` (dropped if the viewer is unresolved, so
+ * we never accidentally match everyone); anything containing `@` matches by
+ * email; otherwise by user id.
+ */
+export function assigneeClause(
+  assignee: string | undefined,
+  viewerId?: string,
+): Record<string, unknown> | undefined {
+  if (assignee === undefined) return undefined;
+  if (assignee === "unassigned") return { null: true };
+  if (assignee === "me") return viewerId === undefined ? undefined : { id: { eq: viewerId } };
+  if (assignee.includes("@")) return { email: { eq: assignee } };
+  return { id: { eq: assignee } };
+}
+
+/**
+ * Build the Linear `IssueFilter` for an eligibility spec. Every provided
+ * constraint is combined (implicit AND): team key, project name, state name,
+ * assignee, and each label (via `and`). Only the provided fields are included.
  */
 export function buildIssueFilter(
   eligible: EligibleFilter,
-  teamKey?: string,
+  scope: FilterScope = {},
 ): Record<string, unknown> {
   const filter: Record<string, unknown> = {};
-  if (teamKey !== undefined) filter.team = { key: { eq: teamKey } };
+  if (scope.teamKey !== undefined) filter.team = { key: { eq: scope.teamKey } };
+  if (scope.project !== undefined) filter.project = { name: { eq: scope.project } };
   if (eligible.state !== undefined) filter.state = { name: { eq: eligible.state } };
-  if (eligible.unassigned) filter.assignee = { null: true };
+  const assignee = assigneeClause(eligible.assignee, scope.viewerId);
+  if (assignee !== undefined) filter.assignee = assignee;
   if (eligible.labels.length > 0) {
     filter.and = eligible.labels.map((name) => ({ labels: { some: { name: { eq: name } } } }));
   }
@@ -112,6 +140,56 @@ mutation CommentCreate($input: CommentCreateInput!) {
   commentCreate(input: $input) { success }
 }`;
 
+const ISSUE_HISTORY_QUERY = `
+query IssueHistory($id: String!) {
+  issue(id: $id) {
+    history(first: 50) {
+      nodes { createdAt fromAssignee { id } toAssignee { id } }
+    }
+  }
+}`;
+
+/** One assignment-relevant issue-history entry. */
+export interface HistoryEntry {
+  createdAt: string;
+  fromAssigneeId: string | null;
+  toAssigneeId: string | null;
+}
+
+/** Extract assignment history entries from an `issue.history` payload. */
+export function parseHistory(data: Record<string, unknown>): HistoryEntry[] {
+  const issue = data.issue as { history?: { nodes?: unknown } } | undefined;
+  const nodes = Array.isArray(issue?.history?.nodes) ? issue.history.nodes : [];
+  const out: HistoryEntry[] = [];
+  for (const node of nodes) {
+    if (node === null || typeof node !== "object") continue;
+    const record = node as Record<string, unknown>;
+    const createdAt = record.createdAt;
+    if (typeof createdAt !== "string") continue;
+    const from = (record.fromAssignee as { id?: unknown } | null | undefined)?.id;
+    const to = (record.toAssignee as { id?: unknown } | null | undefined)?.id;
+    out.push({
+      createdAt,
+      fromAssigneeId: typeof from === "string" ? from : null,
+      toAssigneeId: typeof to === "string" ? to : null,
+    });
+  }
+  return out;
+}
+
+/**
+ * The assignee an issue had immediately before the bot (`botId`) was assigned to
+ * it: the `fromAssignee` of the most recent history entry whose `toAssignee` is
+ * the bot. Returns null when there was no prior assignee (or no such event), so
+ * the caller unassigns.
+ */
+export function lastAssigneeBeforeBot(history: HistoryEntry[], botId: string): string | null {
+  const [mostRecent] = history
+    .filter((entry) => entry.toAssigneeId === botId)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return mostRecent === undefined ? null : mostRecent.fromAssigneeId;
+}
+
 /** Resolved, cached identifiers for the acting user and the team's states. */
 interface Bootstrap {
   viewerId: string;
@@ -119,13 +197,25 @@ interface Bootstrap {
 }
 
 export interface LinearSourceOptions {
-  teamKey: string;
+  /** The team key, e.g. "TJ". */
+  team: string;
+  /** Optional Linear project name to scope eligibility to. */
+  project?: string;
   eligible: EligibleFilter;
   /** State to claim into; defaults to "In Progress". */
   inProgressState?: string;
   /** State to reset to; defaults to the eligible state, else "Todo". */
   resetState?: string;
   maxItems?: number;
+}
+
+interface ResolvedOptions {
+  team: string;
+  project?: string;
+  eligible: EligibleFilter;
+  inProgressState: string;
+  resetState: string;
+  maxItems: number;
 }
 
 /**
@@ -136,16 +226,15 @@ export interface LinearSourceOptions {
  */
 export class LinearSource implements Source {
   private readonly request: LinearRequester;
-  private readonly opts: Required<Omit<LinearSourceOptions, "eligible">> & {
-    eligible: EligibleFilter;
-  };
+  private readonly opts: ResolvedOptions;
   private bootstrap?: Bootstrap;
   private readonly uuidByIdentifier = new Map<string, string>();
 
   constructor(request: LinearRequester, opts: LinearSourceOptions) {
     this.request = request;
     this.opts = {
-      teamKey: opts.teamKey,
+      team: opts.team,
+      ...(opts.project === undefined ? {} : { project: opts.project }),
       eligible: opts.eligible,
       inProgressState: opts.inProgressState ?? "In Progress",
       resetState: opts.resetState ?? opts.eligible.state ?? "Todo",
@@ -154,8 +243,15 @@ export class LinearSource implements Source {
   }
 
   async listEligible(): Promise<WorkItem[]> {
+    // Only "me" needs the viewer id, and only then do we pay for a bootstrap.
+    const viewerId =
+      this.opts.eligible.assignee === "me" ? (await this.ensureBootstrap()).viewerId : undefined;
     const data = await this.request(ELIGIBLE_ISSUES_QUERY, {
-      filter: buildIssueFilter(this.opts.eligible, this.opts.teamKey),
+      filter: buildIssueFilter(this.opts.eligible, {
+        teamKey: this.opts.team,
+        ...(this.opts.project === undefined ? {} : { project: this.opts.project }),
+        ...(viewerId === undefined ? {} : { viewerId }),
+      }),
       first: this.opts.maxItems,
     });
     const nodes = parseIssueNodes(data);
@@ -179,10 +275,12 @@ export class LinearSource implements Source {
 
   async reassignToHuman(item: WorkItem): Promise<void> {
     const { viewerId } = await this.ensureBootstrap();
-    await this.request(ISSUE_UPDATE, {
-      id: await this.uuidFor(item),
-      input: { assigneeId: viewerId },
-    });
+    const id = await this.uuidFor(item);
+    // Hand the issue back to whoever held it just before the bot; unassign if
+    // there was no prior assignee.
+    const data = await this.request(ISSUE_HISTORY_QUERY, { id });
+    const target = lastAssigneeBeforeBot(parseHistory(data), viewerId);
+    await this.request(ISSUE_UPDATE, { id, input: { assigneeId: target } });
   }
 
   async reset(item: WorkItem): Promise<void> {
@@ -196,7 +294,7 @@ export class LinearSource implements Source {
 
   private async ensureBootstrap(): Promise<Bootstrap> {
     if (this.bootstrap !== undefined) return this.bootstrap;
-    const data = await this.request(BOOTSTRAP_QUERY, { teamKey: this.opts.teamKey });
+    const data = await this.request(BOOTSTRAP_QUERY, { teamKey: this.opts.team });
     const viewer = data.viewer as { id?: unknown } | undefined;
     const states = (data.workflowStates as { nodes?: unknown } | undefined)?.nodes;
     const stateIdByName = new Map<string, string>();
