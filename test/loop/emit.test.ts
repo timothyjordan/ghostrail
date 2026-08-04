@@ -49,6 +49,7 @@ describe("runTick event emission", () => {
         claim: async () => true,
         comment: async () => {},
         reassignToHuman: async () => {},
+        listComments: async () => [],
         reset: async () => {},
       },
       backend,

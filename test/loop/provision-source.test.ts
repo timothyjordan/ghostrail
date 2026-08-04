@@ -52,6 +52,7 @@ function makeDeps(captured: ProvisionSpec[], repoPath: string): LoopDeps {
       claim: async () => true,
       comment: async () => {},
       reassignToHuman: async () => {},
+      listComments: async () => [],
       reset: async () => {},
     },
     backend,

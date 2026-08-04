@@ -211,7 +211,10 @@ describe("LinearSource.comment", () => {
     expect(create).toBeDefined();
     const input = create?.variables.input as Record<string, unknown>;
     expect(input.issueId).toBe("uuid-a");
-    expect(input.body).toBe("hello world");
+    // The body carries the human text plus the ghostrail marker, so the respond
+    // pass never treats the bot's own comment as feedback.
+    expect(input.body).toContain("hello world");
+    expect(input.body).toContain("<!-- ghostrail -->");
   });
 });
 
