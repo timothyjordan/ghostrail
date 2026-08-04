@@ -58,6 +58,7 @@ const guardrails: Guardrails = {
   timeoutMs: 1000,
   maxCostUsdPerRun: 5,
   claimTtlMs: 1000,
+  concurrency: 1,
 };
 
 function deps(host: GitHost, backend: Backend, agentOutcome: AgentOutcome): RespondDeps {

@@ -23,8 +23,13 @@ ghostrail board                    # watch runs at http://127.0.0.1:4369/
 A tick discovers eligible tracker items and, for each (up to a guardrail), claims
 it, provisions an isolated workspace, runs the agent, gates a successful change,
 and routes the outcome to a PR (done), back to a human (blocked), or a reset
-(failed/noop). A separate `ghostrail respond` folds new human PR comments back
-into their branches. Everything runs under a single global lock.
+(failed/noop). Items run one at a time by default; set `[guardrails].concurrency`
+to process several per tick. A separate `ghostrail respond` folds new human PR
+comments back into their branches. Everything runs under a single global lock.
+
+`ghostrail run` does one tick and exits (pair it with cron for scheduling), while
+`ghostrail watch --interval 5m` runs ticks on a loop until interrupted, the
+built-in alternative to cron.
 
 ## The adapter seams
 

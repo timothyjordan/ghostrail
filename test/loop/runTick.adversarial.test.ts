@@ -91,6 +91,7 @@ function makeConfig(overrides: ConfigOverrides = {}): GhostrailConfig {
       timeoutMs: 1_800_000,
       maxCostUsdPerRun: 50,
       claimTtlMs: 7_200_000,
+      concurrency: 1,
     },
     output: { openPr: overrides.openPr ?? true, autoMerge: false },
   };

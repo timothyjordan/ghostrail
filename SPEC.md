@@ -88,6 +88,7 @@ budget_usd_per_item = 3
 timeout = "30m"
 max_cost_usd_per_run = 5
 claim_ttl = "2h"
+concurrency = 1               # items processed at once per tick (1 = sequential)
 
 [output]
 open_pr = true

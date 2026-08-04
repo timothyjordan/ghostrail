@@ -31,6 +31,7 @@ function config(): GhostrailConfig {
       timeoutMs: 30_000,
       maxCostUsdPerRun: 5,
       claimTtlMs: 30_000,
+      concurrency: 1,
     },
     output: { openPr: true, draft: false, autoMerge: false },
     artifacts: [],
