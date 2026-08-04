@@ -148,10 +148,12 @@ async function runItem(
       title: item.title,
     });
 
+    const source = config.factory.source;
     workspace = await deps.backend.provision({
-      repoPath: deps.repoPath,
+      repoPath: source ?? deps.repoPath,
       baseBranch: config.factory.baseBranch,
       branch: branchName(BRANCH_PREFIX, item.id, item.title),
+      ...(source === undefined ? {} : { clone: true }),
     });
     await emitEvent(deps.events, {
       type: "provisioned",

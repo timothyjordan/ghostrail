@@ -11,7 +11,10 @@
 
 /** How to create an isolated workspace for one item. */
 export interface ProvisionSpec {
-  /** Absolute path to the source git repository on the host. */
+  /**
+   * The source git repository: a local path OR a remote URL. A URL requires
+   * `clone: true`. `git clone`/`git worktree` accept either form of local path.
+   */
   repoPath: string;
   /** Existing ref to branch from (e.g. "main"). Ignored when `mode` is "attach". */
   baseBranch: string;
@@ -22,6 +25,14 @@ export interface ProvisionSpec {
    * an existing `branch` (e.g. a PR's head branch, for the respond pass).
    */
   mode?: "create" | "attach";
+  /**
+   * When true, provision a **fresh full clone** of `repoPath` (which may be a
+   * remote URL) into a throwaway directory, torn down after the run, so nothing
+   * persists. When false/absent, local-worktree adds a worktree off an existing
+   * local repo. The container backend always clones; this flag is for the local
+   * backend.
+   */
+  clone?: boolean;
   /** Container image, for backends that need one. Ignored by local-worktree. */
   image?: string;
 }

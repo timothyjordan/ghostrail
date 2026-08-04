@@ -21,6 +21,12 @@ export type BackendKind = (typeof BACKEND_KINDS)[number];
 export interface FactoryConfig {
   name: string;
   baseBranch: string;
+  /**
+   * Optional clone source (a git URL or path). When set, each run clones it
+   * fresh and tears it down, needing no persisted local checkout. When unset,
+   * the factory operates on the local `--repo`.
+   */
+  source?: string;
 }
 
 export interface EligibleFilter {

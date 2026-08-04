@@ -31,7 +31,8 @@ into their branches. Everything runs under a single global lock.
 - **Source** — where work comes from. Linear today; GitHub Issues and Beads later.
 - **Agent** — the inner loop. `claude-code` headless today; Strands and ACP later.
 - **Backend** — isolation, five verbs. `local-worktree` and `container` today;
-  Firecracker, E2B, and remote sandboxes later.
+  Firecracker, E2B, and remote sandboxes later. Set `[factory].source` to clone
+  a remote fresh per run and keep no local checkout (see the [cutover guide](cutover.md)).
 - **Gate** — the oracle: your CI commands, run in the workspace.
 
 ## Global artifacts

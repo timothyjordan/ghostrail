@@ -1,0 +1,108 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ContainerBackend } from "../../src/backend/container.js";
+import { spawnCollect } from "../../src/backend/proc.js";
+import type { ProvisionSpec, Workspace } from "../../src/backend/types.js";
+
+/** Build a throwaway git repo on `main` with a committed MARKER.txt. */
+async function makeSourceRepo(): Promise<string> {
+  const { mkdtemp } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "ghostrail-cenv-"));
+  const steps: string[][] = [
+    ["git", "-C", dir, "init", "-q", "-b", "main"],
+    ["git", "-C", dir, "config", "user.email", "test@ghostrail.dev"],
+    ["git", "-C", dir, "config", "user.name", "Ghostrail Test"],
+    ["sh", "-c", `printf 'hello' > ${JSON.stringify(join(dir, "MARKER.txt"))}`],
+    ["git", "-C", dir, "add", "-A"],
+    ["git", "-C", dir, "commit", "-q", "-m", "init"],
+  ];
+  for (const step of steps) {
+    const r = await spawnCollect(step);
+    if (r.exitCode !== 0) throw new Error(`source repo setup failed: ${r.stderr.trim()}`);
+  }
+  return dir;
+}
+
+const sh = (script: string): string[] => ["sh", "-c", script];
+const dockerAvailable = await ContainerBackend.isAvailable();
+
+/**
+ * Credential forwarding: the container inherits nothing from the host, so the
+ * configured `forwardEnv` names (and only those, and only when set) must reach
+ * commands run inside the container. This is how the agent and gate get their
+ * secrets (ANTHROPIC_API_KEY, GH_TOKEN, ...) without baking them into the image.
+ */
+const suite = dockerAvailable ? describe : describe.skip;
+
+suite("container backend env forwarding", () => {
+  let source: string;
+  let ws: Workspace | undefined;
+
+  const spec = (branch: string): ProvisionSpec => ({
+    repoPath: source,
+    baseBranch: "main",
+    branch,
+    image: "alpine:3",
+  });
+
+  beforeEach(async () => {
+    source = await makeSourceRepo();
+  });
+
+  afterEach(async () => {
+    if (ws) {
+      const backend = new ContainerBackend();
+      await backend.teardown(ws);
+      ws = undefined;
+    }
+    const { rm } = await import("node:fs/promises");
+    await rm(source, { recursive: true, force: true });
+  });
+
+  it("forwards a configured, set env name into exec", async () => {
+    const backend = new ContainerBackend({
+      forwardEnv: ["MY_SECRET"],
+      env: { MY_SECRET: "s3cr3t-value" },
+    });
+    ws = await backend.provision(spec("work/env-set"));
+    const result = await backend.exec(ws, sh('printf "%s" "$MY_SECRET"'));
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toBe("s3cr3t-value");
+  }, 120_000);
+
+  it("does not forward names that are not in forwardEnv", async () => {
+    const backend = new ContainerBackend({
+      forwardEnv: ["MY_SECRET"],
+      env: { MY_SECRET: "s3cr3t-value", OTHER_SECRET: "should-not-leak" },
+    });
+    ws = await backend.provision(spec("work/env-scoped"));
+    const result = await backend.exec(ws, sh('printf "[%s]" "$OTHER_SECRET"'));
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toBe("[]");
+  }, 120_000);
+
+  it("skips configured names that are unset without failing", async () => {
+    const backend = new ContainerBackend({
+      forwardEnv: ["MY_SECRET", "ABSENT_SECRET"],
+      env: { MY_SECRET: "present" },
+    });
+    ws = await backend.provision(spec("work/env-absent"));
+    const result = await backend.exec(ws, sh('printf "%s/%s" "$MY_SECRET" "$ABSENT_SECRET"'));
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toBe("present/");
+  }, 120_000);
+
+  it("lets a per-call env override a forwarded value", async () => {
+    const backend = new ContainerBackend({
+      forwardEnv: ["MY_SECRET"],
+      env: { MY_SECRET: "from-host" },
+    });
+    ws = await backend.provision(spec("work/env-override"));
+    const result = await backend.exec(ws, sh('printf "%s" "$MY_SECRET"'), {
+      env: { MY_SECRET: "from-call" },
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toBe("from-call");
+  }, 120_000);
+});
