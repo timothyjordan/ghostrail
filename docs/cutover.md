@@ -49,11 +49,17 @@ image = "ghostrail-factory:local"   # the toolchain image (below)
 Pair this with the `container` backend and the run is fully isolated: a fresh
 clone copied into a fresh container, removed on teardown. The container inherits
 nothing from the host, so credentials are forwarded explicitly by name.
-`ANTHROPIC_API_KEY`, `GH_TOKEN`, `GITHUB_TOKEN`, and `LINEAR_API_KEY` forward by
-default (only the names that are actually set), read from the environment after
-the secrets loader has applied them (precedence: repo `.ghostrail.env` over the
-global `secrets.env` over the ambient environment). No secret is baked into the
-image.
+`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, and
+`LINEAR_API_KEY` forward by default (only the names that are actually set), read
+from the environment after the secrets loader has applied them (precedence: repo
+`.ghostrail.env` over the global `secrets.env` over the ambient environment). No
+secret is baked into the image.
+
+The two agent-auth names pick the billing rail: set `ANTHROPIC_API_KEY` for
+metered API usage, or `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) to
+bill a Claude Pro/Max subscription. If both are set the API key wins, so unset it
+to use the subscription. The agent never runs `--bare`, which is what keeps the
+subscription token usable.
 
 The `local-worktree` backend also honors `source`: it clones instead of adding a
 worktree, so you still get a disposable copy off a remote without a container.
