@@ -6,6 +6,28 @@ export type GhRunner = (
   args: readonly string[],
 ) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
 
+/**
+ * Extract the `owner/repo` slug from a git remote URL, or undefined if it is not
+ * a recognizable GitHub remote. Handles the common forms:
+ *   - `https://github.com/owner/repo.git`
+ *   - `https://github.com/owner/repo`
+ *   - `git@github.com:owner/repo.git`
+ *   - `ssh://git@github.com/owner/repo.git`
+ * The slug lets `gh` target the repo explicitly (`--repo owner/repo`), so PRs can
+ * be opened with no local checkout, e.g. after a container pushes the branch.
+ */
+export function parseRepoSlug(remote: string): string | undefined {
+  const trimmed = remote.trim();
+  if (trimmed.length === 0) return undefined;
+  // scp-like SSH form: git@host:owner/repo(.git)
+  const scp = trimmed.match(/^[^@\s]+@[^:\s]+:([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/);
+  if (scp?.[1] !== undefined) return scp[1];
+  // URL form: https://host/owner/repo(.git) or ssh://git@host/owner/repo(.git)
+  const url = trimmed.match(/^[a-z][a-z0-9+.-]*:\/\/[^/\s]+\/([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i);
+  if (url?.[1] !== undefined) return url[1];
+  return undefined;
+}
+
 /** Build `gh pr create` args from a PR spec (one `--label` per label, in order). */
 export function ghOpenPrArgs(spec: PrSpec): string[] {
   const args = [
@@ -76,9 +98,18 @@ function safeJsonArray(text: string): unknown[] {
 /** The GitHub implementation of {@link GitHost} over the `gh` CLI. */
 export class GhHost implements GitHost {
   private readonly run: GhRunner;
+  private readonly repoSlug?: string;
 
-  constructor(run: GhRunner) {
+  /**
+   * @param run The `gh` runner.
+   * @param repoSlug Optional `owner/repo`. When set, every `gh` invocation is
+   * scoped to it with `--repo`, so commands resolve the target repo from the
+   * GitHub API rather than a local checkout. Required for the fully-ephemeral
+   * flow, where the host has no clone.
+   */
+  constructor(run: GhRunner, repoSlug?: string) {
     this.run = run;
+    this.repoSlug = repoSlug;
   }
 
   async openPr(spec: PrSpec): Promise<PrRef> {
@@ -110,10 +141,11 @@ export class GhHost implements GitHost {
   }
 
   private async exec(args: readonly string[]): Promise<{ stdout: string; stderr: string }> {
-    const result = await this.run(args);
+    const scoped = this.repoSlug === undefined ? args : [...args, "--repo", this.repoSlug];
+    const result = await this.run(scoped);
     if (result.exitCode !== 0) {
       throw new Error(
-        `gh ${args.join(" ")} failed: ${result.stderr.trim() || result.stdout.trim()}`,
+        `gh ${scoped.join(" ")} failed: ${result.stderr.trim() || result.stdout.trim()}`,
       );
     }
     return result;
