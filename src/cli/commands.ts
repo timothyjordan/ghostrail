@@ -12,7 +12,12 @@ import { FileLock } from "../lock/file-lock.js";
 import { runTick } from "../loop/engine.js";
 import type { Logger } from "../loop/ports.js";
 import { respondTick } from "../respond/respond.js";
-import { redactSecrets } from "../secrets/redact.js";
+import {
+  applyOverrides,
+  loadEnvOverrides,
+  redactSecrets,
+  secretValuesOf,
+} from "../secrets/index.js";
 import { FileStore } from "../store/file-store.js";
 
 export interface CommandStreams {
@@ -98,6 +103,20 @@ async function loadConfig(
   return { config: parsed.value, globalStore };
 }
 
+/**
+ * Load the global + repo secret files and apply them over `env` in place, with
+ * precedence repo > global > env, then return the secret values for redaction.
+ */
+async function applySecrets(flags: CommandFlags, env: CommandEnv): Promise<string[]> {
+  const globalDir = resolveGlobalDir(
+    { GHOSTRAIL_HOME: env.GHOSTRAIL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
+    homedir(),
+  );
+  const { overrides } = await loadEnvOverrides(globalDir, flags.repo);
+  applyOverrides(env, overrides);
+  return secretValuesOf(env);
+}
+
 /** `ghostrail run`: drain eligible work once. */
 export async function cmdRun(
   argv: readonly string[],
@@ -106,6 +125,7 @@ export async function cmdRun(
   cwd = process.cwd(),
 ): Promise<number> {
   const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
+  const secrets = await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return 1;
   const { config, globalStore } = loaded;
@@ -116,7 +136,6 @@ export async function cmdRun(
     return 1;
   }
 
-  const secrets = [linearApiKey];
   const lock = new FileLock(join(flags.repo, ".factory", "lock"), config.guardrails.claimTtlMs);
   const deps = buildLoopDeps(config, {
     repoPath: flags.repo,
@@ -139,12 +158,12 @@ export async function cmdRespond(
   cwd = process.cwd(),
 ): Promise<number> {
   const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
+  const secrets = await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return 1;
   const { config } = loaded;
 
   const linearApiKey = env.LINEAR_API_KEY ?? "";
-  const secrets = linearApiKey.length > 0 ? [linearApiKey] : [];
   const selfLogins = (env.GHOSTRAIL_SELF_LOGINS ?? "")
     .split(",")
     .map((login) => login.trim())
