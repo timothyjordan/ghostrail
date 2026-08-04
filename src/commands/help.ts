@@ -17,6 +17,7 @@ export function renderHelp(): string {
     "  respond     Fold new human PR comments back into their branches",
     "  board       Serve the run store as a local dashboard",
     "  artifacts   List shared artifacts in the global store",
+    "  claude-setup  Propose/compose the factory Claude profile from your ~/.claude",
     "  help        Show this help",
     "  version     Show the ghostrail version",
     "",

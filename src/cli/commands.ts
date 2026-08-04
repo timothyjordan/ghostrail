@@ -1,9 +1,10 @@
-import { cp, readFile } from "node:fs/promises";
+import { access, cp, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { createBoardServer } from "../board/server.js";
+import { buildProposal, writeProfile } from "../claude-profile/index.js";
 import { parseMergedConfig } from "../config/load.js";
 import type { GhostrailConfig } from "../config/schema.js";
 import { STORE_DIR, buildLoopDeps, buildRespondDeps } from "../factory/build.js";
@@ -117,6 +118,23 @@ async function applySecrets(flags: CommandFlags, env: CommandEnv): Promise<strin
   return secretValuesOf(env);
 }
 
+/** The composed ghostrail Claude profile dir, if one exists (has a settings.json). */
+async function resolveClaudeProfile(env: CommandEnv): Promise<string | undefined> {
+  const dir = join(
+    resolveGlobalDir(
+      { GHOSTRAIL_HOME: env.GHOSTRAIL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
+      homedir(),
+    ),
+    "claude",
+  );
+  try {
+    await access(join(dir, ".claude", "settings.json"));
+    return dir;
+  } catch {
+    return undefined;
+  }
+}
+
 /** `ghostrail run`: drain eligible work once. */
 export async function cmdRun(
   argv: readonly string[],
@@ -136,12 +154,14 @@ export async function cmdRun(
     return 1;
   }
 
+  const claudeProfileDir = await resolveClaudeProfile(env);
   const lock = new FileLock(join(flags.repo, ".factory", "lock"), config.guardrails.claimTtlMs);
   const deps = buildLoopDeps(config, {
     repoPath: flags.repo,
     linearApiKey,
     lock,
     globalStore,
+    ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
     logger: makeLogger(streams, secrets),
   });
 
@@ -169,11 +189,13 @@ export async function cmdRespond(
     .map((login) => login.trim())
     .filter((login) => login.length > 0);
 
+  const claudeProfileDir = await resolveClaudeProfile(env);
   const { deps, config: respondConfig } = buildRespondDeps(config, {
     repoPath: flags.repo,
     linearApiKey,
     lock: { acquire: async () => true, release: async () => {} },
     selfLogins,
+    ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
     logger: makeLogger(streams, secrets),
   });
 
@@ -316,5 +338,99 @@ export async function cmdInit(
     return 1;
   }
   streams.out(`initialized ${template} in ${repo}\n`);
+  return 0;
+}
+
+interface ClaudeSetupFlags {
+  home: string;
+  profile: string;
+  write: boolean;
+  pins: string[];
+}
+
+function parseClaudeSetupFlags(
+  argv: readonly string[],
+  defaults: ClaudeSetupFlags,
+): ClaudeSetupFlags {
+  const flags: ClaudeSetupFlags = { ...defaults, pins: [...defaults.pins] };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const next = argv[i + 1];
+    if (arg === "--write") flags.write = true;
+    else if (arg === "--home" && next !== undefined) {
+      flags.home = next;
+      i++;
+    } else if (arg === "--profile" && next !== undefined) {
+      flags.profile = next;
+      i++;
+    } else if (arg === "--pin" && next !== undefined) {
+      flags.pins.push(next);
+      i++;
+    }
+  }
+  return flags;
+}
+
+/**
+ * `ghostrail claude-setup`: inspect the user's ~/.claude and propose the factory
+ * Claude profile (which CLAUDE.md sections to keep vs drop, which settings are
+ * interactive-only, which skills to pin). Prints the proposal; `--write` composes
+ * the profile.
+ */
+export async function cmdClaudeSetup(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+): Promise<number> {
+  const globalDir = resolveGlobalDir(
+    { GHOSTRAIL_HOME: env.GHOSTRAIL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
+    homedir(),
+  );
+  const flags = parseClaudeSetupFlags(argv, {
+    home: env.HOME ?? homedir(),
+    profile: join(globalDir, "claude"),
+    write: false,
+    pins: ["testbotpro"],
+  });
+
+  const proposal = await buildProposal(flags.home, flags.profile, flags.pins);
+
+  streams.out("Claude profile setup\n");
+  streams.out(`  source:  ${join(flags.home, ".claude")}\n`);
+  streams.out(`  profile: ${join(flags.profile, ".claude")}\n\n`);
+
+  if (!proposal.claudeMd.present) {
+    streams.out("CLAUDE.md: none found in source\n");
+  } else {
+    const keep = proposal.claudeMd.sections.filter((s) => s.verdict === "keep");
+    const drop = proposal.claudeMd.sections.filter((s) => s.verdict === "drop");
+    streams.out(
+      `CLAUDE.md: ${proposal.claudeMd.sections.length} sections (${keep.length} keep, ${drop.length} drop)\n`,
+    );
+    for (const section of drop) streams.out(`  drop  ${section.heading}  (${section.reason})\n`);
+  }
+
+  if (proposal.settings.present) {
+    const dropped = proposal.settings.keys.filter((k) => !k.carried);
+    streams.out(
+      `settings.json: ${proposal.settings.keys.length} keys, ${dropped.length} interactive-only not carried\n`,
+    );
+    for (const key of dropped) streams.out(`  skip  ${key.key}\n`);
+  }
+
+  streams.out("skills:\n");
+  for (const skill of proposal.skills) {
+    streams.out(`  ${skill.pin ? "pin " : "skip"}  ${skill.name}\n`);
+  }
+  for (const missing of proposal.missingPins) {
+    streams.out(`  MISSING (requested via --pin, not installed): ${missing}\n`);
+  }
+
+  if (flags.write) {
+    await writeProfile(proposal);
+    streams.out(`\nwrote profile to ${join(flags.profile, ".claude")}\n`);
+  } else {
+    streams.out("\ndry run: re-run with --write to compose the profile\n");
+  }
   return 0;
 }
