@@ -33,7 +33,13 @@ function config(): GhostrailConfig {
       claimTtlMs: 30_000,
       concurrency: 1,
     },
-    output: { openPr: true, draft: false, autoMerge: false },
+    output: {
+      openPr: true,
+      draft: false,
+      autoMerge: false,
+      branchPrefix: "ghostrail",
+      commitType: "chore",
+    },
     artifacts: [],
   };
 }
@@ -118,7 +124,7 @@ describe("end-to-end tick", () => {
 
     // The PR was opened against the branch the loop provisioned.
     const branch = captured?.headBranch ?? "";
-    expect(branch).toMatch(/^fix\/tj-1/);
+    expect(branch).toMatch(/^ghostrail\/tj-1/);
 
     // The agent's file was really committed and pushed to the remote.
     const onRemote = await spawnCollect(["git", "-C", bare, "rev-parse", "--verify", branch]);

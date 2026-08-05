@@ -123,6 +123,7 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
   const publisher = new GitHubPublisher(backend, host, {
     baseBranch: config.factory.baseBranch,
     draft: config.output.draft,
+    commitType: config.output.commitType,
   });
   return {
     repoPath: ctx.repoPath,

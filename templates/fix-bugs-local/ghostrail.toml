@@ -12,7 +12,7 @@ eligible = { state = "Todo", label = "factory", assignee = "unassigned" }
 
 [agent]
 kind = "claude-code"
-prompt = "prompts/fix-bug.md"
+prompt = "prompts/resolve-issue.md"
 # default allowed_tools = ["Read", "Edit", "Write", "Bash", "Grep", "Glob"]
 
 [backend]

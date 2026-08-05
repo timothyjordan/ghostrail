@@ -13,7 +13,7 @@ eligible = { state = "Todo", label = "factory", assignee = "unassigned" }
 
 [agent]
 kind = "claude-code"
-prompt = "prompts/fix-bug.md"
+prompt = "prompts/resolve-issue.md"
 
 [backend]
 kind = "local-worktree"

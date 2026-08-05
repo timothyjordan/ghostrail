@@ -103,7 +103,15 @@ export interface OutputConfig {
   draft: boolean;
   /** Hard-defaults to false. A human owns every merge. */
   autoMerge: boolean;
+  /** Prefix for work branches, e.g. `ghostrail/<id>-<slug>`. Neutral, not "fix". */
+  branchPrefix: string;
+  /** Default conventional-commit type when the agent does not declare one. */
+  commitType: string;
 }
+
+/** Defaults for the output block (neutral, work-type-agnostic). */
+export const DEFAULT_BRANCH_PREFIX = "ghostrail";
+export const DEFAULT_COMMIT_TYPE = "chore";
 
 export interface GhostrailConfig {
   factory: FactoryConfig;

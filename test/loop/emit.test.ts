@@ -21,7 +21,13 @@ function makeConfig(): GhostrailConfig {
       claimTtlMs: 1000,
       concurrency: 1,
     },
-    output: { openPr: true, draft: false, autoMerge: false },
+    output: {
+      openPr: true,
+      draft: false,
+      autoMerge: false,
+      branchPrefix: "ghostrail",
+      commitType: "chore",
+    },
     artifacts: [],
   };
 }

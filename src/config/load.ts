@@ -9,6 +9,8 @@ import {
   DEFAULT_ALLOWED_TOOLS,
   DEFAULT_BACKEND_KIND,
   DEFAULT_BASE_BRANCH,
+  DEFAULT_BRANCH_PREFIX,
+  DEFAULT_COMMIT_TYPE,
   DEFAULT_GUARDRAILS,
   type EligibleFilter,
   type FactoryConfig,
@@ -273,7 +275,13 @@ function validateGuardrails(ctx: Ctx, root: Record<string, unknown>): Guardrails
 
 function validateOutput(ctx: Ctx, root: Record<string, unknown>): OutputConfig {
   const table = root.output;
-  const defaults: OutputConfig = { openPr: true, draft: false, autoMerge: false };
+  const defaults: OutputConfig = {
+    openPr: true,
+    draft: false,
+    autoMerge: false,
+    branchPrefix: DEFAULT_BRANCH_PREFIX,
+    commitType: DEFAULT_COMMIT_TYPE,
+  };
   if (table === undefined) return defaults;
   if (!isTable(table)) {
     ctx.add("output", "must be a table");
@@ -283,6 +291,8 @@ function validateOutput(ctx: Ctx, root: Record<string, unknown>): OutputConfig {
     openPr: ctx.optionalBool(table, "open_pr", "output", true),
     draft: ctx.optionalBool(table, "draft", "output", false),
     autoMerge: ctx.optionalBool(table, "auto_merge", "output", false),
+    branchPrefix: ctx.optionalString(table, "branch_prefix", "output") ?? DEFAULT_BRANCH_PREFIX,
+    commitType: ctx.optionalString(table, "commit_type", "output") ?? DEFAULT_COMMIT_TYPE,
   };
 }
 

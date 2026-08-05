@@ -37,9 +37,6 @@ export interface LoopDeps {
 
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
 
-/** Branch prefix for factory work. */
-const BRANCH_PREFIX = "fix";
-
 /** Emit an event to the sink if present; recording never breaks a run. */
 async function emitEvent(sink: EventSink | undefined, event: RunEvent): Promise<void> {
   if (sink === undefined) return;
@@ -158,7 +155,7 @@ async function runItem(
     workspace = await deps.backend.provision({
       repoPath: source ?? deps.repoPath,
       baseBranch: config.factory.baseBranch,
-      branch: branchName(BRANCH_PREFIX, item.id, item.title),
+      branch: branchName(config.output.branchPrefix, item.id, item.title),
       ...(source === undefined ? {} : { clone: true }),
       ...(config.backend.image === undefined ? {} : { image: config.backend.image }),
     });
@@ -239,7 +236,7 @@ async function route(
       return { itemId: item.id, state: "failed", error: outcome.error };
 
     case "done":
-      return routeDone(deps, config, item, workspace, outcome.summary, logger);
+      return routeDone(deps, config, item, workspace, outcome.summary, outcome.type, logger);
   }
 }
 
@@ -249,6 +246,7 @@ async function routeDone(
   item: WorkItem,
   workspace: Workspace,
   summary: string,
+  type: string | undefined,
   logger: Logger,
 ): Promise<RunResult> {
   if (config.gate.commands.length > 0) {
@@ -270,7 +268,7 @@ async function routeDone(
     if (!config.output.openPr) {
       return { itemId: item.id, state: "done", summary, gate };
     }
-    const pr = await deps.publisher.openPullRequest(item, workspace, summary);
+    const pr = await deps.publisher.openPullRequest(item, workspace, summary, type);
     logger.info(`${item.id}: opened ${pr.url}`);
     return { itemId: item.id, state: "done", summary, gate, prUrl: pr.url };
   }
@@ -278,7 +276,7 @@ async function routeDone(
   if (!config.output.openPr) {
     return { itemId: item.id, state: "done", summary };
   }
-  const pr = await deps.publisher.openPullRequest(item, workspace, summary);
+  const pr = await deps.publisher.openPullRequest(item, workspace, summary, type);
   logger.info(`${item.id}: opened ${pr.url}`);
   return { itemId: item.id, state: "done", summary, prUrl: pr.url };
 }
