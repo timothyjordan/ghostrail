@@ -103,6 +103,12 @@ and `gh pr create` runs on the host but targets the repo explicitly with
 `--repo owner/repo` (derived from `source`, or the local `origin`), so the PR
 opens even with no local checkout.
 
+No token goes in the `source` URL. The private-repo clone authenticates with a
+per-run git credential helper that reads `GH_TOKEN`/`GITHUB_TOKEN` from the
+environment, so `origin` stays a clean URL; the in-container push then uses the
+image's baked `gh` credential helper against the forwarded `GH_TOKEN`. Use a plain
+`https://github.com/owner/repo.git` as `source`.
+
 Two limits to know for the container path today: the run uses `ANTHROPIC_API_KEY`
 for the agent rather than a host Claude profile (a host profile dir is not visible
 inside the container), and a live end-to-end container run needs a machine with a

@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import process from "node:process";
+import { CLONE_TOKEN_ENV, cloneCredentialArgs } from "./git-credentials.js";
 import { spawnCollect } from "./proc.js";
 import type {
   Backend,
@@ -31,7 +33,13 @@ export class LocalWorktreeBackend implements Backend {
 
     if (spec.clone === true) {
       // A fresh full clone (repoPath may be a remote URL); teardown just deletes it.
-      const clone = await spawnCollect(["git", "clone", "--quiet", spec.repoPath, dir]);
+      const token = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN;
+      const credArgs = cloneCredentialArgs(spec.repoPath, token !== undefined);
+      const cloneOpts = token === undefined ? {} : { env: { [CLONE_TOKEN_ENV]: token } };
+      const clone = await spawnCollect(
+        ["git", ...credArgs, "clone", "--quiet", spec.repoPath, dir],
+        cloneOpts,
+      );
       if (clone.exitCode !== 0) {
         throw new Error(
           `local-clone provision failed: ${clone.stderr.trim() || clone.stdout.trim()}`,

@@ -32,4 +32,8 @@ RUN apt-get update \
 RUN corepack enable \
  && npm install -g @anthropic-ai/claude-code
 
+# Route GitHub https auth through gh's credential helper, so an in-container
+# `git push` authenticates from the forwarded GH_TOKEN (no token in any URL).
+RUN git config --system credential."https://github.com".helper "!gh auth git-credential"
+
 WORKDIR /work

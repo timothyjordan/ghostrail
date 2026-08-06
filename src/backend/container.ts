@@ -10,6 +10,7 @@ import {
   dockerRmArgs,
   dockerRunArgs,
 } from "./docker.js";
+import { CLONE_TOKEN_ENV, cloneCredentialArgs } from "./git-credentials.js";
 import { spawnCollect } from "./proc.js";
 import type {
   Backend,
@@ -86,7 +87,13 @@ export class ContainerBackend implements Backend {
     await mkdir(join(tmpdir(), "ghostrail-cc"), { recursive: true });
 
     try {
-      const clone = await spawnCollect(["git", "clone", "--quiet", spec.repoPath, hostClone]);
+      const token = this.env.GH_TOKEN ?? this.env.GITHUB_TOKEN;
+      const credArgs = cloneCredentialArgs(spec.repoPath, token !== undefined);
+      const cloneOpts = token === undefined ? {} : { env: { [CLONE_TOKEN_ENV]: token } };
+      const clone = await spawnCollect(
+        ["git", ...credArgs, "clone", "--quiet", spec.repoPath, hostClone],
+        cloneOpts,
+      );
       if (clone.exitCode !== 0) throw new Error(`git clone failed: ${clone.stderr.trim()}`);
       // "create" makes a new branch off the base; "attach" checks out an existing branch.
       const checkoutArgs =
