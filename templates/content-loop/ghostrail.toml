@@ -34,3 +34,6 @@ timeout = "30m"
 open_pr = true
 draft = true                   # content PRs open as drafts
 auto_merge = false
+
+[respond]                      # fold PR + tracker feedback back into the draft
+prompt = "prompts/respond.md"

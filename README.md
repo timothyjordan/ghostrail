@@ -20,7 +20,7 @@ A software factory is thin glue over three primitive layers: where work comes fr
 
 ```bash
 npm i -g ghostrail
-ghostrail init fix-bugs-local     # or: content-loop
+ghostrail init code-local     # or: content-loop
 export LINEAR_API_KEY=...          # a Linear personal API key; gh must be authed
 ghostrail run                      # one tick: claim, isolate, run, gate, open PRs
 ghostrail respond                  # fold new human PR comments back into branches

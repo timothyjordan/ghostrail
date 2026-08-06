@@ -12,7 +12,7 @@ of your CI, and opens a pull request. It never merges.
 
 ```bash
 npm i -g ghostrail
-ghostrail init fix-bugs-local     # or: content-loop
+ghostrail init code-local     # or: content-loop
 export LINEAR_API_KEY=...          # a Linear personal API key
 ghostrail run                      # one tick: claim, isolate, run, gate, open PRs
 ghostrail board                    # watch runs at http://127.0.0.1:4369/

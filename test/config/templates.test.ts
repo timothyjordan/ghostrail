@@ -11,8 +11,8 @@ function templateToml(name: string): Promise<string> {
 }
 
 describe("shipped quickstart templates", () => {
-  it("fix-bugs-local parses as a code factory with a CI gate", async () => {
-    const result = parseConfig(await templateToml("fix-bugs-local"));
+  it("code-local parses as a code factory with a CI gate", async () => {
+    const result = parseConfig(await templateToml("code-local"));
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.gate.commands.length).toBeGreaterThan(0);

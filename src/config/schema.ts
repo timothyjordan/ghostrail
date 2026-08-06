@@ -73,6 +73,12 @@ export interface GateConfig {
   commands: string[];
 }
 
+/** Optional respond stage config: its own prompt for folding in feedback. */
+export interface RespondConfigSection {
+  /** Prompt file for the respond agent (reads `.ghostrail/feedback.md`). */
+  prompt: string;
+}
+
 /** Optional triage stage: decompose large issues into ordered sub-issues. */
 export interface TriageConfig {
   /** Prompt file for the triage agent (which writes the decomposition plan). */
@@ -123,6 +129,8 @@ export interface GhostrailConfig {
   output: OutputConfig;
   /** Names of global shared artifacts to stage into each run's workspace. */
   artifacts: string[];
+  /** Optional respond stage config; when set, `ghostrail respond` uses its prompt. */
+  respond?: RespondConfigSection;
   /** Optional triage stage config; `ghostrail triage` requires it. */
   triage?: TriageConfig;
 }

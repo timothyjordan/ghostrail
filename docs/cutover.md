@@ -19,18 +19,23 @@ and `research` with one config-driven CLI. The mapping is direct.
 
 ## Steps per repo
 
-1. Copy the matching example config from [`examples/`](../examples/) into the
-   repo as `ghostrail.toml` and adjust `source.team` (and optional `source.project`), the `eligible` filter,
+1. Run `ghostrail init code-local` (code repos) or `ghostrail init content-loop`
+   (content repos) in the repo. This scaffolds `ghostrail.toml` and the full
+   prompt set (`prompts/resolve-issue.md`, `respond.md`, `triage.md`) without
+   clobbering anything that already exists (use `--force` to overwrite). Then
+   adjust `source.team` (and optional `source.project`), the `eligible` filter,
    and `gate.commands` (mirror that repo's CI, in order).
-2. Port the repo's factory prompt(s) into `prompts/` and point `[agent].prompt`
-   at them.
+2. Edit the scaffolded prompts to add repo specifics (stack, conventions), rather
+   than hand-authoring them. They already emit the `.ghostrail/result.json` the
+   factory expects.
 3. For content repos, put the shared references (voice, formats, strategy, rules)
    in your global store (`~/.config/ghostrail/artifacts/`) once, and list them in
    `[artifacts]`. They then apply across every content factory without copying.
 4. Verify parity: run `ghostrail run` on a labeled test issue and confirm the PR
    matches what the bespoke factory produced. Watch it with `ghostrail board`.
 5. Delete the repo's `factory/` (or `scripts/draft-queue.sh`) and its host cron;
-   replace the cron with one that runs `ghostrail run` / `ghostrail respond`.
+   replace the cron with one that runs `ghostrail run` / `ghostrail respond` /
+   `ghostrail triage` (or a single `ghostrail watch`).
 
 ## Eligibility: labels vs a bot user
 

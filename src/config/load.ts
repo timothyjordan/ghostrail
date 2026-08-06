@@ -18,6 +18,7 @@ import {
   type GhostrailConfig,
   type Guardrails,
   type OutputConfig,
+  type RespondConfigSection,
   SOURCE_KINDS,
   type SourceConfig,
   type SourceKind,
@@ -335,9 +336,26 @@ export function validateConfigObject(root: Record<string, unknown>): Result<Ghos
     output: validateOutput(ctx, root),
     artifacts: validateArtifacts(ctx, root),
   };
+  const respond = validateRespond(ctx, root);
+  if (respond !== undefined) config.respond = respond;
   const triage = validateTriage(ctx, root);
   if (triage !== undefined) config.triage = triage;
   return ctx.errors.length > 0 ? err(ctx.errors) : ok(config);
+}
+
+/** Validate the optional `[respond]` block; undefined when absent. */
+function validateRespond(
+  ctx: Ctx,
+  root: Record<string, unknown>,
+): RespondConfigSection | undefined {
+  const table = root.respond;
+  if (table === undefined) return undefined;
+  if (!isTable(table)) {
+    ctx.add("respond", "must be a table");
+    return undefined;
+  }
+  const prompt = ctx.requiredString(table, "prompt", "respond") ?? "";
+  return { prompt };
 }
 
 /** Validate the optional `[triage]` block; undefined when absent. */
