@@ -39,6 +39,9 @@ claim_ttl = "2h"
 open_pr = true
 auto_merge = false
 
+[respond]                      # `ghostrail respond` folds PR + tracker comments in
+prompt = "prompts/respond.md"
+
 [triage]                       # decompose large issues into ordered sub-issues
 prompt = "prompts/triage.md"   # a ghostrail-format triage prompt committed in echotime
 eligible = { state = "Todo", label = "triage", assignee = "unassigned" }

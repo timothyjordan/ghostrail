@@ -26,7 +26,7 @@ describe("cmdInit", () => {
 
   it("scaffolds a known template into the repo", async () => {
     const { streams } = capture();
-    expect(await cmdInit(["fix-bugs-local"], streams, repo)).toBe(0);
+    expect(await cmdInit(["code-local"], streams, repo)).toBe(0);
     expect(await readFile(join(repo, "ghostrail.toml"), "utf8")).toContain("[factory]");
     expect(await readFile(join(repo, "prompts", "resolve-issue.md"), "utf8")).toContain(
       "result.json",

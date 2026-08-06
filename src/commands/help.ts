@@ -12,7 +12,7 @@ export function renderHelp(): string {
     "  ghostrail <command> [options]",
     "",
     "Commands:",
-    "  init <t>    Scaffold a repo from a template (fix-bugs-local, content-loop)",
+    "  init <t>    Scaffold a repo from a template (code-local, content-loop)",
     "  run         Drain eligible work once: claim, isolate, run, gate, open PRs",
     "  watch       Run ticks on an interval until interrupted (no cron needed)",
     "  triage      Decompose large issues in the triage queue into sub-issues",

@@ -191,7 +191,12 @@ export function buildRespondDeps(
   const respondConfig: RespondConfig = {
     label: "ghostrail",
     selfLogins: ctx.selfLogins ?? [],
-    agent: config.agent,
+    // Use the dedicated respond prompt when configured; fall back to the work
+    // prompt otherwise (which won't reference the feedback file, so set [respond]).
+    agent:
+      config.respond === undefined
+        ? config.agent
+        : { ...config.agent, prompt: config.respond.prompt },
     guardrails: config.guardrails,
   };
   return { deps, config: respondConfig };

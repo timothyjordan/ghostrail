@@ -36,6 +36,9 @@ timeout = "30m"
 open_pr = true
 auto_merge = false             # a human owns every merge
 
+[respond]                      # `ghostrail respond` folds PR + tracker comments back in
+prompt = "prompts/respond.md"
+
 [triage]                       # `ghostrail triage` decomposes large issues
 prompt = "prompts/triage.md"
 eligible = { state = "Todo", label = "triage", assignee = "unassigned" }

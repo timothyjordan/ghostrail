@@ -1,6 +1,6 @@
-import { access, cp, readFile } from "node:fs/promises";
+import { access, copyFile, mkdir, readFile, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { createBoardServer } from "../board/server.js";
@@ -440,13 +440,44 @@ export async function cmdArtifacts(
 }
 
 /** The quickstart templates bundled with the package. */
-export const TEMPLATES = ["fix-bugs-local", "content-loop"] as const;
+export const TEMPLATES = ["code-local", "content-loop"] as const;
 
 function templatesDir(): string {
   return fileURLToPath(new URL("../../templates", import.meta.url));
 }
 
-/** `ghostrail init <template>`: scaffold a repo from a quickstart template. */
+/** True if a path exists. */
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The files a template scaffolds into a repo: `ghostrail.toml` and everything
+ * under `prompts/`. The template's own README is intentionally excluded, so
+ * scaffolding into an existing repo never drops template docs on it.
+ */
+async function scaffoldFiles(srcDir: string): Promise<string[]> {
+  const entries = await readdir(srcDir, { recursive: true });
+  const wanted: string[] = [];
+  for (const rel of entries) {
+    const normalized = rel.split(sep).join("/");
+    if (normalized !== "ghostrail.toml" && !normalized.startsWith("prompts/")) continue;
+    if ((await stat(join(srcDir, rel))).isDirectory()) continue;
+    wanted.push(rel);
+  }
+  return wanted;
+}
+
+/**
+ * `ghostrail init <template> [--repo <path>] [--force]`: scaffold `ghostrail.toml`
+ * and `prompts/` from a quickstart template. Safe for a fresh OR an existing repo:
+ * existing files are left untouched (skipped) unless `--force` is given.
+ */
 export async function cmdInit(
   argv: readonly string[],
   streams: CommandStreams,
@@ -454,12 +485,15 @@ export async function cmdInit(
 ): Promise<number> {
   let template: string | undefined;
   let repo = cwd;
+  let force = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = argv[i + 1];
     if ((arg === "--repo" || arg === "-C") && next !== undefined) {
       repo = next;
       i++;
+    } else if (arg === "--force" || arg === "-f") {
+      force = true;
     } else if (arg !== undefined && !arg.startsWith("-")) {
       template ??= arg;
     }
@@ -467,22 +501,37 @@ export async function cmdInit(
 
   if (template === undefined || !(TEMPLATES as readonly string[]).includes(template)) {
     streams.err(
-      `usage: ghostrail init <template> [--repo <path>]\ntemplates: ${TEMPLATES.join(", ")}\n`,
+      `usage: ghostrail init <template> [--repo <path>] [--force]\ntemplates: ${TEMPLATES.join(", ")}\n`,
     );
     return 1;
   }
 
+  const srcDir = join(templatesDir(), template);
+  const written: string[] = [];
+  const skipped: string[] = [];
   try {
-    await cp(join(templatesDir(), template), repo, {
-      recursive: true,
-      force: false,
-      errorOnExist: false,
-    });
+    for (const rel of await scaffoldFiles(srcDir)) {
+      const to = join(repo, rel);
+      if (!force && (await pathExists(to))) {
+        skipped.push(rel);
+        continue;
+      }
+      await mkdir(dirname(to), { recursive: true });
+      await copyFile(join(srcDir, rel), to);
+      written.push(rel);
+    }
   } catch (error) {
     streams.err(`init failed: ${error instanceof Error ? error.message : String(error)}\n`);
     return 1;
   }
-  streams.out(`initialized ${template} in ${repo}\n`);
+
+  streams.out(`initialized ${template} in ${repo}: wrote ${written.length} file(s)`);
+  if (skipped.length > 0) {
+    streams.out(
+      `, kept ${skipped.length} existing (${skipped.join(", ")}; use --force to overwrite)`,
+    );
+  }
+  streams.out("\n");
   return 0;
 }
 

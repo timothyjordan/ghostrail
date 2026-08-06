@@ -1,8 +1,8 @@
-# fix-bugs-local: a code factory on your own hardware, zero infrastructure.
-# Point it at a repo and a tracker label; it fixes bugs and opens PRs you merge.
+# code-local: a code factory on your own hardware, zero infrastructure.
+# Point it at a repo and a tracker queue; it resolves issues and opens PRs you merge.
 
 [factory]
-name = "fix-bugs"
+name = "code-local"
 base_branch = "main"
 
 [source]
@@ -35,3 +35,10 @@ timeout = "30m"
 [output]
 open_pr = true
 auto_merge = false             # a human owns every merge
+
+[respond]                      # `ghostrail respond` folds PR + tracker comments back in
+prompt = "prompts/respond.md"
+
+[triage]                       # `ghostrail triage` splits large issues into sub-issues
+prompt = "prompts/triage.md"
+eligible = { state = "Todo", label = "triage", assignee = "unassigned" }
