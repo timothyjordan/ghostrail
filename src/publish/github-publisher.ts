@@ -40,13 +40,15 @@ export class GitHubPublisher implements Publisher {
     item: WorkItem,
     workspace: Workspace,
     summary: string,
+    commitType?: string,
   ): Promise<PullRequest> {
+    const type = commitType ?? this.commitType;
     await this.git(workspace, ["add", "-A"]);
     const commit = await this.backend.exec(workspace, [
       "git",
       "commit",
       "-m",
-      commitMessage(item.id, item.title, this.commitType),
+      commitMessage(item.id, item.title, type),
     ]);
     if (commit.exitCode !== 0) {
       throw new Error(
@@ -59,7 +61,7 @@ export class GitHubPublisher implements Publisher {
     return this.host.openPr({
       baseBranch: this.baseBranch,
       headBranch: workspace.branch,
-      title: commitMessage(item.id, item.title, this.commitType),
+      title: commitMessage(item.id, item.title, type),
       body: prBody(item, summary),
       labels: this.labels,
       draft: this.draft,

@@ -28,8 +28,20 @@ export function parseAgentResult(raw: string): AgentOutcome {
   const status = record.status;
 
   switch (status) {
-    case "done":
-      return { status: "done", summary: asString(record.summary) };
+    case "done": {
+      // An optional conventional-commit type (feat/fix/docs/refactor/chore/...),
+      // lowercased word chars only; ignored if malformed.
+      const rawType = record.type;
+      const type =
+        typeof rawType === "string" && /^[a-z]+$/.test(rawType.trim().toLowerCase())
+          ? rawType.trim().toLowerCase()
+          : undefined;
+      return {
+        status: "done",
+        summary: asString(record.summary),
+        ...(type === undefined ? {} : { type }),
+      };
+    }
     case "noop":
       return { status: "noop" };
     case "blocked": {

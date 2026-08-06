@@ -76,7 +76,7 @@ eligible = { state = "Todo", label = "factory", assignee = "unassigned" }
 
 [agent]                       # the inner loop
 kind = "claude-code"          # claude-code | strands | acp | pty:<cmd>
-prompt = "prompts/fix-bug.md"
+prompt = "prompts/resolve-issue.md"
 allowed_tools = ["Read", "Edit", "Write", "Bash", "Grep", "Glob"]
 
 [backend]                     # isolation, the optionality layer
@@ -96,6 +96,8 @@ concurrency = 1               # items processed at once per tick (1 = sequential
 [output]
 open_pr = true
 auto_merge = false            # hard default; a human owns merge
+branch_prefix = "ghostrail"   # work branches: ghostrail/<id>-<slug> (neutral, not "fix")
+commit_type = "chore"         # default conventional-commit type; the agent can override per issue
 
 [triage]                      # optional: `ghostrail triage` splits large issues
 prompt = "prompts/triage.md"  # the agent writes a decomposition plan

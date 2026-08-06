@@ -66,7 +66,12 @@ export interface TriageSource extends Source {
 
 /** The outcome an agent reports after working an item. */
 export type AgentOutcome =
-  | { status: "done"; summary: string }
+  | {
+      status: "done";
+      summary: string;
+      /** Conventional-commit type the agent chose (feat/fix/docs/...); sets the commit + PR title. */
+      type?: string;
+    }
   | { status: "blocked"; questions: string }
   | { status: "failed"; error: string }
   | { status: "noop" };
@@ -117,7 +122,13 @@ export interface PullRequest {
 
 /** Opens the pull request for a green run. Never merges. */
 export interface Publisher {
-  openPullRequest(item: WorkItem, workspace: Workspace, summary: string): Promise<PullRequest>;
+  /** Open a PR for a green run. `commitType` overrides the default conventional-commit type. */
+  openPullRequest(
+    item: WorkItem,
+    workspace: Workspace,
+    summary: string,
+    commitType?: string,
+  ): Promise<PullRequest>;
 }
 
 /** A single-holder lock (the `flock` analog) so only one run executes at a time. */

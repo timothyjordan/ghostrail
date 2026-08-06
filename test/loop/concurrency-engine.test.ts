@@ -33,7 +33,13 @@ function makeConfig(concurrency: number, maxItemsPerRun: number): GhostrailConfi
       claimTtlMs: 1000,
       concurrency,
     },
-    output: { openPr: false, draft: false, autoMerge: false },
+    output: {
+      openPr: false,
+      draft: false,
+      autoMerge: false,
+      branchPrefix: "ghostrail",
+      commitType: "chore",
+    },
     artifacts: [],
   };
 }
