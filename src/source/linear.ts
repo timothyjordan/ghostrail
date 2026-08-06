@@ -45,7 +45,8 @@ interface IssueNode {
   id: string;
   identifier: string;
   title: string;
-  url: string;
+  /** Optional: a node is kept even without a url (which is only for display). */
+  url?: string;
 }
 
 export const ELIGIBLE_ISSUES_QUERY = `
@@ -111,13 +112,10 @@ export function parseIssueNodes(data: Record<string, unknown>): IssueNode[] {
     if (node === null || typeof node !== "object") continue;
     const record = node as Record<string, unknown>;
     const { id, identifier, title, url } = record;
-    if (
-      typeof id === "string" &&
-      typeof identifier === "string" &&
-      typeof title === "string" &&
-      typeof url === "string"
-    ) {
-      parsed.push({ id, identifier, title, url });
+    // Require the identifying fields; `url` is display-only, so a node without it
+    // is still kept (mapped with url undefined) rather than silently dropped.
+    if (typeof id === "string" && typeof identifier === "string" && typeof title === "string") {
+      parsed.push({ id, identifier, title, ...(typeof url === "string" ? { url } : {}) });
     }
   }
   return parsed;
@@ -294,7 +292,11 @@ export class LinearSource implements TriageSource {
     });
     const nodes = parseIssueNodes(data);
     for (const node of nodes) this.uuidByIdentifier.set(node.identifier, node.id);
-    return nodes.map((node) => ({ id: node.identifier, title: node.title, url: node.url }));
+    return nodes.map((node) => ({
+      id: node.identifier,
+      title: node.title,
+      ...(node.url === undefined ? {} : { url: node.url }),
+    }));
   }
 
   async claim(item: WorkItem): Promise<boolean> {
