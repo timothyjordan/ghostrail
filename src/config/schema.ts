@@ -47,7 +47,10 @@ export interface EligibleFilter {
 
 export interface SourceConfig {
   kind: SourceKind;
-  /** The tracker team key (required). For Linear, the team's key e.g. "TJ". */
+  /**
+   * The tracker team key. Required for `linear` (its team key, e.g. "TJ"); empty
+   * for source kinds that scope differently (GitHub Issues uses owner/repo).
+   */
   team: string;
   /** Optional project within the team to scope eligibility to (Linear project name). */
   project?: string;

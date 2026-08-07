@@ -185,7 +185,12 @@ function validateSource(ctx: Ctx, root: Record<string, unknown>): SourceConfig {
       ctx.add("source.kind", `must be one of ${SOURCE_KINDS.join(", ")}`);
     }
   }
-  const team = ctx.requiredString(table, "team", "source") ?? "";
+  // `team` is a Linear concept (its team key). Other source kinds scope
+  // differently (GitHub Issues by owner/repo), so only require it for Linear.
+  const team =
+    (kind === "linear"
+      ? ctx.requiredString(table, "team", "source")
+      : ctx.optionalString(table, "team", "source")) ?? "";
   const project = ctx.optionalString(table, "project", "source");
   const eligible = validateEligible(ctx, table);
   const base: SourceConfig = { kind, team, eligible };
