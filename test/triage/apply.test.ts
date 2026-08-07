@@ -31,6 +31,7 @@ function makeFakeSource() {
 
   const source: TriageSource = {
     // Base Source methods
+    listSubIssues: (async () => []) as TriageSource["listSubIssues"],
     listEligible: notImplemented("listEligible") as Source["listEligible"],
     claim: notImplemented("claim") as unknown as Source["claim"],
     listComments: (async (): Promise<Comment[]> => []) as Source["listComments"],

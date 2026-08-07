@@ -16,3 +16,5 @@ coverage/
 .ghostrail.env
 
 .DS_Store
+# macOS AppleDouble sidecars (._foo next to foo)
+._*
