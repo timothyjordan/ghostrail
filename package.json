@@ -1,6 +1,6 @@
 {
   "name": "ghostrail",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Open source software factory for coding agents. Config-driven loops, pluggable isolation backends, human merge gate.",
   "keywords": [
     "ai-agents",
@@ -24,7 +24,14 @@
   "bin": {
     "ghostrail": "dist/bin.js"
   },
-  "files": ["dist", "templates", "docker", "LICENSE", "NOTICE", "README.md"],
+  "files": [
+    "dist",
+    "templates",
+    "docker",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
   "engines": {
     "node": ">=22"
   },
@@ -37,7 +44,8 @@
     "format": "biome format --write .",
     "test": "vitest run",
     "test:unit": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "prepublishOnly": "pnpm lint && pnpm typecheck && pnpm test:unit && pnpm build"
   },
   "devDependencies": {
     "@biomejs/biome": "1.9.4",
