@@ -446,6 +446,14 @@ function templatesDir(): string {
   return fileURLToPath(new URL("../../templates", import.meta.url));
 }
 
+/** The bundled agent skill, installed into a repo so `/ghostrail` works there. */
+function skillSourceFile(): string {
+  return fileURLToPath(new URL("../../skill/ghostrail/SKILL.md", import.meta.url));
+}
+
+/** Where the agent skill lands in a repo (Claude Code's repo-local skill dir). */
+export const SKILL_DEST = join(".claude", "skills", "ghostrail", "SKILL.md");
+
 /** True if a path exists. */
 async function pathExists(path: string): Promise<boolean> {
   try {
@@ -474,9 +482,10 @@ async function scaffoldFiles(srcDir: string): Promise<string[]> {
 }
 
 /**
- * `ghostrail init <template> [--repo <path>] [--force]`: scaffold `ghostrail.toml`
- * and `prompts/` from a quickstart template. Safe for a fresh OR an existing repo:
- * existing files are left untouched (skipped) unless `--force` is given.
+ * `ghostrail init <template> [--repo <path>] [--force] [--no-skill]`: scaffold
+ * `ghostrail.toml`, `prompts/`, and the `/ghostrail` agent skill from a quickstart
+ * template. Safe for a fresh OR an existing repo: existing files are left
+ * untouched (skipped) unless `--force` is given.
  */
 export async function cmdInit(
   argv: readonly string[],
@@ -486,6 +495,7 @@ export async function cmdInit(
   let template: string | undefined;
   let repo = cwd;
   let force = false;
+  let skill = true;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = argv[i + 1];
@@ -494,6 +504,8 @@ export async function cmdInit(
       i++;
     } else if (arg === "--force" || arg === "-f") {
       force = true;
+    } else if (arg === "--no-skill") {
+      skill = false;
     } else if (arg !== undefined && !arg.startsWith("-")) {
       template ??= arg;
     }
@@ -501,7 +513,7 @@ export async function cmdInit(
 
   if (template === undefined || !(TEMPLATES as readonly string[]).includes(template)) {
     streams.err(
-      `usage: ghostrail init <template> [--repo <path>] [--force]\ntemplates: ${TEMPLATES.join(", ")}\n`,
+      `usage: ghostrail init <template> [--repo <path>] [--force] [--no-skill]\ntemplates: ${TEMPLATES.join(", ")}\n`,
     );
     return 1;
   }
@@ -520,6 +532,19 @@ export async function cmdInit(
       await copyFile(join(srcDir, rel), to);
       written.push(rel);
     }
+
+    // The agent skill, so `/ghostrail customize` works in this repo right after
+    // init. Same non-clobbering rule as the rest of the scaffold.
+    if (skill) {
+      const to = join(repo, SKILL_DEST);
+      if (!force && (await pathExists(to))) {
+        skipped.push(SKILL_DEST);
+      } else {
+        await mkdir(dirname(to), { recursive: true });
+        await copyFile(skillSourceFile(), to);
+        written.push(SKILL_DEST);
+      }
+    }
   } catch (error) {
     streams.err(`init failed: ${error instanceof Error ? error.message : String(error)}\n`);
     return 1;
@@ -532,6 +557,9 @@ export async function cmdInit(
     );
   }
   streams.out("\n");
+  if (written.includes(SKILL_DEST)) {
+    streams.out("run /ghostrail customize in your coding agent to tailor the prompts\n");
+  }
   return 0;
 }
 

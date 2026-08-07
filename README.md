@@ -27,6 +27,13 @@ ghostrail respond                  # fold new human PR comments back into branch
 ghostrail board                    # watch runs at http://127.0.0.1:4369/
 ```
 
+`init` also installs a `/ghostrail` skill into the repo, so you can drive the
+factory from your coding agent. The one worth knowing:
+**`/ghostrail customize`** reads the repo (stack, CI workflow, test conventions)
+and proposes edits that turn the generic scaffold into a factory that fits this
+codebase. Also `doctor`, `status`, `init`, `run`, `respond`, `triage`. Pass
+`--no-skill` to `init` to skip installing it.
+
 `ghostrail artifacts` lists the shared references in your global store
 (`~/.config/ghostrail/artifacts/`), staged into each run so the same voice and
 rules apply across every factory instance.

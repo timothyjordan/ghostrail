@@ -27,7 +27,9 @@ and `research` with one config-driven CLI. The mapping is direct.
    and `gate.commands` (mirror that repo's CI, in order).
 2. Edit the scaffolded prompts to add repo specifics (stack, conventions), rather
    than hand-authoring them. They already emit the `.ghostrail/result.json` the
-   factory expects.
+   factory expects. `init` also installs a `/ghostrail` agent skill, so the
+   fastest path is to run **`/ghostrail customize`** in your coding agent: it
+   reads the repo and proposes those edits (plus `gate.commands`) for you.
 3. For content repos, put the shared references (voice, formats, strategy, rules)
    in your global store (`~/.config/ghostrail/artifacts/`) once, and list them in
    `[artifacts]`. They then apply across every content factory without copying.

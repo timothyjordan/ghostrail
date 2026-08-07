@@ -34,6 +34,18 @@ built-in alternative to cron. `ghostrail triage` is a separate stage that
 decomposes large issues into ordered sub-issues (the agent writes a plan;
 ghostrail creates the sub-issues), enabled by a `[triage]` config section.
 
+## Driving it from your coding agent
+
+`ghostrail init` also installs a `/ghostrail` agent skill into the repo
+(`.claude/skills/ghostrail/`), so you can work from inside your coding agent
+instead of the shell. Pass `--no-skill` to skip it.
+
+- `/ghostrail customize` — reads the repo (stack, CI workflow, test conventions)
+  and proposes concrete edits to the scaffolded prompts and `[gate].commands`, so
+  the generic scaffold becomes a factory that fits this codebase.
+- `/ghostrail doctor` — config parses, prompts exist, credentials set, image built.
+- `/ghostrail init`, `status`, `run`, `respond`, `triage`.
+
 ## The adapter seams
 
 - **Source** — where work comes from. Linear today; GitHub Issues and Beads later.
