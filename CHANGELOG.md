@@ -4,6 +4,41 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-08-08
+
+Drive the factory from inside your coding agent.
+
+### Added
+
+- **`ghostrail skill`** installs a `/ghostrail` agent skill into the coding
+  agents you actually have configured (detected, not assumed). It is idempotent:
+  it prints a checklist of what it would change, then installs or updates as
+  needed, and a re-run with nothing to do is a no-op. `--project` commits the
+  skill with a repo instead of your user config, `--agent a,b` targets specific
+  agents, `--link` keeps one shared copy symlinked from each, `--check` reports
+  whether your copy is stale, and `uninstall` removes it.
+- **`ghostrail install`** puts the CLI on your PATH and installs the skill in one
+  step. It pins to the running version, so `npx ghostrail@x.y.z install` gives
+  you exactly x.y.z.
+- **`ghostrail self-update`** upgrades the CLI, then installs that version's
+  skill.
+- The skill's headline command is **`/ghostrail customize`**: it reads the repo
+  (stack, CI workflow, test conventions) and proposes the edits that turn the
+  generic scaffold into a factory that fits your codebase. Also `doctor`,
+  `status`, `init`, and passthroughs for `run` / `respond` / `triage`.
+
+### Changed
+
+- `ghostrail init` no longer writes into `.claude/`. It scaffolds the repo's own
+  files and points you at `ghostrail skill`, so nothing lands outside the repo
+  as a side effect.
+
+### Notes
+
+- Uninstall only removes skills that are actually ghostrail's, matched on the
+  skill's frontmatter name. A different product's skill that happens to share the
+  directory name is left alone.
+
 ## [0.1.0] - 2026-08-07
 
 The first real release: Phase 0 complete. Ghostrail turns a repo into a software
@@ -62,5 +97,6 @@ the result against a mirror of your CI, and opens a pull request. It never merge
 
 - Placeholder publish to reserve the `ghostrail` package name on npm.
 
+[0.2.0]: https://github.com/timothyjordan/ghostrail/releases/tag/v0.2.0
 [0.1.0]: https://github.com/timothyjordan/ghostrail/releases/tag/v0.1.0
 [0.0.0]: https://github.com/timothyjordan/ghostrail/releases/tag/v0.0.0
