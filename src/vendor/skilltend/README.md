@@ -48,9 +48,25 @@ Everything that differs from the a14y source, so the diff is auditable:
 5. **Module resolution + formatting.** Relative imports carry `.js` for NodeNext,
    and files are Biome-formatted to ghostrail's style.
 
+6. **Corrected four project-local skills directories.** For `cursor`, `copilot`,
+   `gemini`, and `opencode`, upstream pointed a project-local install at the
+   agent's own directory (`.cursor/skills` and friends). Those agents read the
+   shared `.agents/skills` convention in a project; the per-agent directory is
+   only the *global* location, which upstream already had right. Verified against
+   [vercel-labs/skills](https://github.com/vercel-labs/skills), whose agent list
+   is maintained by PRs from the agent authors. Worth porting back upstream.
+
+## Agent directory data
+
+The authority is [vercel-labs/skills](https://github.com/vercel-labs/skills)
+(`src/agents.ts`), which carries 76 agents and takes PRs from agent authors. All
+11 entries here were checked against it: every `globalSkillsDir` matched, and the
+four `localDir` values above were corrected.
+
+Two other npm sources disagree with it and with each other, so prefer vercel-labs:
+`@skillkit/agents` maps `codex`, `cline`, and `antigravity` to per-agent project
+directories where vercel-labs (and this registry) use `.agents/skills`.
+
 ## Not yet done
 
-- **Widen the agent registry.** Currently 11 agents, inherited from a14y.
-  [`@skillkit/agents`](https://www.npmjs.com/package/@skillkit/agents) is
-  Apache-2.0 and covers ~21, including their skills directories — worth porting
-  as attributed data.
+- **Widen the agent registry** from 11 toward vercel-labs' 76 (see TJ-1469).
