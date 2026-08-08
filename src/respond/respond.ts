@@ -2,7 +2,13 @@ import { writeWorkspaceFile } from "../backend/fs.js";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, Guardrails } from "../config/schema.js";
 import type { Agent, AgentOutcome, Comment, Logger, Source, WorkItem } from "../loop/ports.js";
-import { GHOSTRAIL_MARKER, type GitHost, type OpenPr, type PrComment } from "../publish/githost.js";
+import {
+  GHOSTRAIL_MARKER,
+  type GitHost,
+  type OpenPr,
+  type PrComment,
+  gitAddAllArgs,
+} from "../publish/githost.js";
 import { latestTimestamp, selectNewComments } from "./select.js";
 import type { WatermarkStore } from "./store.js";
 
@@ -218,7 +224,7 @@ async function routeRespond(
 
 /** Commit and push the agent's changes to the PR branch. Returns false if there was nothing to commit. */
 async function commitAndPush(backend: Backend, workspace: Workspace): Promise<boolean> {
-  await backend.exec(workspace, ["git", "add", "-A"]);
+  await backend.exec(workspace, ["git", ...gitAddAllArgs()]);
   const commit = await backend.exec(workspace, [
     "git",
     "commit",
