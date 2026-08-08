@@ -67,6 +67,15 @@ Two other npm sources disagree with it and with each other, so prefer vercel-lab
 `@skillkit/agents` maps `codex`, `cline`, and `antigravity` to per-agent project
 directories where vercel-labs (and this registry) use `.agents/skills`.
 
+7. **Widened the agent registry from 11 to 60**, ported from vercel-labs/skills.
+   Entries are inert until detected, so breadth costs nothing for users who do not
+   have a given agent installed.
+
 ## Not yet done
 
-- **Widen the agent registry** from 11 toward vercel-labs' 76 (see TJ-1469).
+- 16 of vercel-labs' 76 agents are not ported: those with no `globalSkillsDir`
+  or no detectable directory (`eve`, `promptscript`, `kimchi`, `minimax-code`,
+  `zcode`, `universal`), and those whose path resolution needs logic beyond a
+  simple join (`openclaw`, `astrbot`, `codebuddy`, `continue`, `jazz`,
+  `kimi-code-cli`, `replit`, `devin`, `dexto`, `loaf`). Port them individually if
+  someone needs them.
