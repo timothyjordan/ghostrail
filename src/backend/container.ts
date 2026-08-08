@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import {
+  CONTAINER_PROFILE_DIR,
   DEFAULT_CONTAINER_IMAGE,
   dockerCpArgs,
   dockerExecArgs,
@@ -112,7 +113,32 @@ export class ContainerBackend implements Backend {
         throw new Error(`docker cp failed: ${cp.stderr.trim()}`);
       }
 
-      return { id, backend: KIND, ref: name, branch: spec.branch };
+      // The container shares no filesystem with the host, so a profile has to be
+      // copied in; the agent then points HOME at the in-container path.
+      let profilePath: string | undefined;
+      if (spec.profileDir !== undefined) {
+        const mk = await docker(dockerExecArgs(name, ["mkdir", "-p", CONTAINER_PROFILE_DIR], {}));
+        if (mk.exitCode !== 0) {
+          await docker(dockerRmArgs(name));
+          throw new Error(`profile mkdir failed: ${mk.stderr.trim()}`);
+        }
+        const cpProfile = await docker(
+          dockerCpArgs(`${spec.profileDir}/.`, name, CONTAINER_PROFILE_DIR),
+        );
+        if (cpProfile.exitCode !== 0) {
+          await docker(dockerRmArgs(name));
+          throw new Error(`profile copy failed: ${cpProfile.stderr.trim()}`);
+        }
+        profilePath = CONTAINER_PROFILE_DIR;
+      }
+
+      return {
+        id,
+        backend: KIND,
+        ref: name,
+        branch: spec.branch,
+        ...(profilePath === undefined ? {} : { profilePath }),
+      };
     } finally {
       await rm(hostClone, { recursive: true, force: true });
     }

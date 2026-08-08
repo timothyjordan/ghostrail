@@ -109,10 +109,11 @@ environment, so `origin` stays a clean URL; the in-container push then uses the
 image's baked `gh` credential helper against the forwarded `GH_TOKEN`. Use a plain
 `https://github.com/owner/repo.git` as `source`.
 
-Two limits to know for the container path today: the run uses `ANTHROPIC_API_KEY`
-for the agent rather than a host Claude profile (a host profile dir is not visible
-inside the container), and a live end-to-end container run needs a machine with a
-built image and real credentials. `local-worktree` remains the zero-setup default.
+A composed ghostrail Claude profile (see `ghostrail claude-setup`) now works on
+the container path too: it is copied into the container at provision, outside the
+repo directory so it can never be committed, and the agent points `HOME` at it
+there. One limit remains: a live end-to-end container run needs a machine with the
+image built and real credentials. `local-worktree` remains the zero-setup default.
 
 ## The self-improvement loop
 

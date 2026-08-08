@@ -33,6 +33,8 @@ export interface LoopDeps {
   events?: EventSink;
   /** Optional global store for staging shared artifacts into the workspace. */
   globalStore?: GlobalStore;
+  /** Host path to the composed Claude profile, staged into each workspace. */
+  claudeProfileDir?: string;
 }
 
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
@@ -158,6 +160,7 @@ async function runItem(
       branch: branchName(config.output.branchPrefix, item.id, item.title),
       ...(source === undefined ? {} : { clone: true }),
       ...(config.backend.image === undefined ? {} : { image: config.backend.image }),
+      ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
     });
     await emitEvent(deps.events, {
       type: "provisioned",

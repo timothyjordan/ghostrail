@@ -35,6 +35,13 @@ export interface ProvisionSpec {
   clone?: boolean;
   /** Container image, for backends that need one. Ignored by local-worktree. */
   image?: string;
+  /**
+   * Host path to a composed Claude profile to make available to the run. A
+   * backend that isolates the filesystem must copy it in; one that shares the
+   * host filesystem can use it where it is. Either way the resulting
+   * backend-local path comes back as {@link Workspace.profilePath}.
+   */
+  profileDir?: string;
 }
 
 /** A provisioned, isolated working copy. Opaque handle addressed by `ref`. */
@@ -50,6 +57,13 @@ export interface Workspace {
   ref: string;
   /** The branch the work happens on. */
   branch: string;
+  /**
+   * Where {@link ProvisionSpec.profileDir} ended up, expressed in the backend's
+   * own address space: the host path for local-worktree, a path inside the
+   * container for container. Undefined when no profile was requested. The agent
+   * must use this rather than the host path, which may not exist in the backend.
+   */
+  profilePath?: string;
 }
 
 export interface ExecOptions {

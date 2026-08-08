@@ -87,6 +87,13 @@ export class ClaudeCodeAgent implements Agent {
 
   async run(context: AgentContext): Promise<AgentOutcome> {
     const { backend, workspace, item, agent, guardrails } = context;
+    // Precedence matters. `workspace.profilePath` is the path in the BACKEND's
+    // address space — the host dir for local-worktree, an in-container dir for
+    // container — so it always wins. The constructor's host path is only a
+    // fallback for a backend that shares the host filesystem and reports no
+    // path; on an isolating backend it would point at nothing, which is why a
+    // backend that stages a profile must report where it put it.
+    const profileDir = workspace.profilePath ?? this.profileDir;
 
     const template = await readFile(backend, workspace, agent.prompt);
     if (template === undefined) {
@@ -98,16 +105,16 @@ export class ClaudeCodeAgent implements Agent {
       allowedTools: agent.allowedTools,
       addDir: ".",
       maxBudgetUsd: guardrails.budgetUsdPerItem,
-      ...(this.profileDir === undefined
+      ...(profileDir === undefined
         ? {}
-        : { settingsPath: join(this.profileDir, ".claude", "settings.json") }),
+        : { settingsPath: join(profileDir, ".claude", "settings.json") }),
     });
 
     const run = await backend.exec(workspace, ["claude", ...args], {
       timeoutMs: guardrails.timeoutMs,
-      ...(this.profileDir === undefined
+      ...(profileDir === undefined
         ? {}
-        : { env: { HOME: this.profileDir, CLAUDE_CONFIG_DIR: join(this.profileDir, ".claude") } }),
+        : { env: { HOME: profileDir, CLAUDE_CONFIG_DIR: join(profileDir, ".claude") } }),
     });
     if (run.timedOut) {
       return { status: "failed", error: "agent timed out" };

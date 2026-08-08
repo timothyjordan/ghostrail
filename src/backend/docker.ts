@@ -7,6 +7,12 @@ export const DEFAULT_CONTAINER_IMAGE = "alpine:3";
 export const CONTAINER_WORKDIR = "/work";
 
 /**
+ * Where a staged Claude profile lands inside the container. Deliberately outside
+ * {@link CONTAINER_WORKDIR} so it is never part of the repo the agent commits.
+ */
+export const CONTAINER_PROFILE_DIR = "/ghostrail-profile";
+
+/**
  * Build `docker run` args for a long-lived, detached container that idles until
  * torn down. The container is named `name`, works out of {@link CONTAINER_WORKDIR},
  * and runs `sleep infinity` so commands can be `docker exec`'d into it.
@@ -39,8 +45,8 @@ export function dockerExecArgs(
 }
 
 /** Build `docker cp` args to copy host `source` into `name`'s work dir. */
-export function dockerCpArgs(source: string, name: string): string[] {
-  return ["cp", source, `${name}:${CONTAINER_WORKDIR}`];
+export function dockerCpArgs(source: string, name: string, dest = CONTAINER_WORKDIR): string[] {
+  return ["cp", source, `${name}:${dest}`];
 }
 
 /** Build `docker rm -f` args to force-remove container `name`. */

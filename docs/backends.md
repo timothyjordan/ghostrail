@@ -20,7 +20,7 @@ selecting one fails loudly rather than silently degrading.
 | **Workspace** | A git worktree (or a full clone with `[factory].source`) in the system temp dir | A fresh container per item, with a clone copied in |
 | **Setup** | None. Git is all you need | Docker, plus a toolchain image you build once |
 | **Isolation** | Process-level only. The agent runs on the host, in a directory | Filesystem and process isolated from the host |
-| **Host environment** | Inherited: the agent sees your env and your Claude profile | Inherited by nothing. Only the env names in `forward_env` cross the boundary |
+| **Host environment** | Inherited: the agent sees your env and your Claude profile | Inherited by nothing. Only the env names in `forward_env` cross, plus a Claude profile if configured (copied in) |
 | **Speed** | Fastest. No image pull, no container start | Slower per item: clone, copy, start, tear down |
 | **Blast radius** | Whatever the agent's allowed tools permit on your machine | The container, which is destroyed on teardown |
 | **Concurrency** | N worktrees | N containers |
@@ -54,9 +54,11 @@ Two things to know before you pick it:
   factory image once (`scripts/build-factory-image.sh`) and point
   `[backend].image` at it. The conformance default, `alpine:3`, is only enough for
   the test suite.
-- **The Claude profile does not cross into the container** today, so a container
-  run authenticates from `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` rather
-  than a composed profile.
+- **A composed Claude profile does cross into the container.** It is copied in at
+  provision, outside the repo directory so it is never committed, and the agent's
+  `HOME` points at the in-container copy. Agent *authentication* is still an env
+  var (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`) — the profile carries
+  pinned skills, `CLAUDE.md`, and settings, not credentials.
 
 Reach for it when a run should not be able to touch the host: unattended
 schedules, shared machines, or work you have not reviewed.
