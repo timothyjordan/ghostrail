@@ -1,7 +1,7 @@
 import type { Backend, Workspace } from "../backend/types.js";
 import type { Publisher, PullRequest, WorkItem } from "../loop/ports.js";
 import type { GitHost } from "./githost.js";
-import { commitMessage, prBody } from "./githost.js";
+import { commitMessage, gitAddAllArgs, prBody } from "./githost.js";
 
 export interface PublisherOptions {
   baseBranch: string;
@@ -43,7 +43,7 @@ export class GitHubPublisher implements Publisher {
     commitType?: string,
   ): Promise<PullRequest> {
     const type = commitType ?? this.commitType;
-    await this.git(workspace, ["add", "-A"]);
+    await this.git(workspace, gitAddAllArgs());
     const commit = await this.backend.exec(workspace, [
       "git",
       "commit",
