@@ -64,8 +64,19 @@ tag matches `package.json`, runs lint/typecheck/tests/build, checks the package
 contents (the `bin` shebang, both templates and their prompts, the Dockerfile, and
 that every advertised command appears in `help`), and publishes with provenance.
 
-Requires an `NPM_TOKEN` repository secret: an npm **automation** token, which is
-what lets CI publish on a 2FA-protected account.
+Auth is npm **Trusted Publishing** (OIDC): the workflow exchanges its GitHub
+Actions OIDC token for a short-lived registry token at publish time, so there is
+no long-lived `NPM_TOKEN` secret to leak or rotate.
+
+One-time setup on npmjs.com: open the `ghostrail` package → **Settings** →
+**Trusted Publisher** → GitHub Actions, and point it at this repository with
+workflow filename `release.yml`. Allowed action: `npm publish`.
+
+Provenance (the Sigstore attestation binding a tarball to its source commit and
+build) requires a **public** repository, so the workflow gates that flag on
+visibility: releases cut while the repo is private publish unattested, and the
+first release after it goes public attests automatically. Provenance is
+per-version, so earlier versions stay unattested — it cannot be backfilled.
 
 ## License
 
