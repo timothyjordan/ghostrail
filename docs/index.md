@@ -41,6 +41,7 @@ ghostrail creates the sub-issues), enabled by a `[triage]` config section.
 - **Backend** — isolation, five verbs. `local-worktree` and `container` today;
   Firecracker, E2B, and remote sandboxes later. Set `[factory].source` to clone
   a remote fresh per run and keep no local checkout (see the [cutover guide](cutover.md)).
+  Which one to use, and what each actually isolates: [choosing a backend](backends.md).
 - **Gate** — the oracle: your CI commands, run in the workspace.
 
 ## Global artifacts
