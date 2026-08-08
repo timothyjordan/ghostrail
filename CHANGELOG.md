@@ -4,6 +4,35 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-08-08
+
+### Fixed
+
+- **A container run now uses your composed Claude profile.** It previously
+  pointed `HOME` at a host directory that does not exist inside the container, so
+  pinned skills, `CLAUDE.md`, and the headless-safe `settings.json` were silently
+  absent and the run fell back to whatever the bare image had. The profile is now
+  copied into the container at provision — outside the repo directory, so it can
+  never be committed — and the agent uses the path the backend reports rather
+  than a host path. `local-worktree` is unchanged.
+- **`ghostrail skill --project` wrote to the wrong directory** for Cursor, GitHub
+  Copilot, Gemini CLI, and OpenCode. Those agents read the shared
+  `.agents/skills` convention inside a project; the per-agent directory is only
+  the global location. A project install therefore landed somewhere the agent
+  never looks.
+
+### Added
+
+- **The skill installer now knows 60 coding agents**, up from 11 — Goose, Droid,
+  Qwen Code, Kilo, Crush, Amp, Trae and many more. Entries are inert until
+  detected, so this costs nothing if you do not have a given agent installed.
+
+### Notes
+
+- Agent directories are taken from
+  [vercel-labs/skills](https://github.com/vercel-labs/skills), whose list is
+  maintained by pull requests from the agent authors, and are pinned by tests.
+
 ## [0.2.0] - 2026-08-08
 
 Drive the factory from inside your coding agent.
@@ -97,6 +126,7 @@ the result against a mirror of your CI, and opens a pull request. It never merge
 
 - Placeholder publish to reserve the `ghostrail` package name on npm.
 
+[0.3.0]: https://github.com/timothyjordan/ghostrail/releases/tag/v0.3.0
 [0.2.0]: https://github.com/timothyjordan/ghostrail/releases/tag/v0.2.0
 [0.1.0]: https://github.com/timothyjordan/ghostrail/releases/tag/v0.1.0
 [0.0.0]: https://github.com/timothyjordan/ghostrail/releases/tag/v0.0.0
