@@ -34,7 +34,7 @@ rules apply across every factory instance.
 ## Self-host and cutover
 
 Ghostrail builds itself: [`ghostrail.toml`](./ghostrail.toml) +
-[`prompts/fix-bug.md`](./prompts/fix-bug.md) point the factory at its own repo.
+[`prompts/resolve-issue.md`](./prompts/resolve-issue.md) point the factory at its own repo.
 To replace the bespoke bash factories in `echotime`, `tjwrite`, and `research`,
 see [`docs/cutover.md`](./docs/cutover.md) and the configs in
 [`examples/`](./examples/).
