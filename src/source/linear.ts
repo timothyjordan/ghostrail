@@ -135,6 +135,22 @@ mutation IssueCreate($input: IssueCreateInput!) {
   issueCreate(input: $input) { success issue { id identifier title url } }
 }`;
 
+const ISSUE_CHILDREN_QUERY = `
+query IssueChildren($id: String!) {
+  issue(id: $id) {
+    children(first: 100) {
+      nodes { id identifier title url }
+    }
+  }
+}`;
+
+/** Extract child issues from an `issue.children` payload, skipping malformed nodes. */
+export function parseChildIssues(data: Record<string, unknown>): IssueNode[] {
+  const issue = data.issue as { children?: { nodes?: unknown } } | undefined;
+  const nodes = Array.isArray(issue?.children?.nodes) ? issue.children.nodes : [];
+  return parseIssueNodes({ issues: { nodes } });
+}
+
 const ISSUE_RELATION_CREATE = `
 mutation IssueRelationCreate($input: IssueRelationCreateInput!) {
   issueRelationCreate(input: $input) { success }
@@ -341,6 +357,19 @@ export class LinearSource implements TriageSource {
       id: await this.uuidFor(item),
       input: stateId === undefined ? { assigneeId: null } : { stateId, assigneeId: null },
     });
+  }
+
+  async listSubIssues(parent: WorkItem): Promise<WorkItem[]> {
+    // Resolves the human identifier directly, so triage can check for existing
+    // children on a retry without a prior listEligible.
+    const data = await this.request(ISSUE_CHILDREN_QUERY, { id: parent.id });
+    const nodes = parseChildIssues(data);
+    for (const node of nodes) this.uuidByIdentifier.set(node.identifier, node.id);
+    return nodes.map((node) => ({
+      id: node.identifier,
+      title: node.title,
+      ...(node.url === undefined ? {} : { url: node.url }),
+    }));
   }
 
   async createSubIssue(parent: WorkItem, spec: SubIssueSpec): Promise<WorkItem> {

@@ -27,6 +27,13 @@ function subIssueSpec(
  *
  * Sub-issues are created unassigned on purpose: a human approves each by
  * assigning it to the factory bot, which drops it into the fix queue.
+ *
+ * **Resumable.** A previous run that died partway leaves real sub-issues behind,
+ * so the plan is matched against the parent's existing children by title and
+ * reuses them rather than creating duplicates. Blocked-by links are only made
+ * when one side is newly created: if both already existed, the earlier run made
+ * that link. The parent is marked decomposed last, so an interrupted run leaves
+ * it in the triage queue to be retried.
  */
 export async function applyTriagePlan(
   source: TriageSource,
@@ -41,9 +48,26 @@ export async function applyTriagePlan(
     return { itemId: parent.id, state: "noop" };
   }
 
+  // Index the parent's existing children by title so a retry reuses them.
+  const existing = new Map<string, WorkItem>();
+  for (const child of await source.listSubIssues(parent)) {
+    const key = child.title.trim();
+    if (!existing.has(key)) existing.set(key, child);
+  }
+
   const created: WorkItem[] = [];
+  const isNew: boolean[] = [];
+  let reused = 0;
   for (const spec of plan.subIssues) {
+    const match = existing.get(spec.title.trim());
+    if (match !== undefined) {
+      created.push(match);
+      isNew.push(false);
+      reused++;
+      continue;
+    }
     created.push(await source.createSubIssue(parent, subIssueSpec(spec.title, spec.description)));
+    isNew.push(true);
   }
 
   for (let i = 0; i < plan.subIssues.length; i++) {
@@ -52,7 +76,9 @@ export async function applyTriagePlan(
     if (blocked === undefined) continue;
     for (const dep of deps) {
       const blocker = created[dep];
-      if (blocker !== undefined) await source.linkBlockedBy(blocked, blocker);
+      // Skip a link whose endpoints both predate this run: already linked.
+      if (blocker === undefined || (isNew[i] !== true && isNew[dep] !== true)) continue;
+      await source.linkBlockedBy(blocked, blocker);
     }
   }
 
@@ -62,6 +88,8 @@ export async function applyTriagePlan(
     `Triage: split into ${created.length} sub-issue(s).${plan.reason ? ` ${plan.reason}` : ""}\n\n${list}\n\nAssign one to the factory bot to start work.`,
   );
   await source.markDecomposed(parent);
-  logger.info(`${parent.id}: triage split into ${created.length}`);
+  logger.info(
+    `${parent.id}: triage split into ${created.length}${reused > 0 ? ` (${reused} reused)` : ""}`,
+  );
   return { itemId: parent.id, state: "split", createdIds: created.map((sub) => sub.id) };
 }

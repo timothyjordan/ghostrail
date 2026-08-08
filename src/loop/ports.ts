@@ -56,6 +56,11 @@ export interface SubIssueSpec {
  * only `ghostrail triage` requires it.
  */
 export interface TriageSource extends Source {
+  /**
+   * Sub-issues that already exist under `parent`. Lets triage resume without
+   * duplicating work when a previous run failed partway.
+   */
+  listSubIssues(parent: WorkItem): Promise<WorkItem[]>;
   /** Create a sub-issue under `parent` (same team), unassigned. Returns its item. */
   createSubIssue(parent: WorkItem, spec: SubIssueSpec): Promise<WorkItem>;
   /** Record that `blocked` is blocked by `blocker`. */

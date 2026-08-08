@@ -77,6 +77,7 @@ function makeSource(opts?: { claim?: boolean }): TriageSource {
   let subCount = 0;
   return {
     listEligible: vi.fn(async () => [{ id: "TJ-1", title: "Bug" }]),
+    listSubIssues: vi.fn(async () => []),
     claim: vi.fn(async () => opts?.claim ?? true),
     comment: vi.fn(async () => {}),
     listComments: vi.fn(async () => []),
