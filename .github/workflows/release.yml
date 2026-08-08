@@ -4,15 +4,16 @@ name: Release
 # Cut a release by bumping package.json, updating CHANGELOG.md, merging, then:
 #   git tag v0.1.0 && git push origin v0.1.0
 #
-# Requires the NPM_TOKEN repository secret: an npm **automation** token
-# (Access Tokens -> Generate -> Automation), which bypasses 2FA for CI.
+# Auth is npm Trusted Publishing (OIDC) — no long-lived secret. It needs a
+# one-time setup on npmjs.com: the ghostrail package's Trusted Publisher must
+# point at this repo and this workflow filename (release.yml).
 on:
   push:
     tags: ["v*"]
 
 permissions:
   contents: read
-  id-token: write # npm provenance
+  id-token: write # OIDC: both the publish auth and the provenance attestation
 
 jobs:
   publish:
@@ -29,6 +30,13 @@ jobs:
           node-version: 22
           cache: pnpm
           registry-url: https://registry.npmjs.org
+
+      # Node 22 ships npm 10, but Trusted Publishing needs npm 11.5.1+. Older
+      # CLIs still sign sigstore provenance yet do not use the OIDC token as
+      # actual auth, so the publish PUT lands without credentials and npm
+      # returns a misleading 404. Upgrade in place.
+      - name: Upgrade npm for Trusted Publishing
+        run: npm install -g npm@latest
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -76,7 +84,8 @@ jobs:
               || { echo "help is missing '$cmd'" >&2; exit 1; }
           done
 
+      # Trusted Publishing: with `id-token: write` above and `registry-url` set
+      # by setup-node, npm exchanges the GitHub Actions OIDC token for a
+      # short-lived registry token at publish time. No NPM_TOKEN involved.
       - name: Publish to npm
         run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
