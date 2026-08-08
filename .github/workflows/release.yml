@@ -87,5 +87,19 @@ jobs:
       # Trusted Publishing: with `id-token: write` above and `registry-url` set
       # by setup-node, npm exchanges the GitHub Actions OIDC token for a
       # short-lived registry token at publish time. No NPM_TOKEN involved.
+      #
+      # Provenance is a separate concern from auth, and Sigstore attestation
+      # requires a PUBLIC source repo — passing --provenance from a private repo
+      # fails the publish. So gate the flag on visibility: this publishes
+      # unattested while the repo is private, and starts attesting on its own the
+      # first release after it goes public, with no edit here.
       - name: Publish to npm
-        run: npm publish --provenance --access public
+        env:
+          IS_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          if [ "$IS_PRIVATE" = "true" ]; then
+            echo "::warning::Repository is private — publishing WITHOUT provenance attestation."
+            npm publish --access public
+          else
+            npm publish --provenance --access public
+          fi

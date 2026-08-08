@@ -70,7 +70,13 @@ no long-lived `NPM_TOKEN` secret to leak or rotate.
 
 One-time setup on npmjs.com: open the `ghostrail` package → **Settings** →
 **Trusted Publisher** → GitHub Actions, and point it at this repository with
-workflow filename `release.yml`.
+workflow filename `release.yml`. Allowed action: `npm publish`.
+
+Provenance (the Sigstore attestation binding a tarball to its source commit and
+build) requires a **public** repository, so the workflow gates that flag on
+visibility: releases cut while the repo is private publish unattested, and the
+first release after it goes public attests automatically. Provenance is
+per-version, so earlier versions stay unattested — it cannot be backfilled.
 
 ## License
 
