@@ -51,8 +51,15 @@ export interface AgentEntry {
   detectDirs(ctx: PathCtx): string[];
   /** Absolute skills directory for a global (home) install. */
   globalSkillsDir(ctx: PathCtx): string;
-  /** Relative skills dir for a project-local install + the label shown in the
-   *  harness picker, e.g. ".cursor/skills". */
+  /**
+   * Relative skills dir for a project-local install, and the label shown in the
+   * harness picker.
+   *
+   * Note the asymmetry with `globalSkillsDir`: in a *project*, many agents read
+   * the shared cross-agent `.agents/skills` convention, while in the *home*
+   * directory each keeps its own. Verified against vercel-labs/skills, whose
+   * agent list is maintained by PRs from the agent authors themselves.
+   */
   localDir: string;
 }
 
@@ -85,21 +92,21 @@ export const AGENT_REGISTRY: AgentEntry[] = [
     label: "Cursor",
     detectDirs: (c) => [inHome(c, ".cursor")],
     globalSkillsDir: (c) => inHome(c, ".cursor", "skills"),
-    localDir: ".cursor/skills",
+    localDir: ".agents/skills",
   },
   {
     name: "copilot",
     label: "GitHub Copilot",
     detectDirs: (c) => [inHome(c, ".copilot")],
     globalSkillsDir: (c) => inHome(c, ".copilot", "skills"),
-    localDir: ".github/skills",
+    localDir: ".agents/skills",
   },
   {
     name: "gemini",
     label: "Gemini CLI",
     detectDirs: (c) => [inHome(c, ".gemini")],
     globalSkillsDir: (c) => inHome(c, ".gemini", "skills"),
-    localDir: ".gemini/skills",
+    localDir: ".agents/skills",
   },
   {
     name: "codex",
@@ -134,7 +141,7 @@ export const AGENT_REGISTRY: AgentEntry[] = [
     label: "OpenCode",
     detectDirs: (c) => [path.join(xdgConfigHome(c), "opencode")],
     globalSkillsDir: (c) => path.join(xdgConfigHome(c), "opencode", "skills"),
-    localDir: ".opencode/skills",
+    localDir: ".agents/skills",
   },
   {
     name: "roo",
