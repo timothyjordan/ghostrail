@@ -26,6 +26,8 @@ export interface RespondDeps {
   /** Optional tracker source; when set, the respond pass also folds in new
    * tracker (e.g. Linear) comments on the PR's issue, not just PR comments. */
   source?: Source;
+  /** Host path to the composed Claude profile, staged into the workspace. */
+  claudeProfileDir?: string;
   logger?: Logger;
 }
 
@@ -145,6 +147,7 @@ async function respondToPr(
       baseBranch: pr.headBranch,
       branch: pr.headBranch,
       mode: "attach",
+      ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
     });
     await writeWorkspaceFile(deps.backend, workspace, FEEDBACK_PATH, renderFeedback(fresh));
 

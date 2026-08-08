@@ -135,6 +135,7 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
     lock: ctx.lock,
     events: new FileStore(join(ctx.repoPath, STORE_DIR)),
     ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
+    ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
   };
 }
@@ -167,6 +168,7 @@ export function buildTriageDeps(config: GhostrailConfig, ctx: BuildContext): Tri
     agent: new ClaudeCodeAgent(ctx.claudeProfileDir),
     lock: ctx.lock,
     ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
+    ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
   };
 }
@@ -186,6 +188,7 @@ export function buildRespondDeps(
     watermarks: new FileWatermarkStore(join(ctx.repoPath, ".factory", "watermarks.json")),
     // Fold in tracker (Linear) comments too, not just PR comments.
     source: buildSource(config, ctx),
+    ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
   };
   const respondConfig: RespondConfig = {

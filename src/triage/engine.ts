@@ -29,6 +29,8 @@ export interface TriageDeps {
   logger?: Logger;
   /** Optional global store for staging shared artifacts into the workspace. */
   globalStore?: GlobalStore;
+  /** Host path to the composed Claude profile, staged into each workspace. */
+  claudeProfileDir?: string;
 }
 
 async function readWorkspaceFile(
@@ -106,6 +108,7 @@ async function triageItem(
       branch: branchName(BRANCH_PREFIX, item.id, item.title),
       ...(source === undefined ? {} : { clone: true }),
       ...(config.backend.image === undefined ? {} : { image: config.backend.image }),
+      ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
     });
 
     if (deps.globalStore !== undefined && config.artifacts.length > 0) {

@@ -54,7 +54,13 @@ export class LocalWorktreeBackend implements Backend {
         await rm(dir, { recursive: true, force: true });
         throw new Error(`local-clone checkout failed: ${checkout.stderr.trim()}`);
       }
-      return { id, backend: KIND, ref: dir, branch: spec.branch };
+      return {
+        id,
+        backend: KIND,
+        ref: dir,
+        branch: spec.branch,
+        ...(spec.profileDir === undefined ? {} : { profilePath: spec.profileDir }),
+      };
     }
 
     // "create" makes a new branch off the base; "attach" checks out an existing branch.
@@ -70,7 +76,14 @@ export class LocalWorktreeBackend implements Backend {
     }
 
     this.repoByWorkspace.set(id, spec.repoPath);
-    return { id, backend: KIND, ref: dir, branch: spec.branch };
+    // The agent runs on this host, so the profile is already reachable in place.
+    return {
+      id,
+      backend: KIND,
+      ref: dir,
+      branch: spec.branch,
+      ...(spec.profileDir === undefined ? {} : { profilePath: spec.profileDir }),
+    };
   }
 
   exec(
