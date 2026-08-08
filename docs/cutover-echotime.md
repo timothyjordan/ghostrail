@@ -1,63 +1,103 @@
 # EchoTime cutover to ghostrail (TJ-1417)
 
-The final, scaffold-based flow. No token goes in the config; the container clone
-and push authenticate from `GH_TOKEN`. Run this on a Claude-authed machine.
+A worked example of [the general cutover guide](cutover.md). Run it on a
+Claude-authed machine with Docker.
 
-Paths below assume the ghostrail repo is at `/workspace/ghostrail` and echotime is
-checked out separately. Adjust as needed.
+Everything comes from npm — no ghostrail checkout is needed except once, for the
+container image. No token goes in any config file.
 
 ---
 
-## Step 1: scaffold ghostrail into echotime
+## Step 1: install ghostrail and its skill
 
-`init` is non-clobbering, so it is safe in the existing repo.
+```bash
+npx ghostrail install
+```
+
+That puts the CLI on your `PATH` and installs the `/ghostrail` skill into
+whichever coding agents you have configured. Check it:
+
+```bash
+ghostrail version          # expect 0.3.0 or later
+ghostrail skill --check
+```
+
+---
+
+## Step 2: scaffold into echotime, then let the agent tailor it
 
 ```bash
 cd /path/to/echotime
-npx ghostrail init code-local
-# writes ghostrail.toml + prompts/{resolve-issue,respond,triage}.md (skips any that exist)
+ghostrail init code-local
 ```
 
-Then edit the two things `init` can't know:
+That writes `ghostrail.toml` and `prompts/{resolve-issue,respond,triage}.md`,
+skipping anything that already exists.
 
-- **`prompts/*.md`** — add echotime specifics (pnpm/TS monorepo: `apps/app` React
-  Router SPA, `apps/marketing` Astro, `apps/api` Hono; shared in `packages/`). The
-  scaffolded prompts already emit the right `.ghostrail/result.json` /
-  `.ghostrail/triage.json`.
-- **`ghostrail.toml`** — replace it with the block in Step 3 (or edit to match).
+Rather than hand-editing the prompts, open your coding agent in the echotime repo
+and run:
 
-Commit `prompts/` to echotime `main` so the container clone has them.
+```
+/ghostrail customize
+```
+
+It reads the repo — the pnpm/TypeScript monorepo layout (`apps/app` React Router
+SPA, `apps/marketing` Astro, `apps/api` Hono, shared code in `packages/`), the CI
+workflow, and the test conventions — and proposes concrete edits to the three
+prompts and to `[gate].commands`. Review the diff and accept what fits.
+
+Then replace `ghostrail.toml` with the block in Step 4; it carries the tracker
+filters and container settings that `customize` cannot infer.
+
+**Commit `prompts/` to echotime `main`.** Each run clones the repo fresh, so the
+prompts have to be on the branch the factory clones.
 
 ---
 
-## Step 2: the bot user + test issues
+## Step 3: the bot user and two test issues
 
 1. Create a dedicated Linear user ("EchoTime Bot") and generate **its** API key.
-2. Create labels `fix` and `triage` if missing.
-3. Two test issues in team **TJ**, state **Todo**, **assigned to the bot**:
-   - one small, labeled `fix` (the fix queue),
-   - one deliberately large, labeled `triage` (the triage queue).
+2. Create the labels `fix` and `triage` if they do not exist.
+3. Create two issues in team **TJ**, state **Todo**, **assigned to the bot**:
+   - one small, labeled `fix` — the fix queue,
+   - one deliberately large, labeled `triage` — the triage queue.
 
-Assign-to-bot is the enqueue signal; the label picks which queue.
+Assignment to the bot is the enqueue signal; the label picks which queue. Because
+the bot is its own Linear user, this queue cannot collide with another repo's.
 
 ---
 
-## Step 3: credentials + config
+## Step 4: credentials, the image, and the config
 
 ```bash
-export CLAUDE_CODE_OAUTH_TOKEN=...   # from `claude setup-token` (subscription billing)
-unset ANTHROPIC_API_KEY              # so it bills the subscription, not the API
+export CLAUDE_CODE_OAUTH_TOKEN=...   # from `claude setup-token` (bills your subscription)
+unset ANTHROPIC_API_KEY              # it wins over the OAuth token, so clear it
 export GH_TOKEN=ghp_...              # PAT with repo + pull-request write on echotime
-export LINEAR_API_KEY=lin_api_...    # the BOT user's Linear API key
-export GHOSTRAIL_HOME=/tmp/echotime-cutover   # empty -> no host Claude profile leaks in
+export LINEAR_API_KEY=lin_api_...    # the BOT user's key, not yours
+```
 
-# One-time: build the factory container image. The CLI itself comes from npm
-# (npx ghostrail), but the image build needs the Dockerfile, so clone once.
+Build the factory image once. The CLI comes from npm, but the image build needs
+the Dockerfile:
+
+```bash
 git clone --depth 1 https://github.com/timothyjordan/ghostrail /tmp/ghostrail-src
 /tmp/ghostrail-src/scripts/build-factory-image.sh   # -> ghostrail-factory:local
 ```
 
-`ghostrail.toml` in echotime (plain source URL, no token):
+**Optional: a factory Claude profile.** `ghostrail claude-setup` composes one from
+your `~/.claude` — pinned skills, a filtered `CLAUDE.md`, headless-safe settings —
+and as of 0.3.0 it is copied into the container at run time, so the agent gets
+your conventions instead of a bare image. Preview first, then write:
+
+```bash
+ghostrail claude-setup            # shows what it would keep; changes nothing
+ghostrail claude-setup --write
+```
+
+Skip it to run without one. To be certain none is used, point `GHOSTRAIL_HOME` at
+an empty directory.
+
+`ghostrail.toml` in echotime — note the plain source URL, no token:
 
 ```toml
 [factory]
@@ -68,7 +108,7 @@ source = "https://github.com/timothyjordan/echotime.git"
 [source]                       # the FIX queue
 kind = "linear"
 team = "TJ"
-# project = "EchoTime"         # optional: tighten scope to a Linear project
+# project = "EchoTime"         # optional: scope tighter to a Linear project
 eligible = { state = "Todo", label = "fix", assignee = "me" }
 
 [agent]
@@ -107,47 +147,59 @@ eligible = { state = "Todo", label = "triage", assignee = "me" }
 
 ---
 
-## Step 4: run the three flows
+## Step 5: run the three flows
+
+The repo is cloned fresh per run, so `-C` is only a scratch directory for the run
+store and the lock — not a checkout.
 
 ```bash
 CFG=/path/to/echotime/ghostrail.toml
 REPO=/tmp/echotime-cutover && mkdir -p "$REPO"
 
-# a) fix -- dry run (agent + gate in-container, no PR)
-npx ghostrail run -c "$CFG" -C "$REPO"
-#    then set open_pr = true in the config and run again to open a real PR
+# a) fix — dry run: agent + gate in-container, no PR
+ghostrail run -c "$CFG" -C "$REPO"
+#    then set open_pr = true and run again to open a real PR
 
-# b) respond -- after a PR exists, comment on the PR OR its Linear issue, then:
-npx ghostrail respond -c "$CFG" -C "$REPO"
+# b) respond — comment on the PR OR its Linear issue, then:
+ghostrail respond -c "$CFG" -C "$REPO"
 
-# c) triage -- the large, triage-labeled issue
-npx ghostrail triage -c "$CFG" -C "$REPO"
+# c) triage — the large, triage-labeled issue
+ghostrail triage -c "$CFG" -C "$REPO"
 ```
+
+Watch progress with `ghostrail board -C "$REPO"` (loopback only).
+
+If something looks wrong, run `/ghostrail doctor` in your coding agent: it checks
+the config parses, the prompts exist, which credentials are set (set/unset only,
+never values), `gh auth`, and whether the image is built.
 
 ---
 
 ## Parity checklist
 
-- **fix (dry):** `.ghostrail/result.json` written, the gate ran all steps green,
-  run JSON says `state: "done"`.
-- **fix (real):** a `ghostrail/tj-...` branch pushed to echotime and a PR opened,
-  labeled `ghostrail`, base `main`. The PR title carries the conventional-commit
-  type the agent chose (`feat:` / `fix:` / ...).
-- **respond:** a new comment on the PR or the Linear issue triggers a follow-up
-  commit + summary comment on the next `respond`; the bot ignores its own comments.
-- **triage:** 2 to 6 sub-issues created (unassigned) with a summary comment, and
-  the parent unassigned from the bot. Approve a sub-issue for fixing by assigning
-  it to the bot and labeling it `fix`.
+- **fix, dry run:** `.ghostrail/result.json` written, every gate step green, run
+  JSON reports `state: "done"`.
+- **fix, real:** a `ghostrail/tj-...` branch pushed to echotime and a PR opened,
+  labeled `ghostrail`, base `main`. The title carries the conventional-commit type
+  the agent chose (`feat:`, `fix:`, ...).
+- **The PR contains only real changes** — no `.ghostrail/` scratch files.
+- **respond:** a new comment on the PR *or* the Linear issue produces a follow-up
+  commit and a summary comment on the next `respond`. The bot ignores its own.
+- **triage:** 2 to 6 sub-issues created unassigned, a summary comment on the
+  parent, and the parent unassigned from the bot. Approve one for work by
+  assigning it to the bot and labeling it `fix`.
 
 ---
 
-## Notes / known edges
+## Notes and known edges
 
-- **Subscription usage limits** apply to the bot's plan (rolling ~5-hour window +
+- **Subscription limits** apply to the bot's plan (a rolling ~5-hour window plus a
   weekly cap, shared with your claude.ai usage). Confirm automated use fits your
-  plan's terms.
-- **Live container run** needs the built image + real credentials (done above);
-  this is the last unverified path.
-- **Do not delete `factory/` yet.** Retire it (and swap the host cron for
-  `ghostrail run` / `respond` / `triage`, or a single `ghostrail watch`) only
-  after you're satisfied with parity across a few issues.
+  plan's terms before running it unattended.
+- **This is the first live container run.** Every piece is unit-tested and the
+  profile staging is verified against a real container, but the full path — a real
+  `claude -p` inside the toolchain image, then gating and pushing — has not been
+  exercised end to end. Expect to debug something.
+- **Do not delete `factory/` yet.** Retire it, and swap the host cron for
+  `ghostrail run` / `respond` / `triage` (or a single `ghostrail watch`), only once
+  you are satisfied with parity across a few issues.
