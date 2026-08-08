@@ -51,6 +51,22 @@ pnpm lint        # lint + format check (Biome)
 pnpm build       # compile to dist/
 ```
 
+## Releasing
+
+Releases publish from CI on a tag, so `main` and npm cannot drift.
+
+1. Bump `version` in `package.json` and add the release to [`CHANGELOG.md`](CHANGELOG.md).
+2. Merge that to `main`.
+3. Tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
+
+[`.github/workflows/release.yml`](.github/workflows/release.yml) then verifies the
+tag matches `package.json`, runs lint/typecheck/tests/build, checks the package
+contents (the `bin` shebang, both templates and their prompts, the Dockerfile, and
+that every advertised command appears in `help`), and publishes with provenance.
+
+Requires an `NPM_TOKEN` repository secret: an npm **automation** token, which is
+what lets CI publish on a 2FA-protected account.
+
 ## License
 
 [Apache-2.0](./LICENSE).

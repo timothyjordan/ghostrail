@@ -1,0 +1,66 @@
+# Changelog
+
+All notable changes to ghostrail are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-08-07
+
+The first real release: Phase 0 complete. Ghostrail turns a repo into a software
+factory with one config file and a prompt. It finds eligible work in your
+tracker, isolates it, runs a sandboxed coding agent that only writes files, gates
+the result against a mirror of your CI, and opens a pull request. It never merges.
+
+### Added
+
+- **The loop.** `ghostrail run` performs one tick: discover eligible work, claim
+  it, provision an isolated workspace, run the agent, gate a successful change,
+  and route the outcome to a PR (done), back to a human (blocked), or a reset
+  (failed/noop). Everything runs under a single global lock.
+- **`ghostrail watch`** runs ticks on an interval until interrupted, the built-in
+  alternative to cron. A throwing tick is caught and logged, not fatal.
+- **`ghostrail respond`** folds new human comments, from the pull request *and*
+  from its tracker issue, back into the branch, using hidden markers plus a
+  per-PR watermark so it only acts on new comments.
+- **`ghostrail triage`** decomposes a large issue into ordered sub-issues. The
+  agent writes a decomposition plan; ghostrail applies it through the source, so
+  tracker writes stay in the trusted layer. Applying a plan is resumable.
+- **`ghostrail board`** serves the run store as a local dashboard, bound to
+  loopback by default (a token is required for any non-loopback bind).
+- **`ghostrail init <template>`** scaffolds `ghostrail.toml` and the full prompt
+  set (`resolve-issue.md`, `respond.md`, `triage.md`) from the `code-local` or
+  `content-loop` template. Safe for a fresh *or* an existing repo: existing files
+  are kept unless `--force`.
+- **`ghostrail artifacts`** and **`ghostrail claude-setup`** for the global
+  artifact store and the factory Claude profile.
+- **Backends** behind a five-verb contract (provision, exec, stream, result,
+  teardown), both passing one shared conformance suite: `local-worktree` (zero
+  infrastructure) and `container` (a fresh, disposable container per item).
+- **Fully-ephemeral runs.** `[factory].source` clones the repo fresh per run and
+  tears it down, so a factory needs no persisted local checkout.
+- **Linear source** with a cumulative eligibility filter: team (required),
+  project, state, label, and assignee (`unassigned` | `me` | a user). Assigning
+  work to a dedicated bot user is the recommended enqueue signal.
+- **Gate engine** running your CI commands in order inside the workspace,
+  failing fast with per-step results.
+- **Run store** (append-only `events.ndjson` + folded run rows + artifacts) and
+  the global account settings / shared artifact store.
+- **Guardrails**: per-item budget and timeout, max items per run, claim TTL, and
+  in-repo `concurrency`. Secrets load with precedence repo > global > env and are
+  redacted from output.
+- **Token-free git auth.** Private clones authenticate from `GH_TOKEN` via a
+  per-run credential helper (no token in the config), and the factory image bakes
+  a `gh` credential helper so the in-container push authenticates too.
+
+### Notes
+
+- `auto_merge` hard-defaults to `false`. A human owns every merge.
+- Work branches use the neutral `[output].branch_prefix` (default `ghostrail`),
+  and the agent can declare a conventional-commit type per issue.
+
+## [0.0.0] - 2026-08-03
+
+- Placeholder publish to reserve the `ghostrail` package name on npm.
+
+[0.1.0]: https://github.com/timothyjordan/ghostrail/releases/tag/v0.1.0
+[0.0.0]: https://github.com/timothyjordan/ghostrail/releases/tag/v0.0.0

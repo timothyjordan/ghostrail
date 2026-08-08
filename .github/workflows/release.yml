@@ -1,0 +1,82 @@
+name: Release
+
+# Publishes to npm when a v* tag is pushed, so main and npm cannot drift.
+# Cut a release by bumping package.json, updating CHANGELOG.md, merging, then:
+#   git tag v0.1.0 && git push origin v0.1.0
+#
+# Requires the NPM_TOKEN repository secret: an npm **automation** token
+# (Access Tokens -> Generate -> Automation), which bypasses 2FA for CI.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  id-token: write # npm provenance
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The tag must match the version being published, or the release is a lie.
+      - name: Verify tag matches package.json version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg="$(node -p "require('./package.json').version")"
+          if [ "$tag" != "$pkg" ]; then
+            echo "tag v$tag does not match package.json $pkg" >&2
+            exit 1
+          fi
+          echo "publishing $pkg"
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Unit tests
+        run: pnpm test:unit
+
+      - name: Build
+        run: pnpm build
+
+      # Guard the things that silently break a CLI package.
+      - name: Verify package contents
+        run: |
+          test -f dist/bin.js || { echo "missing dist/bin.js" >&2; exit 1; }
+          head -1 dist/bin.js | grep -q '^#!/usr/bin/env node' \
+            || { echo "dist/bin.js is missing its shebang" >&2; exit 1; }
+          for f in templates/code-local/ghostrail.toml \
+                   templates/code-local/prompts/resolve-issue.md \
+                   templates/code-local/prompts/respond.md \
+                   templates/code-local/prompts/triage.md \
+                   templates/content-loop/ghostrail.toml \
+                   docker/factory.Dockerfile; do
+            test -f "$f" || { echo "missing $f" >&2; exit 1; }
+          done
+          # Every command the CLI advertises must be in the built help.
+          for cmd in run watch triage respond board init artifacts claude-setup; do
+            node dist/bin.js help | grep -qE "^  $cmd " \
+              || { echo "help is missing '$cmd'" >&2; exit 1; }
+          done
+
+      - name: Publish to npm
+        run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

@@ -14,7 +14,7 @@ checked out separately. Adjust as needed.
 
 ```bash
 cd /path/to/echotime
-node /workspace/ghostrail/dist/bin.js init code-local
+npx ghostrail init code-local
 # writes ghostrail.toml + prompts/{resolve-issue,respond,triage}.md (skips any that exist)
 ```
 
@@ -51,9 +51,10 @@ export GH_TOKEN=ghp_...              # PAT with repo + pull-request write on ech
 export LINEAR_API_KEY=lin_api_...    # the BOT user's Linear API key
 export GHOSTRAIL_HOME=/tmp/echotime-cutover   # empty -> no host Claude profile leaks in
 
-# build the CLI + the factory image (once)
-pnpm --dir /workspace/ghostrail build
-/workspace/ghostrail/scripts/build-factory-image.sh   # -> ghostrail-factory:local
+# One-time: build the factory container image. The CLI itself comes from npm
+# (npx ghostrail), but the image build needs the Dockerfile, so clone once.
+git clone --depth 1 https://github.com/timothyjordan/ghostrail /tmp/ghostrail-src
+/tmp/ghostrail-src/scripts/build-factory-image.sh   # -> ghostrail-factory:local
 ```
 
 `ghostrail.toml` in echotime (plain source URL, no token):
@@ -113,14 +114,14 @@ CFG=/path/to/echotime/ghostrail.toml
 REPO=/tmp/echotime-cutover && mkdir -p "$REPO"
 
 # a) fix -- dry run (agent + gate in-container, no PR)
-node /workspace/ghostrail/dist/bin.js run -c "$CFG" -C "$REPO"
+npx ghostrail run -c "$CFG" -C "$REPO"
 #    then set open_pr = true in the config and run again to open a real PR
 
 # b) respond -- after a PR exists, comment on the PR OR its Linear issue, then:
-node /workspace/ghostrail/dist/bin.js respond -c "$CFG" -C "$REPO"
+npx ghostrail respond -c "$CFG" -C "$REPO"
 
 # c) triage -- the large, triage-labeled issue
-node /workspace/ghostrail/dist/bin.js triage -c "$CFG" -C "$REPO"
+npx ghostrail triage -c "$CFG" -C "$REPO"
 ```
 
 ---
