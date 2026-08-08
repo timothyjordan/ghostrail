@@ -3,6 +3,22 @@ import type { WorkItem } from "../loop/ports.js";
 /** Hidden marker in bodies ghostrail authors, so the respond pass never acts on its own. */
 export const GHOSTRAIL_MARKER = "<!-- ghostrail -->";
 
+/**
+ * The factory's scratch directory inside a workspace. The agent writes its
+ * result there, the respond pass drops feedback there, and global artifacts are
+ * staged there — none of it belongs in the commit.
+ */
+export const SCRATCH_DIR = ".ghostrail";
+
+/**
+ * `git add` arguments that stage everything except the factory's scratch dir.
+ * Without the exclusion a bare `git add -A` sweeps `.ghostrail/result.json` (and
+ * any staged artifacts) into every factory PR.
+ */
+export function gitAddAllArgs(): string[] {
+  return ["add", "-A", "--", ".", `:(exclude)${SCRATCH_DIR}`];
+}
+
 export interface PrSpec {
   baseBranch: string;
   headBranch: string;
