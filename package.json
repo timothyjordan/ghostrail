@@ -24,14 +24,7 @@
   "bin": {
     "ghostrail": "dist/bin.js"
   },
-  "files": [
-    "dist",
-    "templates",
-    "docker",
-    "LICENSE",
-    "NOTICE",
-    "README.md"
-  ],
+  "files": ["dist", "templates", "docker", "LICENSE", "NOTICE", "README.md"],
   "engines": {
     "node": ">=22"
   },
