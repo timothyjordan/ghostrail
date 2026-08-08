@@ -19,12 +19,31 @@ A software factory is thin glue over three primitive layers: where work comes fr
 ## Quickstart
 
 ```bash
-npm i -g ghostrail
+npx ghostrail install         # CLI on your PATH + the /ghostrail agent skill
 ghostrail init code-local     # or: content-loop
 export LINEAR_API_KEY=...          # a Linear personal API key; gh must be authed
 ghostrail run                      # one tick: claim, isolate, run, gate, open PRs
 ghostrail respond                  # fold new human PR comments back into branches
 ghostrail board                    # watch runs at http://127.0.0.1:4369/
+```
+
+## Drive it from your coding agent
+
+`ghostrail skill` installs a `/ghostrail` skill into whichever coding agents you
+have configured, so you can work from inside them instead of the shell. The one
+worth knowing: **`/ghostrail customize`** reads the repo (stack, CI workflow,
+test conventions) and proposes the edits that turn the generic scaffold into a
+factory that fits *this* codebase. Also `doctor`, `status`, `init`, `run`,
+`respond`, `triage`.
+
+It is idempotent — re-run it to install or update, whichever applies:
+
+```bash
+ghostrail skill              # install/update for detected agents
+ghostrail skill --project    # commit it with this repo instead of your user config
+ghostrail skill --check      # is my copy out of date?
+ghostrail skill uninstall    # remove it (never touches another product's skill)
+ghostrail self-update        # update the CLI, then its skill
 ```
 
 `ghostrail artifacts` lists the shared references in your global store
