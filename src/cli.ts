@@ -5,8 +5,11 @@ import {
   cmdBoard,
   cmdClaudeSetup,
   cmdInit,
+  cmdInstall,
   cmdRespond,
   cmdRun,
+  cmdSelfUpdate,
+  cmdSkill,
   cmdTriage,
   cmdWatch,
 } from "./cli/commands.js";
@@ -44,6 +47,9 @@ export async function run(
   if (first === "respond") return cmdRespond(rest, streams);
   if (first === "board") return cmdBoard(rest, streams);
   if (first === "init") return cmdInit(rest, streams);
+  if (first === "skill") return cmdSkill(rest, streams);
+  if (first === "install") return cmdInstall(rest, streams);
+  if (first === "self-update") return cmdSelfUpdate(rest, streams);
   if (first === "artifacts") return cmdArtifacts(rest, streams);
   if (first === "claude-setup") return cmdClaudeSetup(rest, streams);
 

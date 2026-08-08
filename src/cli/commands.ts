@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { spawnCollect } from "../backend/proc.js";
 import { createBoardServer } from "../board/server.js";
 import { buildProposal, writeProfile } from "../claude-profile/index.js";
 import { parseDuration } from "../config/duration.js";
@@ -27,8 +28,17 @@ import {
   redactSecrets,
   secretValuesOf,
 } from "../secrets/index.js";
+import {
+  applySkillPlan,
+  describePlan,
+  pathCtx,
+  planSkillInstall,
+  uninstallSkill,
+} from "../skill/install.js";
 import { FileStore } from "../store/file-store.js";
 import { triageTick } from "../triage/engine.js";
+import type { Scope } from "../vendor/skilltend/paths.js";
+import { VERSION } from "../version.js";
 
 export interface CommandStreams {
   out: (text: string) => void;
@@ -532,6 +542,179 @@ export async function cmdInit(
     );
   }
   streams.out("\n");
+  // A pointer, not an action: init does not write outside the repo's own files.
+  streams.out("next: `ghostrail skill` installs the /ghostrail skill for your coding agent,\n");
+  streams.out("      then run `/ghostrail customize` there to tailor the prompts to this repo\n");
+  return 0;
+}
+
+interface SkillFlags {
+  scope: Scope;
+  agents: string[];
+  link: boolean;
+  force: boolean;
+  check: boolean;
+  uninstall: boolean;
+  yes: boolean;
+}
+
+/**
+ * Parse `ghostrail skill` options. Default scope is `global` (the user's own
+ * agent config), because the skill drives ghostrail wherever you are; `--project`
+ * commits it alongside a repo so collaborators share it.
+ */
+export function parseSkillFlags(argv: readonly string[]): SkillFlags {
+  const flags: SkillFlags = {
+    scope: "global",
+    agents: [],
+    link: false,
+    force: false,
+    check: false,
+    uninstall: false,
+    yes: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const next = argv[i + 1];
+    if (arg === "--project") flags.scope = "local";
+    else if (arg === "--link") flags.link = true;
+    else if (arg === "--force" || arg === "-f") flags.force = true;
+    else if (arg === "--check") flags.check = true;
+    else if (arg === "--yes" || arg === "-y") flags.yes = true;
+    else if (arg === "uninstall") flags.uninstall = true;
+    else if (arg === "--agent" && next !== undefined) {
+      flags.agents.push(
+        ...next
+          .split(",")
+          .map((a) => a.trim())
+          .filter((a) => a.length > 0),
+      );
+      i++;
+    }
+  }
+  return flags;
+}
+
+/**
+ * `ghostrail skill [uninstall] [--project] [--agent a,b] [--link] [--check] [--force] [--yes]`:
+ * install or update the `/ghostrail` agent skill for the coding agents configured
+ * on this machine. Idempotent — re-running when nothing changed is a no-op.
+ */
+export async function cmdSkill(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  cwd = process.cwd(),
+): Promise<number> {
+  const flags = parseSkillFlags(argv);
+  const ctx = pathCtx(env, cwd);
+
+  try {
+    if (flags.uninstall) {
+      const removed = await uninstallSkill(ctx, flags.scope);
+      if (removed.length === 0) {
+        streams.out("no ghostrail skill installed\n");
+        return 0;
+      }
+      for (const path of removed) streams.out(`  removed  ${path}\n`);
+      return 0;
+    }
+
+    const plan = await planSkillInstall(ctx, {
+      scope: flags.scope,
+      agents: flags.agents,
+      link: flags.link,
+      force: flags.force,
+    });
+
+    if (plan.plans.length === 0) {
+      streams.err("no coding agents detected; pass --agent <name> to choose one\n");
+      return 1;
+    }
+
+    // The checklist: always show what would happen before anything is written.
+    for (const line of describePlan(plan.plans)) streams.out(`${line}\n`);
+
+    if (plan.upToDate) {
+      streams.out("already up to date\n");
+      return 0;
+    }
+    if (flags.check) {
+      streams.out("out of date; run `ghostrail skill` to update\n");
+      return 1;
+    }
+
+    const result = await applySkillPlan(plan);
+    streams.out(
+      `installed ${result.created.length}, updated ${result.updated.length}, unchanged ${result.unchanged.length}\n`,
+    );
+    if (result.conflicts.length > 0) {
+      streams.err(`${result.conflicts.length} conflict(s) skipped; pass --force to overwrite\n`);
+      return 1;
+    }
+    return 0;
+  } catch (error) {
+    streams.err(`skill: ${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
+}
+
+/** Run `npm install -g ghostrail@<version>`; resolves the exit code. */
+async function npmInstallGlobal(version: string): Promise<number> {
+  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+  const result = await spawnCollect([npm, "install", "-g", `ghostrail@${version}`]);
+  return result.exitCode;
+}
+
+/**
+ * `ghostrail install`: put the CLI permanently on PATH, then install the skill.
+ * The two steps are independent — a failed global install still leaves you with a
+ * working skill, but the command exits non-zero so the failure is visible.
+ *
+ * Pins to the running version rather than `latest`, so `npx ghostrail@x.y.z
+ * install` gives you exactly x.y.z.
+ */
+export async function cmdInstall(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  cwd = process.cwd(),
+): Promise<number> {
+  streams.out(`installing ghostrail@${VERSION} globally...\n`);
+  const code = await npmInstallGlobal(VERSION);
+  if (code !== 0) {
+    streams.err(
+      `global install failed (npm exited ${code}). Install it yourself with: npm install -g ghostrail\n`,
+    );
+  }
+  const skillCode = await cmdSkill(argv, streams, env, cwd);
+  return code === 0 ? skillCode : 1;
+}
+
+/**
+ * `ghostrail self-update`: upgrade the CLI to the latest published version, then
+ * install that version's skill.
+ *
+ * The skill step is delegated to the NEWLY installed binary on purpose. This
+ * process still holds the old bundled SKILL.md, so doing it in-process would
+ * upgrade the CLI and then write the previous skill back over it.
+ */
+export async function cmdSelfUpdate(
+  argv: readonly string[],
+  streams: CommandStreams,
+): Promise<number> {
+  streams.out(`updating ghostrail (currently ${VERSION})...\n`);
+  const code = await npmInstallGlobal("latest");
+  if (code !== 0) {
+    streams.err(`update failed (npm exited ${code})\n`);
+    return 1;
+  }
+  const skill = await spawnCollect(["ghostrail", "skill", ...argv]);
+  streams.out(skill.stdout);
+  if (skill.exitCode !== 0) {
+    streams.err(skill.stderr || "skill update failed after upgrading the CLI\n");
+    return 1;
+  }
   return 0;
 }
 
