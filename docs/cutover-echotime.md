@@ -54,16 +54,24 @@ prompts have to be on the branch the factory clones.
 
 ---
 
-## Step 3: the bot user and two test issues
+## Step 3: labels and two test issues
 
-1. Create a dedicated Linear user ("EchoTime Bot") and generate **its** API key.
-2. Create the labels `fix` and `triage` if they do not exist.
-3. Create two issues in team **TJ**, state **Todo**, **assigned to the bot**:
-   - one small, labeled `fix` — the fix queue,
-   - one deliberately large, labeled `triage` — the triage queue.
+No new Linear user is needed. Ghostrail acts as whoever owns the API key, and a
+**label is the enqueue signal**, the same way echotime's `factory` label works
+today. On a paid Linear plan a dedicated bot user would be another billable seat,
+and it buys nothing the label does not already give you.
 
-Assignment to the bot is the enqueue signal; the label picks which queue. Because
-the bot is its own Linear user, this queue cannot collide with another repo's.
+1. Create the labels `fix` and `triage` if they do not exist.
+2. Create two issues in team **TJ**, state **Todo**, left unassigned:
+   - one small, labeled `fix`, the fix queue,
+   - one deliberately large, labeled `triage`, the triage queue.
+
+The label enqueues the work and picks which queue it lands in. Nothing without
+one of those labels is ever eligible, so ghostrail cannot pick up your own
+in-flight work.
+
+When ghostrail claims an issue it assigns the issue to you and moves it to **In
+Progress**, so a claimed issue drops out of the eligible set until it finishes.
 
 ---
 
@@ -73,7 +81,7 @@ the bot is its own Linear user, this queue cannot collide with another repo's.
 export CLAUDE_CODE_OAUTH_TOKEN=...   # from `claude setup-token` (bills your subscription)
 unset ANTHROPIC_API_KEY              # it wins over the OAuth token, so clear it
 export GH_TOKEN=ghp_...              # PAT with repo + pull-request write on echotime
-export LINEAR_API_KEY=lin_api_...    # the BOT user's key, not yours
+export LINEAR_API_KEY=lin_api_...    # your personal key (Settings > Security & Access)
 ```
 
 Build the factory image once. The CLI comes from npm, but the image build needs
@@ -109,7 +117,7 @@ source = "https://github.com/timothyjordan/echotime.git"
 kind = "linear"
 team = "TJ"
 # project = "EchoTime"         # optional: scope tighter to a Linear project
-eligible = { state = "Todo", label = "fix", assignee = "me" }
+eligible = { state = "Todo", label = "fix" }
 
 [agent]
 kind = "claude-code"
@@ -142,7 +150,7 @@ prompt = "prompts/respond.md"
 
 [triage]                       # the TRIAGE queue
 prompt = "prompts/triage.md"
-eligible = { state = "Todo", label = "triage", assignee = "me" }
+eligible = { state = "Todo", label = "triage" }
 ```
 
 ---
@@ -184,18 +192,30 @@ never values), `gh auth`, and whether the image is built.
   the agent chose (`feat:`, `fix:`, ...).
 - **The PR contains only real changes** — no `.ghostrail/` scratch files.
 - **respond:** a new comment on the PR *or* the Linear issue produces a follow-up
-  commit and a summary comment on the next `respond`. The bot ignores its own.
+  commit and a summary comment on the next `respond`. Ghostrail skips its own
+  comments, matched on a hidden marker rather than on the author, so running as
+  your own user does not create a feedback loop.
 - **triage:** 2 to 6 sub-issues created unassigned, a summary comment on the
-  parent, and the parent unassigned from the bot. Approve one for work by
-  assigning it to the bot and labeling it `fix`.
+  parent, and the parent unassigned and left out of the queue. Approve one for
+  work by adding the `fix` label to it.
 
 ---
 
 ## Notes and known edges
 
-- **Subscription limits** apply to the bot's plan (a rolling ~5-hour window plus a
+- **Subscription limits** apply to your plan (a rolling ~5-hour window plus a
   weekly cap, shared with your claude.ai usage). Confirm automated use fits your
   plan's terms before running it unattended.
+- **A failed run re-enters the queue.** When the agent or the gate fails,
+  ghostrail returns the issue to `Todo` and unassigns it. The `fix` label is still
+  on it, so with a label-only filter it is eligible again on the very next tick.
+  That is what you want while you are running ticks by hand here. Before you move
+  to `ghostrail watch` or cron, pull the label off anything that keeps failing, or
+  it will retry every tick forever.
+- **Blocked work lands unassigned.** Ghostrail hands a blocked issue back to
+  whoever held it immediately before the claim. Label-enqueued issues start
+  unassigned, so a blocked one ends up In Progress and unassigned, carrying a
+  comment with the agent's questions. Find it by the comment, not the assignee.
 - **This is the first live container run.** Every piece is unit-tested and the
   profile staging is verified against a real container, but the full path — a real
   `claude -p` inside the toolchain image, then gating and pushing — has not been
