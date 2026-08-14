@@ -1,0 +1,118 @@
+import { createHash } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+/** The provenance manifest `init` writes at the repo root. Committed with the repo. */
+export const MANIFEST_FILE = "ghostrail.template.json";
+
+/**
+ * What `init` wrote, and from which template and version. `files` maps a
+ * repo-relative path to the sha256 of the content as scaffolded, which is the
+ * baseline a later `--diff` compares against to tell a local edit apart from an
+ * upstream template change.
+ */
+export interface TemplateManifest {
+  template: string;
+  version: string;
+  files: Record<string, string>;
+}
+
+/**
+ * How a scaffolded file stands relative to the shipped template. See
+ * `specs/template-provenance.spec.md` for the decision table.
+ */
+export type FileStatus =
+  | "missing"
+  | "up-to-date"
+  | "unknown-baseline"
+  | "upstream-changed"
+  | "locally-modified"
+  | "conflict";
+
+/** sha256 of `content` as lowercase hex. No normalization: bytes are bytes. */
+export function hashContent(content: string): string {
+  return createHash("sha256").update(content, "utf8").digest("hex");
+}
+
+/**
+ * Classify one file from three content hashes. Total and mutually exclusive:
+ * every triple yields exactly one status. Never throws, never touches the disk.
+ *
+ * The baseline is what makes this more than a diff. Without it, "you edited
+ * this" and "the template moved" are indistinguishable, and reporting the wrong
+ * one would either hide an upstream fix or invite clobbering a customization.
+ */
+export function classify(
+  current: string | undefined,
+  template: string,
+  baseline: string | undefined,
+): FileStatus {
+  if (current === undefined) return "missing";
+  if (current === template) return "up-to-date";
+  if (baseline === undefined) return "unknown-baseline";
+  if (baseline === current) return "upstream-changed";
+  if (baseline === template) return "locally-modified";
+  return "conflict";
+}
+
+/**
+ * The manifest to persist after an init run: existing baselines preserved, the
+ * files this run wrote layered on top, retargeted to the current template and
+ * version. Pure; neither argument is mutated.
+ */
+export function mergeManifest(
+  existing: TemplateManifest | undefined,
+  template: string,
+  version: string,
+  written: Record<string, string>,
+): TemplateManifest {
+  return {
+    template,
+    version,
+    files: { ...(existing?.files ?? {}), ...written },
+  };
+}
+
+/** True if `value` is a plain object (not null, not an array). */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Validate a parsed manifest. Anything malformed is rejected outright rather
+ * than partially trusted: a bad manifest must degrade to "baseline unknown",
+ * never to a false claim that a file is unmodified.
+ */
+function parseManifest(raw: unknown): TemplateManifest | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { template, version, files } = raw;
+  if (typeof template !== "string" || typeof version !== "string") return undefined;
+  if (!isRecord(files)) return undefined;
+  const entries: Record<string, string> = {};
+  for (const [key, value] of Object.entries(files)) {
+    if (typeof value !== "string") return undefined;
+    entries[key] = value;
+  }
+  return { template, version, files: entries };
+}
+
+/** Read the manifest, or undefined if it is absent, unreadable, or malformed. */
+export async function readManifest(repoPath: string): Promise<TemplateManifest | undefined> {
+  let raw: string;
+  try {
+    raw = await readFile(join(repoPath, MANIFEST_FILE), "utf8");
+  } catch {
+    return undefined;
+  }
+  try {
+    return parseManifest(JSON.parse(raw));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Write the manifest as pretty JSON with a trailing newline. */
+export async function writeManifest(repoPath: string, manifest: TemplateManifest): Promise<void> {
+  const body = `${JSON.stringify(manifest, null, 2)}\n`;
+  await writeFile(join(repoPath, MANIFEST_FILE), body, "utf8");
+}

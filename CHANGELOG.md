@@ -4,6 +4,31 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`ghostrail init --diff`** reports how your scaffolded files stand against the
+  template shipped with your CLI: up to date, locally customized, safe to take,
+  a conflict, or missing. It prints the exact `diff` command for anything worth
+  reviewing and never writes to the repo.
+- **`init` now records what it scaffolded** in `ghostrail.template.json` (commit
+  it). That baseline is what lets `--diff` tell a file *you* edited apart from
+  one the *template* changed, which a plain diff cannot do.
+
+  Repos scaffolded before this can adopt it: re-run `ghostrail init` once and
+  every file still matching the template exactly gets a correct baseline, leaving
+  only genuinely edited files unknown. An adopted baseline never overwrites one
+  already recorded.
+
+### Notes
+
+- Previously there was no way to take a template improvement after `init`.
+  Re-running skipped existing files and `--force` overwrote them wholesale,
+  destroying gate commands, eligibility filters, and anything
+  `/ghostrail customize` had written. Applying updates is still yours to do by
+  hand; `--diff` tells you what and where.
+
 ## [0.3.0] - 2026-08-08
 
 ### Fixed
