@@ -125,14 +125,19 @@ Returns `undefined`, rather than throwing, in every failure case:
 - the content is not valid JSON,
 - the parsed value is not an object, or is `null`, or is an array,
 - `template` or `version` is missing or not a string,
-- `files` is missing, is not an object, or is an array.
+- `files` is missing, is `null`, is not an object, or is an array.
 
 A `files` object whose values are not all strings is rejected the same way
 (`undefined`). This matters because a malformed manifest must degrade to
 "baseline unknown", never to a wrong claim that a file is unmodified.
 
-Extra unrecognized top-level keys are tolerated and preserved is **not**
-required; only the three known fields need to survive a read.
+`files: null` is rejected exactly like a `null` top-level value. `typeof null`
+is `"object"`, so a naive object check would let it through; it must not.
+
+Extra unrecognized top-level keys are **stripped**. A successful read returns an
+object carrying exactly `template`, `version`, and `files` and nothing else.
+Passing through unvalidated data we do not understand would let a hand-edited
+manifest smuggle fields into whatever writes it back.
 
 ## `writeManifest`
 
