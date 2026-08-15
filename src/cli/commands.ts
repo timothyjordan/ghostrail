@@ -31,10 +31,18 @@ import type { Logger } from "../loop/ports.js";
 import { watchLoop } from "../loop/watch.js";
 import { respondTick } from "../respond/respond.js";
 import {
+  GLOBAL_SECRETS_FILE,
+  appendPlaceholders,
   applyOverrides,
+  launchEditor as defaultLaunchEditor,
   loadEnvOverrides,
+  missingSecrets,
+  readSecretsFile,
   redactSecrets,
+  renderFile,
+  resolveEditor,
   secretValuesOf,
+  writeSecretsFile,
 } from "../secrets/index.js";
 import {
   applySkillPlan,
@@ -946,5 +954,112 @@ export async function cmdClaudeSetup(
   } else {
     streams.out("\ndry run: re-run with --write to compose the profile\n");
   }
+  return 0;
+}
+
+interface SecretsSetupFlags {
+  write: boolean;
+  edit: boolean;
+}
+
+/** Parse `secrets-setup` flags: `--write` and `--no-edit`. */
+function parseSecretsSetupFlags(argv: readonly string[]): SecretsSetupFlags {
+  return {
+    write: argv.includes("--write"),
+    edit: !argv.includes("--no-edit"),
+  };
+}
+
+/** Injectables so the editor launch can be observed instead of performed. */
+export interface SecretsSetupDeps {
+  launchEditor?: (command: readonly string[], path: string) => Promise<number>;
+  isTty?: boolean;
+}
+
+/**
+ * `ghostrail secrets-setup`: scaffold the global secrets file. Reports which
+ * credentials are missing a placeholder; `--write` creates the file or tops it
+ * up (append-only, never touching an existing value) and then opens it in the
+ * user's editor so values are typed there rather than into a shell.
+ *
+ * Output names keys only. No value from the file is ever printed.
+ */
+export async function cmdSecretsSetup(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  deps: SecretsSetupDeps = {},
+): Promise<number> {
+  const flags = parseSecretsSetupFlags(argv);
+  const globalDir = resolveGlobalDir(
+    { GHOSTRAIL_HOME: env.GHOSTRAIL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
+    homedir(),
+  );
+  const path = join(globalDir, GLOBAL_SECRETS_FILE);
+  const existing = await readSecretsFile(path);
+  const missing = missingSecrets(existing);
+
+  streams.out(`secrets file: ${path}\n`);
+  streams.out(`  status: ${existing === undefined ? "absent" : "present"}\n\n`);
+
+  if (missing.length === 0) {
+    streams.out("every credential ghostrail reads already has a line; nothing to add\n");
+  } else {
+    const verb = flags.write ? "adding" : "would add";
+    streams.out(`${verb} ${missing.length} commented placeholder(s):\n`);
+    for (const spec of missing) streams.out(`  ${spec.key}\n`);
+  }
+
+  if (!flags.write) {
+    streams.out(
+      `\ndry run: re-run with --write to ${existing === undefined ? "create it" : "update it"}\n`,
+    );
+    return 0;
+  }
+
+  if (missing.length > 0) {
+    const content =
+      existing === undefined ? renderFile(missing) : appendPlaceholders(existing, missing);
+    await writeSecretsFile(path, content);
+    streams.out(`\n${existing === undefined ? "created" : "updated"} ${path}\n`);
+  } else {
+    streams.out("\nleft unchanged\n");
+  }
+
+  return openSecretsInEditor(path, flags, streams, env, deps);
+}
+
+/**
+ * Open the secrets file for editing after a write, or explain why it was not
+ * opened. Never changes the command's exit code: the file is already written.
+ */
+async function openSecretsInEditor(
+  path: string,
+  flags: SecretsSetupFlags,
+  streams: CommandStreams,
+  env: CommandEnv,
+  deps: SecretsSetupDeps,
+): Promise<number> {
+  const fill = `fill in the values you need: ${path}\n`;
+  if (!flags.edit) {
+    streams.out(fill);
+    return 0;
+  }
+
+  const isTty = deps.isTty ?? process.stdin.isTTY === true;
+  if (!isTty) {
+    streams.out(`not a terminal, so not opening an editor. ${fill}`);
+    return 0;
+  }
+
+  const editor = resolveEditor(env);
+  if (editor === undefined) {
+    streams.out(`set $EDITOR or $VISUAL to open this automatically. ${fill}`);
+    return 0;
+  }
+
+  const launch = deps.launchEditor ?? defaultLaunchEditor;
+  const code = await launch(editor, path);
+  if (code !== 0) streams.err(`editor exited ${code}; the file is written. ${fill}`);
   return 0;
 }

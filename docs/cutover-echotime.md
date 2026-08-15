@@ -81,11 +81,21 @@ Progress**, so a claimed issue drops out of the eligible set until it finishes.
 ## Step 4: credentials, the image, and the config
 
 ```bash
-export CLAUDE_CODE_OAUTH_TOKEN=...   # from `claude setup-token` (bills your subscription)
-unset ANTHROPIC_API_KEY              # it wins over the OAuth token, so clear it
-export GH_TOKEN=ghp_...              # PAT with repo + pull-request write on echotime
-export LINEAR_API_KEY=lin_api_...    # your personal key (Settings > Security & Access)
+ghostrail secrets-setup --write      # scaffolds ~/.config/ghostrail/secrets.env, opens your editor
 ```
+
+Fill in these three and leave the rest commented:
+
+- `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, which bills your
+  subscription. Leave `ANTHROPIC_API_KEY` commented out: it wins over the OAuth
+  token whenever it is set.
+- `GH_TOKEN`, a PAT with repo + pull-request write on echotime.
+- `LINEAR_API_KEY`, your personal key (Settings > Security & Access).
+
+A value in that file beats an exported variable of the same name, so an
+`ANTHROPIC_API_KEY` still exported in your shell is the one thing to clear:
+`unset ANTHROPIC_API_KEY`. Exporting all four instead of using the file also
+works; the file just keeps them out of your shell history.
 
 Build the factory image once. The CLI comes from npm, but the image build needs
 the Dockerfile:

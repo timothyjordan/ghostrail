@@ -13,7 +13,7 @@ of your CI, and opens a pull request. It never merges.
 ```bash
 npm i -g ghostrail
 ghostrail init code-local     # or: content-loop
-export LINEAR_API_KEY=...          # a Linear personal API key
+ghostrail secrets-setup --write    # scaffold your credentials file, then fill it in
 ghostrail run                      # one tick: claim, isolate, run, gate, open PRs
 ghostrail board                    # watch runs at http://127.0.0.1:4369/
 ```
@@ -66,6 +66,29 @@ name. `ghostrail install` does the CLI and the skill in one step, and
   a remote fresh per run and keep no local checkout (see the [cutover guide](cutover.md)).
   Which one to use, and what each actually isolates: [choosing a backend](backends.md).
 - **Gate** — the oracle: your CI commands, run in the workspace.
+
+## Credentials
+
+Ghostrail reads its credentials from two dotenv-style files before every `run`,
+`watch`, `respond`, and `triage`: the account-level
+`~/.config/ghostrail/secrets.env` and a repo-local, gitignored `.ghostrail.env`.
+Precedence is repo, then global, then the ambient environment, so a value in a
+file wins over an exported variable of the same name.
+
+`ghostrail secrets-setup` scaffolds the global one. It reports what it would add,
+`--write` creates the file (mode `600`) or tops up an existing one with a
+commented placeholder for any credential the file does not mention yet, and then
+opens it in `$VISUAL` or `$EDITOR` so values are typed into the file rather than
+into a shell. It is append-only and idempotent: an existing value is never
+touched, and a second run adds nothing. Pass `--no-edit` to skip the editor.
+
+```bash
+ghostrail secrets-setup            # report only
+ghostrail secrets-setup --write    # create or top up, then edit
+```
+
+Values never appear in output: the command reports key names only, and run logs
+redact secret values.
 
 ## Global artifacts
 

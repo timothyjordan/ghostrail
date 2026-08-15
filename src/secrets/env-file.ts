@@ -1,7 +1,9 @@
 /**
  * Parse a dotenv-style file into key/value pairs.
  *
- * - One `KEY=VALUE` per line; an optional leading `export ` is stripped.
+ * - One `KEY=VALUE` per line; a leading `export` and the whitespace after it are
+ *   stripped. Any whitespace separates them, as in a shell, so `export\tKEY=v`
+ *   yields the key `KEY` rather than one literally named `export\tKEY`.
  * - Blank lines and lines whose first non-space character is `#` are ignored.
  * - The key is everything before the first `=`, trimmed. A line with no `=`, or
  *   an empty key, is skipped.
@@ -11,13 +13,16 @@
  *
  * Pure: no I/O, never throws for any string.
  */
+/** A leading shell `export` and whatever whitespace separates it from the key. */
+const EXPORT_PREFIX = /^export\s+/;
+
 export function parseEnvFile(content: string): Record<string, string> {
   const result: Record<string, string> = {};
   for (const rawLine of content.split("\n")) {
     const line = rawLine.trim();
     if (line.length === 0 || line.startsWith("#")) continue;
 
-    const withoutExport = line.startsWith("export ") ? line.slice("export ".length) : line;
+    const withoutExport = line.replace(EXPORT_PREFIX, "");
     const eq = withoutExport.indexOf("=");
     if (eq === -1) continue;
 

@@ -4,6 +4,32 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`ghostrail secrets-setup`** scaffolds the account-level credentials file at
+  `~/.config/ghostrail/secrets.env`, so credentials no longer have to be
+  `export`ed into a shell to be used. It reports what it would add, `--write`
+  creates the file (mode `600`, in a `700` directory) or tops up an existing one
+  with a commented placeholder for every credential the file does not mention
+  yet, and then opens it in `$VISUAL` or `$EDITOR`. `--no-edit` skips the editor,
+  as does a non-TTY invocation, so a headless run can never hang on one.
+
+  It is append-only and idempotent: existing values are never rewritten, a
+  commented placeholder counts as already present, keys ghostrail does not read
+  are left alone, and a second run adds nothing. Output names keys only, never
+  values. The placeholder list is derived from the same constant the container
+  backend forwards, so the two cannot drift.
+
+### Fixed
+
+- **A secrets file line reading `export<TAB>KEY=value` set the wrong variable.**
+  The parser stripped a leading `export` only when a single space followed it, so
+  any other whitespace left the key as the literal `export\tKEY` and the real
+  credential went unset. It now strips `export` followed by any whitespace, the
+  way a shell does. Found by a property test while building `secrets-setup`.
+
 ## [0.4.0] - 2026-08-15
 
 Take template improvements without losing your customizations.

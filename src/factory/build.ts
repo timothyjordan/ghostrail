@@ -13,6 +13,7 @@ import { GhHost, type GhRunner, parseRepoSlug } from "../publish/gh.js";
 import { GitHubPublisher } from "../publish/github-publisher.js";
 import type { RespondConfig, RespondDeps } from "../respond/respond.js";
 import { FileWatermarkStore } from "../respond/store.js";
+import { DEFAULT_FORWARD_ENV } from "../secrets/known.js";
 import { LinearSource, createFetchRequester } from "../source/linear.js";
 import { FileStore } from "../store/file-store.js";
 import type { TriageDeps } from "../triage/engine.js";
@@ -20,22 +21,7 @@ import type { TriageDeps } from "../triage/engine.js";
 /** The store directory inside a repo (gitignored). */
 export const STORE_DIR = ".factory";
 
-/**
- * Host env names forwarded into every container `docker exec` by default, so the
- * agent and gate have the credentials they need. Only names are configured;
- * values come from the process environment (after the secrets loader has applied
- * them), and unset names are simply skipped. The container inherits nothing else.
- */
-export const DEFAULT_FORWARD_ENV: readonly string[] = [
-  // Agent auth, both rails: ANTHROPIC_API_KEY bills metered API and wins if both
-  // are set; CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) bills the Pro/Max
-  // subscription when the API key is unset.
-  "ANTHROPIC_API_KEY",
-  "CLAUDE_CODE_OAUTH_TOKEN",
-  "GH_TOKEN",
-  "GITHUB_TOKEN",
-  "LINEAR_API_KEY",
-];
+export { DEFAULT_FORWARD_ENV };
 
 /** Runtime inputs the config cannot supply: paths, secrets, and injectables. */
 export interface BuildContext {
