@@ -84,6 +84,26 @@ The ports to try, in order.
   privileged port must surface immediately rather than after 20 identical
   failures.
 
+## Part 1b: binding off loopback (TJ-1509)
+
+`createBoardServer` refuses a non-loopback bind with no token, because the board
+exposes run history, issue titles, branch names, and gate output. That default
+stands. `--no-token` is the explicit opt-out for a trusted private network.
+
+- **Opt-in only.** With neither a token nor `--no-token`, a non-loopback bind
+  still throws, and the message names `--no-token` so the way out is findable.
+- **`allowNoToken` permits it.** With it set, a non-loopback bind with no token
+  constructs successfully and enforces no authentication.
+- **A token wins over `--no-token`.** Given both, the server is built with the
+  token and requests must present it. A contradictory command line resolves to
+  the safer reading, which is also the likelier intent.
+- **Warn when it applies.** Serving unauthenticated off loopback prints a
+  warning naming the bind address and what is exposed. It is a warning, not an
+  error: the command proceeds.
+- **Loopback is unaffected.** `--no-token` on a loopback bind changes nothing
+  and prints no warning, since loopback never required a token. It is a no-op,
+  never an error.
+
 ## Part 2: help
 
 ### Public surface

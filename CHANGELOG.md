@@ -4,6 +4,23 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`ghostrail board --no-token`** serves the board off loopback with no
+  authentication, for a trusted private network. A non-loopback bind still
+  refuses to start without either a token or this flag, since the board exposes
+  run history, issue titles, branch names, and gate output; the flag is the
+  explicit way to say you accept that on this network. It warns when it applies,
+  and a `--token` wins if you somehow pass both.
+
+  Previously there was no override at all, so viewing the board from another
+  machine meant inventing a token you did not want. The refusal message now
+  names the flag, and `docs/index.md` gained a section on remote access,
+  including SSH port-forwarding as the option that needs neither a token nor any
+  exposure.
+
 ## [0.6.2] - 2026-08-15
 
 self-update tells you the truth.

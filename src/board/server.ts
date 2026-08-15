@@ -37,9 +37,17 @@ export interface BoardOptions {
   bind?: string;
   /** When set, requests must present this token (header `x-ghostrail-token` or `?token=`). */
   token?: string;
+  /**
+   * Permit a non-loopback bind with no token at all. Off by default, and only
+   * ever set from an explicit `--no-token`: serving the board unauthenticated
+   * exposes run history, issue titles, branch names, and gate output to anyone
+   * who can reach the host.
+   */
+  allowNoToken?: boolean;
 }
 
-function isLoopback(bind: string): boolean {
+/** True for an address only this machine can reach, where a token is optional. */
+export function isLoopback(bind: string): boolean {
   return bind === "127.0.0.1" || bind === "::1" || bind === "localhost";
 }
 
@@ -57,8 +65,10 @@ function sendJson(res: ServerResponse, status: number, data: unknown): void {
  */
 export function createBoardServer(store: FileStore, options: BoardOptions = {}): Server {
   const bind = options.bind ?? "127.0.0.1";
-  if (!isLoopback(bind) && options.token === undefined) {
-    throw new Error("a token is required to bind the board to a non-loopback address");
+  if (!isLoopback(bind) && options.token === undefined && options.allowNoToken !== true) {
+    throw new Error(
+      "a token is required to bind the board to a non-loopback address (or pass --no-token to serve it unauthenticated)",
+    );
   }
 
   return createServer((req, res) => {
