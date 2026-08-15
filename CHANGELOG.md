@@ -4,7 +4,9 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0] - 2026-08-15
+
+Take template improvements without losing your customizations.
 
 ### Added
 
@@ -21,6 +23,19 @@ All notable changes to ghostrail are documented here. The format follows
   only genuinely edited files unknown. An adopted baseline never overwrites one
   already recorded.
 
+### Changed
+
+- **The cutover guide no longer asks you to create a Linear bot user.** A label
+  is a complete enqueue signal on its own, because the eligibility filter is
+  cumulative and every field is optional. A dedicated bot user is a billable
+  seat on any paid Linear plan and buys nothing the label does not.
+
+  Dropping the `assignee` clause exposed behavior it had been masking: on
+  failure, `reset()` returns an issue to its eligible state and unassigns it, so
+  under a label-only filter it matches again on the next tick. The assignee
+  clause had been acting as an unintended retry guard. Fine for manual ticks,
+  a retry loop under `watch`; documented, and tracked as a real fix.
+
 ### Notes
 
 - Previously there was no way to take a template improvement after `init`.
@@ -28,6 +43,8 @@ All notable changes to ghostrail are documented here. The format follows
   destroying gate commands, eligibility filters, and anything
   `/ghostrail customize` had written. Applying updates is still yours to do by
   hand; `--diff` tells you what and where.
+- The `/ghostrail` skill is at 0.2.0 and now knows about `--diff`. Run
+  `ghostrail self-update` (or `ghostrail skill`) to pick it up.
 
 ## [0.3.0] - 2026-08-08
 
@@ -151,6 +168,7 @@ the result against a mirror of your CI, and opens a pull request. It never merge
 
 - Placeholder publish to reserve the `ghostrail` package name on npm.
 
+[0.4.0]: https://github.com/timothyjordan/ghostrail/releases/tag/v0.4.0
 [0.3.0]: https://github.com/timothyjordan/ghostrail/releases/tag/v0.3.0
 [0.2.0]: https://github.com/timothyjordan/ghostrail/releases/tag/v0.2.0
 [0.1.0]: https://github.com/timothyjordan/ghostrail/releases/tag/v0.1.0
