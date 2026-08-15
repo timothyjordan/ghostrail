@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { spawnCollect } from "../backend/proc.js";
+import type { ExecResult } from "../backend/types.js";
 import {
   DEFAULT_BOARD_PORT,
   PORT_FALLBACK_ATTEMPTS,
@@ -861,9 +862,17 @@ export async function cmdSkill(
 
 /** Run `npm install -g ghostrail@<version>`; resolves the exit code. */
 async function npmInstallGlobal(version: string): Promise<number> {
+  return (await npmInstallGlobalResult(version)).exitCode;
+}
+
+/**
+ * The full result of the global install, not just its exit code, so a caller
+ * can show what npm actually said. npm's output is the only clue when an
+ * install "succeeds" into a prefix that is not the one on PATH.
+ */
+async function npmInstallGlobalResult(version: string): Promise<ExecResult> {
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-  const result = await spawnCollect([npm, "install", "-g", `ghostrail@${version}`]);
-  return result.exitCode;
+  return spawnCollect([npm, "install", "-g", `ghostrail@${version}`]);
 }
 
 /**
@@ -967,11 +976,32 @@ export async function cmdSelfUpdate(
   streams: CommandStreams,
 ): Promise<number> {
   streams.out(`updating ghostrail (currently ${VERSION})...\n`);
-  const code = await npmInstallGlobal("latest");
-  if (code !== 0) {
-    streams.err(`update failed (npm exited ${code})\n`);
+  const install = await npmInstallGlobalResult("latest");
+  if (install.exitCode !== 0) {
+    streams.err(install.stderr || install.stdout);
+    streams.err(`update failed (npm exited ${install.exitCode})\n`);
     return 1;
   }
+
+  // npm exiting 0 only means it installed something somewhere. When several
+  // node versions are installed (mise, nvm, asdf), the global prefix it writes
+  // to is often not the one PATH resolves, and the update silently does
+  // nothing. Ask the binary that PATH actually finds.
+  const installed = await installedVersion();
+  if (installed === undefined) {
+    streams.err("updated, but `ghostrail` is not on your PATH to verify it\n");
+    return 1;
+  }
+  if (installed === VERSION) {
+    streams.err(`still on ${VERSION} after updating; the new version went somewhere else\n`);
+    await reportInstallLocations(streams);
+    return 1;
+  }
+
+  streams.out(`updated ${VERSION} -> ${installed}\n`);
+
+  // Only now is the skill worth reinstalling. Running it after a failed update
+  // would spawn the OLD binary, write the OLD skill, and report it as current.
   const skill = await spawnCollect(["ghostrail", "skill", ...argv]);
   streams.out(skill.stdout);
   if (skill.exitCode !== 0) {
@@ -979,6 +1009,30 @@ export async function cmdSelfUpdate(
     return 1;
   }
   return 0;
+}
+
+/** The version reported by whichever `ghostrail` is on PATH, or undefined. */
+async function installedVersion(): Promise<string | undefined> {
+  const result = await spawnCollect(["ghostrail", "version"]);
+  if (result.exitCode !== 0) return undefined;
+  const version = result.stdout.trim();
+  return version.length === 0 ? undefined : version;
+}
+
+/**
+ * Print the two facts that identify a split install: where npm puts global
+ * packages, and which `ghostrail` the shell actually runs. When they disagree,
+ * that is the whole answer.
+ */
+async function reportInstallLocations(streams: CommandStreams): Promise<void> {
+  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+  const root = await spawnCollect([npm, "root", "-g"]);
+  const which = await spawnCollect([process.platform === "win32" ? "where" : "which", "ghostrail"]);
+  if (root.exitCode === 0) streams.err(`  npm installs into: ${root.stdout.trim()}\n`);
+  if (which.exitCode === 0) streams.err(`  your shell runs:   ${which.stdout.trim()}\n`);
+  streams.err(
+    "  If those disagree, you have more than one node version and the update landed under a different one.\n",
+  );
 }
 
 interface ClaudeSetupFlags {
