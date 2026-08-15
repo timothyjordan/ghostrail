@@ -15,7 +15,7 @@ PR opens as a draft for you to review. This is the `tjwrite`/`research` shape.
 ## Run
 ```bash
 ghostrail run          # draft eligible pieces and open draft PRs
-ghostrail board        # watch runs at http://127.0.0.1:4369/
+ghostrail board        # watch runs at http://127.0.0.1:5050/
 ```
 
 The shared artifacts are staged into each run at `.ghostrail/artifacts/` so the

@@ -14,7 +14,7 @@ of your CI, and opens a pull request. It never merges.
 npm i -g ghostrail
 ghostrail init code-local     # or: content-loop
 ghostrail run                      # one tick: claim, isolate, run, gate, open PRs
-ghostrail board                    # watch runs at http://127.0.0.1:4369/
+ghostrail board                    # watch runs at http://127.0.0.1:5050/
 ```
 
 `init` records what it scaffolded in `ghostrail.template.json`. Commit it, and a

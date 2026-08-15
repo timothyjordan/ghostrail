@@ -5,6 +5,13 @@ import { dirname, isAbsolute, join, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { spawnCollect } from "../backend/proc.js";
+import {
+  DEFAULT_BOARD_PORT,
+  PORT_FALLBACK_ATTEMPTS,
+  isAddressInUse,
+  isValidPort,
+  portCandidates,
+} from "../board/port.js";
 import { createBoardServer } from "../board/server.js";
 import { buildProposal, writeProfile } from "../claude-profile/index.js";
 import { parseDuration } from "../config/duration.js";
@@ -388,6 +395,8 @@ interface BoardFlags {
   port: number;
   bind: string;
   token?: string;
+  /** True when --port/-p named the port, rather than it coming from the default. */
+  portExplicit: boolean;
 }
 
 /** Parse `board` flags: `--repo`, `--port`, `--bind`, `--token`. */
@@ -401,7 +410,10 @@ export function parseBoardFlags(argv: readonly string[], defaults: BoardFlags): 
       flags.repo = next;
       i++;
     } else if (arg === "--port" || arg === "-p") {
-      if (Number.isFinite(Number(next))) flags.port = Number(next);
+      if (isValidPort(Number(next))) {
+        flags.port = Number(next);
+        flags.portExplicit = true;
+      }
       i++;
     } else if (arg === "--bind") {
       flags.bind = next;
@@ -423,10 +435,17 @@ export function cmdBoard(
 ): Promise<number> {
   const flags = parseBoardFlags(argv, {
     repo: cwd,
-    port: 4369,
+    port: DEFAULT_BOARD_PORT,
     bind: "127.0.0.1",
+    portExplicit: false,
     ...(env.GHOSTRAIL_BOARD_TOKEN === undefined ? {} : { token: env.GHOSTRAIL_BOARD_TOKEN }),
   });
+
+  // A --port that failed validation leaves the default in place. Say so, rather
+  // than quietly serving somewhere the user did not ask for.
+  if (!flags.portExplicit && (argv.includes("--port") || argv.includes("-p"))) {
+    streams.err("ignoring --port: must be a whole number from 1 to 65535\n");
+  }
 
   const store = new FileStore(join(flags.repo, STORE_DIR));
   let server: ReturnType<typeof createBoardServer>;
@@ -440,13 +459,41 @@ export function cmdBoard(
     return Promise.resolve(1);
   }
 
+  const candidates = flags.portExplicit
+    ? [flags.port]
+    : portCandidates(flags.port, PORT_FALLBACK_ATTEMPTS);
+
   return new Promise<number>((resolve) => {
+    let index = 0;
+
     server.on("error", (error) => {
-      streams.err(`board error: ${error.message}\n`);
+      // Only a busy port is worth retrying, and only when we chose the port
+      // ourselves. A port the user named is never moved silently, because
+      // something (a bookmark, a proxy) usually depends on that exact number.
+      const next = candidates[index + 1];
+      if (isAddressInUse(error) && next !== undefined) {
+        index++;
+        server.listen(next, flags.bind);
+        return;
+      }
+      if (isAddressInUse(error) && flags.portExplicit) {
+        streams.err(`board error: port ${flags.port} is already in use\n`);
+      } else if (isAddressInUse(error)) {
+        const last = candidates[candidates.length - 1] ?? flags.port;
+        streams.err(`board error: no free port between ${flags.port} and ${last}\n`);
+      } else {
+        streams.err(`board error: ${error.message}\n`);
+      }
       resolve(1);
     });
-    server.listen(flags.port, flags.bind, () => {
-      streams.out(`ghostrail board on http://${flags.bind}:${flags.port}/\n`);
+
+    const first = candidates[0] ?? flags.port;
+    server.listen(first, flags.bind, () => {
+      const bound = candidates[index] ?? first;
+      if (bound !== flags.port) {
+        streams.out(`port ${flags.port} was busy, using ${bound}\n`);
+      }
+      streams.out(`ghostrail board on http://${flags.bind}:${bound}/\n`);
     });
   });
 }

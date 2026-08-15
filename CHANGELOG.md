@@ -4,6 +4,35 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`ghostrail board` no longer collides with Erlang tooling.** The default port
+  was 4369, which is the IANA-registered port for EPMD, the Erlang Port Mapper
+  Daemon, so any machine running RabbitMQ, CouchDB, or Elixir already held it
+  and the board failed with `EADDRINUSE` through no fault of the user. The
+  default is now 5050.
+
+- **A busy port no longer stops the board.** When the port came from the default
+  rather than from you, it tries the next few and reports the one it bound. A
+  port you name with `--port` is never moved silently, because something (a
+  bookmark, a proxy, a firewall rule) usually depends on that exact number; that
+  case still fails, now with a message that says the port is in use rather than
+  a bare `EADDRINUSE`.
+
+### Changed
+
+- **Help is now per-command.** `ghostrail` and `ghostrail help` show the command
+  list and stop there, rather than every option of every command. `ghostrail
+  help <command>` explains one command and lists its options, and `ghostrail
+  <command> --help` does the same. That last form also fixes a real trap: typing
+  `ghostrail watch --help` used to start a tick.
+
+- **`ghostrail board`'s options are documented.** `--port`, `--bind`, and
+  `--token` all existed but appeared nowhere in the help, which is what made the
+  port collision look unfixable.
+
 ## [0.6.0] - 2026-08-15
 
 Set up a new machine in one command.

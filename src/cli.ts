@@ -15,7 +15,7 @@ import {
   cmdTriage,
   cmdWatch,
 } from "./cli/commands.js";
-import { renderHelp } from "./commands/help.js";
+import { renderCommandHelp, renderHelp } from "./commands/help.js";
 import { VERSION } from "./version.js";
 
 /** Minimal stream sink so `run` can be driven and observed in tests. */
@@ -43,6 +43,28 @@ export async function run(
   streams: Streams = defaultStreams,
 ): Promise<number> {
   const [first, ...rest] = argv;
+
+  // `ghostrail help <command>` and `ghostrail <command> --help` are the same
+  // topic page. The second form is checked before dispatch so that typing
+  // `ghostrail watch --help` shows help instead of starting a tick.
+  if (first === "help" && rest.length > 0) {
+    const topic = renderCommandHelp(rest[0] ?? "");
+    if (topic === undefined) {
+      streams.err(`ghostrail: no help for '${rest[0] ?? ""}'\n\n`);
+      streams.out(`${renderHelp()}\n`);
+      return 1;
+    }
+    streams.out(`${topic}\n`);
+    return 0;
+  }
+  if (first !== undefined && (rest.includes("--help") || rest.includes("-h"))) {
+    const topic = renderCommandHelp(first);
+    if (topic !== undefined) {
+      streams.out(`${topic}\n`);
+      return 0;
+    }
+  }
+
   if (first === "run") return cmdRun(rest, streams);
   if (first === "watch") return cmdWatch(rest, streams);
   if (first === "triage") return cmdTriage(rest, streams);
