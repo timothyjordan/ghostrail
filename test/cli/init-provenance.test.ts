@@ -81,6 +81,17 @@ async function writeManifestRaw(repo: string, manifest: TemplateManifest): Promi
   await writeFile(join(repo, MANIFEST_FILE), `${JSON.stringify(manifest)}\n`, "utf8");
 }
 
+/**
+ * Read the manifest, failing the test if it is absent. A real runtime check
+ * rather than a non-null assertion, so a missing manifest reports as itself
+ * instead of a downstream `undefined` property access.
+ */
+async function requireManifest(repo: string): Promise<TemplateManifest> {
+  const manifest = await readManifestRaw(repo);
+  if (manifest === undefined) throw new Error(`expected a manifest in ${repo}`);
+  return manifest;
+}
+
 const STATUS_WORDS = [
   "missing",
   "up-to-date",
@@ -107,13 +118,13 @@ describe("ghostrail init: template provenance", () => {
     const written = (await listFiles(repo)).filter((f) => f !== MANIFEST_FILE);
     expect(written.length).toBeGreaterThan(0);
 
-    const manifest = await readManifestRaw(repo);
+    const manifest = await requireManifest(repo);
     expect(manifest).toBeDefined();
-    expect(Object.keys(manifest!.files).sort()).toEqual(written.sort());
+    expect(Object.keys(manifest.files).sort()).toEqual(written.sort());
 
     for (const f of written) {
       const expected = sha256(await templateContent(f));
-      expect(manifest!.files[f]).toBe(expected);
+      expect(manifest.files[f]).toBe(expected);
     }
   });
 
@@ -129,13 +140,13 @@ describe("ghostrail init: template provenance", () => {
       "// USER EDITED\n",
     );
 
-    const manifest = await readManifestRaw(repo);
+    const manifest = await requireManifest(repo);
     expect(manifest).toBeDefined();
-    expect(manifest!.files["prompts/resolve-issue.md"]).toBeUndefined();
+    expect(manifest.files["prompts/resolve-issue.md"]).toBeUndefined();
 
     // ghostrail.toml did not pre-exist, so it was actually written and must
     // have a recorded baseline.
-    expect(manifest!.files["ghostrail.toml"]).toBe(sha256(await templateContent("ghostrail.toml")));
+    expect(manifest.files["ghostrail.toml"]).toBe(sha256(await templateContent("ghostrail.toml")));
   });
 
   it("adopts a baseline for a skipped file whose content is byte-identical to the template (late adoption)", async () => {
@@ -145,9 +156,9 @@ describe("ghostrail init: template provenance", () => {
     const { streams } = capture();
     expect(await cmdInit(["code-local"], streams, repo)).toBe(0);
 
-    const manifest = await readManifestRaw(repo);
+    const manifest = await requireManifest(repo);
     expect(manifest).toBeDefined();
-    expect(manifest!.files["ghostrail.toml"]).toBe(sha256(toml));
+    expect(manifest.files["ghostrail.toml"]).toBe(sha256(toml));
   });
 
   it("never overwrites a baseline already recorded in the manifest, even via adoption", async () => {
@@ -164,11 +175,11 @@ describe("ghostrail init: template provenance", () => {
     const { streams } = capture();
     expect(await cmdInit(["code-local"], streams, repo)).toBe(0);
 
-    const manifest = await readManifestRaw(repo);
+    const manifest = await requireManifest(repo);
     expect(manifest).toBeDefined();
     // The recorded (wrong) fact must survive; adoption must not clobber it,
     // even though the file on disk currently matches the template exactly.
-    expect(manifest!.files["ghostrail.toml"]).toBe(wrongButRecorded);
+    expect(manifest.files["ghostrail.toml"]).toBe(wrongButRecorded);
   });
 
   it("gives every file --force overwrites a fresh baseline, replacing any stale recorded one", async () => {
@@ -186,10 +197,10 @@ describe("ghostrail init: template provenance", () => {
     const toml = await templateContent("ghostrail.toml");
     expect(await readFile(join(repo, "ghostrail.toml"), "utf8")).toBe(toml);
 
-    const manifest = await readManifestRaw(repo);
+    const manifest = await requireManifest(repo);
     expect(manifest).toBeDefined();
-    expect(manifest!.files["ghostrail.toml"]).toBe(sha256(toml));
-    expect(manifest!.files["ghostrail.toml"]).not.toBe(staleBaseline);
+    expect(manifest.files["ghostrail.toml"]).toBe(sha256(toml));
+    expect(manifest.files["ghostrail.toml"]).not.toBe(staleBaseline);
   });
 
   it("--diff is read-only and idempotent on a repo that has already been initialized", async () => {
@@ -231,11 +242,11 @@ describe("ghostrail init: template provenance", () => {
     await cmdInit(["code-local"], streams, repo);
 
     await writeFile(join(repo, "ghostrail.toml"), "LOCALLY EDITED AFTER INIT\n", "utf8");
-    const manifest = await readManifestRaw(repo);
+    const manifest = await requireManifest(repo);
     const fakeBaseline = sha256("a-baseline-that-matches-neither-current-nor-template");
     await writeManifestRaw(repo, {
-      ...manifest!,
-      files: { ...manifest!.files, "ghostrail.toml": fakeBaseline },
+      ...manifest,
+      files: { ...manifest.files, "ghostrail.toml": fakeBaseline },
     });
 
     const { streams: s2 } = capture();
