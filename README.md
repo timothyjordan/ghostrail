@@ -27,6 +27,132 @@ ghostrail respond                  # fold new human PR comments back into branch
 ghostrail board                    # watch runs at http://127.0.0.1:4369/
 ```
 
+## Credentials
+
+Ghostrail reads its credentials from two dotenv-style files before every `run`,
+`watch`, `respond`, and `triage`:
+
+| File | Scope |
+| --- | --- |
+| `~/.config/ghostrail/secrets.env` | every factory on your account |
+| `.ghostrail.env` in the repo you point `-C` at | that one factory |
+
+Precedence is repo, then global, then the ambient environment, so a value in a
+file beats an exported variable of the same name. Nothing has to go in your
+shell profile.
+
+`ghostrail secrets-setup` creates the global file for you:
+
+```bash
+ghostrail secrets-setup            # report what it would add, change nothing
+ghostrail secrets-setup --write    # create it (mode 600), then open your $EDITOR
+```
+
+It is append-only and safe to re-run: existing values are never rewritten, keys
+you added yourself are left alone, and a second run adds nothing. Run it again
+after upgrading and it tops the file up with placeholders for any credential a
+newer ghostrail has learned to read. Add `--no-edit` to skip the editor.
+
+Uncomment only the lines you need. Leave the rest commented, because an
+uncommented empty value overrides, and therefore blanks out, a working
+credential from your environment.
+
+### `LINEAR_API_KEY` (required)
+
+The tracker credential. Ghostrail acts as whoever owns this key: it reads
+eligible issues, assigns them, moves their state, comments, and creates
+sub-issues during `triage`.
+
+1. Go to [linear.app/settings/account/security](https://linear.app/settings/account/security)
+   (**Settings → Account → Security & access**).
+2. Under **Personal API keys**, click **New API key**.
+3. Name it something you will recognize later, like `ghostrail`.
+4. Grant **Write**. Read alone is not enough: ghostrail assigns issues, moves
+   them between states, and comments. You do not need **Admin**.
+5. Restrict it to the team your factory works in, if your workspace has several.
+6. Copy the key (it starts with `lin_api_`) into `LINEAR_API_KEY`.
+
+Linear shows the key once. If you lose it, delete that key and make a new one.
+
+### `GH_TOKEN` (required for a code factory)
+
+Used to clone the repo, push factory branches, open pull requests, label them,
+and read and post PR comments during `respond`. `GITHUB_TOKEN` is read as a
+fallback when `GH_TOKEN` is unset; set one, not both.
+
+**The simple option, a classic token.** Go to
+[github.com/settings/tokens](https://github.com/settings/tokens) → **Generate
+new token (classic)**, set an expiration (90 days is a reasonable default), and
+tick the single **`repo`** scope. That covers everything ghostrail does. Add
+**`workflow`** only if you expect the agent to edit files under
+`.github/workflows/`, since GitHub rejects those pushes otherwise.
+
+**The tighter option, a fine-grained token.** Go to
+[github.com/settings/personal-access-tokens](https://github.com/settings/personal-access-tokens)
+→ **Generate new token**, set an expiration, select **Only select
+repositories** and pick the repo your factory targets, then grant these
+repository permissions:
+
+| Permission | Access | Why |
+| --- | --- | --- |
+| Contents | Read and write | clone the repo, push the factory branch |
+| Pull requests | Read and write | open the PR, read its comments in `respond` |
+| Issues | Read and write | apply the `ghostrail` label, post PR comments |
+| Metadata | Read-only | mandatory, GitHub enables it for you |
+
+Issues is the surprising one. PR labels and PR comments both go through
+GitHub's issues API, so a token with only Pull requests write cannot label a PR
+or comment on it.
+
+One caveat before you choose fine-grained: `gh` has a
+[known issue](https://github.com/cli/cli/issues/9166) where some PR reads fail
+with `Resource not accessible by personal access token`, because the CLI asks
+for project-card fields no fine-grained permission covers. If `respond` fails
+that way, a classic `repo` token is the fix.
+
+For a repo owned by an organization, an org owner may need to approve the token
+before it works, and fine-grained tokens can be blocked by org policy entirely.
+
+### Agent auth: pick one rail
+
+Ghostrail runs Claude Code as the coding agent, and there are two ways to pay
+for it. `ANTHROPIC_API_KEY` **wins whenever both are set**, so if you mean to
+bill a subscription, leave the API key commented out and make sure it is not
+exported in your shell either.
+
+**`CLAUDE_CODE_OAUTH_TOKEN`, to bill a Pro or Max subscription.** Run:
+
+```bash
+claude setup-token
+```
+
+It opens the same browser authorization flow as `/login` and prints a one-year
+token to the terminal. It does not save it anywhere, so copy it straight into
+`CLAUDE_CODE_OAUTH_TOKEN`. Requires a Pro, Max, Team, or Enterprise plan.
+Confirm that automated use fits your plan's terms before running it unattended,
+and note that your plan's rolling limits are shared with your claude.ai usage.
+
+**`ANTHROPIC_API_KEY`, to bill metered API usage.** Go to
+[platform.claude.com](https://platform.claude.com) → **Settings → API keys** →
+**Create key**, and copy it into `ANTHROPIC_API_KEY`. Straightforward billing
+and no shared subscription limits, but every run costs tokens.
+
+### Keeping them safe
+
+`secrets-setup` writes the file mode `600` inside a `700` directory, so it is
+readable only by you. A few things worth knowing:
+
+- **Never commit one.** A repo-local `.ghostrail.env` belongs in `.gitignore`;
+  the scaffolded templates do not add that line for you.
+- **Ghostrail redacts values from its CLI output.** Run logs and the JSON a tick
+  prints replace any known credential value, and `secrets-setup` prints key
+  names only. The run store behind `ghostrail board` keeps metadata rather than
+  command output (gate step names, exit codes, PR links), so it has little to
+  leak, but it is not passed through the redactor. Treat redaction as a safety
+  net, not a reason to paste a key into a terminal.
+- **Rotate on the provider, not in the file.** Delete the old key at the source
+  so a leaked copy stops working, then paste the new one in.
+
 ## Drive it from your coding agent
 
 `ghostrail skill` installs a `/ghostrail` skill into whichever coding agents you
