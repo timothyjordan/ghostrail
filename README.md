@@ -19,9 +19,8 @@ A software factory is thin glue over three primitive layers: where work comes fr
 ## Quickstart
 
 ```bash
-npx ghostrail install         # CLI on your PATH + the /ghostrail agent skill
+npx ghostrail install         # CLI + skill, then offers to set up your credentials
 ghostrail init code-local     # or: content-loop
-ghostrail secrets-setup --write    # scaffold your credentials file, then fill it in
 ghostrail run                      # one tick: claim, isolate, run, gate, open PRs
 ghostrail respond                  # fold new human PR comments back into branches
 ghostrail board                    # watch runs at http://127.0.0.1:4369/
@@ -41,7 +40,8 @@ Precedence is repo, then global, then the ambient environment, so a value in a
 file beats an exported variable of the same name. Nothing has to go in your
 shell profile.
 
-`ghostrail secrets-setup` creates the global file for you:
+`ghostrail install` offers to create this file for you at the end of a fresh
+install. You can also do it any time:
 
 ```bash
 ghostrail secrets-setup            # report what it would add, change nothing
@@ -152,6 +152,38 @@ readable only by you. A few things worth knowing:
   net, not a reason to paste a key into a terminal.
 - **Rotate on the provider, not in the file.** Delete the old key at the source
   so a leaked copy stops working, then paste the new one in.
+
+## The factory image
+
+Only the `container` backend needs one. Both scaffold templates default to
+`local-worktree`, which runs in a git worktree on your host with no image and no
+Docker, so a first setup usually needs nothing here.
+
+When you do switch to `kind = "container"`, build the toolchain image once per
+machine. The agent and the gate run *inside* the workspace, so the container
+needs node and pnpm for the gate, git and `gh` to publish, and the Claude CLI for
+the agent. The default `alpine:3` has none of them.
+
+```bash
+ghostrail image build                  # -> ghostrail-factory:local
+ghostrail image build --tag mine:v2    # or your own tag
+```
+
+The Dockerfile ships inside the npm package, so this needs no checkout. From a
+repo checkout, `scripts/build-factory-image.sh` does the same thing. `ghostrail
+install` offers to run the build for you, defaulting to no since most people
+start on `local-worktree`.
+
+Point the config at whatever you built:
+
+```toml
+[backend]
+kind  = "container"
+image = "ghostrail-factory:local"
+```
+
+No credentials are baked into the image. They are forwarded per run from your
+environment after the secrets files are applied.
 
 ## Drive it from your coding agent
 

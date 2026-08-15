@@ -4,6 +4,34 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-08-15
+
+Set up a new machine in one command.
+
+### Added
+
+- **`ghostrail image build`** builds the factory toolchain image from the
+  Dockerfile that ships inside the npm package, so setting up the container
+  backend no longer needs a repo checkout. `--tag` builds under your own tag;
+  the default stays `ghostrail-factory:local`. Docker's output streams through,
+  and its exit code is the command's.
+
+- **`ghostrail install` now offers the two setup steps it used to leave to you**:
+  building that image, and creating your credentials file. It asks only when
+  stdin is a TTY, and `--image`/`--secrets` (or their `--no-` forms) decide it
+  without asking. A non-interactive install with no flags skips both, so an
+  install inside a Dockerfile or CI job can never block on a prompt. The image
+  offer defaults to no, since most factories run on `local-worktree` and need no
+  image; the secrets offer defaults to yes.
+
+- **`scripts/` now ships in the package**, so `build-factory-image.sh` is
+  available from an install rather than only a checkout.
+
+### Changed
+
+- The cutover guides no longer tell you to `git clone` the repo to reach the
+  Dockerfile. It has shipped in the package all along.
+
 ## [0.5.0] - 2026-08-15
 
 Set up your credentials without exporting them into a shell.

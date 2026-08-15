@@ -97,12 +97,11 @@ A value in that file beats an exported variable of the same name, so an
 `unset ANTHROPIC_API_KEY`. Exporting all four instead of using the file also
 works; the file just keeps them out of your shell history.
 
-Build the factory image once. The CLI comes from npm, but the image build needs
-the Dockerfile:
+Build the factory image once. The Dockerfile ships inside the npm package, so no
+checkout is needed:
 
 ```bash
-git clone --depth 1 https://github.com/timothyjordan/ghostrail /tmp/ghostrail-src
-/tmp/ghostrail-src/scripts/build-factory-image.sh   # -> ghostrail-factory:local
+ghostrail image build         # -> ghostrail-factory:local
 ```
 
 **Optional: a factory Claude profile.** `ghostrail claude-setup` composes one from

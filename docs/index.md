@@ -13,7 +13,6 @@ of your CI, and opens a pull request. It never merges.
 ```bash
 npm i -g ghostrail
 ghostrail init code-local     # or: content-loop
-ghostrail secrets-setup --write    # scaffold your credentials file, then fill it in
 ghostrail run                      # one tick: claim, isolate, run, gate, open PRs
 ghostrail board                    # watch runs at http://127.0.0.1:4369/
 ```
@@ -75,7 +74,8 @@ Ghostrail reads its credentials from two dotenv-style files before every `run`,
 Precedence is repo, then global, then the ambient environment, so a value in a
 file wins over an exported variable of the same name.
 
-`ghostrail secrets-setup` scaffolds the global one. It reports what it would add,
+`ghostrail install` offers to create the global one at the end of a fresh
+install, and `ghostrail secrets-setup` does it any time. It reports what it would add,
 `--write` creates the file (mode `600`) or tops up an existing one with a
 commented placeholder for any credential the file does not mention yet, and then
 opens it in `$VISUAL` or `$EDITOR` so values are typed into the file rather than

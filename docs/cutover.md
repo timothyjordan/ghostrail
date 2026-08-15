@@ -95,8 +95,13 @@ Claude CLI (agent). `alpine:3` (the conformance default) has none of these. Buil
 the factory image once and point `[backend].image` at it:
 
 ```bash
-scripts/build-factory-image.sh          # builds ghostrail-factory:local
+ghostrail image build                   # builds ghostrail-factory:local
+ghostrail image build --tag mine:v2     # or under your own tag
 ```
+
+The Dockerfile ships inside the npm package, so this works from an install with
+no checkout. From a repo checkout, `scripts/build-factory-image.sh` does the
+same thing and is what CI uses.
 
 Then `git push` runs from inside the container against the clone's real `origin`,
 and `gh pr create` runs on the host but targets the repo explicitly with

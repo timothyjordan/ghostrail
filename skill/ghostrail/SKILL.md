@@ -131,7 +131,11 @@ Diagnose a setup without changing anything. Check and report each, with the fix:
   in a value yourself.
 - **GitHub** — `gh auth status` succeeds.
 - **Container backend**, if `[backend].kind = "container"` — the configured
-  `image` exists locally (`docker images`). If not, it must be built.
+  `image` exists locally (`docker images`). If not, the fix is
+  `ghostrail image build` (add `--tag` when the config names something other
+  than `ghostrail-factory:local`). No repo checkout is needed; the Dockerfile
+  ships in the package. A `local-worktree` factory needs no image at all, so do
+  not report a missing one as a problem.
 
 Finish with a short ordered list of what to fix first.
 

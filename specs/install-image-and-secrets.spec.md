@@ -1,0 +1,155 @@
+# Spec: image build + install offers (`src/image/build.ts`, `src/cli/prompt.ts`)
+
+Source of intent: TJ-1506. Written before the implementation. Nothing in this
+document is derived from reading implementation code; it defines the contract
+the implementation must satisfy.
+
+## Problem
+
+Setting ghostrail up on a new machine has two manual steps the CLI never
+mentions. The container backend needs a toolchain image that nothing builds for
+you, and the credentials file needs creating. `ghostrail install` does neither,
+so a first-time user finishes `install` with a CLI that cannot run a container
+factory and has no credentials.
+
+The Dockerfile already ships inside the npm package, but the script that builds
+it does not, so the cutover runbook tells people to clone the repo just to reach
+a file they already have installed.
+
+Three changes: ship `scripts/`, add a `ghostrail image build` command, and let
+`install` offer both the image and the secrets file.
+
+## Public surface
+
+```ts
+// src/image/build.ts
+export const DEFAULT_FACTORY_IMAGE = "ghostrail-factory:local";
+
+export function dockerBuildArgs(
+  dockerfile: string,
+  context: string,
+  tag: string,
+): string[];
+
+export interface ImageFlags { tag: string }
+export function parseImageFlags(argv: readonly string[]): ImageFlags;
+
+// src/cli/prompt.ts
+export function interpretAnswer(input: string, defaultYes: boolean): boolean;
+
+export interface InstallOffers {
+  image: boolean | undefined;   // undefined means "ask, if we can"
+  secrets: boolean | undefined;
+}
+export function parseInstallOffers(argv: readonly string[]): InstallOffers;
+```
+
+## `DEFAULT_FACTORY_IMAGE`
+
+The tag `ghostrail-factory:local`. It is the tag the cutover runbook and the
+example configs already reference, so changing it would break existing configs.
+
+## `dockerBuildArgs`
+
+Returns the argv for the build, not counting the `docker` executable itself.
+
+- The result is exactly `["build", "-f", dockerfile, "-t", tag, context]`, in
+  that order. `-f` names the Dockerfile, `-t` the tag, and the context directory
+  comes last, which is what `docker build` requires.
+- Every value is passed as its own array element, never concatenated or shell
+  quoted. A path containing a space must survive as a single element, since the
+  command is spawned directly rather than through a shell.
+- Pure: no I/O, and the same inputs always produce the same array.
+- The returned array is fresh on every call, so a caller mutating one result
+  cannot affect another.
+
+## `parseImageFlags`
+
+Parses the flags for `ghostrail image build`.
+
+- `--tag <value>` sets the tag. So does `-t <value>`.
+- With no tag flag, `tag` is {@link DEFAULT_FACTORY_IMAGE}.
+- A tag flag with no following value is ignored, leaving the default, matching
+  how the repo's other flag parsers treat a value-less flag.
+- An empty-string value is ignored the same way: an empty tag would produce an
+  unusable `docker build -t ""`, so the default stands.
+- Unknown tokens are ignored, including the inline `--tag=value` form. Only the
+  separate-argument form is supported, matching the repo's other flag parsers.
+- The last **valid** occurrence wins when the flag is repeated. An ignored
+  occurrence (value-less or empty) does not reset an earlier valid one: given
+  `["--tag", "keep:me", "--tag"]` the tag stays `keep:me`. "Ignored" means the
+  parser passes over it, not that it clears what came before.
+- The value is simply the next argument, whatever it looks like. A value
+  starting with a dash is still a value, so `["--tag", "-t", "x"]` sets the tag
+  to `-t` and leaves `x` an unknown token. There is no lookahead that refuses
+  flag-shaped values.
+
+## `interpretAnswer`
+
+Reads one line of a yes/no prompt.
+
+- Case-insensitive. Surrounding whitespace is ignored.
+- `y` and `yes` are true. `n` and `no` are false.
+- Empty or whitespace-only input takes `defaultYes`, which is what makes
+  `[y/N]` and `[Y/n]` behave the way their capitalized letter advertises.
+- Any other input takes `defaultYes` as well, rather than throwing or looping.
+  A prompt during an install must never become a trap the user cannot escape,
+  and both offers are safe in either direction.
+
+## `parseInstallOffers`
+
+Parses the offer flags for `ghostrail install`.
+
+- `--image` sets `image` to true; `--no-image` sets it to false.
+- `--secrets` sets `secrets` to true; `--no-secrets` sets it to false.
+- A field left unset by any flag is `undefined`, meaning the command should ask
+  when it can. `undefined` is meaningfully different from `false`: `false` is an
+  explicit refusal, `undefined` is "no preference stated".
+- A negative flag wins over a positive one regardless of order, so a scripted
+  `--no-image` cannot be undone by a stray `--image` earlier in the arguments.
+- Unknown tokens are ignored, and flags for other parts of `install` (the skill
+  flags it forwards) must not be misread as offers.
+
+## Command behavior
+
+### `ghostrail image build [--tag <tag>]`
+
+Builds the factory toolchain image from the Dockerfile that ships inside the
+installed package, so no repo checkout is needed.
+
+- Resolves the Dockerfile as `docker/factory.Dockerfile` relative to the
+  installed package root, and uses that `docker` directory as the build context.
+- Runs `docker` with {@link dockerBuildArgs}, streaming its output so a long
+  build shows progress rather than appearing hung.
+- Exit code is docker's own. A missing Docker daemon or CLI must produce a clear
+  message naming docker, not a stack trace.
+- Reports the tag it built on success.
+
+### `ghostrail install [--image] [--secrets]`
+
+After the existing global install and skill install, it offers each of the two
+setup steps. The existing behavior is unchanged when neither is requested and
+nothing can be asked.
+
+- **Deciding.** For each offer: an explicit flag decides it. Otherwise, if stdin
+  is a TTY, ask. Otherwise skip it.
+- **Never blocks unattended.** A non-interactive `ghostrail install` with no
+  offer flags must complete without waiting on stdin. This is the load-bearing
+  property: the command runs inside Dockerfiles and CI.
+- **The image offer** defaults to no, because most users start on the
+  `local-worktree` backend and never need an image. The prompt says so, and
+  mentions the build takes a while.
+- **The secrets offer** defaults to yes, because every factory needs
+  credentials whatever the backend.
+- **Each prompt names what it will create**, so the answer is informed: the
+  image prompt names the tag, and the secrets prompt names the resolved file
+  path. A prompt that only says "create your credentials file" leaves the user
+  guessing where it lands.
+- **Ordering.** Offers run after the CLI and skill are installed, so a failure
+  in either is reported before the user is asked anything. The two offers are
+  not ordered relative to each other, so nothing may depend on which is asked
+  first.
+- **Failure is not fatal to the install.** If the image build or the secrets
+  step fails, the command reports it and still reflects the install result in
+  its exit code. A failed optional extra must not make a successful install look
+  like a failed one.
