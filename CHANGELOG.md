@@ -4,6 +4,30 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.2] - 2026-08-15
+
+self-update tells you the truth.
+
+### Fixed
+
+- **`ghostrail self-update` could report success without updating anything.** It
+  trusted npm's exit code, and npm exiting 0 only means it installed something
+  somewhere. When several node versions are installed (mise, nvm, asdf), the
+  global prefix npm writes to is often not the one your PATH resolves, so the
+  update lands under a different node and the version on PATH never changes.
+  npm's own output was discarded, so there was no clue either.
+
+  It now asks the binary your PATH actually finds. If the version did not
+  change, that is a failure: it says so, shows what npm printed, and reports
+  `npm root -g` alongside the resolved `ghostrail` path, since a disagreement
+  between those two is the whole answer. A real update now reports the
+  transition, `updated 0.6.1 -> 0.6.2`, rather than implying one.
+
+- **A failed update no longer rewrites your skill and calls it current.** The
+  skill step ran unconditionally by spawning `ghostrail skill`, which after a
+  failed update is the *old* binary: it reinstalled the old skill and reported
+  "already up to date". It now runs only when the CLI actually changed.
+
 ## [0.6.1] - 2026-08-15
 
 The board starts on a port that is actually free.
