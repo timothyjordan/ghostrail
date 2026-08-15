@@ -8,6 +8,7 @@ import {
   cmdInstall,
   cmdRespond,
   cmdRun,
+  cmdSecretsSetup,
   cmdSelfUpdate,
   cmdSkill,
   cmdTriage,
@@ -52,6 +53,7 @@ export async function run(
   if (first === "self-update") return cmdSelfUpdate(rest, streams);
   if (first === "artifacts") return cmdArtifacts(rest, streams);
   if (first === "claude-setup") return cmdClaudeSetup(rest, streams);
+  if (first === "secrets-setup") return cmdSecretsSetup(rest, streams);
 
   const parsed = parseArgs(argv);
   switch (parsed.command) {

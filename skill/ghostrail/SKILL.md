@@ -123,7 +123,12 @@ Diagnose a setup without changing anything. Check and report each, with the fix:
 - **Credentials** — report which of `LINEAR_API_KEY`, `GH_TOKEN`/`GITHUB_TOKEN`,
   and `ANTHROPIC_API_KEY` **or** `CLAUDE_CODE_OAUTH_TOKEN` are set. Report only
   set/unset, **never print a value**. Note that `ANTHROPIC_API_KEY` wins over the
-  OAuth token, so it must be unset to bill a Pro/Max subscription.
+  OAuth token, so it must be unset to bill a Pro/Max subscription. Remember they
+  can come from a file as well as the environment: `~/.config/ghostrail/secrets.env`
+  and a repo's `.ghostrail.env`, which beat an exported variable of the same name.
+  When something is missing, the fix to suggest is `ghostrail secrets-setup --write`,
+  which scaffolds that file and opens it in the user's editor. Never offer to fill
+  in a value yourself.
 - **GitHub** — `gh auth status` succeeds.
 - **Container backend**, if `[backend].kind = "container"` — the configured
   `image` exists locally (`docker images`). If not, it must be built.

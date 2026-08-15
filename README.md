@@ -21,7 +21,7 @@ A software factory is thin glue over three primitive layers: where work comes fr
 ```bash
 npx ghostrail install         # CLI on your PATH + the /ghostrail agent skill
 ghostrail init code-local     # or: content-loop
-export LINEAR_API_KEY=...          # a Linear personal API key; gh must be authed
+ghostrail secrets-setup --write    # scaffold your credentials file, then fill it in
 ghostrail run                      # one tick: claim, isolate, run, gate, open PRs
 ghostrail respond                  # fold new human PR comments back into branches
 ghostrail board                    # watch runs at http://127.0.0.1:4369/
