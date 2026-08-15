@@ -50,7 +50,10 @@ Then replace `ghostrail.toml` with the block in Step 4; it carries the tracker
 filters and container settings that `customize` cannot infer.
 
 **Commit `prompts/` to echotime `main`.** Each run clones the repo fresh, so the
-prompts have to be on the branch the factory clones.
+prompts have to be on the branch the factory clones. Commit
+`ghostrail.template.json` alongside them: it records what `init` scaffolded, so a
+later `ghostrail init code-local --diff` can show which prompt edits are yours and
+which came from a newer ghostrail template.
 
 ---
 

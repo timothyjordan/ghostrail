@@ -5,7 +5,7 @@ user-invocable: true
 argument-hint: "[customize | init | doctor | status | run | respond | triage]"
 license: Apache-2.0
 metadata:
-  version: 0.1.0
+  version: 0.2.0
 allowed-tools:
   - Read
   - Write
@@ -84,6 +84,28 @@ Scaffold the factory into this repo, then hand off to **customize**.
    unless `--force`. Report what was written vs kept.
 3. Tell the user the two things the scaffold can't know (repo-specific prompt
    detail and the tracker filters), and offer to run **customize** now.
+
+### Already initialized? Check for template drift
+
+If the repo already has `ghostrail.toml` and `prompts/`, do not re-run a bare
+`init` and report "0 files written" as if nothing were wrong. Run:
+
+```
+<GR> init <template> --diff
+```
+
+It is read-only. It reports each scaffolded file as up to date, locally
+customized, safe to take, a conflict, or missing, using the baseline recorded in
+`ghostrail.template.json`. Summarize the rows that are not up to date, show the
+`diff` command it printed, and offer to merge template changes in by hand.
+
+Never suggest `--force` as the way to take a template update: it overwrites every
+file, destroying the gate commands, tracker filters, and prompt edits that
+**customize** wrote. Merging by hand is the correct path.
+
+If it reports no recorded baseline, the repo predates provenance. Re-running a
+bare `<GR> init` once adopts a baseline for every file that still matches the
+template exactly, which is safe and improves later diffs.
 
 ---
 

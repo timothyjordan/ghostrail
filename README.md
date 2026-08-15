@@ -46,6 +46,25 @@ ghostrail skill uninstall    # remove it (never touches another product's skill)
 ghostrail self-update        # update the CLI, then its skill
 ```
 
+## Keeping up with template changes
+
+`ghostrail init` records what it scaffolded in `ghostrail.template.json`, so a
+later release can tell a file *you* edited apart from one the *template* changed.
+Commit that file with the repo.
+
+```bash
+ghostrail init code-local --diff    # read-only: how do my files differ?
+```
+
+Each scaffolded file reports as up to date, locally customized, safe to take
+(the template moved, yours is untouched), a conflict (both moved), or missing.
+For anything that needs a look it prints the exact `diff` command against the
+shipped template. It never writes, so it is safe to run at any time.
+
+Scaffolded before this existed? Re-run `ghostrail init` once. It adopts a
+baseline for every file that still matches the template exactly, which leaves
+only your genuinely edited files unknown.
+
 `ghostrail artifacts` lists the shared references in your global store
 (`~/.config/ghostrail/artifacts/`), staged into each run so the same voice and
 rules apply across every factory instance.

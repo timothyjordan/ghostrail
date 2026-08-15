@@ -1,4 +1,4 @@
-import { access, copyFile, mkdir, readFile, readdir, stat } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, sep } from "node:path";
 import process from "node:process";
@@ -17,6 +17,14 @@ import {
   resolveRepoSlug,
 } from "../factory/build.js";
 import { GlobalStore, resolveGlobalDir } from "../global/store.js";
+import {
+  type FileStatus,
+  classify,
+  hashContent,
+  mergeManifest,
+  readManifest,
+  writeManifest,
+} from "../init/template.js";
 import { FileLock } from "../lock/file-lock.js";
 import { type LoopDeps, runTick } from "../loop/engine.js";
 import type { Logger } from "../loop/ports.js";
@@ -483,10 +491,99 @@ async function scaffoldFiles(srcDir: string): Promise<string[]> {
   return wanted;
 }
 
+/** Manifest keys are always posix-separated so a manifest is portable. */
+function manifestKey(rel: string): string {
+  return rel.split(sep).join("/");
+}
+
+/** Read a file's content, or undefined if it is not there. */
+async function readIfPresent(path: string): Promise<string | undefined> {
+  try {
+    return await readFile(path, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+/** Human-readable label per status, plus whether the file wants a look. */
+const STATUS_LABEL: Record<FileStatus, string> = {
+  missing: "missing (the template has it, this repo does not)",
+  "up-to-date": "up to date",
+  "unknown-baseline": "differs (no recorded baseline)",
+  "upstream-changed": "template changed, yours is untouched (safe to take)",
+  "locally-modified": "locally customized, template unchanged",
+  conflict: "conflict (you and the template both changed it)",
+};
+
 /**
- * `ghostrail init <template> [--repo <path>] [--force]`: scaffold `ghostrail.toml`
- * and `prompts/` from a quickstart template. Safe for a fresh OR an existing repo:
- * existing files are left untouched (skipped) unless `--force` is given.
+ * `ghostrail init <template> --diff`: report how each scaffolded file stands
+ * against the template shipped with this CLI. Strictly read-only, including the
+ * manifest, so it is safe to run at any time.
+ */
+async function reportTemplateDiff(
+  template: string,
+  srcDir: string,
+  repo: string,
+  streams: CommandStreams,
+): Promise<number> {
+  const manifest = await readManifest(repo);
+  const rels = await scaffoldFiles(srcDir);
+
+  const rows: { rel: string; status: FileStatus }[] = [];
+  let known = 0;
+  for (const rel of rels) {
+    const key = manifestKey(rel);
+    const templateContent = await readFile(join(srcDir, rel), "utf8");
+    const current = await readIfPresent(join(repo, rel));
+    const baseline = manifest?.files[key];
+    if (baseline !== undefined) known++;
+    rows.push({
+      rel: key,
+      status: classify(
+        current === undefined ? undefined : hashContent(current),
+        hashContent(templateContent),
+        baseline,
+      ),
+    });
+  }
+
+  // A manifest with no baselines for these files tells us nothing, so do not
+  // present it as provenance just because the file exists.
+  const from =
+    known === 0 || manifest === undefined
+      ? "no recorded baseline, so local edits cannot be told apart from template changes"
+      : `scaffolded from ${manifest.template} @ ${manifest.version}`;
+  streams.out(`${template} vs ${repo} (${from})\n\n`);
+
+  const width = Math.max(...rows.map((row) => row.rel.length));
+  for (const row of rows) {
+    streams.out(`  ${row.rel.padEnd(width)}  ${STATUS_LABEL[row.status]}\n`);
+  }
+
+  const review = rows.filter((row) => row.status !== "up-to-date");
+  if (review.length === 0) {
+    streams.out(`\neverything matches the template shipped with ghostrail ${VERSION}\n`);
+    return 0;
+  }
+  streams.out("\ndiff against the shipped template to see what changed:\n");
+  for (const row of review) {
+    streams.out(`  diff -u ${join(repo, row.rel)} ${join(srcDir, row.rel)}\n`);
+  }
+  if (known === 0) {
+    streams.out(
+      "\nno baselines recorded for this repo, so the statuses above cannot tell a\n" +
+        "local edit from a template change. `ghostrail init` (without --diff) adopts\n" +
+        "a baseline for every file that still matches the template exactly.\n",
+    );
+  }
+  return 0;
+}
+
+/**
+ * `ghostrail init <template> [--repo <path>] [--force|--diff]`: scaffold
+ * `ghostrail.toml` and `prompts/` from a quickstart template. Safe for a fresh OR
+ * an existing repo: existing files are left untouched (skipped) unless `--force`
+ * is given. `--diff` reports drift instead of writing anything.
  */
 export async function cmdInit(
   argv: readonly string[],
@@ -496,6 +593,7 @@ export async function cmdInit(
   let template: string | undefined;
   let repo = cwd;
   let force = false;
+  let diff = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = argv[i + 1];
@@ -504,6 +602,8 @@ export async function cmdInit(
       i++;
     } else if (arg === "--force" || arg === "-f") {
       force = true;
+    } else if (arg === "--diff") {
+      diff = true;
     } else if (arg !== undefined && !arg.startsWith("-")) {
       template ??= arg;
     }
@@ -511,25 +611,62 @@ export async function cmdInit(
 
   if (template === undefined || !(TEMPLATES as readonly string[]).includes(template)) {
     streams.err(
-      `usage: ghostrail init <template> [--repo <path>] [--force]\ntemplates: ${TEMPLATES.join(", ")}\n`,
+      `usage: ghostrail init <template> [--repo <path>] [--force|--diff]\ntemplates: ${TEMPLATES.join(", ")}\n`,
     );
+    return 1;
+  }
+  if (diff && force) {
+    streams.err("init: --diff is read-only and cannot be combined with --force\n");
     return 1;
   }
 
   const srcDir = join(templatesDir(), template);
+  if (diff) {
+    try {
+      return await reportTemplateDiff(template, srcDir, repo, streams);
+    } catch (error) {
+      streams.err(
+        `init --diff failed: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+      return 1;
+    }
+  }
+
   const written: string[] = [];
   const skipped: string[] = [];
+  // Baselines for the files this run actually wrote. A skipped file gets no
+  // entry: we do not know what it was scaffolded from, and recording the user's
+  // current content would later read as "never edited", which is worse than
+  // admitting the baseline is unknown.
+  const baselines: Record<string, string> = {};
   try {
+    const existing = await readManifest(repo);
     for (const rel of await scaffoldFiles(srcDir)) {
+      const key = manifestKey(rel);
       const to = join(repo, rel);
+      const content = await readFile(join(srcDir, rel), "utf8");
+      const templateHash = hashContent(content);
+
       if (!force && (await pathExists(to))) {
         skipped.push(rel);
+        // One case where a skipped file's baseline is not a guess: it already
+        // matches the template byte for byte, so it provably is what init
+        // writes. That is what makes adoption work for a repo scaffolded before
+        // provenance existed. Never overwrite a baseline already recorded.
+        if (existing?.files[key] === undefined) {
+          const current = await readIfPresent(to);
+          if (current !== undefined && hashContent(current) === templateHash) {
+            baselines[key] = templateHash;
+          }
+        }
         continue;
       }
       await mkdir(dirname(to), { recursive: true });
-      await copyFile(join(srcDir, rel), to);
+      await writeFile(to, content, "utf8");
       written.push(rel);
+      baselines[key] = templateHash;
     }
+    await writeManifest(repo, mergeManifest(existing, template, VERSION, baselines));
   } catch (error) {
     streams.err(`init failed: ${error instanceof Error ? error.message : String(error)}\n`);
     return 1;

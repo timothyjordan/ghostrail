@@ -18,6 +18,10 @@ ghostrail run                      # one tick: claim, isolate, run, gate, open P
 ghostrail board                    # watch runs at http://127.0.0.1:4369/
 ```
 
+`init` records what it scaffolded in `ghostrail.template.json`. Commit it, and a
+later `ghostrail init code-local --diff` can tell a file you edited apart from
+one the template changed, then print the diff command for anything worth a look.
+
 ## How it works
 
 A tick discovers eligible tracker items and, for each (up to a guardrail), claims
