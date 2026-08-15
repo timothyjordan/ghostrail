@@ -1,8 +1,185 @@
 import { VERSION } from "../version.js";
 
+/** One command's entry in the help system: the list line and its topic page. */
+export interface CommandHelp {
+  name: string;
+  /** One line, shown in the command list. Never contains a newline. */
+  summary: string;
+  /** A paragraph explaining what the command is for, shown on its topic page. */
+  detail: string;
+  usage: string;
+  /** Rendered option lines for the topic page. May be empty. */
+  options: string[];
+}
+
+const REPO_FLAGS = [
+  "  -c, --config <path>   Config file (default: ghostrail.toml)",
+  "  -C, --repo <path>     Working directory for the run store and lock (default: cwd)",
+];
+
 /**
- * Render the top-level help text shown by `ghostrail help` and printed
- * alongside the error on unknown input.
+ * Every top-level command, in the order the overview lists them. This is the
+ * single source for both the command list and the topic pages, so the two can
+ * never disagree about which commands exist.
+ */
+export const COMMANDS: readonly CommandHelp[] = [
+  {
+    name: "init",
+    summary: "Scaffold a repo from a template (code-local, content-loop)",
+    detail:
+      "Writes ghostrail.toml and the prompts into a repo, skipping anything that already exists. Pick code-local for a code repo gated by CI, or content-loop for a writing repo with no code gate. Afterwards, run /ghostrail customize in your coding agent to tailor the prompts and gate commands to the codebase.",
+    usage: "ghostrail init <template> [options]",
+    options: [
+      "  -C, --repo <path>     Repo to scaffold into (default: cwd)",
+      "      --diff            Report how your files differ from the template",
+      "      --force           Overwrite existing files (destroys your edits)",
+    ],
+  },
+  {
+    name: "install",
+    summary: "Install the CLI globally + the /ghostrail agent skill",
+    detail:
+      "Installs ghostrail on your PATH, pinned to the running version, then installs the /ghostrail skill into the coding agents you have configured. It then offers the two setup steps it cannot infer: building the factory container image, and creating your credentials file. Those are asked only on a terminal, so an install inside a Dockerfile or CI job never blocks.",
+    usage: "ghostrail install [options]",
+    options: [
+      "      --image / --no-image      Build the factory image (default: ask on a TTY)",
+      "      --secrets / --no-secrets  Create the credentials file (default: ask on a TTY)",
+    ],
+  },
+  {
+    name: "skill",
+    summary: "Install/update the /ghostrail skill for your coding agents",
+    detail:
+      "Installs or updates the /ghostrail agent skill. Idempotent: it prints a checklist of what it would change, then applies it. Uninstall removes only files that are actually ghostrail's, never another product's skill of the same name.",
+    usage: "ghostrail skill [uninstall] [options]",
+    options: [
+      "      --project         Install into this repo (default: your user config)",
+      "      --agent <a,b>     Target specific agents (default: auto-detected)",
+      "      --link            One shared copy in .agents/skills, symlinked",
+      "      --check           Report whether your copy is out of date",
+      "      --force           Overwrite a conflicting file",
+      "  uninstall             Remove the skill from every agent",
+    ],
+  },
+  {
+    name: "self-update",
+    summary: "Update the CLI, then its skill",
+    detail:
+      "Upgrades ghostrail to the latest published version, then installs that version's skill. The skill step runs from the newly installed binary, so it cannot write the previous skill back over the new one.",
+    usage: "ghostrail self-update [skill options]",
+    options: [],
+  },
+  {
+    name: "image",
+    summary: "Build the factory container image (container backend only)",
+    detail:
+      "Builds the toolchain image the container backend runs in, from the Dockerfile that ships inside the installed package. No repo checkout is needed. Only the container backend uses an image; a local-worktree factory needs none. Point [backend].image at whatever tag you build.",
+    usage: "ghostrail image build [options]",
+    options: ["  -t, --tag <tag>       Image tag (default: ghostrail-factory:local)"],
+  },
+  {
+    name: "secrets-setup",
+    summary: "Scaffold the global secrets.env, then open it in your editor",
+    detail:
+      "Creates ~/.config/ghostrail/secrets.env with a commented placeholder for every credential ghostrail reads, then opens it in $VISUAL or $EDITOR. Append-only and safe to re-run: existing values are never rewritten, and a second run adds nothing. Reports what it would add unless --write is given.",
+    usage: "ghostrail secrets-setup [options]",
+    options: [
+      "      --write           Create or top up the file (default: report only)",
+      "      --no-edit         Do not open an editor after writing",
+    ],
+  },
+  {
+    name: "run",
+    summary: "Drain eligible work once: claim, isolate, run, gate, open PRs",
+    detail:
+      "Performs one tick: discover eligible tracker work, claim it, provision an isolated workspace, run the agent, gate the result against your CI mirror, and route the outcome to a PR (done), back to a human (blocked), or a reset (failed). Exits after the tick. Pair it with cron, or use watch.",
+    usage: "ghostrail run [options]",
+    options: REPO_FLAGS,
+  },
+  {
+    name: "watch",
+    summary: "Run ticks on an interval until interrupted (no cron needed)",
+    detail:
+      "Runs the same tick as `run` on a loop until interrupted, the built-in alternative to cron. It ticks the fix queue only: respond and triage still need their own schedule. A throwing tick is logged rather than fatal.",
+    usage: "ghostrail watch [options]",
+    options: [
+      ...REPO_FLAGS,
+      "  -i, --interval <dur>  Poll interval, e.g. 30s, 5m, 1h (default: 60s)",
+      "      --max-ticks <n>   Stop after n ticks (default: run until interrupted)",
+    ],
+  },
+  {
+    name: "triage",
+    summary: "Decompose large issues in the triage queue into sub-issues",
+    detail:
+      "Reads the triage queue, has the agent write a decomposition plan, and creates the sub-issues from it. Creates real tracker items. Requires a [triage] section in the config.",
+    usage: "ghostrail triage [options]",
+    options: REPO_FLAGS,
+  },
+  {
+    name: "respond",
+    summary: "Fold new human PR comments back into their branches",
+    detail:
+      "Folds new human comments, from the pull request and from its tracker issue, back into the existing factory branch. Hidden markers plus a per-PR watermark mean it acts only on new comments and never on its own.",
+    usage: "ghostrail respond [options]",
+    options: REPO_FLAGS,
+  },
+  {
+    name: "board",
+    summary: "Serve the run store as a local dashboard",
+    detail:
+      "Serves the run store as a dashboard and runs until stopped. Binds loopback by default. If the default port is busy it tries the next few and reports the one it bound; a port you name with --port is never moved silently.",
+    usage: "ghostrail board [options]",
+    options: [
+      "  -C, --repo <path>     Working directory holding .factory (default: cwd)",
+      "  -p, --port <n>        Port to bind (default: 5050, falling back upward)",
+      "      --bind <addr>     Address to bind (default: 127.0.0.1)",
+      "      --token <token>   Require this token on every request",
+    ],
+  },
+  {
+    name: "artifacts",
+    summary: "List shared artifacts in the global store",
+    detail:
+      "Lists the shared references in ~/.config/ghostrail/artifacts/. Artifacts named in a config are staged into every run's workspace, so the same guidelines apply across all your factories.",
+    usage: "ghostrail artifacts",
+    options: [],
+  },
+  {
+    name: "claude-setup",
+    summary: "Propose/compose the factory Claude profile from your ~/.claude",
+    detail:
+      "Inspects your ~/.claude and proposes the factory Claude profile: which CLAUDE.md sections to keep, which settings are interactive-only, which skills to pin. Prints the proposal and changes nothing unless --write is given.",
+    usage: "ghostrail claude-setup [options]",
+    options: [
+      "      --write           Compose the profile (default: report only)",
+      "      --pin <skill>     Pin a skill into the profile (repeatable)",
+    ],
+  },
+  {
+    name: "help",
+    summary: "Show this help, or `help <command>` for one command",
+    detail:
+      "With no argument, shows the command list. With a command name, shows what that command does and its options. `ghostrail <command> --help` does the same.",
+    usage: "ghostrail help [command]",
+    options: [],
+  },
+  {
+    name: "version",
+    summary: "Show the ghostrail version",
+    detail: "Prints the installed ghostrail version and exits.",
+    usage: "ghostrail version",
+    options: [],
+  },
+];
+
+/** The width the command column is padded to in the overview list. */
+const NAME_COLUMN = Math.max(...COMMANDS.map((c) => c.name.length)) + 2;
+
+/**
+ * The overview: what ghostrail is, and every command with its one-line summary.
+ * Deliberately carries no per-command options; those live on the topic pages,
+ * so this stays a map rather than growing with every flag added.
  */
 export function renderHelp(): string {
   return [
@@ -12,54 +189,33 @@ export function renderHelp(): string {
     "  ghostrail <command> [options]",
     "",
     "Commands:",
-    "  init <t>    Scaffold a repo from a template (code-local, content-loop)",
-    "  install     Install the CLI globally + the /ghostrail agent skill",
-    "  skill       Install/update the /ghostrail skill for your coding agents",
-    "  self-update Update the CLI, then its skill",
-    "  image build Build the factory container image (container backend only)",
-    "  run         Drain eligible work once: claim, isolate, run, gate, open PRs",
-    "  watch       Run ticks on an interval until interrupted (no cron needed)",
-    "  triage      Decompose large issues in the triage queue into sub-issues",
-    "  respond     Fold new human PR comments back into their branches",
-    "  board       Serve the run store as a local dashboard",
-    "  artifacts   List shared artifacts in the global store",
-    "  claude-setup  Propose/compose the factory Claude profile from your ~/.claude",
-    "  secrets-setup Scaffold the global secrets.env, then open it in your editor",
-    "  help        Show this help",
-    "  version     Show the ghostrail version",
+    ...COMMANDS.map((c) => `  ${c.name.padEnd(NAME_COLUMN)}${c.summary}`),
     "",
-    "Options (run, watch, respond):",
-    "  -c, --config <path>   Config file (default: ghostrail.toml)",
-    "  -C, --repo <path>     Repo to operate on (default: cwd)",
-    "",
-    "Options (init):",
-    "  -C, --repo <path>     Repo to scaffold into (default: cwd)",
-    "      --diff            Report how your files differ from the template",
-    "      --force           Overwrite existing files (destroys your edits)",
-    "",
-    "Options (skill):",
-    "      --project         Install into this repo (default: your user config)",
-    "      --agent <a,b>     Target specific agents (default: auto-detected)",
-    "      --link            One shared copy in .agents/skills, symlinked",
-    "      --check           Report whether your copy is out of date",
-    "      --force           Overwrite a conflicting file",
-    "  uninstall             Remove the skill from every agent",
-    "",
-    "Options (install):",
-    "      --image / --no-image      Build the factory image (default: ask on a TTY)",
-    "      --secrets / --no-secrets  Create the credentials file (default: ask on a TTY)",
-    "",
-    "Options (image build):",
-    "  -t, --tag <tag>       Image tag (default: ghostrail-factory:local)",
-    "",
-    "Options (secrets-setup):",
-    "      --write           Create or top up the file (default: report only)",
-    "      --no-edit         Do not open an editor after writing",
-    "",
-    "Options (watch):",
-    "  -i, --interval <dur>  Poll interval, e.g. 30s, 5m, 1h (default: 60s)",
-    "      --max-ticks <n>   Stop after n ticks (default: run until interrupted)",
+    "Run `ghostrail help <command>` for what a command does and its options,",
+    "for example `ghostrail help watch`. `ghostrail <command> --help` works too.",
     "",
     "Docs: https://ghostrail.dev",
   ].join("\n");
+}
+
+/**
+ * The topic page for one command: what it does, how to invoke it, and its
+ * options. Undefined for a name that is not a command, so the caller can report
+ * it however it likes. Lookup is exact, since every command name is lowercase
+ * and accepting other casings would hide a typo.
+ */
+export function renderCommandHelp(name: string): string | undefined {
+  const command = COMMANDS.find((c) => c.name === name);
+  if (command === undefined) return undefined;
+
+  const lines = [
+    `ghostrail ${command.name} — ${command.summary}`,
+    "",
+    command.detail,
+    "",
+    "Usage:",
+    `  ${command.usage}`,
+  ];
+  if (command.options.length > 0) lines.push("", "Options:", ...command.options);
+  return lines.join("\n");
 }

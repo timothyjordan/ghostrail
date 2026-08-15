@@ -23,7 +23,7 @@ npx ghostrail install         # CLI + skill, then offers to set up your credenti
 ghostrail init code-local     # or: content-loop
 ghostrail run                      # one tick: claim, isolate, run, gate, open PRs
 ghostrail respond                  # fold new human PR comments back into branches
-ghostrail board                    # watch runs at http://127.0.0.1:4369/
+ghostrail board                    # watch runs at http://127.0.0.1:5050/
 ```
 
 ## Credentials
