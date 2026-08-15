@@ -136,4 +136,36 @@ describe("board server bind policy", () => {
       }
     }
   });
+
+  /**
+   * Added after the spec gained its empty-token rule. An empty token is the
+   * worst case available: it satisfies the guard, and then every request
+   * presents "" and matches, so the board serves everyone while looking
+   * authenticated. `GHOSTRAIL_BOARD_TOKEN=` left blank in a profile reaches it.
+   */
+  describe("an empty or whitespace-only token is no token", () => {
+    const BLANK = ["", " ", "\t", "\n", "   \t "];
+
+    for (const bind of NON_LOOPBACK) {
+      for (const token of BLANK) {
+        it(`refuses ${bind} with a blank token ${JSON.stringify(token)}`, () => {
+          expect(() => build(bind, { token })).toThrow(/--no-token/);
+        });
+      }
+
+      it(`allows ${bind} with a blank token when allowNoToken is set`, () => {
+        build(bind, { token: "", allowNoToken: true });
+      });
+
+      it(`still allows ${bind} with a real token that has surrounding space`, () => {
+        build(bind, { token: "  real-token  " });
+      });
+    }
+
+    for (const token of BLANK) {
+      it(`leaves loopback alone with a blank token ${JSON.stringify(token)}`, () => {
+        build("127.0.0.1", { token });
+      });
+    }
+  });
 });

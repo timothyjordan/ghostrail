@@ -103,6 +103,13 @@ stands. `--no-token` is the explicit opt-out for a trusted private network.
 - **Loopback is unaffected.** `--no-token` on a loopback bind changes nothing
   and prints no warning, since loopback never required a token. It is a no-op,
   never an error.
+- **An empty or whitespace-only token is no token.** `token: ""` must not
+  satisfy the guard. Accepting it would be the worst outcome available: it
+  passes the non-loopback check, and then every request presents an empty token
+  and matches, so the board serves the world while appearing authenticated. An
+  empty `GHOSTRAIL_BOARD_TOKEN` left in a shell profile reaches exactly this.
+  Such a token is treated as absent for both the guard and request checking, so
+  a non-loopback bind with `token: ""` and no `allowNoToken` throws.
 
 ## Part 2: help
 

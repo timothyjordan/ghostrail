@@ -65,17 +65,31 @@ function sendJson(res: ServerResponse, status: number, data: unknown): void {
  */
 export function createBoardServer(store: FileStore, options: BoardOptions = {}): Server {
   const bind = options.bind ?? "127.0.0.1";
-  if (!isLoopback(bind) && options.token === undefined && options.allowNoToken !== true) {
+  // An empty or whitespace-only token is no token. Treating it as one would be
+  // the worst of both: it satisfies the guard below, and then every request
+  // presents "" and matches, so the board looks authenticated while accepting
+  // everyone. `GHOSTRAIL_BOARD_TOKEN=` left blank in a profile reaches this.
+  const token = normalizeToken(options.token);
+  const { token: _discarded, ...rest } = options;
+  const effective: BoardOptions = { ...rest, ...(token === undefined ? {} : { token }) };
+
+  if (!isLoopback(bind) && token === undefined && options.allowNoToken !== true) {
     throw new Error(
       "a token is required to bind the board to a non-loopback address (or pass --no-token to serve it unauthenticated)",
     );
   }
 
   return createServer((req, res) => {
-    handle(store, options, req, res).catch(() => {
+    handle(store, effective, req, res).catch(() => {
       if (!res.headersSent) sendJson(res, 500, { error: "internal error" });
     });
   });
+}
+
+/** A token that is absent, empty, or only whitespace is no token at all. */
+function normalizeToken(token: string | undefined): string | undefined {
+  if (token === undefined) return undefined;
+  return token.trim().length === 0 ? undefined : token;
 }
 
 async function handle(
