@@ -1,0 +1,409 @@
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cmdImage, runInstallOffers } from "../../src/cli/commands.js";
+import { DEFAULT_FACTORY_IMAGE } from "../../src/image/build.js";
+import { at } from "../support/at.js";
+
+/**
+ * Contract: specs/install-image-and-secrets.spec.md, "Command behavior". The
+ * oracle is that section, not the implementation: these tests were written
+ * without reading src/cli/commands.ts, src/cli/prompt.ts, or src/image/build.ts.
+ *
+ * Nothing here may reach the real world: docker is always a spy, the prompt is
+ * always a spy, the editor is always a spy, and GHOSTRAIL_HOME always points at
+ * a temp directory.
+ */
+
+function capture() {
+  const out: string[] = [];
+  const err: string[] = [];
+  return {
+    streams: { out: (t: string) => out.push(t), err: (t: string) => err.push(t) },
+    out,
+    err,
+    all: () => out.join("") + err.join(""),
+  };
+}
+
+/** A docker spy that never spawns anything. */
+function dockerSpy(exitCode = 0) {
+  return vi.fn(async (_args: readonly string[]) => exitCode);
+}
+
+/** A prompt spy that never reads stdin. */
+function askSpy(answer = false) {
+  return vi.fn(async (_question: string, _defaultYes: boolean) => answer);
+}
+
+/** An editor spy that never spawns anything. */
+function editorSpy(exitCode = 0) {
+  return vi.fn(async (_command: readonly string[], _path: string) => exitCode);
+}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The value docker was handed for a given flag, e.g. the `-f` dockerfile. */
+function valueAfter(args: readonly string[], flag: string): string {
+  const index = args.indexOf(flag);
+  expect(index).toBeGreaterThanOrEqual(0);
+  return at(args, index + 1);
+}
+
+describe("cmdImage", () => {
+  describe("build", () => {
+    it("runs docker exactly once with a build of the packaged Dockerfile", async () => {
+      const c = capture();
+      const runDocker = dockerSpy(0);
+
+      const code = await cmdImage(["build"], c.streams, {
+        runDocker,
+        ask: askSpy(),
+        launchEditor: editorSpy(),
+        isTty: false,
+      });
+
+      expect(code).toBe(0);
+      expect(runDocker).toHaveBeenCalledTimes(1);
+      const [args] = at(runDocker.mock.calls, 0);
+      const argv = [...args];
+      expect(argv).toContain("build");
+      expect(argv).toContain("-f");
+      expect(argv).toContain("-t");
+      expect(argv).toContain(DEFAULT_FACTORY_IMAGE);
+      expect(valueAfter(argv, "-f").endsWith("factory.Dockerfile")).toBe(true);
+      expect(valueAfter(argv, "-t")).toBe(DEFAULT_FACTORY_IMAGE);
+    });
+
+    it("uses the Dockerfile's own docker directory as the build context", async () => {
+      const c = capture();
+      const runDocker = dockerSpy(0);
+
+      await cmdImage(["build"], c.streams, {
+        runDocker,
+        ask: askSpy(),
+        launchEditor: editorSpy(),
+        isTty: false,
+      });
+
+      const [args] = at(runDocker.mock.calls, 0);
+      const argv = [...args];
+      const dockerfile = valueAfter(argv, "-f");
+      // The context directory comes last, which is what `docker build` requires.
+      const context = at(argv, argv.length - 1);
+      expect(dockerfile).toBe(join(context, "factory.Dockerfile"));
+      expect(context.endsWith("docker")).toBe(true);
+    });
+
+    it("passes --tag through to docker in place of the default", async () => {
+      const c = capture();
+      const runDocker = dockerSpy(0);
+
+      const code = await cmdImage(["build", "--tag", "my-registry/factory:v9"], c.streams, {
+        runDocker,
+        ask: askSpy(),
+        launchEditor: editorSpy(),
+        isTty: false,
+      });
+
+      expect(code).toBe(0);
+      const [args] = at(runDocker.mock.calls, 0);
+      const argv = [...args];
+      expect(valueAfter(argv, "-t")).toBe("my-registry/factory:v9");
+      expect(argv).not.toContain(DEFAULT_FACTORY_IMAGE);
+    });
+
+    it("passes -t through to docker in place of the default", async () => {
+      const c = capture();
+      const runDocker = dockerSpy(0);
+
+      const code = await cmdImage(["build", "-t", "short-flag:tag"], c.streams, {
+        runDocker,
+        ask: askSpy(),
+        launchEditor: editorSpy(),
+        isTty: false,
+      });
+
+      expect(code).toBe(0);
+      const [args] = at(runDocker.mock.calls, 0);
+      const argv = [...args];
+      expect(valueAfter(argv, "-t")).toBe("short-flag:tag");
+      expect(argv).not.toContain(DEFAULT_FACTORY_IMAGE);
+    });
+
+    it("exits 0 and reports the tag it built when docker succeeds", async () => {
+      const c = capture();
+
+      const code = await cmdImage(["build", "--tag", "reported:tag"], c.streams, {
+        runDocker: dockerSpy(0),
+        ask: askSpy(),
+        launchEditor: editorSpy(),
+        isTty: false,
+      });
+
+      expect(code).toBe(0);
+      expect(c.all()).toContain("reported:tag");
+    });
+
+    it("returns docker's own non-zero exit code and names docker instead of throwing", async () => {
+      const c = capture();
+      const runDocker = dockerSpy(127);
+
+      const code = await cmdImage(["build"], c.streams, {
+        runDocker,
+        ask: askSpy(),
+        launchEditor: editorSpy(),
+        isTty: false,
+      });
+
+      expect(code).toBe(127);
+      expect(runDocker).toHaveBeenCalledTimes(1);
+      expect(c.all().toLowerCase()).toContain("docker");
+    });
+  });
+
+  describe("subcommand dispatch", () => {
+    it("exits 1 without running docker on an unknown subcommand", async () => {
+      const c = capture();
+      const runDocker = dockerSpy(0);
+
+      const code = await cmdImage(["frobnicate"], c.streams, {
+        runDocker,
+        ask: askSpy(),
+        launchEditor: editorSpy(),
+        isTty: false,
+      });
+
+      expect(code).toBe(1);
+      expect(runDocker).not.toHaveBeenCalled();
+    });
+
+    it("exits 1 without running docker when no subcommand is given", async () => {
+      const c = capture();
+      const runDocker = dockerSpy(0);
+
+      const code = await cmdImage([], c.streams, {
+        runDocker,
+        ask: askSpy(),
+        launchEditor: editorSpy(),
+        isTty: false,
+      });
+
+      expect(code).toBe(1);
+      expect(runDocker).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe("runInstallOffers", () => {
+  let tmp: string;
+  let home: string;
+  let secretsPath: string;
+
+  beforeEach(async () => {
+    tmp = await mkdtemp(join(tmpdir(), "ghostrail-install-offers-"));
+    // Deliberately not created: an offer that accepts owns creating it.
+    home = join(tmp, "config", "ghostrail");
+    secretsPath = join(home, "secrets.env");
+  });
+
+  afterEach(async () => {
+    await rm(tmp, { recursive: true, force: true });
+  });
+
+  it("never blocks unattended: no prompt, no build, no file when stdin is not a TTY", async () => {
+    const c = capture();
+    const runDocker = dockerSpy(0);
+    const ask = askSpy(true);
+
+    await expect(
+      runInstallOffers(
+        [],
+        c.streams,
+        { GHOSTRAIL_HOME: home },
+        {
+          runDocker,
+          ask,
+          launchEditor: editorSpy(),
+          isTty: false,
+        },
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(ask).not.toHaveBeenCalled();
+    expect(runDocker).not.toHaveBeenCalled();
+    expect(await exists(secretsPath)).toBe(false);
+    expect(await exists(home)).toBe(false);
+  });
+
+  it("asks both offers on a TTY, image defaulting to no and secrets defaulting to yes", async () => {
+    const c = capture();
+    const ask = askSpy(false);
+
+    await runInstallOffers(
+      [],
+      c.streams,
+      { GHOSTRAIL_HOME: home },
+      {
+        runDocker: dockerSpy(0),
+        ask,
+        launchEditor: editorSpy(),
+        isTty: true,
+      },
+    );
+
+    expect(ask).toHaveBeenCalledTimes(2);
+    const calls = ask.mock.calls.map(([question, defaultYes]) => ({ question, defaultYes }));
+
+    const imageCall = calls.find((call) => /image/i.test(call.question));
+    const secretsCall = calls.find((call) => /secret/i.test(call.question));
+    expect(imageCall).toBeDefined();
+    expect(secretsCall).toBeDefined();
+    expect(imageCall?.defaultYes).toBe(false);
+    expect(secretsCall?.defaultYes).toBe(true);
+
+    // Independently of the wording: exactly one offer defaults yes.
+    expect(calls.filter((call) => call.defaultYes === true)).toHaveLength(1);
+    expect(calls.filter((call) => call.defaultYes === false)).toHaveLength(1);
+  });
+
+  it("does nothing when the user declines both offers", async () => {
+    const c = capture();
+    const runDocker = dockerSpy(0);
+
+    await runInstallOffers(
+      [],
+      c.streams,
+      { GHOSTRAIL_HOME: home },
+      {
+        runDocker,
+        ask: askSpy(false),
+        launchEditor: editorSpy(),
+        isTty: true,
+      },
+    );
+
+    expect(runDocker).not.toHaveBeenCalled();
+    expect(await exists(secretsPath)).toBe(false);
+  });
+
+  it("builds the image when the user accepts the image offer", async () => {
+    const c = capture();
+    const runDocker = dockerSpy(0);
+
+    await runInstallOffers(
+      [],
+      c.streams,
+      { GHOSTRAIL_HOME: home },
+      {
+        runDocker,
+        ask: askSpy(true),
+        launchEditor: editorSpy(),
+        isTty: true,
+      },
+    );
+
+    expect(runDocker).toHaveBeenCalledTimes(1);
+    const [args] = at(runDocker.mock.calls, 0);
+    expect([...args]).toContain("build");
+  });
+
+  it("builds without asking when --image is explicit, even on a TTY", async () => {
+    const c = capture();
+    const runDocker = dockerSpy(0);
+    const ask = askSpy(true);
+
+    await runInstallOffers(
+      ["--image", "--no-secrets"],
+      c.streams,
+      { GHOSTRAIL_HOME: home },
+      {
+        runDocker,
+        ask,
+        launchEditor: editorSpy(),
+        isTty: true,
+      },
+    );
+
+    expect(ask).not.toHaveBeenCalled();
+    expect(runDocker).toHaveBeenCalledTimes(1);
+    const [args] = at(runDocker.mock.calls, 0);
+    expect([...args]).toContain("build");
+    expect(await exists(secretsPath)).toBe(false);
+  });
+
+  it("creates the secrets file without asking when --secrets is explicit, even on a TTY", async () => {
+    const c = capture();
+    const runDocker = dockerSpy(0);
+    const ask = askSpy(true);
+
+    await runInstallOffers(
+      ["--secrets", "--no-image"],
+      c.streams,
+      { GHOSTRAIL_HOME: home },
+      {
+        runDocker,
+        ask,
+        launchEditor: editorSpy(),
+        isTty: true,
+      },
+    );
+
+    expect(ask).not.toHaveBeenCalled();
+    expect(runDocker).not.toHaveBeenCalled();
+    expect(await exists(secretsPath)).toBe(true);
+  });
+
+  it("neither asks nor acts when both offers are explicitly refused, even on a TTY", async () => {
+    const c = capture();
+    const runDocker = dockerSpy(0);
+    const ask = askSpy(true);
+
+    await runInstallOffers(
+      ["--no-image", "--no-secrets"],
+      c.streams,
+      { GHOSTRAIL_HOME: home },
+      {
+        runDocker,
+        ask,
+        launchEditor: editorSpy(),
+        isTty: true,
+      },
+    );
+
+    expect(ask).not.toHaveBeenCalled();
+    expect(runDocker).not.toHaveBeenCalled();
+    expect(await exists(secretsPath)).toBe(false);
+  });
+
+  it("returns normally and still handles the secrets offer when the image build fails", async () => {
+    const c = capture();
+    const runDocker = dockerSpy(1);
+
+    await expect(
+      runInstallOffers(
+        ["--image", "--secrets"],
+        c.streams,
+        { GHOSTRAIL_HOME: home },
+        {
+          runDocker,
+          ask: askSpy(true),
+          launchEditor: editorSpy(),
+          isTty: false,
+        },
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(runDocker).toHaveBeenCalledTimes(1);
+    // A failed optional extra must not abort the rest of the offers.
+    expect(await exists(secretsPath)).toBe(true);
+  });
+});

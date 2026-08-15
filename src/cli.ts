@@ -4,6 +4,7 @@ import {
   cmdArtifacts,
   cmdBoard,
   cmdClaudeSetup,
+  cmdImage,
   cmdInit,
   cmdInstall,
   cmdRespond,
@@ -50,6 +51,7 @@ export async function run(
   if (first === "init") return cmdInit(rest, streams);
   if (first === "skill") return cmdSkill(rest, streams);
   if (first === "install") return cmdInstall(rest, streams);
+  if (first === "image") return cmdImage(rest, streams);
   if (first === "self-update") return cmdSelfUpdate(rest, streams);
   if (first === "artifacts") return cmdArtifacts(rest, streams);
   if (first === "claude-setup") return cmdClaudeSetup(rest, streams);

@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { access, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, sep } from "node:path";
@@ -17,6 +18,12 @@ import {
   resolveRepoSlug,
 } from "../factory/build.js";
 import { GlobalStore, resolveGlobalDir } from "../global/store.js";
+import {
+  DEFAULT_FACTORY_IMAGE,
+  dockerBuildArgs,
+  dockerDir,
+  parseImageFlags,
+} from "../image/build.js";
 import {
   type FileStatus,
   classify,
@@ -55,6 +62,7 @@ import { FileStore } from "../store/file-store.js";
 import { triageTick } from "../triage/engine.js";
 import type { Scope } from "../vendor/skilltend/paths.js";
 import { VERSION } from "../version.js";
+import { type Asker, askOnTerminal, parseInstallOffers } from "./prompt.js";
 
 export interface CommandStreams {
   out: (text: string) => void;
@@ -824,6 +832,7 @@ export async function cmdInstall(
   streams: CommandStreams,
   env: CommandEnv = process.env,
   cwd = process.cwd(),
+  deps: InstallDeps = {},
 ): Promise<number> {
   streams.out(`installing ghostrail@${VERSION} globally...\n`);
   const code = await npmInstallGlobal(VERSION);
@@ -833,7 +842,69 @@ export async function cmdInstall(
     );
   }
   const skillCode = await cmdSkill(argv, streams, env, cwd);
+  await runInstallOffers(argv, streams, env, deps);
   return code === 0 ? skillCode : 1;
+}
+
+/**
+ * Offer the two setup steps `install` cannot infer: the factory image and the
+ * credentials file. An explicit flag decides; otherwise ask, but only on a TTY,
+ * so a Dockerfile or CI install never blocks on stdin.
+ *
+ * Failures here are reported and swallowed. A failed optional extra must not
+ * make a successful install look like a failed one.
+ */
+export async function runInstallOffers(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv,
+  deps: InstallDeps = {},
+): Promise<void> {
+  const offers = parseInstallOffers(argv);
+  const interactive = deps.isTty ?? process.stdin.isTTY === true;
+  const ask = deps.ask ?? askOnTerminal;
+
+  const decide = async (
+    stated: boolean | undefined,
+    question: string,
+    defaultYes: boolean,
+  ): Promise<boolean> => {
+    if (stated !== undefined) return stated;
+    if (!interactive) return false;
+    return ask(question, defaultYes);
+  };
+
+  const wantsImage = await decide(
+    offers.image,
+    `\nBuild the factory container image (${DEFAULT_FACTORY_IMAGE})?\nOnly needed for [backend].kind = "container", and it takes a few minutes.`,
+    false,
+  );
+  if (wantsImage) {
+    const code = await cmdImage(["build"], streams, deps);
+    if (code !== 0) streams.err("image build failed; run `ghostrail image build` to retry\n");
+  }
+
+  const secretsPath = join(
+    resolveGlobalDir(
+      { GHOSTRAIL_HOME: env.GHOSTRAIL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
+      homedir(),
+    ),
+    GLOBAL_SECRETS_FILE,
+  );
+  const wantsSecrets = await decide(
+    offers.secrets,
+    `\nCreate your credentials (secrets) file at ${secretsPath}?`,
+    true,
+  );
+  if (wantsSecrets) {
+    const code = await cmdSecretsSetup(["--write"], streams, env, {
+      ...(deps.isTty === undefined ? {} : { isTty: deps.isTty }),
+      ...(deps.launchEditor === undefined ? {} : { launchEditor: deps.launchEditor }),
+    });
+    if (code !== 0) {
+      streams.err("secrets setup failed; run `ghostrail secrets-setup --write` to retry\n");
+    }
+  }
 }
 
 /**
@@ -955,6 +1026,63 @@ export async function cmdClaudeSetup(
     streams.out("\ndry run: re-run with --write to compose the profile\n");
   }
   return 0;
+}
+
+/** Injectables so `image` and the install offers can be driven in tests. */
+export interface InstallDeps extends SecretsSetupDeps {
+  /** Runs docker; defaults to spawning it and streaming its output. */
+  runDocker?: (args: readonly string[]) => Promise<number>;
+  /** Overrides TTY detection for the prompts. */
+  isTty?: boolean;
+  /** Answers a yes/no prompt; defaults to reading the terminal. */
+  ask?: Asker;
+}
+
+/**
+ * `ghostrail image build`: build the factory toolchain image from the
+ * Dockerfile inside the installed package, so no repo checkout is needed.
+ *
+ * Only `build` is supported today; the noun is a subcommand so `image push` or
+ * `image check` can join it later without another top-level verb.
+ */
+export async function cmdImage(
+  argv: readonly string[],
+  streams: CommandStreams,
+  deps: InstallDeps = {},
+): Promise<number> {
+  const [subcommand, ...rest] = argv;
+  if (subcommand !== "build") {
+    streams.err(
+      `ghostrail image: unknown subcommand '${subcommand ?? ""}'\n\nUsage: ghostrail image build [--tag <tag>]\n`,
+    );
+    return 1;
+  }
+
+  const { tag } = parseImageFlags(rest);
+  const context = dockerDir();
+  const dockerfile = join(context, "factory.Dockerfile");
+  const args = dockerBuildArgs(dockerfile, context, tag);
+
+  streams.out(`building ${tag} from ${dockerfile}\n`);
+  const run = deps.runDocker ?? streamDocker;
+  const code = await run(args);
+  if (code === 0) {
+    streams.out(`built ${tag}\n`);
+    return 0;
+  }
+  streams.err(
+    `docker exited ${code}. Is Docker installed and running? \`docker version\` should succeed.\n`,
+  );
+  return code;
+}
+
+/** Spawn docker inheriting the terminal, so a long build shows progress. */
+function streamDocker(args: readonly string[]): Promise<number> {
+  return new Promise<number>((resolve) => {
+    const child = spawn("docker", [...args], { stdio: "inherit" });
+    child.on("error", () => resolve(1));
+    child.on("close", (code) => resolve(code ?? 1));
+  });
 }
 
 interface SecretsSetupFlags {
