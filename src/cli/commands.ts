@@ -974,12 +974,19 @@ export async function runInstallOffers(
 export async function cmdSelfUpdate(
   argv: readonly string[],
   streams: CommandStreams,
+  deps: SelfUpdateDeps = {},
 ): Promise<number> {
-  streams.out(`updating ghostrail (currently ${VERSION})...\n`);
-  const install = await npmInstallGlobalResult("latest");
-  if (install.exitCode !== 0) {
-    streams.err(install.stderr || install.stdout);
-    streams.err(`update failed (npm exited ${install.exitCode})\n`);
+  const current = deps.currentVersion ?? VERSION;
+  const install = deps.npmInstall ?? npmInstallGlobalResult;
+  const readInstalled = deps.installedVersion ?? installedVersion;
+  const runSkill =
+    deps.runSkill ?? ((args: readonly string[]) => spawnCollect(["ghostrail", "skill", ...args]));
+
+  streams.out(`updating ghostrail (currently ${current})...\n`);
+  const installResult = await install("latest");
+  if (installResult.exitCode !== 0) {
+    streams.err(installResult.stderr || installResult.stdout);
+    streams.err(`update failed (npm exited ${installResult.exitCode})\n`);
     return 1;
   }
 
@@ -987,28 +994,39 @@ export async function cmdSelfUpdate(
   // node versions are installed (mise, nvm, asdf), the global prefix it writes
   // to is often not the one PATH resolves, and the update silently does
   // nothing. Ask the binary that PATH actually finds.
-  const installed = await installedVersion();
+  const installed = await readInstalled();
   if (installed === undefined) {
     streams.err("updated, but `ghostrail` is not on your PATH to verify it\n");
     return 1;
   }
-  if (installed === VERSION) {
-    streams.err(`still on ${VERSION} after updating; the new version went somewhere else\n`);
-    await reportInstallLocations(streams);
+  if (installed === current) {
+    streams.err(`still on ${current} after updating; the new version went somewhere else\n`);
+    await reportInstallLocations(streams, deps);
     return 1;
   }
 
-  streams.out(`updated ${VERSION} -> ${installed}\n`);
+  streams.out(`updated ${current} -> ${installed}\n`);
 
   // Only now is the skill worth reinstalling. Running it after a failed update
   // would spawn the OLD binary, write the OLD skill, and report it as current.
-  const skill = await spawnCollect(["ghostrail", "skill", ...argv]);
+  const skill = await runSkill(argv);
   streams.out(skill.stdout);
   if (skill.exitCode !== 0) {
     streams.err(skill.stderr || "skill update failed after upgrading the CLI\n");
     return 1;
   }
   return 0;
+}
+
+/** Injectables so self-update can be tested without npm, PATH, or a network. */
+export interface SelfUpdateDeps {
+  currentVersion?: string;
+  npmInstall?: (version: string) => Promise<ExecResult>;
+  /** The version reported by whichever `ghostrail` is on PATH. */
+  installedVersion?: () => Promise<string | undefined>;
+  runSkill?: (argv: readonly string[]) => Promise<ExecResult>;
+  /** Reports where npm installs and which binary PATH finds. */
+  locations?: () => Promise<{ npmRoot?: string; which?: string }>;
 }
 
 /** The version reported by whichever `ghostrail` is on PATH, or undefined. */
@@ -1024,15 +1042,27 @@ async function installedVersion(): Promise<string | undefined> {
  * packages, and which `ghostrail` the shell actually runs. When they disagree,
  * that is the whole answer.
  */
-async function reportInstallLocations(streams: CommandStreams): Promise<void> {
-  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-  const root = await spawnCollect([npm, "root", "-g"]);
-  const which = await spawnCollect([process.platform === "win32" ? "where" : "which", "ghostrail"]);
-  if (root.exitCode === 0) streams.err(`  npm installs into: ${root.stdout.trim()}\n`);
-  if (which.exitCode === 0) streams.err(`  your shell runs:   ${which.stdout.trim()}\n`);
+async function reportInstallLocations(
+  streams: CommandStreams,
+  deps: SelfUpdateDeps = {},
+): Promise<void> {
+  const { npmRoot, which } = await (deps.locations ?? probeInstallLocations)();
+  if (npmRoot !== undefined) streams.err(`  npm installs into: ${npmRoot}\n`);
+  if (which !== undefined) streams.err(`  your shell runs:   ${which}\n`);
   streams.err(
     "  If those disagree, you have more than one node version and the update landed under a different one.\n",
   );
+}
+
+/** Ask npm where it installs, and the shell which ghostrail it runs. */
+async function probeInstallLocations(): Promise<{ npmRoot?: string; which?: string }> {
+  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+  const root = await spawnCollect([npm, "root", "-g"]);
+  const found = await spawnCollect([process.platform === "win32" ? "where" : "which", "ghostrail"]);
+  return {
+    ...(root.exitCode === 0 ? { npmRoot: root.stdout.trim() } : {}),
+    ...(found.exitCode === 0 ? { which: found.stdout.trim() } : {}),
+  };
 }
 
 interface ClaudeSetupFlags {
