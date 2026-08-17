@@ -4,6 +4,28 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A container-backend run could not commit anything.** Every run failed at the
+  publish step with `fatal: detected dubious ownership in repository at '/work'`.
+  The factory image runs as root, `docker cp` preserves host ownership, so the
+  copied-in repo belonged to the host user's uid and git refused to touch it.
+  That made the container backend unusable for any host uid other than 0, which
+  is essentially everyone.
+
+  `provision` now marks the workspace safe for git before returning, so no git
+  command can run first. It uses `--system` rather than the `--global` that git's
+  own hint suggests, because the agent runs with `HOME` redirected at the staged
+  Claude profile and a `--global` write would land in a file nothing reads. The
+  exact workdir is marked, never `safe.directory '*'`, which would disable the
+  protection for every repository in the container.
+
+  The Dockerfile sets the same config so a freshly built image is correct on its
+  own, but the fix lives in the backend on purpose: **an image built before this
+  release works as soon as you upgrade the CLI, with no rebuild.**
+
 ## [0.7.2] - 2026-08-17
 
 Failed runs say why.
