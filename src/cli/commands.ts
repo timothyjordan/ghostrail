@@ -13,7 +13,7 @@ import {
   isValidPort,
   portCandidates,
 } from "../board/port.js";
-import { createBoardServer } from "../board/server.js";
+import { createBoardServer, isLoopback } from "../board/server.js";
 import { buildProposal, writeProfile } from "../claude-profile/index.js";
 import { parseDuration } from "../config/duration.js";
 import { parseMergedConfig } from "../config/load.js";
@@ -398,11 +398,14 @@ interface BoardFlags {
   token?: string;
   /** True when --port/-p named the port, rather than it coming from the default. */
   portExplicit: boolean;
+  /** True when --no-token opted out of authentication for a non-loopback bind. */
+  noToken: boolean;
 }
 
 /** Parse `board` flags: `--repo`, `--port`, `--bind`, `--token`. */
 export function parseBoardFlags(argv: readonly string[], defaults: BoardFlags): BoardFlags {
   const flags: BoardFlags = { ...defaults };
+  if (argv.includes("--no-token")) flags.noToken = true;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = argv[i + 1];
@@ -439,6 +442,7 @@ export function cmdBoard(
     port: DEFAULT_BOARD_PORT,
     bind: "127.0.0.1",
     portExplicit: false,
+    noToken: false,
     ...(env.GHOSTRAIL_BOARD_TOKEN === undefined ? {} : { token: env.GHOSTRAIL_BOARD_TOKEN }),
   });
 
@@ -448,12 +452,22 @@ export function cmdBoard(
     streams.err("ignoring --port: must be a whole number from 1 to 65535\n");
   }
 
+  // A token wins over --no-token: given a contradictory command line, serving
+  // authenticated is the safer reading and almost certainly what was meant.
+  const unauthenticated = flags.noToken && flags.token === undefined;
+  if (unauthenticated && !isLoopback(flags.bind)) {
+    streams.err(
+      `serving the board unauthenticated on ${flags.bind}: anyone who can reach this host can read your run history, issue titles, branch names, and gate output\n`,
+    );
+  }
+
   const store = new FileStore(join(flags.repo, STORE_DIR));
   let server: ReturnType<typeof createBoardServer>;
   try {
     server = createBoardServer(store, {
       bind: flags.bind,
       ...(flags.token === undefined ? {} : { token: flags.token }),
+      ...(unauthenticated ? { allowNoToken: true } : {}),
     });
   } catch (error) {
     streams.err(`${error instanceof Error ? error.message : String(error)}\n`);

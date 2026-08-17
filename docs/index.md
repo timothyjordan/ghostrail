@@ -66,6 +66,33 @@ name. `ghostrail install` does the CLI and the skill in one step, and
   Which one to use, and what each actually isolates: [choosing a backend](backends.md).
 - **Gate** — the oracle: your CI commands, run in the workspace.
 
+## Viewing the board from another machine
+
+`ghostrail board` binds `127.0.0.1`, so it is reachable only from the host. To
+reach it from elsewhere, bind a routable address. Because the board exposes run
+history, issue titles, branch names, and gate output, a non-loopback bind
+refuses to start unless you either set a token or explicitly opt out:
+
+```bash
+ghostrail board --bind 0.0.0.0 --token "$(openssl rand -hex 24)"
+ghostrail board --bind 0.0.0.0 --no-token     # trusted private network only
+```
+
+Then open `http://<host>:5050/?token=<token>`, or send `x-ghostrail-token`.
+`GHOSTRAIL_BOARD_TOKEN` supplies the token from the environment, so you can set
+it once and just pass `--bind`. If you pass both a token and `--no-token`, the
+token wins.
+
+The board speaks plain HTTP, so a token protects against casual access, not
+against anyone reading the traffic. On a network you do not control, the better
+answer is not to expose it at all:
+
+```bash
+ssh -L 5050:127.0.0.1:5050 your-server    # then browse http://127.0.0.1:5050/
+```
+
+That keeps the bind on loopback, needs no token, and is encrypted.
+
 ## Credentials
 
 Ghostrail reads its credentials from two dotenv-style files before every `run`,

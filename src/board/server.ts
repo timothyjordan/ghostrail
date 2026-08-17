@@ -37,9 +37,17 @@ export interface BoardOptions {
   bind?: string;
   /** When set, requests must present this token (header `x-ghostrail-token` or `?token=`). */
   token?: string;
+  /**
+   * Permit a non-loopback bind with no token at all. Off by default, and only
+   * ever set from an explicit `--no-token`: serving the board unauthenticated
+   * exposes run history, issue titles, branch names, and gate output to anyone
+   * who can reach the host.
+   */
+  allowNoToken?: boolean;
 }
 
-function isLoopback(bind: string): boolean {
+/** True for an address only this machine can reach, where a token is optional. */
+export function isLoopback(bind: string): boolean {
   return bind === "127.0.0.1" || bind === "::1" || bind === "localhost";
 }
 
@@ -57,15 +65,31 @@ function sendJson(res: ServerResponse, status: number, data: unknown): void {
  */
 export function createBoardServer(store: FileStore, options: BoardOptions = {}): Server {
   const bind = options.bind ?? "127.0.0.1";
-  if (!isLoopback(bind) && options.token === undefined) {
-    throw new Error("a token is required to bind the board to a non-loopback address");
+  // An empty or whitespace-only token is no token. Treating it as one would be
+  // the worst of both: it satisfies the guard below, and then every request
+  // presents "" and matches, so the board looks authenticated while accepting
+  // everyone. `GHOSTRAIL_BOARD_TOKEN=` left blank in a profile reaches this.
+  const token = normalizeToken(options.token);
+  const { token: _discarded, ...rest } = options;
+  const effective: BoardOptions = { ...rest, ...(token === undefined ? {} : { token }) };
+
+  if (!isLoopback(bind) && token === undefined && options.allowNoToken !== true) {
+    throw new Error(
+      "a token is required to bind the board to a non-loopback address (or pass --no-token to serve it unauthenticated)",
+    );
   }
 
   return createServer((req, res) => {
-    handle(store, options, req, res).catch(() => {
+    handle(store, effective, req, res).catch(() => {
       if (!res.headersSent) sendJson(res, 500, { error: "internal error" });
     });
   });
+}
+
+/** A token that is absent, empty, or only whitespace is no token at all. */
+function normalizeToken(token: string | undefined): string | undefined {
+  if (token === undefined) return undefined;
+  return token.trim().length === 0 ? undefined : token;
 }
 
 async function handle(

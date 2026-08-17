@@ -4,6 +4,45 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-08-17
+
+Reach the board from another machine, safely.
+
+### Added
+
+- **`ghostrail board --no-token`** serves the board off loopback with no
+  authentication, for a trusted private network. A non-loopback bind still
+  refuses to start without either a token or this flag, since the board exposes
+  run history, issue titles, branch names, and gate output; the flag is the
+  explicit way to say you accept that on this network. It warns when it applies,
+  and a `--token` wins if you somehow pass both.
+
+  Previously there was no override at all, so viewing the board from another
+  machine meant inventing a token you did not want. The refusal message now
+  names the flag, and `docs/index.md` gained a section on remote access,
+  including SSH port-forwarding as the option that needs neither a token nor any
+  exposure.
+
+### Fixed
+
+- **An empty board token was treated as a token, which bypassed the guard and
+  authenticated nobody.** `token: ""` satisfied the non-loopback check, so the
+  board would bind a routable address; the request check then compared the
+  presented token against `""`, which is exactly what an unauthenticated request
+  presents, so every request matched. The result was a board serving run
+  history, issue titles, branch names, and gate output to anyone who could reach
+  the host, while appearing to be authenticated.
+
+  Reachable without doing anything unusual: an empty `GHOSTRAIL_BOARD_TOKEN` in
+  a shell profile or a secrets file became `token: ""`, since only `undefined`
+  was checked. An empty or whitespace-only token is now treated as no token for
+  both the guard and request checking, so such a bind is refused unless
+  `--no-token` says otherwise. A real token with surrounding whitespace is
+  unaffected.
+
+  Anyone who exposed the board with an empty token should assume it was readable
+  by anything that could reach the host.
+
 ## [0.6.2] - 2026-08-15
 
 self-update tells you the truth.
