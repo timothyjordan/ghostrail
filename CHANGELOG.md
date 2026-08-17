@@ -4,6 +4,31 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.2] - 2026-08-17
+
+Failed runs say why.
+
+### Fixed
+
+- **An agent failure reported no reason at all.** A failed run showed
+  `claude exited 1: ` with nothing after the colon. The error was built from the
+  agent's stderr alone, but ghostrail invokes `claude -p --output-format json`,
+  which writes its result envelope to **stdout**. On the most common failures
+  stderr is empty, so the reason existed on every one of them and was thrown
+  away.
+
+  The reason is now taken from stderr, else the envelope's `result` field, else
+  raw stdout, else an explicit "the agent produced no output". No path ends in a
+  dangling colon. The envelope is read both as a single object and as the last
+  line of JSONL, since `stream-json` puts the final envelope last.
+
+  A not-logged-in reason additionally names env-var auth and the `HOME`
+  redirect, which is the specific trap: a composed Claude profile carries no
+  `.credentials.json`, so an interactive `claude` login is invisible to the
+  agent, while `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY` are unaffected
+  by the redirect. Reasons are capped at 500 characters, since they land in a
+  tracker comment and a run row.
+
 ## [0.7.1] - 2026-08-17
 
 ### Fixed
