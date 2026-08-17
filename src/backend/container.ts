@@ -5,6 +5,7 @@ import { join } from "node:path";
 import process from "node:process";
 import {
   CONTAINER_PROFILE_DIR,
+  CONTAINER_WORKDIR,
   DEFAULT_CONTAINER_IMAGE,
   dockerCpArgs,
   dockerExecArgs,
@@ -111,6 +112,36 @@ export class ContainerBackend implements Backend {
       if (cp.exitCode !== 0) {
         await docker(dockerRmArgs(name));
         throw new Error(`docker cp failed: ${cp.stderr.trim()}`);
+      }
+
+      // `docker cp` preserves host ownership, and the image runs as root, so
+      // every git command would fail with "detected dubious ownership". Mark the
+      // workspace safe before anything touches git. `--system` rather than
+      // `--global`, because the agent runs with HOME redirected at the staged
+      // Claude profile and a --global write would land in the wrong file.
+      //
+      // Only when the image actually has git. A container image is only required
+      // to provide a shell (the clone happens on the host), and the conformance
+      // default has no git at all; refusing to provision such an image would
+      // break a backend that otherwise works. When git is absent nothing inside
+      // the container can use it, so there is nothing to make safe.
+      const hasGit = await docker(
+        dockerExecArgs(name, ["sh", "-c", "command -v git >/dev/null 2>&1"], {}),
+      );
+      if (hasGit.exitCode === 0) {
+        const safe = await docker(
+          dockerExecArgs(
+            name,
+            ["git", "config", "--system", "--add", "safe.directory", CONTAINER_WORKDIR],
+            {},
+          ),
+        );
+        if (safe.exitCode !== 0) {
+          await docker(dockerRmArgs(name));
+          throw new Error(
+            `marking ${CONTAINER_WORKDIR} as a safe git directory failed: ${safe.stderr.trim()}`,
+          );
+        }
       }
 
       // The container shares no filesystem with the host, so a profile has to be

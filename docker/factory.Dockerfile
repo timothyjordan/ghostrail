@@ -36,4 +36,11 @@ RUN corepack enable \
 # `git push` authenticates from the forwarded GH_TOKEN (no token in any URL).
 RUN git config --system credential."https://github.com".helper "!gh auth git-credential"
 
+# `docker cp` preserves host ownership, and this image runs as root, so the
+# copied-in repo looks foreign to git and every command fails with "detected
+# dubious ownership". The backend also applies this at provision time, so an
+# older image still works after upgrading; setting it here means a freshly built
+# image is correct on its own.
+RUN git config --system --add safe.directory /work
+
 WORKDIR /work
