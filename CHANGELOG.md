@@ -4,6 +4,22 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`self-update` no longer reports failure when you are already on the latest
+  version.** It never asked the registry what `latest` was, so it read "the
+  version did not change" as proof the install had landed under a different node
+  version, printed a diagnostic inviting you to compare two paths that were in
+  fact identical, and exited 1. Being current now says so and exits 0.
+
+  It resolves `latest` before installing. That ordering is what makes the
+  remaining diagnosis sound: with "nothing newer existed" ruled out first, an
+  unchanged version really does mean the update went somewhere PATH does not
+  resolve. When the registry cannot be reached, it says the latest version could
+  not be determined rather than asserting a newer one exists.
+
 ## [0.7.0] - 2026-08-17
 
 Reach the board from another machine, safely.

@@ -8,7 +8,9 @@ import { at } from "../support/at.js";
  * implementation: these tests were written without reading src/cli/commands.ts.
  *
  * Nothing here may spawn npm, read PATH, or hit the network, so every run
- * injects all four effect deps as spies plus an explicit currentVersion.
+ * injects all five effect deps as spies plus an explicit currentVersion.
+ * `latestVersion` is one of them: leaving it out makes every test shell out to
+ * `npm view`, which is slow and turns these into network tests.
  */
 
 function capture() {
@@ -40,12 +42,16 @@ const WHICH_PATH = "/home/dev/.nvm/versions/node/v20.9.0/bin/ghostrail";
  */
 function spies(
   over: {
+    latestVersion?: string | undefined;
     npmInstall?: ExecResult;
     installedVersion?: string | undefined;
     runSkill?: ExecResult;
     locations?: { npmRoot?: string; which?: string };
   } = {},
 ) {
+  // Default: the registry has something newer than what is running, which is
+  // the precondition for every pre-existing case in this file.
+  const latestVersion = vi.fn(async () => ("latestVersion" in over ? over.latestVersion : NEW));
   const npmInstall = vi.fn(async (_version: string) => over.npmInstall ?? exec());
   const installedVersion = vi.fn(async () =>
     "installedVersion" in over ? over.installedVersion : NEW,
@@ -53,11 +59,19 @@ function spies(
   const runSkill = vi.fn(async (_argv: readonly string[]) => over.runSkill ?? exec());
   const locations = vi.fn(async () => over.locations ?? { npmRoot: NPM_ROOT, which: WHICH_PATH });
   return {
+    latestVersion,
     npmInstall,
     installedVersion,
     runSkill,
     locations,
-    deps: { currentVersion: OLD, npmInstall, installedVersion, runSkill, locations },
+    deps: {
+      currentVersion: OLD,
+      latestVersion,
+      npmInstall,
+      installedVersion,
+      runSkill,
+      locations,
+    },
   };
 }
 
