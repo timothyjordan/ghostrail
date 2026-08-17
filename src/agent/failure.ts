@@ -1,0 +1,77 @@
+/** Said when neither stream carried anything, rather than a dangling colon. */
+export const NO_OUTPUT_REASON = "the agent produced no output";
+
+/** The longest reason worth recording: it lands in a tracker comment and a run row. */
+const MAX_REASON = 500;
+
+/**
+ * Named because it is the specific trap, not a generic suggestion. When a
+ * composed Claude profile exists the agent runs with HOME pointed at it, and
+ * the profile deliberately carries no `.credentials.json`, so an interactive
+ * `claude` login in the real home directory is invisible to the agent. Env-var
+ * auth does not go through HOME, so it works either way.
+ */
+const NOT_LOGGED_IN_HINT =
+  " (set CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY: an interactive login is not visible to the agent, which runs with HOME pointed at the ghostrail Claude profile)";
+
+/**
+ * The `result` field of the agent's output envelope, if there is one.
+ *
+ * Tries the whole text first (`--output-format json`), then the last non-empty
+ * line (`stream-json`, which is JSONL and puts the final envelope last). Both
+ * shapes are in the arg surface, and dumping raw JSONL as the reason would bury
+ * the message in noise.
+ */
+function resultFromJson(stdout: string): string | undefined {
+  const lines = stdout.split("\n").filter((line) => line.trim().length > 0);
+  const lastLine = lines[lines.length - 1];
+  for (const candidate of [stdout, lastLine]) {
+    if (candidate === undefined) continue;
+    const result = resultField(candidate);
+    if (result !== undefined) return result;
+  }
+  return undefined;
+}
+
+/** The non-empty string `result` of one JSON object, or undefined. */
+function resultField(text: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== "object" || parsed === null) return undefined;
+    const result = (parsed as { result?: unknown }).result;
+    if (typeof result !== "string") return undefined;
+    const trimmed = result.trim();
+    return trimmed.length === 0 ? undefined : trimmed;
+  } catch {
+    return undefined;
+  }
+}
+
+function truncate(reason: string): string {
+  return reason.length <= MAX_REASON ? reason : `${reason.slice(0, MAX_REASON)}…`;
+}
+
+/**
+ * The one-line error recorded for a failed agent run.
+ *
+ * The reason is taken from stderr when it has one, else from the `result` field
+ * of the agent's JSON envelope, else from raw stdout. That order matters:
+ * `claude -p --output-format json` writes its failure reason to **stdout**, so
+ * reading stderr alone reported an empty reason on the most common failures.
+ *
+ * Never throws: JSON parsing is a convenience, and unparseable output simply
+ * falls through to the raw text.
+ */
+export function describeAgentFailure(exitCode: number, stdout: string, stderr: string): string {
+  const reason =
+    firstNonEmpty([stderr.trim(), resultFromJson(stdout), stdout.trim()]) ?? NO_OUTPUT_REASON;
+  const hint = /not logged in/i.test(reason) ? NOT_LOGGED_IN_HINT : "";
+  return `claude exited ${exitCode}: ${truncate(reason)}${hint}`;
+}
+
+function firstNonEmpty(candidates: readonly (string | undefined)[]): string | undefined {
+  for (const candidate of candidates) {
+    if (candidate !== undefined && candidate.length > 0) return candidate;
+  }
+  return undefined;
+}

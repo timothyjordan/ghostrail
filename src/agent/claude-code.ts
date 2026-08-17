@@ -2,6 +2,7 @@ import { join } from "node:path";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, Guardrails } from "../config/schema.js";
 import type { Agent, AgentContext, AgentOutcome } from "../loop/ports.js";
+import { describeAgentFailure } from "./failure.js";
 import { renderPrompt } from "./prompt.js";
 import { parseAgentResult } from "./result.js";
 
@@ -125,7 +126,10 @@ export class ClaudeCodeAgent implements Agent {
       return parseAgentResult(raw);
     }
     if (run.exitCode !== 0) {
-      return { status: "failed", error: `claude exited ${run.exitCode}: ${run.stderr.trim()}` };
+      return {
+        status: "failed",
+        error: describeAgentFailure(run.exitCode, run.stdout, run.stderr),
+      };
     }
     return { status: "noop" };
   }
