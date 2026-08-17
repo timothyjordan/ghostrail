@@ -993,10 +993,23 @@ export async function cmdSelfUpdate(
   const current = deps.currentVersion ?? VERSION;
   const install = deps.npmInstall ?? npmInstallGlobalResult;
   const readInstalled = deps.installedVersion ?? installedVersion;
+  const readLatest = deps.latestVersion ?? registryLatestVersion;
   const runSkill =
     deps.runSkill ?? ((args: readonly string[]) => spawnCollect(["ghostrail", "skill", ...args]));
 
   streams.out(`updating ghostrail (currently ${current})...\n`);
+
+  // Resolve `latest` BEFORE installing. This is what makes the "version did not
+  // change" branch below meaningful: with the already-current case ruled out
+  // first, an unchanged version can only mean the install went somewhere PATH
+  // does not resolve. Without this check the two are indistinguishable, and we
+  // used to blame a split install for what was simply nothing to do.
+  const latest = await readLatest();
+  if (latest !== undefined && latest === current) {
+    streams.out(`already on the latest version (${current})\n`);
+    return finishWithSkill(argv, streams, runSkill);
+  }
+
   const installResult = await install("latest");
   if (installResult.exitCode !== 0) {
     streams.err(installResult.stderr || installResult.stdout);
@@ -1014,7 +1027,14 @@ export async function cmdSelfUpdate(
     return 1;
   }
   if (installed === current) {
-    streams.err(`still on ${current} after updating; the new version went somewhere else\n`);
+    // We only get here having already ruled out "nothing newer existed", so
+    // blaming a split install is sound — unless we never learned what `latest`
+    // is, in which case say that instead of asserting a newer version exists.
+    if (latest === undefined) {
+      streams.err(`could not determine the latest version; ghostrail is still ${current}\n`);
+    } else {
+      streams.err(`still on ${current} after updating; the new version went somewhere else\n`);
+    }
     await reportInstallLocations(streams, deps);
     return 1;
   }
@@ -1023,6 +1043,19 @@ export async function cmdSelfUpdate(
 
   // Only now is the skill worth reinstalling. Running it after a failed update
   // would spawn the OLD binary, write the OLD skill, and report it as current.
+  return finishWithSkill(argv, streams, runSkill);
+}
+
+/**
+ * Run the skill step and map its result to an exit code. Shared by the two
+ * success paths (a real update, and already being on the latest), both of which
+ * are running the newest binary on PATH.
+ */
+async function finishWithSkill(
+  argv: readonly string[],
+  streams: CommandStreams,
+  runSkill: (args: readonly string[]) => Promise<ExecResult>,
+): Promise<number> {
   const skill = await runSkill(argv);
   streams.out(skill.stdout);
   if (skill.exitCode !== 0) {
@@ -1035,12 +1068,27 @@ export async function cmdSelfUpdate(
 /** Injectables so self-update can be tested without npm, PATH, or a network. */
 export interface SelfUpdateDeps {
   currentVersion?: string;
+  /** The version the registry publishes as `latest`, or undefined if unreachable. */
+  latestVersion?: () => Promise<string | undefined>;
   npmInstall?: (version: string) => Promise<ExecResult>;
   /** The version reported by whichever `ghostrail` is on PATH. */
   installedVersion?: () => Promise<string | undefined>;
   runSkill?: (argv: readonly string[]) => Promise<ExecResult>;
   /** Reports where npm installs and which binary PATH finds. */
   locations?: () => Promise<{ npmRoot?: string; which?: string }>;
+}
+
+/**
+ * The version npm publishes as `latest`, or undefined when the registry cannot
+ * be reached. Undefined is a normal outcome (offline, proxy, registry hiccup),
+ * never an error: the caller degrades to a weaker claim rather than failing.
+ */
+async function registryLatestVersion(): Promise<string | undefined> {
+  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+  const result = await spawnCollect([npm, "view", "ghostrail", "version"]);
+  if (result.exitCode !== 0) return undefined;
+  const version = result.stdout.trim();
+  return version.length === 0 ? undefined : version;
 }
 
 /** The version reported by whichever `ghostrail` is on PATH, or undefined. */
