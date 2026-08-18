@@ -8,7 +8,7 @@ All notable changes to ghostrail are documented here. The format follows
 
 A container run can open its PR.
 
-Four failures stood between a green run and a PR, each one hidden behind the
+Five failures stood between a green run and a PR, each one hidden behind the
 last. They are listed in the order a run hits them.
 
 ### Fixed
@@ -79,6 +79,22 @@ last. They are listed in the order a run hits them.
   "already exists", and `gh pr create` remains the authority on whether the PR
   can be opened. Dropping the label instead would have been worse than it looks,
   since `ghostrail respond` finds factory PRs by listing on it.
+
+- **A run that failed after pushing blocked every later attempt at that item.**
+  A factory branch name is derived from the item id, so every attempt uses the
+  same name. A run that died after the push left that branch on the remote, and
+  the next attempt branched from the base and pushed a divergent commit, which
+  git rejected as non-fast-forward. One post-push failure therefore wedged the
+  item: every later run redid the agent and the gate, then died at the push,
+  until a human deleted the branch by hand.
+
+  A rejected push now asks whether an open PR exists for that branch. With none,
+  the branch is an unreviewed factory branch holding a commit nobody has been
+  shown, so the push is retried with `--force` and the run finishes. With an open
+  PR a human is involved: the run fails, names the PR, and points at the respond
+  pass, which is what carries work forward on a PR that already exists. A push
+  that failed for any other reason still surfaces as itself, with git's own
+  message.
 
 ### Unchanged
 
