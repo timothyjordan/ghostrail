@@ -13,6 +13,22 @@ export const CONTAINER_WORKDIR = "/work";
 export const CONTAINER_PROFILE_DIR = "/ghostrail-profile";
 
 /**
+ * The author a factory commit carries when the container has no git identity of
+ * its own. A fresh container has no `user.name` or `user.email`, and git refuses
+ * to commit without them, so the publish step would fail with "Author identity
+ * unknown" on a run that is otherwise green.
+ *
+ * The factory really is the author here, so it says so rather than borrowing the
+ * operator's name: a human's attribution comes from merging the PR. It is
+ * written with `--system`, the lowest precedence, so a repo or image that
+ * configures its own identity still wins.
+ */
+export const CONTAINER_GIT_IDENTITY = {
+  name: "ghostrail",
+  email: "ghostrail@users.noreply.github.com",
+} as const;
+
+/**
  * Build `docker run` args for a long-lived, detached container that idles until
  * torn down. The container is named `name`, works out of {@link CONTAINER_WORKDIR},
  * and runs `sleep infinity` so commands can be `docker exec`'d into it.

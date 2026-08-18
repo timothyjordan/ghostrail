@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import {
+  CONTAINER_GIT_IDENTITY,
   CONTAINER_PROFILE_DIR,
   CONTAINER_WORKDIR,
   DEFAULT_CONTAINER_IMAGE,
@@ -105,6 +106,36 @@ export class ContainerBackend implements Backend {
       const branch = await spawnCollect(["git", "-C", hostClone, ...checkoutArgs]);
       if (branch.exitCode !== 0) throw new Error(`git checkout failed: ${branch.stderr.trim()}`);
 
+      // Cloning from a local path leaves `origin` pointing at that path, which
+      // does not exist inside the container, so the publish step's push dies with
+      // "does not appear to be a git repository". Carry the source repo's own
+      // origin over instead; the image's gh credential helper authenticates it
+      // from the forwarded token. When `repoPath` is already a URL this `git -C`
+      // fails and the clone's origin is left exactly as it is.
+      const sourceOrigin = await spawnCollect([
+        "git",
+        "-C",
+        spec.repoPath,
+        "remote",
+        "get-url",
+        "origin",
+      ]);
+      const originUrl = sourceOrigin.exitCode === 0 ? sourceOrigin.stdout.trim() : "";
+      if (originUrl !== "" && originUrl !== spec.repoPath) {
+        const setUrl = await spawnCollect([
+          "git",
+          "-C",
+          hostClone,
+          "remote",
+          "set-url",
+          "origin",
+          originUrl,
+        ]);
+        if (setUrl.exitCode !== 0) {
+          throw new Error(`git remote set-url origin failed: ${setUrl.stderr.trim()}`);
+        }
+      }
+
       const run = await docker(dockerRunArgs(name, image));
       if (run.exitCode !== 0) throw new Error(`docker run failed: ${run.stderr.trim()}`);
 
@@ -141,6 +172,25 @@ export class ContainerBackend implements Backend {
           throw new Error(
             `marking ${CONTAINER_WORKDIR} as a safe git directory failed: ${safe.stderr.trim()}`,
           );
+        }
+
+        // A fresh container has no git identity, and git refuses to commit
+        // without one, so the publish step of an otherwise green run dies with
+        // "Author identity unknown". Same reasoning as safe.directory above:
+        // `--system` so it survives the agent's redirected HOME, and applied at
+        // provision time so an image built before this change works too.
+        const identityConfig: readonly (readonly [string, string])[] = [
+          ["user.name", CONTAINER_GIT_IDENTITY.name],
+          ["user.email", CONTAINER_GIT_IDENTITY.email],
+        ];
+        for (const [key, value] of identityConfig) {
+          const identity = await docker(
+            dockerExecArgs(name, ["git", "config", "--system", key, value], {}),
+          );
+          if (identity.exitCode !== 0) {
+            await docker(dockerRmArgs(name));
+            throw new Error(`setting the container's git ${key} failed: ${identity.stderr.trim()}`);
+          }
         }
       }
 
