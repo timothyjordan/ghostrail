@@ -6,6 +6,7 @@ import { ContainerBackend } from "../../src/backend/container.js";
 import { CONTAINER_WORKDIR } from "../../src/backend/docker.js";
 import { spawnCollect } from "../../src/backend/proc.js";
 import type { ProvisionSpec, Workspace } from "../../src/backend/types.js";
+import { gitStageAllArgs } from "../../src/publish/githost.js";
 import { at } from "../support/at.js";
 import { makeTestRepo } from "../support/repo.js";
 
@@ -193,22 +194,16 @@ suite("container backend safe.directory", () => {
   );
 
   it(
-    "lets the publish step's exact failing command run in the workdir",
+    "lets the publish step's staging sequence run in the workdir",
     async () => {
       const ws = await provision("work/safe-dir-add");
-      // Verbatim from the bug report, passed as argv rather than a shell string so
-      // the pathspec magic reaches git unmangled:
-      //   git add -A -- . :(exclude).ghostrail
-      const result = await backend.exec(ws, [
-        "git",
-        "add",
-        "-A",
-        "--",
-        ".",
-        ":(exclude).ghostrail",
-      ]);
-      expect(result.stderr).not.toContain("dubious ownership");
-      expect(result.exitCode).toBe(0);
+      // The publish step's own commands, passed as argv rather than a shell
+      // string so any pathspec reaches git unmangled.
+      for (const args of gitStageAllArgs()) {
+        const result = await backend.exec(ws, ["git", ...args]);
+        expect(result.stderr).not.toContain("dubious ownership");
+        expect(result.exitCode).toBe(0);
+      }
     },
     TEST_TIMEOUT_MS,
   );
