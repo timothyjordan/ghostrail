@@ -4,6 +4,88 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.4] - 2026-08-18
+
+A container run can open its PR.
+
+Four failures stood between a green run and a PR, each one hidden behind the
+last. They are listed in the order a run hits them.
+
+### Fixed
+
+- **A run failed at the publish step in any repo whose `.gitignore` lists
+  `.ghostrail/`.** After a full agent run and a green gate, publishing died with
+  `git add -A -- . :(exclude).ghostrail failed: The following paths are ignored
+  by one of your .gitignore files`.
+
+  The publisher staged with one command and excluded the scratch dir with a
+  pathspec. Git reads `:(exclude)<path>` as an explicit pathspec naming that
+  path, so when the path is ignored it prints the ignored-paths warning and
+  **exits 1**, even though the caller asked for it to be left out rather than
+  added. The staging was already correct; only the exit code was wrong, and a
+  nonzero git exit fails the run.
+
+  Staging is now two commands: `git add -A -- .`, then
+  `git reset -q -- .ghostrail`. That keeps the scratch dir out of every factory
+  PR whether or not the repo ignores it, and `reset` (rather than
+  `rm --cached`) leaves a scratch path that really is tracked alone instead of
+  staging its deletion. The respond pass now also fails loudly when staging
+  fails, rather than letting the commit proceed.
+
+  Ignoring the scratch dir is what ghostrail's own scaffolding recommends, so
+  this hit the well-configured repos hardest. It went unnoticed because
+  ghostrail's own repo does not ignore `.ghostrail/`, and because earlier
+  publish-step failures were hitting first.
+
+- **A container run could not commit: "Author identity unknown".** A fresh
+  container has no `user.name` or `user.email`, and git refuses to commit
+  without them, so the next thing a green run hit was
+  `fatal: unable to auto-detect email address (got 'root@<container>.(none)')`.
+
+  `provision` now sets the factory's own identity, `ghostrail
+  <ghostrail@users.noreply.github.com>`. The factory really is the author of the
+  commit; the human's attribution comes from merging the PR. As with
+  `safe.directory`, it is written with `--system` (the agent runs with `HOME`
+  redirected at the staged Claude profile, so a `--global` write would land in a
+  file nothing reads) and applied at provision time, so **an image built before
+  this release works as soon as you upgrade the CLI.** The Dockerfile sets the
+  same identity so a freshly built image is correct on its own.
+
+- **A container run could not push: `origin` pointed at a host path.**
+  `provision` clones from the configured repo path and copies the clone into the
+  container, so when that path is a local directory (the normal case: the
+  factory runs inside the repo) the clone's `origin` was the host path, and the
+  push died with `fatal: '/path/to/repo' does not appear to be a git
+  repository`.
+
+  The workspace's `origin` is now set to the source repository's own origin URL
+  before the clone is copied in, which is exactly what the token-free clone was
+  already designed for: the push authenticates through the image's `gh`
+  credential helper from the forwarded token. A `repoPath` that is already a URL
+  is unchanged, and a source repo with no `origin` is left alone rather than
+  given a URL ghostrail invented.
+
+- **A run lost its PR at the last step when the repo had no `ghostrail`
+  label.** With everything else fixed, the final command failed with
+  `could not add label: 'ghostrail' not found`. A GitHub label is a per-repo
+  object, it is not created on first use, and `gh pr create --label` refuses a
+  name the repo has never seen. So a run that had already paid for the agent,
+  gone green on the gate, and pushed the branch ended with nothing to show for
+  it, over a label nothing had told the operator to create.
+
+  `openPr` now creates each label before opening the PR. Never with `--force`,
+  so a label the repo already uses keeps its own color and description, and the
+  create's exit code is ignored on purpose: from the second run on it fails with
+  "already exists", and `gh pr create` remains the authority on whether the PR
+  can be opened. Dropping the label instead would have been worse than it looks,
+  since `ghostrail respond` finds factory PRs by listing on it.
+
+### Unchanged
+
+- `local-worktree` needs none of the container fixes. It runs as the host user, in a
+  worktree of the real repository, so the identity and the remote are already
+  right there.
+
 ## [0.7.3] - 2026-08-17
 
 The container backend can commit again.
