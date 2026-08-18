@@ -43,4 +43,12 @@ RUN git config --system credential."https://github.com".helper "!gh auth git-cre
 # image is correct on its own.
 RUN git config --system --add safe.directory /work
 
+# A fresh container has no git identity, and git refuses to commit without one,
+# so the publish step of an otherwise green run fails with "Author identity
+# unknown". The factory is the author; the human's attribution comes from
+# merging the PR. The backend applies this at provision time as well, so an
+# older image still works after upgrading the CLI.
+RUN git config --system user.name "ghostrail" \
+ && git config --system user.email "ghostrail@users.noreply.github.com"
+
 WORKDIR /work
