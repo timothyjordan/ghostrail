@@ -28,6 +28,27 @@ export function parseRepoSlug(remote: string): string | undefined {
   return undefined;
 }
 
+/**
+ * Color and description ghostrail gives a label it has to create itself. Both
+ * are only ever used at creation time: a label the repo already has keeps its
+ * own, whatever they are.
+ */
+export const GHOSTRAIL_LABEL_COLOR = "5319e7";
+export const GHOSTRAIL_LABEL_DESCRIPTION = "Opened by the ghostrail factory";
+
+/** Build `gh label create` args for a label ghostrail applies to its own PRs. */
+export function ghCreateLabelArgs(label: string): string[] {
+  return [
+    "label",
+    "create",
+    label,
+    "--color",
+    GHOSTRAIL_LABEL_COLOR,
+    "--description",
+    GHOSTRAIL_LABEL_DESCRIPTION,
+  ];
+}
+
 /** Build `gh pr create` args from a PR spec (one `--label` per label, in order). */
 export function ghOpenPrArgs(spec: PrSpec): string[] {
   const args = [
@@ -113,8 +134,37 @@ export class GhHost implements GitHost {
   }
 
   async openPr(spec: PrSpec): Promise<PrRef> {
+    for (const label of spec.labels) await this.ensureLabel(label);
     const result = await this.exec(ghOpenPrArgs(spec));
     return parsePrUrl(result.stdout);
+  }
+
+  /**
+   * Create `label` when the repo does not have it yet.
+   *
+   * A GitHub label is a per-repo object, and `gh pr create --label` refuses a
+   * name the repo has never seen. Without this, a run that has already done all
+   * its work (agent, gate, commit, push) throws the PR away at the last step
+   * over a label the operator was never told to create. The label is not
+   * decoration either: the respond pass finds factory PRs by listing on it, so
+   * dropping it and opening the PR anyway would leave a PR nothing ever
+   * revisits.
+   *
+   * Never `--force`, so a label the repo already uses keeps its own color and
+   * description. From the second run on, this call simply fails with "already
+   * exists", which is the expected outcome and not an error; a concurrent run
+   * that created it first lands there too.
+   *
+   * Its exit code is deliberately ignored. `gh pr create` is the authority on
+   * whether the PR can be opened, and it reports the real problem (a token that
+   * cannot write labels, say) in its own words. Throwing here would replace
+   * that with a worse message, and would newly fail runs where the label
+   * already exists but creating it was not permitted.
+   */
+  private async ensureLabel(label: string): Promise<void> {
+    const args = ghCreateLabelArgs(label);
+    const scoped = this.repoSlug === undefined ? args : [...args, "--repo", this.repoSlug];
+    await this.run(scoped);
   }
 
   async listOpenPrs(label: string): Promise<OpenPr[]> {
