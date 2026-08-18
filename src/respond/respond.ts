@@ -7,7 +7,7 @@ import {
   type GitHost,
   type OpenPr,
   type PrComment,
-  gitAddAllArgs,
+  gitStageAllArgs,
 } from "../publish/githost.js";
 import { latestTimestamp, selectNewComments } from "./select.js";
 import type { WatermarkStore } from "./store.js";
@@ -227,7 +227,14 @@ async function routeRespond(
 
 /** Commit and push the agent's changes to the PR branch. Returns false if there was nothing to commit. */
 async function commitAndPush(backend: Backend, workspace: Workspace): Promise<boolean> {
-  await backend.exec(workspace, ["git", ...gitAddAllArgs()]);
+  for (const args of gitStageAllArgs()) {
+    const staged = await backend.exec(workspace, ["git", ...args]);
+    if (staged.exitCode !== 0) {
+      throw new Error(
+        `git ${args.join(" ")} failed: ${staged.stderr.trim() || staged.stdout.trim()}`,
+      );
+    }
+  }
   const commit = await backend.exec(workspace, [
     "git",
     "commit",

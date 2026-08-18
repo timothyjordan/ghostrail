@@ -11,12 +11,25 @@ export const GHOSTRAIL_MARKER = "<!-- ghostrail -->";
 export const SCRATCH_DIR = ".ghostrail";
 
 /**
- * `git add` arguments that stage everything except the factory's scratch dir.
- * Without the exclusion a bare `git add -A` sweeps `.ghostrail/result.json` (and
- * any staged artifacts) into every factory PR.
+ * The git invocations that stage the agent's work: everything in the workspace
+ * except the factory's scratch dir. Without the exclusion a bare `git add -A`
+ * sweeps `.ghostrail/result.json` (and any staged artifacts) into every factory
+ * PR.
+ *
+ * This is deliberately two commands rather than the one it looks like it should
+ * be. `git add -A -- . :(exclude).ghostrail` fails outright in any repo whose
+ * `.gitignore` lists the scratch dir: git reads the excluded path as an explicit
+ * pathspec, notices it is ignored, prints "The following paths are ignored by
+ * one of your .gitignore files" and exits 1. Staging everything and then
+ * dropping the scratch dir from the index works whether or not the repo ignores
+ * it, and `reset` (rather than `rm --cached`) leaves a scratch path that really
+ * is tracked alone instead of staging its deletion.
  */
-export function gitAddAllArgs(): string[] {
-  return ["add", "-A", "--", ".", `:(exclude)${SCRATCH_DIR}`];
+export function gitStageAllArgs(): string[][] {
+  return [
+    ["add", "-A", "--", "."],
+    ["reset", "-q", "--", SCRATCH_DIR],
+  ];
 }
 
 export interface PrSpec {
