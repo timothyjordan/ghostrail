@@ -30,18 +30,32 @@ prompt = "prompts/fix.md"
 
 describe("cmdRun error paths", () => {
   let repo: string;
+  let globalDir: string;
+
+  /**
+   * An env that cannot reach the operator's real `~/.config/ghostrail/secrets.env`.
+   *
+   * `cmdRun` applies that file over whatever env it is handed, so a bare `{}` is
+   * not empty on a machine where `ghostrail secrets` has been set up: the real
+   * LINEAR_API_KEY lands in it, the key check passes, and the loop runs for
+   * real against live Linear, claiming and resetting an actual issue. Pointing
+   * GHOSTRAIL_HOME at an empty directory keeps the test hermetic.
+   */
+  const env = (): Record<string, string> => ({ GHOSTRAIL_HOME: globalDir });
 
   beforeEach(async () => {
     repo = await mkdtemp(join(tmpdir(), "ghostrail-cli-"));
+    globalDir = await mkdtemp(join(tmpdir(), "ghostrail-cli-home-"));
   });
 
   afterEach(async () => {
     await rm(repo, { recursive: true, force: true });
+    await rm(globalDir, { recursive: true, force: true });
   });
 
   it("returns 1 when the config file is missing", async () => {
     const { streams, err } = capture();
-    const code = await cmdRun([], streams, {}, join(repo, "does-not-exist"));
+    const code = await cmdRun([], streams, env(), join(repo, "does-not-exist"));
     expect(code).toBe(1);
     expect(err.join("")).toContain("cannot read config file");
   });
@@ -49,7 +63,7 @@ describe("cmdRun error paths", () => {
   it("returns 1 and reports config errors for invalid config", async () => {
     await writeFile(join(repo, "ghostrail.toml"), "not = = valid [[[");
     const { streams, err } = capture();
-    const code = await cmdRun([], streams, {}, repo);
+    const code = await cmdRun([], streams, env(), repo);
     expect(code).toBe(1);
     expect(err.join("")).toContain("config error");
   });
@@ -57,7 +71,7 @@ describe("cmdRun error paths", () => {
   it("returns 1 when LINEAR_API_KEY is not set", async () => {
     await writeFile(join(repo, "ghostrail.toml"), VALID_CONFIG);
     const { streams, err } = capture();
-    const code = await cmdRun([], streams, {}, repo);
+    const code = await cmdRun([], streams, env(), repo);
     expect(code).toBe(1);
     expect(err.join("")).toContain("LINEAR_API_KEY is not set");
   });
