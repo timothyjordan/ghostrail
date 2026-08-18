@@ -78,6 +78,7 @@ describe("end-to-end tick", () => {
         return { number: 12, url: "https://github.com/o/r/pull/12" };
       }),
       listOpenPrs: vi.fn(async () => []),
+      findOpenPrByBranch: vi.fn(async () => undefined),
       listComments: vi.fn(async () => []),
       postComment: vi.fn(async () => {}),
     };

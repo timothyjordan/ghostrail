@@ -181,6 +181,20 @@ export class GhHost implements GitHost {
     return parseOpenPrList(result.stdout);
   }
 
+  async findOpenPrByBranch(headBranch: string): Promise<OpenPr | undefined> {
+    const result = await this.exec([
+      "pr",
+      "list",
+      "--head",
+      headBranch,
+      "--state",
+      "open",
+      "--json",
+      "number,url,headRefName",
+    ]);
+    return parseOpenPrList(result.stdout)[0];
+  }
+
   async listComments(prNumber: number): Promise<PrComment[]> {
     const result = await this.exec(["pr", "view", String(prNumber), "--json", "comments"]);
     return parseCommentList(result.stdout);

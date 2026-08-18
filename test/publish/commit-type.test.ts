@@ -60,6 +60,9 @@ function makeHost(): { host: GitHost; captured: () => PrSpec | undefined } {
     async listOpenPrs() {
       return [];
     },
+    async findOpenPrByBranch() {
+      return undefined;
+    },
     async listComments() {
       return [];
     },

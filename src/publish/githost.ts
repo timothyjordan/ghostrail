@@ -32,6 +32,24 @@ export function gitStageAllArgs(): string[][] {
   ];
 }
 
+/**
+ * True when a failed `git push` was rejected because the remote branch holds
+ * work the local branch does not, rather than for some unrelated reason (a
+ * missing remote, no permission, a broken network).
+ *
+ * Git words this several ways depending on version and remote, so match the
+ * parts that have been stable: the `[rejected]` marker, and the hints git
+ * prints for a non-fast-forward and for a stale ref.
+ */
+export function isNonFastForward(output: string): boolean {
+  return (
+    /!\s*\[rejected\]/i.test(output) ||
+    /non-fast-forward/i.test(output) ||
+    /fetch first/i.test(output) ||
+    /updates were rejected/i.test(output)
+  );
+}
+
 export interface PrSpec {
   baseBranch: string;
   headBranch: string;
@@ -67,6 +85,8 @@ export interface PrComment {
 export interface GitHost {
   openPr(spec: PrSpec): Promise<PrRef>;
   listOpenPrs(label: string): Promise<OpenPr[]>;
+  /** The open PR whose head is `headBranch`, or undefined when there is none. */
+  findOpenPrByBranch(headBranch: string): Promise<OpenPr | undefined>;
   listComments(prNumber: number): Promise<PrComment[]>;
   postComment(prNumber: number, body: string): Promise<void>;
 }

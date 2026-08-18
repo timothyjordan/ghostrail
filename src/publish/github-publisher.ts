@@ -1,7 +1,7 @@
 import type { Backend, Workspace } from "../backend/types.js";
 import type { Publisher, PullRequest, WorkItem } from "../loop/ports.js";
 import type { GitHost } from "./githost.js";
-import { commitMessage, gitStageAllArgs, prBody } from "./githost.js";
+import { commitMessage, gitStageAllArgs, isNonFastForward, prBody } from "./githost.js";
 
 export interface PublisherOptions {
   baseBranch: string;
@@ -56,7 +56,7 @@ export class GitHubPublisher implements Publisher {
       );
     }
 
-    await this.git(workspace, ["push", "-u", "origin", workspace.branch]);
+    await this.push(workspace);
 
     return this.host.openPr({
       baseBranch: this.baseBranch,
@@ -66,6 +66,50 @@ export class GitHubPublisher implements Publisher {
       labels: this.labels,
       draft: this.draft,
     });
+  }
+
+  /**
+   * Push the branch, recovering from the one rejection a factory retry causes
+   * on its own.
+   *
+   * A branch name is derived from the item id, so every attempt at an item uses
+   * the same name. A run that failed *after* pushing leaves that branch on the
+   * remote, and the next attempt branches from the base and pushes a divergent
+   * commit, which git rejects as non-fast-forward. Left alone, one post-push
+   * failure wedges the item forever: every later run redoes the agent and the
+   * gate, then dies here.
+   *
+   * So on a rejection, ask whether anyone is actually looking at that branch.
+   * With no open PR it is an unreviewed factory branch holding a commit nobody
+   * has been shown, and the new commit is the one that matters, so force-push
+   * over it. With an open PR a human is involved: fail, name the PR, and point
+   * at the respond pass, which is what carries work forward on a PR that exists.
+   *
+   * Plain `--force`, not `--force-with-lease`: the workspace is a fresh clone
+   * that never fetched the diverged branch, so there is no remote-tracking ref
+   * for a lease to check and it would refuse. The open-PR check is the safety
+   * gate, and it runs before anything is overwritten.
+   */
+  private async push(workspace: Workspace): Promise<void> {
+    const args = ["push", "-u", "origin", workspace.branch];
+    const result = await this.backend.exec(workspace, ["git", ...args]);
+    if (result.exitCode === 0) return;
+
+    const output = `${result.stderr}\n${result.stdout}`;
+    if (!isNonFastForward(output)) {
+      throw new Error(`git ${args.join(" ")} failed: ${output.trim()}`);
+    }
+
+    const open = await this.host.findOpenPrByBranch(workspace.branch);
+    if (open !== undefined) {
+      const openPr = `#${open.number}, ${open.url}`;
+      const rejected = `git ${args.join(" ")} was rejected`;
+      throw new Error(
+        `${rejected} and ${workspace.branch} already has an open PR (${openPr}); leaving it alone. Let the respond pass carry that PR forward, or close it and delete the branch to start over.`,
+      );
+    }
+
+    await this.git(workspace, ["push", "--force", "-u", "origin", workspace.branch]);
   }
 
   private async git(workspace: Workspace, args: readonly string[]): Promise<void> {

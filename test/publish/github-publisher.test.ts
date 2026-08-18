@@ -56,6 +56,7 @@ describe("GitHubPublisher", () => {
         return { number: 7, url: "https://github.com/o/r/pull/7" };
       }),
       listOpenPrs: vi.fn(async () => []),
+      findOpenPrByBranch: vi.fn(async () => undefined),
       listComments: vi.fn(async () => []),
       postComment: vi.fn(async () => {}),
     };

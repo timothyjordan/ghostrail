@@ -39,6 +39,7 @@ function fakeHost(comments: PrComment[], prs: OpenPr[]) {
   const host: GitHost = {
     openPr: vi.fn(async () => ({ number: 0, url: "" })),
     listOpenPrs: vi.fn(async () => prs),
+    findOpenPrByBranch: vi.fn(async () => undefined),
     listComments: vi.fn(async () => comments),
     postComment: vi.fn(async (prNumber: number, body: string) => {
       posted.push({ prNumber, body });
