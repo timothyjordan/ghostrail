@@ -25,8 +25,8 @@ one the template changed, then print the diff command for anything worth a look.
 
 A tick discovers eligible tracker items and, for each (up to a guardrail), claims
 it, provisions an isolated workspace, runs the agent, gates a successful change,
-and routes the outcome to a PR (done), back to a human (blocked), or a reset
-(failed/noop). Items run one at a time by default; set `[guardrails].concurrency`
+and routes the outcome to a PR (done), back to a human (blocked/noop), or a
+reset (failed). Items run one at a time by default; set `[guardrails].concurrency`
 to process several per tick. A separate `ghostrail respond` folds new human
 comments, from the PR and from its tracker issue, back into the branch.
 Everything runs under a single global lock.
