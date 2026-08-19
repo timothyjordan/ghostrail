@@ -7,7 +7,7 @@ import type { AgentOutcome } from "../loop/ports.js";
  * - `done` requires a string `summary` (missing/empty becomes "").
  * - `blocked` requires a string `questions`.
  * - `failed` requires a string `error`.
- * - `noop` needs nothing else.
+ * - `noop` needs nothing else, and may carry a `reason` explaining why.
  *
  * Anything unparseable, missing a valid `status`, or missing the field its
  * status requires is reported as a `failed` outcome describing the problem, so a
@@ -42,8 +42,17 @@ export function parseAgentResult(raw: string): AgentOutcome {
         ...(type === undefined ? {} : { type }),
       };
     }
-    case "noop":
-      return { status: "noop" };
+    case "noop": {
+      // Optional: a noop that explains itself is the difference between "the
+      // work was already done" and an operator guessing. Absent is still valid.
+      const reason = record.reason;
+      return {
+        status: "noop",
+        ...(typeof reason === "string" && reason.trim().length > 0
+          ? { reason: reason.trim() }
+          : {}),
+      };
+    }
     case "blocked": {
       const questions = record.questions;
       if (typeof questions !== "string" || questions.length === 0) {

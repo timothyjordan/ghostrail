@@ -2,7 +2,7 @@ import { join } from "node:path";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, Guardrails } from "../config/schema.js";
 import type { Agent, AgentContext, AgentOutcome } from "../loop/ports.js";
-import { describeAgentFailure } from "./failure.js";
+import { describeAgentFailure, describeSilentRun } from "./failure.js";
 import { renderPrompt } from "./prompt.js";
 import { parseAgentResult } from "./result.js";
 
@@ -131,6 +131,10 @@ export class ClaudeCodeAgent implements Agent {
         error: describeAgentFailure(run.exitCode, run.stdout, run.stderr),
       };
     }
-    return { status: "noop" };
+    // A clean exit with no result document. This is still a noop, because
+    // nothing was reported and nothing should be published, but it is not the
+    // same event as an agent that deliberately wrote {"status":"noop"}. Carry
+    // what the agent said so the two can be told apart after the fact.
+    return { status: "noop", reason: describeSilentRun(run.stdout, run.stderr) };
   }
 }
