@@ -273,7 +273,7 @@ describe("runTick — per-item routing", () => {
     expect(spies.teardown).not.toHaveBeenCalled();
   });
 
-  it("noop outcome: state noop, no PR, teardown called once", async () => {
+  it("noop outcome: comment -> reassignToHuman, no reset, state noop, no PR", async () => {
     const { deps, spies } = makeDeps({
       eligible: [item("A")],
       agent: () => ({ status: "noop" }),
@@ -285,9 +285,36 @@ describe("runTick — per-item routing", () => {
     expect(out.results[0]?.prUrl).toBeUndefined();
     expect(spies.openPullRequest).not.toHaveBeenCalled();
     expect(spies.teardown).toHaveBeenCalledTimes(1);
-    // noop is not a failure: no comment, no reset.
-    expect(spies.comment).not.toHaveBeenCalled();
+    // A noop leaves the item open, so it is handed to a person rather than left
+    // claimed by the bot. It is not a failure, so it is never reset: that would
+    // re-queue it and the next tick would noop again, indefinitely.
+    expect(spies.comment).toHaveBeenCalledTimes(1);
+    expect(spies.reassignToHuman).toHaveBeenCalledTimes(1);
     expect(spies.reset).not.toHaveBeenCalled();
+  });
+
+  it("noop reason reaches the tracker comment and the result summary", async () => {
+    const { deps, spies } = makeDeps({
+      eligible: [item("A")],
+      agent: () => ({ status: "noop", reason: "the work already shipped in 33fc644" }),
+    });
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(out.results[0]?.summary).toBe("the work already shipped in 33fc644");
+    expect(spies.comment.mock.calls[0]?.[1]).toContain("the work already shipped in 33fc644");
+  });
+
+  it("noop without a reason says so rather than commenting an empty explanation", async () => {
+    const { deps, spies } = makeDeps({
+      eligible: [item("A")],
+      agent: () => ({ status: "noop" }),
+    });
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(out.results[0]?.summary).toBeUndefined();
+    expect(spies.comment.mock.calls[0]?.[1]).toMatch(/no reason/i);
   });
 
   it("blocked outcome: comment -> reassignToHuman, no reset, state blocked, no PR", async () => {

@@ -92,7 +92,7 @@ async function ignoreErrors(action: () => Promise<unknown>): Promise<void> {
  * Run one factory tick: discover eligible work, and for each item (up to the
  * `max_items_per_run` guardrail) claim it, provision an isolated workspace, run
  * the agent, gate a successful change, and route the outcome to a PR (done),
- * back to a human (blocked), or to a reset (failed/noop). The whole tick runs
+ * back to a human (blocked/noop), or to a reset (failed). The whole tick runs
  * under a single global lock so only one tick executes at a time; if the lock
  * is already held, nothing runs.
  *
@@ -210,6 +210,18 @@ async function runItem(
   }
 }
 
+/**
+ * The tracker comment for a run that changed nothing. A noop leaves the item
+ * open, so the comment has to carry enough for the person receiving it to
+ * decide whether to close it, re-scope it, or send it back.
+ */
+function noopComment(reason: string | undefined): string {
+  const opening = "The factory ran this item and made no change.";
+  return reason === undefined
+    ? `${opening} The agent gave no reason, so this one needs a human look.`
+    : `${opening}\n\n${reason}`;
+}
+
 async function route(
   deps: LoopDeps,
   config: GhostrailConfig,
@@ -219,9 +231,25 @@ async function route(
   logger: Logger,
 ): Promise<RunResult> {
   switch (outcome.status) {
-    case "noop":
-      logger.info(`${item.id}: no change`);
-      return { itemId: item.id, state: "noop" };
+    case "noop": {
+      const { reason } = outcome;
+      logger.info(
+        reason === undefined ? `${item.id}: no change` : `${item.id}: no change, ${reason}`,
+      );
+      // A noop is not a failure, so it does not reset: putting the item back in
+      // the eligible pool would have the next tick claim it, run the agent, and
+      // noop again, forever, at full agent cost per tick. It is not success
+      // either, so it must not stay claimed by the bot, which is what silently
+      // stranded items In Progress with nothing on the tracker to explain it.
+      // Say what happened and give it to a person, exactly like "blocked".
+      await deps.source.comment(item, noopComment(reason));
+      await deps.source.reassignToHuman(item);
+      return {
+        itemId: item.id,
+        state: "noop",
+        ...(reason === undefined ? {} : { summary: reason }),
+      };
+    }
 
     case "blocked":
       logger.info(`${item.id}: blocked, handing back to a human`);

@@ -40,10 +40,14 @@ For each processed item:
   run, and nothing is torn down for that item.
 - **Claim held.** Otherwise `backend.provision(item, config.factory.baseBranch)`
   is called, then `agent.run({ item, workspace })`, and the outcome is routed:
-  - **noop** -> result state `"noop"`; no PR is opened.
+  - **noop** -> `source.comment` (what happened, carrying the outcome's `reason`
+    when it has one), then `source.reassignToHuman` are called; result state
+    `"noop"`, with `summary` set to the reason when there is one; no PR is
+    opened. `source.reset` is NOT called: returning the item to the eligible
+    pool would have the next tick claim it and noop again indefinitely.
   - **blocked** -> `source.comment` (the questions), then
-    `source.reassignToHuman`, then `source.reset` are all called; result state
-    `"blocked"`.
+    `source.reassignToHuman` are called; result state `"blocked"`.
+    `source.reset` is NOT called: a specific person now owns the open question.
   - **failed** -> `source.comment` (the error), then `source.reset` are called;
     result state `"failed"`.
   - **done** -> see gating below.
