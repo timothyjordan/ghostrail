@@ -26,23 +26,95 @@ export interface SettingsKeyReport {
   reason?: string;
 }
 
-/** Substrings (case-insensitive) that mark a CLAUDE.md section as interactive-only. */
-const INTERACTIVE_SIGNALS = [
-  "statusline",
-  "status line",
-  "keybinding",
-  "keyboard shortcut",
-  "slash command",
-  "/config",
-  "/fast",
-  " theme",
-  "type `!`",
-  "type !",
-  "interactive session",
-  "vs code",
-  "vscode",
-  "jetbrains",
-  "ide extension",
+/**
+ * A family of substrings (matched case-insensitively against a section's
+ * heading and body) that makes a section unfit for a factory run, plus the
+ * reason printed when it matches.
+ */
+interface SignalFamily {
+  signals: readonly string[];
+  /** Completes the sentence "mentions X (...)". */
+  reason: string;
+}
+
+/**
+ * Section signals, in the order they are tried.
+ *
+ * The first family is about the terminal UI, which simply does not exist in a
+ * headless run. The other two are the ones that actually break runs:
+ *
+ * - A rule that tells the agent to ask, confirm, or wait for approval is
+ *   addressed to a person who is not there. A `claude -p` agent handed one has
+ *   no way to satisfy it, and its most reasonable move is to stop early and
+ *   answer in prose, which reaches the factory as a bare noop.
+ * - A rule that tells the agent to branch, commit, push, or open a PR
+ *   contradicts the scaffolded factory prompt, which says the factory owns all
+ *   of that and the agent must not touch git.
+ *
+ * Matching is deliberately coarse: a section is kept or dropped whole. A
+ * false drop costs the operator a rule they can re-add to the repo's own
+ * CLAUDE.md or the factory prompt, and `claude-setup` prints every drop with
+ * its reason. A false keep costs a stalled run that is hard to diagnose.
+ */
+const SIGNAL_FAMILIES: readonly SignalFamily[] = [
+  {
+    reason: "interactive-only",
+    signals: [
+      "statusline",
+      "status line",
+      "keybinding",
+      "keyboard shortcut",
+      "slash command",
+      "/config",
+      "/fast",
+      " theme",
+      "type `!`",
+      "type !",
+      "interactive session",
+      "vs code",
+      "vscode",
+      "jetbrains",
+      "ide extension",
+      "editor integration",
+    ],
+  },
+  {
+    reason: "waits on a human, who is not present in a headless run",
+    signals: [
+      "ask the user",
+      "ask for permission",
+      "ask for explicit",
+      "explicit permission",
+      "user confirmation",
+      "require user",
+      "requires approval",
+      "user approval",
+      "confirm before",
+      "confirm first",
+      "prompt the user",
+      "wait for the user",
+      "check in with",
+      "explicit ok",
+      // Bare, because the narrower phrasings above miss the way these rules are
+      // usually written ("needs approval", "confirm the change first").
+      "approval",
+      "confirm",
+    ],
+  },
+  {
+    reason: "the factory owns git, so the agent must not",
+    signals: [
+      "create a branch",
+      "create a new branch",
+      "open a pull request",
+      "open a pr",
+      "gh pr create",
+      "push to remote",
+      "merge to main",
+      "commit after each",
+      "before committing",
+    ],
+  },
 ];
 
 /** settings.json keys that are interactive-only and are not carried into the profile. */
@@ -89,14 +161,26 @@ export function splitSections(content: string): Section[] {
   return sections;
 }
 
-/** Judge each section keep/drop; a section is dropped if it names an interactive-only concern. */
+/**
+ * Judge each section keep/drop. A section is dropped when it names a concern
+ * that cannot survive a headless run: the terminal UI, a step that waits on a
+ * human, or git work the factory owns. Families are tried in order, and the
+ * reason names both the matched phrase and why it disqualifies the section.
+ */
 export function classifyClaudeMdSections(sections: readonly Section[]): ClaudeMdSection[] {
   return sections.map((section) => {
     const hay = `${section.heading}\n${section.body}`.toLowerCase();
-    const signal = INTERACTIVE_SIGNALS.find((s) => hay.includes(s));
-    return signal === undefined
-      ? { ...section, verdict: "keep" }
-      : { ...section, verdict: "drop", reason: `mentions "${signal.trim()}" (interactive-only)` };
+    for (const family of SIGNAL_FAMILIES) {
+      const signal = family.signals.find((s) => hay.includes(s));
+      if (signal !== undefined) {
+        return {
+          ...section,
+          verdict: "drop",
+          reason: `mentions "${signal.trim()}" (${family.reason})`,
+        };
+      }
+    }
+    return { ...section, verdict: "keep" };
   });
 }
 
