@@ -9,6 +9,10 @@ git: the factory owns commits, branches, and PRs.
 - Title: {{title}}
 - Link: {{url}}
 
+### Description
+
+{{description}}
+
 ## Shared references
 Read any files under `.ghostrail/artifacts/` (voice and style, formats,
 strategy). Follow them closely: they define how this work should read.

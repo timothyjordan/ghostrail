@@ -15,6 +15,10 @@ behind typed adapter seams, Biome formatting, and tests under `test/`.
 - Title: {{title}}
 - Link: {{url}}
 
+### Description
+
+{{description}}
+
 ## What to do
 1. Locate the relevant code under `src/` and understand the adapter seam it lives in.
 2. Make the smallest correct change that resolves the issue.

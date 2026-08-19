@@ -15,6 +15,13 @@ export interface WorkItem {
   id: string;
   title: string;
   url?: string;
+  /**
+   * The issue body, when the tracker has one. The agent runs with no network
+   * tools, so it can never open `url`: this is the only route by which what the
+   * issue actually says reaches the prompt. Absent when the tracker holds no
+   * description, or holds only whitespace.
+   */
+  description?: string;
 }
 
 /** A comment on a tracker item (shape shared with PR comments). */

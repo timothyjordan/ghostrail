@@ -13,6 +13,10 @@ Match the surrounding code: its style, patterns, and test conventions.
 - Title: {{title}}
 - Link: {{url}}
 
+### Description
+
+{{description}}
+
 ## What to do
 1. Locate the relevant code and understand how it is structured.
 2. Make the smallest correct change that resolves the issue.

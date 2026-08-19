@@ -10,6 +10,10 @@ git and do not change any source files except the two output files below.
 - Title: {{title}}
 - Link: {{url}}
 
+### Description
+
+{{description}}
+
 ## What to do
 1. Read the issue and enough of the codebase to judge its scope.
 2. Decide:

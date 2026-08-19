@@ -47,12 +47,17 @@ interface IssueNode {
   title: string;
   /** Optional: a node is kept even without a url (which is only for display). */
   url?: string;
+  /**
+   * Optional: the issue body. The agent cannot open the url (it has no network
+   * tools), so this is the only place the issue's actual content reaches it.
+   */
+  description?: string;
 }
 
 export const ELIGIBLE_ISSUES_QUERY = `
 query EligibleIssues($filter: IssueFilter!, $first: Int!) {
   issues(filter: $filter, first: $first, orderBy: updatedAt) {
-    nodes { id identifier title url }
+    nodes { id identifier title url description }
   }
 }`;
 
@@ -105,17 +110,31 @@ export function buildIssueFilter(
 
 /** Extract issue nodes from an `issues` query payload, ignoring malformed nodes. */
 export function parseIssueNodes(data: Record<string, unknown>): IssueNode[] {
+  // The declared type says this is an object, but the requester is injectable
+  // and the payload is external data, so the guard is cheap next to a parser
+  // that throws on the one input a caller cannot see coming.
+  if (data === null || typeof data !== "object") return [];
   const issues = data.issues as { nodes?: unknown } | undefined;
   const nodes = Array.isArray(issues?.nodes) ? issues.nodes : [];
   const parsed: IssueNode[] = [];
   for (const node of nodes) {
     if (node === null || typeof node !== "object") continue;
     const record = node as Record<string, unknown>;
-    const { id, identifier, title, url } = record;
-    // Require the identifying fields; `url` is display-only, so a node without it
-    // is still kept (mapped with url undefined) rather than silently dropped.
+    const { id, identifier, title, url, description } = record;
+    // Require the identifying fields; `url` and `description` are extras, so a
+    // node without them is still kept (mapped undefined) rather than silently
+    // dropped. An empty description is treated as absent: it says nothing, and
+    // rendering an empty section into the prompt is worse than omitting it.
     if (typeof id === "string" && typeof identifier === "string" && typeof title === "string") {
-      parsed.push({ id, identifier, title, ...(typeof url === "string" ? { url } : {}) });
+      parsed.push({
+        id,
+        identifier,
+        title,
+        ...(typeof url === "string" ? { url } : {}),
+        ...(typeof description === "string" && description.trim().length > 0
+          ? { description: description.trim() }
+          : {}),
+      });
     }
   }
   return parsed;
@@ -139,13 +158,14 @@ const ISSUE_CHILDREN_QUERY = `
 query IssueChildren($id: String!) {
   issue(id: $id) {
     children(first: 100) {
-      nodes { id identifier title url }
+      nodes { id identifier title url description }
     }
   }
 }`;
 
 /** Extract child issues from an `issue.children` payload, skipping malformed nodes. */
 export function parseChildIssues(data: Record<string, unknown>): IssueNode[] {
+  if (data === null || typeof data !== "object") return [];
   const issue = data.issue as { children?: { nodes?: unknown } } | undefined;
   const nodes = Array.isArray(issue?.children?.nodes) ? issue.children.nodes : [];
   return parseIssueNodes({ issues: { nodes } });
@@ -312,6 +332,7 @@ export class LinearSource implements TriageSource {
       id: node.identifier,
       title: node.title,
       ...(node.url === undefined ? {} : { url: node.url }),
+      ...(node.description === undefined ? {} : { description: node.description }),
     }));
   }
 
@@ -369,6 +390,7 @@ export class LinearSource implements TriageSource {
       id: node.identifier,
       title: node.title,
       ...(node.url === undefined ? {} : { url: node.url }),
+      ...(node.description === undefined ? {} : { description: node.description }),
     }));
   }
 
