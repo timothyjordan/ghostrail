@@ -5,6 +5,19 @@ export const NO_OUTPUT_REASON = "the agent produced no output";
 const MAX_REASON = 500;
 
 /**
+ * Why a run that exited clean left no result document. The agent's own closing
+ * words when it said any, else a plain statement of the facts: a bare "no
+ * change" hides the difference between deciding there was nothing to do and
+ * falling over silently, and the operator has nothing else to go on.
+ */
+export function describeSilentRun(stdout: string, stderr: string): string {
+  const spoken = firstNonEmpty([resultFromJson(stdout), stderr.trim(), stdout.trim()]);
+  return spoken === undefined
+    ? `the agent exited cleanly without writing a result, and ${NO_OUTPUT_REASON}`
+    : truncate(spoken);
+}
+
+/**
  * Named because it is the specific trap, not a generic suggestion. When a
  * composed Claude profile exists the agent runs with HOME pointed at it, and
  * the profile deliberately carries no `.credentials.json`, so an interactive
@@ -21,8 +34,12 @@ const NOT_LOGGED_IN_HINT =
  * line (`stream-json`, which is JSONL and puts the final envelope last). Both
  * shapes are in the arg surface, and dumping raw JSONL as the reason would bury
  * the message in noise.
+ *
+ * Exported because it is not failure-specific: an agent that exits clean and
+ * writes no result document still says what it did here, and that text is the
+ * only account of a silent run anyone gets.
  */
-function resultFromJson(stdout: string): string | undefined {
+export function resultFromJson(stdout: string): string | undefined {
   const lines = stdout.split("\n").filter((line) => line.trim().length > 0);
   const lastLine = lines[lines.length - 1];
   for (const candidate of [stdout, lastLine]) {

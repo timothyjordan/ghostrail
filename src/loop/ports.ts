@@ -79,7 +79,16 @@ export type AgentOutcome =
     }
   | { status: "blocked"; questions: string }
   | { status: "failed"; error: string }
-  | { status: "noop" };
+  | {
+      status: "noop";
+      /**
+       * Why nothing changed, in the agent's own words. Present when the agent
+       * said so in its result document, or when it wrote no result at all and
+       * the reason was recovered from its output envelope. Undefined only when
+       * there was nothing to recover.
+       */
+      reason?: string;
+    };
 
 /** Everything an agent needs to work one item in its provisioned workspace. */
 export interface AgentContext {
