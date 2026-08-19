@@ -4,7 +4,7 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.7.5] - 2026-08-19
 
 A noop no longer loses the work, and the agent gets told what the issue says.
 
@@ -95,6 +95,11 @@ terminal.
 ## [0.7.4] - 2026-08-18
 
 A container run can open its PR.
+
+**Cut but never published.** No `v0.7.4` tag was pushed, so npm went from 0.7.3
+straight to 0.7.5 and these fixes ship inside it. The entry stays as written,
+because the work is real and the version gap should have an explanation rather
+than a hole.
 
 Five failures stood between a green run and a PR, each one hidden behind the
 last. They are listed in the order a run hits them.
