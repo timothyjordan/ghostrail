@@ -2,7 +2,7 @@ import { join } from "node:path";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, Guardrails } from "../config/schema.js";
 import type { Agent, AgentContext, AgentOutcome } from "../loop/ports.js";
-import { describeAgentFailure, describeSilentRun } from "./failure.js";
+import { describeAgentFailure, describeSilentRun, spokenReason } from "./failure.js";
 import { renderPrompt } from "./prompt.js";
 import { parseAgentResult } from "./result.js";
 
@@ -123,7 +123,17 @@ export class ClaudeCodeAgent implements Agent {
 
     const raw = await readFile(backend, workspace, RESULT_PATH);
     if (raw !== undefined && raw.trim().length > 0) {
-      return parseAgentResult(raw);
+      const outcome = parseAgentResult(raw);
+      // The scaffolded prompts document a noop as `{"status":"noop"}` and say
+      // nothing about a reason, so a well-behaved agent writes one without any.
+      // Its closing statement is still in the envelope, and a repo that was
+      // scaffolded before `reason` existed keeps its old prompt forever, so the
+      // recovery has to work here and not only when the document is missing.
+      if (outcome.status === "noop" && outcome.reason === undefined) {
+        const spoken = spokenReason(run.stdout);
+        if (spoken !== undefined) return { status: "noop", reason: spoken };
+      }
+      return outcome;
     }
     if (run.exitCode !== 0) {
       return {

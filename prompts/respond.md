@@ -24,6 +24,6 @@ Write a JSON file at `.ghostrail/result.json` with exactly one of:
 - `{"status":"done","summary":"<what you changed in response>"}`
 - `{"status":"blocked","questions":"<what you need answered>"}`
 - `{"status":"failed","error":"<why>"}`
-- `{"status":"noop"}`
+- `{"status":"noop","reason":"<why nothing needed changing>"}`
 
 On `done` the factory commits and pushes to the PR branch and posts a summary.

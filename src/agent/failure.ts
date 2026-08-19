@@ -5,6 +5,16 @@ export const NO_OUTPUT_REASON = "the agent produced no output";
 const MAX_REASON = 500;
 
 /**
+ * The agent's own closing statement, bounded, or undefined when it said
+ * nothing. This is the envelope's `result` field, which `claude -p` writes on
+ * every clean exit, including one where the agent also wrote a result document.
+ */
+export function spokenReason(stdout: string): string | undefined {
+  const spoken = resultFromJson(stdout);
+  return spoken === undefined ? undefined : truncate(spoken);
+}
+
+/**
  * Why a run that exited clean left no result document. The agent's own closing
  * words when it said any, else a plain statement of the facts: a bare "no
  * change" hides the difference between deciding there was nothing to do and

@@ -30,6 +30,22 @@ terminal.
   match the code, as does `test/specs/runTick.md`, which was separately stale on
   `blocked` never resetting.
 
+- **The noop reason never fired for an agent that followed the prompt.** The
+  entry below gave the noop outcome a reason but only filled it on the path
+  where the agent writes no result document, which is the rare path. The
+  scaffolded prompts document a noop as `{"status":"noop"}` and never mention a
+  reason, so a well-behaved agent writes one without any, and the comment still
+  read "The agent gave no reason". Caught by a real `ghostrail run` against
+  `timothyjordan/testbotpro`, not by the tests.
+
+  A noop that arrives without a usable reason now takes one from the envelope's
+  `result` field, whether or not a result document was written. That keeps the
+  feature working on prompts written before `reason` existed, which matters
+  because `init` copies the templates once and a repo keeps its copy. The
+  templates now document `reason` as well, so a well-behaved agent supplies a
+  better one than the recovery can reconstruct, and `respond` puts it in its PR
+  comment the way the loop puts it in its tracker comment.
+
 - **A silent agent and a deliberate noop were indistinguishable.** The adapter
   returned `{status:"noop"}` both when the agent wrote that document itself and
   when it exited 0 having written nothing at all, and the whole
