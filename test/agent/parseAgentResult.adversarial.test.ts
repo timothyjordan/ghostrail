@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, expect, it } from "vitest";
 import { parseAgentResult } from "../../src/agent/result.js";
 
 /**
@@ -90,9 +90,7 @@ describe("parseAgentResult: noop without a reason", () => {
 
 describe("parseAgentResult: noop with a usable reason", () => {
   it("carries a plain non-empty reason", () => {
-    const outcome = asNoop(
-      parseAgentResult('{"status":"noop","reason":"nothing to do here"}'),
-    );
+    const outcome = asNoop(parseAgentResult('{"status":"noop","reason":"nothing to do here"}'));
     expect(outcome.reason).toBe("nothing to do here");
     expect("reason" in outcome).toBe(true);
   });
@@ -113,9 +111,7 @@ describe("parseAgentResult: noop with a usable reason", () => {
 
   it("preserves whitespace inside the reason while trimming the edges", () => {
     const outcome = asNoop(
-      parseAgentResult(
-        '{"status":"noop","reason":"  line one\\n\\nline two  "}',
-      ),
+      parseAgentResult('{"status":"noop","reason":"  line one\\n\\nline two  "}'),
     );
     expect(outcome.reason).toBe("line one\n\nline two");
   });
@@ -126,9 +122,7 @@ describe("parseAgentResult: noop with a usable reason", () => {
   });
 
   it("preserves unicode and emoji in the reason", () => {
-    const outcome = asNoop(
-      parseAgentResult('{"status":"noop","reason":" né ✅ done "}'),
-    );
+    const outcome = asNoop(parseAgentResult('{"status":"noop","reason":" né ✅ done "}'));
     expect(outcome.reason).toBe("né ✅ done");
   });
 
@@ -137,9 +131,7 @@ describe("parseAgentResult: noop with a usable reason", () => {
     // describeSilentRun, not for parseAgentResult, so a document-supplied
     // reason is carried whole.
     const long = "x".repeat(5000);
-    const outcome = asNoop(
-      parseAgentResult(JSON.stringify({ status: "noop", reason: long })),
-    );
+    const outcome = asNoop(parseAgentResult(JSON.stringify({ status: "noop", reason: long })));
     expect(outcome.reason).toBe(long);
     expect(outcome.reason).toHaveLength(5000);
     expect(outcome.reason?.endsWith("…")).toBe(false);
@@ -148,9 +140,7 @@ describe("parseAgentResult: noop with a usable reason", () => {
   it("trims a long reason but still keeps every character of its body", () => {
     const body = "y".repeat(1200);
     const outcome = asNoop(
-      parseAgentResult(
-        JSON.stringify({ status: "noop", reason: `   ${body}   ` }),
-      ),
+      parseAgentResult(JSON.stringify({ status: "noop", reason: `   ${body}   ` })),
     );
     expect(outcome.reason).toBe(body);
   });
@@ -203,9 +193,7 @@ describe("parseAgentResult: a reason on any other status changes nothing", () =>
     const withReason = parseAgentResult(
       '{"status":"done","summary":"shipped the fix","reason":"why not"}',
     );
-    const without = parseAgentResult(
-      '{"status":"done","summary":"shipped the fix"}',
-    );
+    const without = parseAgentResult('{"status":"done","summary":"shipped the fix"}');
     const done = asDone(withReason);
     expect(done.summary).toBe("shipped the fix");
     expectNoReasonKey(withReason);
@@ -216,9 +204,7 @@ describe("parseAgentResult: a reason on any other status changes nothing", () =>
     const withReason = parseAgentResult(
       '{"status":"blocked","questions":"which database?","reason":"why not"}',
     );
-    const without = parseAgentResult(
-      '{"status":"blocked","questions":"which database?"}',
-    );
+    const without = parseAgentResult('{"status":"blocked","questions":"which database?"}');
     const blocked = asBlocked(withReason);
     expect(blocked.questions).toBe("which database?");
     expectNoReasonKey(withReason);
@@ -229,9 +215,7 @@ describe("parseAgentResult: a reason on any other status changes nothing", () =>
     const withReason = parseAgentResult(
       '{"status":"failed","error":"the build broke","reason":"why not"}',
     );
-    const without = parseAgentResult(
-      '{"status":"failed","error":"the build broke"}',
-    );
+    const without = parseAgentResult('{"status":"failed","error":"the build broke"}');
     const failed = asFailed(withReason);
     expect(failed.error).toBe("the build broke");
     expectNoReasonKey(withReason);
@@ -247,9 +231,7 @@ describe("parseAgentResult: a reason on any other status changes nothing", () =>
 
   it("does not let a reason substitute for the field a status requires", () => {
     // blocked has no questions; a reason must not stand in for it.
-    const outcome = asFailed(
-      parseAgentResult('{"status":"blocked","reason":"I had my reasons"}'),
-    );
+    const outcome = asFailed(parseAgentResult('{"status":"blocked","reason":"I had my reasons"}'));
     expect(typeof outcome.error).toBe("string");
     expect(outcome.error.length).toBeGreaterThan(0);
   });
@@ -328,30 +310,22 @@ describe("parseAgentResult: pre-existing contract must not regress", () => {
   });
 
   it("defaults an object summary on done to the empty string", () => {
-    const outcome = asDone(
-      parseAgentResult('{"status":"done","summary":{"text":"x"}}'),
-    );
+    const outcome = asDone(parseAgentResult('{"status":"done","summary":{"text":"x"}}'));
     expect(outcome.summary).toBe("");
   });
 
   it("keeps a real summary on done", () => {
-    const outcome = asDone(
-      parseAgentResult('{"status":"done","summary":"added the retry"}'),
-    );
+    const outcome = asDone(parseAgentResult('{"status":"done","summary":"added the retry"}'));
     expect(outcome.summary).toBe("added the retry");
   });
 
   it("keeps questions on a well-formed blocked document", () => {
-    const outcome = asBlocked(
-      parseAgentResult('{"status":"blocked","questions":"which env?"}'),
-    );
+    const outcome = asBlocked(parseAgentResult('{"status":"blocked","questions":"which env?"}'));
     expect(outcome.questions).toBe("which env?");
   });
 
   it("keeps the error on a well-formed failed document", () => {
-    const outcome = asFailed(
-      parseAgentResult('{"status":"failed","error":"tsc exited 2"}'),
-    );
+    const outcome = asFailed(parseAgentResult('{"status":"failed","error":"tsc exited 2"}'));
     expect(outcome.error).toBe("tsc exited 2");
   });
 });

@@ -25,21 +25,7 @@ import { parseAgentResult } from "../../src/agent/result.js";
 const STATUSES = ["done", "blocked", "failed", "noop"] as const;
 
 /** JS-`trim`-empty whitespace. See the AMBIGUITY note on P4 about the exotics. */
-const WHITESPACE_CHARS = [
-  " ",
-  "\t",
-  "\n",
-  "\r",
-  "\f",
-  "\v",
-  " ",
-  " ",
-  " ",
-  " ",
-  " ",
-  "　",
-  "﻿",
-];
+const WHITESPACE_CHARS = [" ", "\t", "\n", "\r", "\f", "\v", " ", " ", " ", " ", " ", "　", "﻿"];
 
 /** Arbitrary strings, biased toward things that look like result documents. */
 const anyString = fc.oneof(
@@ -109,9 +95,7 @@ const nonNoopDocument = fc.oneof(
 
 function hasReasonKey(outcome: unknown): boolean {
   return (
-    typeof outcome === "object" &&
-    outcome !== null &&
-    Object.hasOwn(outcome as object, "reason")
+    typeof outcome === "object" && outcome !== null && Object.hasOwn(outcome as object, "reason")
   );
 }
 
