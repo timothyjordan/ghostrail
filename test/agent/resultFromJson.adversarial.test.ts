@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, expect, it } from "vitest";
 import { resultFromJson } from "../../src/agent/failure.js";
 
 /**
@@ -101,7 +101,9 @@ describe("resultFromJson: `result` values that do not count", () => {
   });
 
   it("returns undefined when the envelope has no `result` key at all", () => {
-    expect(resultFromJson('{"type":"result","subtype":"success","is_error":false}')).toBeUndefined();
+    expect(
+      resultFromJson('{"type":"result","subtype":"success","is_error":false}'),
+    ).toBeUndefined();
   });
 
   it("does not reach into a nested `result`", () => {
@@ -247,7 +249,7 @@ describe("resultFromJson: robustness and purity", () => {
     "not json\nstill not json",
     '{"result":"ok"}\n{',
     "{".repeat(200),
-    '{"result":"' + "y".repeat(5000) + '"}',
+    `{"result":"${"y".repeat(5000)}"}`,
     '{"__proto__":{"result":"polluted"}}',
     '{"result":"tab\\tinside"}',
   ];

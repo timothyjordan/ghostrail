@@ -50,12 +50,10 @@ const unusableResult = fc.oneof(
 );
 
 /** Extra envelope fields, none of them named `result`. */
-const otherFields = fc
-  .dictionary(fc.string(), fc.jsonValue(), { maxKeys: 4 })
-  .map((d) => {
-    const { result: _dropped, ...rest } = d as Record<string, unknown>;
-    return rest;
-  });
+const otherFields = fc.dictionary(fc.string(), fc.jsonValue(), { maxKeys: 4 }).map((d) => {
+  const { result: _dropped, ...rest } = d as Record<string, unknown>;
+  return rest;
+});
 
 /** A single line of noise: never blank, never containing a newline. */
 const noiseLine = fc
@@ -84,11 +82,15 @@ describe("resultFromJson — property: never throws", () => {
         fc.oneof(
           fc.constant(text),
           // truncated
-          fc.nat({ max: Math.max(0, text.length) }).map((n) => text.slice(0, n)),
+          fc
+            .nat({ max: Math.max(0, text.length) })
+            .map((n) => text.slice(0, n)),
           // corrupted in the middle
           fc.constant(text.replace(/[:,]/, "")),
           // wrapped in noise
-          fc.tuple(fc.string(), fc.string()).map(([a, b]) => a + text + b),
+          fc
+            .tuple(fc.string(), fc.string())
+            .map(([a, b]) => a + text + b),
           // several lines of it
           fc.constant(`${text}\n${text}\n\n`),
         ),
@@ -121,15 +123,11 @@ describe("resultFromJson — property: the return value is undefined or a real s
     // read.
     const anyStdout = fc.oneof(
       fc.string(),
-      fc
-        .jsonValue()
-        .map((v) => JSON.stringify(v)),
+      fc.jsonValue().map((v) => JSON.stringify(v)),
       fc
         .array(fc.jsonValue(), { minLength: 1, maxLength: 4 })
         .map((vs) => vs.map((v) => JSON.stringify(v)).join("\n")),
-      fc
-        .record({ result: fc.oneof(fc.string(), unusableResult) })
-        .map((o) => JSON.stringify(o)),
+      fc.record({ result: fc.oneof(fc.string(), unusableResult) }).map((o) => JSON.stringify(o)),
     );
 
     fc.assert(
@@ -262,9 +260,7 @@ describe("resultFromJson — property: determinism and purity", () => {
     const anyStdout = fc.oneof(
       fc.string(),
       fc.jsonValue().map((v) => JSON.stringify(v)),
-      fc
-        .record({ result: fc.oneof(fc.string(), unusableResult) })
-        .map((o) => JSON.stringify(o)),
+      fc.record({ result: fc.oneof(fc.string(), unusableResult) }).map((o) => JSON.stringify(o)),
       fc
         .array(fc.jsonValue(), { minLength: 1, maxLength: 4 })
         .map((vs) => vs.map((v) => JSON.stringify(v)).join("\n")),
