@@ -68,6 +68,16 @@ export function renderFeedback(comments: readonly PrComment[]): string {
   return `# New feedback to address\n\n${blocks.join("\n\n---\n\n")}\n`;
 }
 
+/**
+ * The PR comment for a respond pass that changed nothing. Same reasoning as the
+ * loop's noop comment: the reason is the only account anyone gets of why the
+ * feedback produced no change, so it goes in the comment when there is one.
+ */
+function noopComment(reason: string | undefined): string {
+  const opening = "No changes were needed for the latest feedback.";
+  return reason === undefined ? opening : `${opening}\n\n${reason}`;
+}
+
 /** Comment body ghostrail posts, always carrying the marker so it never re-reads its own. */
 function markedComment(body: string): string {
   return `${body}\n\n${GHOSTRAIL_MARKER}`;
@@ -203,10 +213,7 @@ async function routeRespond(
       return { prNumber: pr.number, state: "failed", summary: outcome.error };
 
     case "noop":
-      await deps.host.postComment(
-        pr.number,
-        markedComment("No changes were needed for the latest feedback."),
-      );
+      await deps.host.postComment(pr.number, markedComment(noopComment(outcome.reason)));
       return { prNumber: pr.number, state: "noop" };
 
     case "done": {

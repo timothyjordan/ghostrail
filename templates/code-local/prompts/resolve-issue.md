@@ -29,7 +29,7 @@ Write a JSON file at `.ghostrail/result.json` with exactly one of:
 - `{"status":"done","summary":"<what you changed>","type":"<feat|fix|docs|refactor|chore|...>"}`
 - `{"status":"blocked","questions":"<a real product/design decision you need>"}`
 - `{"status":"failed","error":"<why>"}`
-- `{"status":"noop"}`
+- `{"status":"noop","reason":"<why nothing needed changing>"}`
 
 `type` is the conventional-commit type for the change; it sets the commit and PR
 title. If you omit it, the factory's configured default is used.

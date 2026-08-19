@@ -78,7 +78,7 @@ Write a JSON file at `.ghostrail/result.json` with exactly one of:
 - `{"status":"done","summary":"<what you changed, one paragraph>","type":"<feat|fix|docs|refactor|chore|...>"}`
 - `{"status":"blocked","questions":"<a real product/design decision you need>"}`
 - `{"status":"failed","error":"<why>"}`
-- `{"status":"noop"}`
+- `{"status":"noop","reason":"<why nothing needed changing>"}`
 
 `type` is the conventional-commit type for the change (pick the one that fits:
 `feat` for a feature, `fix` for a bug, `docs`, `refactor`, ...); it sets the

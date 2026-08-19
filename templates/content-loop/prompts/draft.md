@@ -28,6 +28,6 @@ Write `.ghostrail/result.json` with exactly one of:
 - `{"status":"done","summary":"<one-paragraph summary of the draft>"}`
 - `{"status":"blocked","questions":"<what you need decided>"}`
 - `{"status":"failed","error":"<why>"}`
-- `{"status":"noop"}`
+- `{"status":"noop","reason":"<why nothing needed changing>"}`
 
 The factory opens a draft pull request for a human to review.
