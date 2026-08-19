@@ -4,6 +4,78 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+A noop no longer loses the work, and the agent gets told what the issue says.
+
+Found by running the factory against `timothyjordan/testbotpro`. TJ-683 ran,
+correctly reported no change because its work had already shipped, and then
+disappeared: nothing on the tracker, nothing in the queue, one line in the
+terminal.
+
+### Fixed
+
+- **A noop stranded the tracker item with no explanation.** `route()` handled
+  `noop` by logging one line and returning. It called neither `source.comment`
+  nor any reassignment, so the item kept the claim the tick had put on it: In
+  Progress, assigned to the bot. Eligibility is `state=Todo,
+  assignee=unassigned`, so the item was out of the queue permanently, and the
+  only record that it had ever run was a line of terminal output.
+
+  A noop now comments with the reason and hands the item to a human, the same
+  shape as `blocked`. Deliberately **not** a reset, which is what
+  `docs/index.md` and the `runTick` doc comment both claimed: returning the item
+  to the eligible pool would have the next tick claim it, run the agent, and
+  noop again, indefinitely, at full agent cost per tick. Both doc statements now
+  match the code, as does `test/specs/runTick.md`, which was separately stale on
+  `blocked` never resetting.
+
+- **A silent agent and a deliberate noop were indistinguishable.** The adapter
+  returned `{status:"noop"}` both when the agent wrote that document itself and
+  when it exited 0 having written nothing at all, and the whole
+  `claude -p --output-format json` envelope was discarded on the clean-exit
+  path. Two very different events, one outcome, nothing to debug with.
+
+  The noop outcome now carries a `reason`: from the agent's own result document
+  when it wrote one, else recovered from the envelope's `result` field, which is
+  where the agent's closing statement lives. The reason reaches the log, the run
+  row, and the tracker comment. `describeSilentRun` orders its sources
+  envelope-first, the mirror of `describeAgentFailure`, because on a clean exit
+  stderr is incidental while the envelope holds the account.
+
+- **The agent never saw the issue description.** The Linear queries selected
+  `id identifier title url`, `WorkItem` had no description field, and
+  `renderPrompt` substituted three placeholders. The agent's tool list is Read,
+  Edit, Write, Bash, Grep, Glob, so the url in the prompt was dead weight it
+  could never open. TJ-683's description says "Milestone issue, will be broken
+  into sub-issues when started", exactly the fact that should have kept it out
+  of the factory, and the agent spent 47 turns reconstructing scope from git
+  history instead.
+
+  The queries now fetch `description`, `WorkItem` carries it, and templates
+  render `{{description}}`. A blank description is treated as absent and renders
+  as `(no description on the tracker item)`, because a `### Description` heading
+  followed by nothing reads as an issue that says nothing, which is a different
+  and misleading claim.
+
+- **`claude-setup` promised a curated profile and curated nothing.** Against a
+  real `~/.claude` it reported `6 sections (6 keep, 0 drop)`. The signal list
+  matched statuslines, keybindings, and IDE names, and had no signal for the
+  class of rule that actually breaks a headless run.
+
+  So the factory CLAUDE.md carried rules telling the agent to ask the user
+  first, seek explicit permission, and gate `gh pr create` on an approval
+  message that cannot exist in a `claude -p` run, alongside rules telling it to
+  branch, commit, push, and open a PR, which contradict the scaffolded factory
+  prompt's "Do not use git: the factory owns commits, branches, and PRs".
+
+  Two signal families join the first: one for rules that wait on a human, one
+  for git work the factory owns. Each drop is printed with the phrase that
+  matched and why it disqualifies the section. Matching stays section-level and
+  therefore coarse: a wrong drop costs a rule the operator can move into the
+  repo's own CLAUDE.md, which the profile carries at run time, while a wrong
+  keep costs a stalled run that is hard to diagnose.
+
 ## [0.7.4] - 2026-08-18
 
 A container run can open its PR.
