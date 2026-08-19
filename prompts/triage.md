@@ -15,7 +15,11 @@ git and do not change any source files except the two output files below.
 {{description}}
 
 ## What to do
-1. Read the issue and enough of the codebase to judge its scope.
+1. Read the issue and enough of the codebase to judge its scope. Ghostrail's
+   code is organized by adapter seam and loop stage under `src/<area>/`
+   (`agent`, `backend`, `source`, `gate`, `publish`, `respond`, `triage`,
+   `config`, `factory`, `cli`, `commands`, `store`, `lock`, `init`, `secrets`,
+   `board`), with tests mirrored at `test/<area>/`.
 2. Decide:
    - **Atomic** — a single, focused change a coding agent can do in one pass.
    - **Too large** — spans several independent changes, or mixes unrelated
@@ -25,6 +29,28 @@ git and do not change any source files except the two output files below.
 4. Write `.ghostrail/result.json` with `{"status":"done","summary":"<one line>"}`
    when you produced a plan, or `{"status":"blocked","questions":"<what you need>"}`
    if you genuinely cannot decide without a human.
+
+## What right-sized looks like here
+
+Atomic, in this codebase, means one behavior change that can be written up in a
+single `specs/<slug>.spec.md` and landed as one conventional commit. It usually
+touches one seam under `src/<area>/` plus its mirrored tests, and it can be
+larger than it sounds: a fix that adds a retry path across three files in
+`src/publish/` is still atomic, because it is one behavior with one spec.
+
+Split when you see any of these:
+
+- The issue names two or more seams that do not depend on each other (a `source`
+  change and a `board` change, say).
+- It would need more than one spec file to state what "correct" means, because
+  it is really several behaviors bundled together.
+- It mixes a behavior change with a refactor, a docs pass, or a release chore.
+- Part of it is blocked on a decision a human has not made yet. Split that part
+  out so the rest can ship.
+
+Do not split on size alone. A long but single-behavior change is one issue, and
+splitting it into "write the code" then "write the tests" is wrong: every
+sub-issue ships its own spec, code, and tests together.
 
 ## `.ghostrail/triage.json` schema
 

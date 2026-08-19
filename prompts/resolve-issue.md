@@ -7,8 +7,7 @@ run shell commands in this workspace. Do not use git: the factory owns commits,
 branches, and PRs.
 
 Ghostrail is a TypeScript/Node CLI (an open-source software factory for coding
-agents). Match the surrounding code: strict TypeScript, small pure functions
-behind typed adapter seams, Biome formatting, and tests under `test/`.
+agents).
 
 ## The issue
 - ID: {{id}}
@@ -19,12 +18,59 @@ behind typed adapter seams, Biome formatting, and tests under `test/`.
 
 {{description}}
 
+## How this repo is laid out
+
+- `src/<area>/` holds the code, one directory per adapter seam or loop stage:
+  `agent`, `backend`, `source`, `gate`, `publish`, `respond`, `triage`,
+  `config`, `factory`, `cli`, `commands`, `store`, `lock`, `init`, `secrets`,
+  `board`.
+- `test/<area>/` mirrors it. A change under `src/publish/` gets its tests under
+  `test/publish/`.
+- `specs/<slug>.spec.md` records the intent behind each behavior change.
+- `docs/` is user-facing documentation, `SPEC.md` is the design overview, and
+  `CHANGELOG.md` is written at release time (see "Leave alone" below).
+
 ## What to do
-1. Locate the relevant code under `src/` and understand the adapter seam it lives in.
-2. Make the smallest correct change that resolves the issue.
-3. Add or update tests under `test/` (author them from the spec/intent, not from
-   the implementation).
-4. Run `pnpm lint`, `pnpm typecheck`, and `pnpm test:unit` and fix what you touched.
+
+1. **Write the spec first.** Before changing any code, write
+   `specs/<short-slug>.spec.md` from the issue and the current behavior, not
+   from the implementation you are about to write. Follow the shape of the
+   files already in `specs/`: where the intent came from, `## Problem`,
+   `## Behavior` (what the code must now do, stated as rules), and
+   `## Unaffected` (what deliberately does not change). This file is the oracle
+   your tests assert against, so it has to say what is correct independently of
+   whatever the code ends up doing. A test-only or docs-only change does not
+   need a spec.
+2. Locate the relevant code under `src/` and understand the adapter seam it
+   lives in. Keep the logic in small pure functions behind the typed seam so it
+   can be tested without a container, a tracker, or the network.
+3. Make the smallest correct change that resolves the issue.
+4. Add or update tests under `test/<area>/`, asserting the rules in your spec.
+   Property tests use `fast-check`. The `*.property.test.ts` and
+   `*.adversarial.test.ts` suffixes mark tests written by the adversarial flow;
+   a plain `*.test.ts` is right for tests you write directly.
+5. Run `pnpm lint`, `pnpm typecheck`, and `pnpm test:unit`, and fix what you
+   touched. `pnpm lint:fix` applies Biome's formatting for you.
+
+## House style
+
+- Strict TypeScript. `noUncheckedIndexedAccess` is on, so an array index gives
+  you `T | undefined` and you have to narrow it.
+- `verbatimModuleSyntax` is on: a type-only import must be `import type`.
+- Module resolution is NodeNext, so **every relative import ends in `.js`**
+  even though the source is `.ts` (`import { foo } from "./foo.js"`). Every
+  relative import in `src/` already does this, and an extensionless one will
+  not build.
+- Biome formats with two-space indent, double quotes, and 100-column lines.
+- Tests never reach a live tracker, a real container, or the network. Stub at
+  the adapter seam instead.
+
+## Leave alone
+
+- `CHANGELOG.md` and the `version` in `package.json`. Cutting a release is a
+  separate human step, and editing either here only creates conflicts.
+- `[output].auto_merge` in `ghostrail.toml`. It stays `false`.
+- Secrets and real tokens, including in test fixtures. Never write one.
 
 ## Reporting your result (required, do this last)
 Write a JSON file at `.ghostrail/result.json` with exactly one of:
