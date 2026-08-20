@@ -4,7 +4,8 @@ import type { AgentOutcome } from "../loop/ports.js";
  * Parse the result document the agent writes at the end of a run into an
  * {@link AgentOutcome}. The document is JSON with a `status` of `done`,
  * `blocked`, `failed`, or `noop`:
- * - `done` requires a string `summary` (missing/empty becomes "").
+ * - `done` requires a string `summary` (missing/empty becomes ""), and may
+ *   carry an optional `testPlan`.
  * - `blocked` requires a string `questions`.
  * - `failed` requires a string `error`.
  * - `noop` needs nothing else, and may carry a `reason` explaining why.
@@ -36,10 +37,16 @@ export function parseAgentResult(raw: string): AgentOutcome {
         typeof rawType === "string" && /^[a-z]+$/.test(rawType.trim().toLowerCase())
           ? rawType.trim().toLowerCase()
           : undefined;
+      // Optional, and blank counts as absent: the PR body omits the whole
+      // section rather than heading an empty one.
+      const rawPlan = record.testPlan;
+      const testPlan =
+        typeof rawPlan === "string" && rawPlan.trim().length > 0 ? rawPlan.trim() : undefined;
       return {
         status: "done",
         summary: asString(record.summary),
         ...(type === undefined ? {} : { type }),
+        ...(testPlan === undefined ? {} : { testPlan }),
       };
     }
     case "noop": {

@@ -73,16 +73,17 @@ describe("commitMessage", () => {
 describe("prBody", () => {
   const summary = "This is a summary.";
 
-  it("starts with the trimmed summary", () => {
+  it("leads with the What changed heading, then the trimmed summary", () => {
     const item: WorkItem = { id: "TJ-9", title: "Some title" };
     const result = prBody(item, summary);
-    expect(result.startsWith(summary.trim())).toBe(true);
+    expect(result.startsWith("## What changed")).toBe(true);
+    expect(result).toContain(`## What changed\n\n${summary.trim()}`);
   });
 
-  it("trims leading whitespace from the summary at the start", () => {
+  it("trims surrounding whitespace off the summary", () => {
     const item: WorkItem = { id: "TJ-9", title: "Some title" };
-    const result = prBody(item, "   \n  This is a summary.");
-    expect(result.startsWith("This is a summary.")).toBe(true);
+    const result = prBody(item, "   \n  This is a summary.  \n ");
+    expect(result).toContain("## What changed\n\nThis is a summary.\n");
   });
 
   it("includes the factory run line for the item id", () => {
@@ -116,7 +117,32 @@ describe("prBody", () => {
     const result = prBody(item, summary);
     // an empty url should never appear as its own line of content
     expect(result.includes(GHOSTRAIL_MARKER)).toBe(true);
-    expect(result.startsWith(summary.trim())).toBe(true);
+    expect(result).toContain("Factory run for TJ-9.\n\n");
+  });
+
+  it("adds the How to test section only when a test plan is given", () => {
+    const item: WorkItem = { id: "TJ-9", title: "Some title" };
+    const withPlan = prBody(item, summary, "run `pnpm benchmark --classify`");
+    expect(withPlan).toContain("## How to test\n\nrun `pnpm benchmark --classify`");
+    // Order: what changed, then how to test, then the footer.
+    expect(withPlan.indexOf("## What changed")).toBeLessThan(withPlan.indexOf("## How to test"));
+    expect(withPlan.indexOf("## How to test")).toBeLessThan(withPlan.indexOf("Factory run for"));
+
+    for (const blank of [undefined, "", "   \n\t "]) {
+      expect(prBody(item, summary, blank)).not.toContain("## How to test");
+    }
+  });
+
+  it("separates the factory footer from the agent's prose with a rule", () => {
+    const item: WorkItem = { id: "TJ-9", title: "Some title" };
+    const result = prBody(item, summary);
+    expect(result).toContain("\n---\n\nFactory run for TJ-9.");
+  });
+
+  it("passes the summary through byte for byte apart from trimming", () => {
+    const item: WorkItem = { id: "TJ-9", title: "Some title" };
+    const markdown = "Did a thing.\n\n- one\n- two\n\n```ts\nconst x = 1;\n```";
+    expect(prBody(item, markdown)).toContain(markdown);
   });
 });
 

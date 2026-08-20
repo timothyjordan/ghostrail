@@ -4,6 +4,36 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **The PR body was an unreadable wall of text with no test plan.** `prBody`
+  dropped the agent's summary in verbatim and added nothing but a footer, and
+  agents write that summary as one unbroken paragraph. A real example,
+  `testbotpro#53`: 1,400 characters covering what had shipped, the remaining
+  gap, the implementation, the files wired, the tests added, the docs touched,
+  and a version bump, all in a single block. Every fact true, none findable.
+  Nothing said how to check the change by hand.
+
+  The body is now composed markdown: a `## What changed` section, a
+  `## How to test` section when there is one, then a `---` rule separating
+  ghostrail's own footer from the agent's prose. The summary is trimmed and
+  otherwise passed through byte for byte, because guessing at paragraph breaks
+  would corrupt code fences; structure comes from the headings around it. The
+  exact layout is pinned by a golden test, since the rendered body is the point.
+
+  The `done` result gains an optional `testPlan`, and the templates now ask for
+  a lead sentence plus bullets rather than one paragraph, with a test plan of
+  concrete commands rather than a repeat of the gate. A missing `testPlan` omits
+  the section rather than heading an empty one, so a repo whose scaffolded
+  prompt predates the field gets the structural half immediately and the rest
+  when its prompt catches up (see TJ-1534).
+
+  `Publisher.openPullRequest` took `commitType` as a bare fourth positional.
+  Two adjacent optional strings is the shape a caller transposes, so they became
+  one named `PullRequestContent`.
+
 ## [0.7.5] - 2026-08-19
 
 A noop no longer loses the work, and the agent gets told what the issue says.

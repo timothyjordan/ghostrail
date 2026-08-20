@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { Backend, ExecResult, ProvisionSpec, Workspace } from "../../src/backend/types.js";
 import type { GhostrailConfig } from "../../src/config/index.js";
 import { type LoopDeps, runTick } from "../../src/loop/index.js";
-import type { AgentOutcome, PullRequest, WorkItem } from "../../src/loop/ports.js";
+import type {
+  AgentOutcome,
+  PullRequest,
+  PullRequestContent,
+  WorkItem,
+} from "../../src/loop/ports.js";
 
 const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false };
 
@@ -68,9 +73,9 @@ function makeDeps(captured: Captured, outcome: AgentOutcome): LoopDeps {
         _item: WorkItem,
         _workspace: Workspace,
         _summary: string,
-        commitType?: string,
+        content?: PullRequestContent,
       ): Promise<PullRequest> => {
-        captured.commitTypes.push(commitType);
+        captured.commitTypes.push(content?.commitType);
         return { number: 9, url: "https://github.com/o/r/pull/9" };
       },
     },

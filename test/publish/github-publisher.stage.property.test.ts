@@ -166,7 +166,7 @@ function makePublisher(
     item: WorkItem,
     workspace: Workspace,
     summary: string,
-    commitType?: string,
+    content?: { commitType?: string; testPlan?: string },
   ) => Promise<PrRef>;
 } {
   // The constructor takes the real Backend/GitHost interfaces; the fakes are
@@ -181,7 +181,7 @@ function makePublisher(
         item: WorkItem,
         workspace: Workspace,
         summary: string,
-        commitType?: string,
+        content?: { commitType?: string; testPlan?: string },
       ) => Promise<PrRef>;
     }
   )(backend, host, options);
@@ -234,7 +234,12 @@ async function publishGreen(
   const backend = new FakeBackend();
   const host = new FakeHost(backend);
   const publisher = makePublisher(backend, host, options);
-  const result = await publisher.openPullRequest(item, workspace, summary, commitTypeOverride);
+  const result = await publisher.openPullRequest(
+    item,
+    workspace,
+    summary,
+    commitTypeOverride === undefined ? {} : { commitType: commitTypeOverride },
+  );
   return { backend, host, result };
 }
 

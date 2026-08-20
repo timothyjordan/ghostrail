@@ -1,5 +1,5 @@
 import type { Backend, Workspace } from "../backend/types.js";
-import type { Publisher, PullRequest, WorkItem } from "../loop/ports.js";
+import type { Publisher, PullRequest, PullRequestContent, WorkItem } from "../loop/ports.js";
 import type { GitHost } from "./githost.js";
 import { commitMessage, gitStageAllArgs, isNonFastForward, prBody } from "./githost.js";
 
@@ -40,9 +40,9 @@ export class GitHubPublisher implements Publisher {
     item: WorkItem,
     workspace: Workspace,
     summary: string,
-    commitType?: string,
+    content: PullRequestContent = {},
   ): Promise<PullRequest> {
-    const type = commitType ?? this.commitType;
+    const type = content.commitType ?? this.commitType;
     for (const args of gitStageAllArgs()) await this.git(workspace, args);
     const commit = await this.backend.exec(workspace, [
       "git",
@@ -62,7 +62,7 @@ export class GitHubPublisher implements Publisher {
       baseBranch: this.baseBranch,
       headBranch: workspace.branch,
       title: commitMessage(item.id, item.title, type),
-      body: prBody(item, summary),
+      body: prBody(item, summary, content.testPlan),
       labels: this.labels,
       draft: this.draft,
     });

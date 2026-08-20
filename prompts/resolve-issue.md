@@ -75,7 +75,7 @@ agents).
 ## Reporting your result (required, do this last)
 Write a JSON file at `.ghostrail/result.json` with exactly one of:
 
-- `{"status":"done","summary":"<what you changed, one paragraph>","type":"<feat|fix|docs|refactor|chore|...>"}`
+- `{"status":"done","summary":"<what changed and why>","testPlan":"<how to check it by hand>","type":"<feat|fix|docs|refactor|chore|...>"}`
 - `{"status":"blocked","questions":"<a real product/design decision you need>"}`
 - `{"status":"failed","error":"<why>"}`
 - `{"status":"noop","reason":"<why nothing needed changing>"}`
@@ -83,6 +83,20 @@ Write a JSON file at `.ghostrail/result.json` with exactly one of:
 `type` is the conventional-commit type for the change (pick the one that fits:
 `feat` for a feature, `fix` for a bug, `docs`, `refactor`, ...); it sets the
 commit and PR title. If you omit it, the factory's configured default is used.
+
+`summary` and `testPlan` are the pull request a human reads, so write them for
+that reader rather than as a log of what you did:
+
+- **`summary`**: one or two sentences on what changed and why, then markdown
+  bullets for the specifics. Do not write a single long paragraph, and do not
+  add headings; the factory supplies its own.
+- **`testPlan`**: the steps someone runs to check this by hand. Concrete
+  commands, what to look at, and what they should see. The gate has already run
+  lint, typecheck, and the unit suite, so do not just repeat those: give the
+  commands that exercise what you actually changed. If the change is not
+  observable by hand (a refactor, a type fix), say what to run instead and what
+  a green result proves.
+
 
 The factory then runs the CI gate and, if it passes, opens a pull request for a
 human to review and merge.
