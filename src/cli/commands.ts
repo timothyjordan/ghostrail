@@ -16,7 +16,7 @@ import {
 import { createBoardServer, isLoopback } from "../board/server.js";
 import { buildProposal, writeProfile } from "../claude-profile/index.js";
 import { parseDuration } from "../config/duration.js";
-import { parseMergedConfig } from "../config/load.js";
+import { parseConfig, parseMergedConfig } from "../config/load.js";
 import type { GhostrailConfig } from "../config/schema.js";
 import {
   STORE_DIR,
@@ -32,6 +32,14 @@ import {
   dockerDir,
   parseImageFlags,
 } from "../image/build.js";
+import {
+  type PromptPaths,
+  type Signals,
+  extractPlaceholders,
+  isClean,
+  missingSignals,
+  repoPathFor,
+} from "../init/drift.js";
 import {
   type FileStatus,
   classify,
@@ -658,10 +666,131 @@ async function reportTemplateDiff(
 }
 
 /**
- * `ghostrail init <template> [--repo <path>] [--force|--diff]`: scaffold
+ * Prompt paths a config file names, by role. `undefined` when the file cannot
+ * be read or parsed, which is a different thing from a config that names no
+ * prompts, and the two need opposite handling in {@link repoPathFor}.
+ */
+async function promptPathsAt(configPath: string): Promise<PromptPaths | undefined> {
+  const raw = await readIfPresent(configPath);
+  if (raw === undefined) return undefined;
+  const parsed = parseConfig(raw);
+  if (!parsed.ok) return undefined;
+  const { agent, respond, triage } = parsed.value;
+  return {
+    agent: agent.prompt,
+    ...(respond === undefined ? {} : { respond: respond.prompt }),
+    ...(triage === undefined ? {} : { triage: triage.prompt }),
+  };
+}
+
+/**
+ * `ghostrail init <template> --update`: take the template changes this repo
+ * never edited, and name what a customized file is missing.
+ *
+ * Two jobs split by whether the answer is mechanical. A file still matching its
+ * recorded baseline was never touched, so a changed template can overwrite it.
+ * A file the repo edited is never written; instead the placeholders and result
+ * fields the template gained are named, because that is what every hand port has
+ * actually consisted of, and the skill places them in the repo's own wording.
+ */
+async function applyTemplateUpdate(
+  template: string,
+  srcDir: string,
+  repo: string,
+  streams: CommandStreams,
+): Promise<number> {
+  const manifest = await readManifest(repo);
+  const rels = await scaffoldFiles(srcDir);
+  const templatePrompts = (await promptPathsAt(join(srcDir, "ghostrail.toml"))) ?? {};
+  const repoPrompts = await promptPathsAt(join(repo, "ghostrail.toml"));
+
+  // The installed template is the last PUBLISHED release, so say what was
+  // compared against: a repo can be current with the release and behind main.
+  streams.out(`comparing against ${template} @ ${VERSION}\n\n`);
+
+  const written: Record<string, string> = {};
+  let pending = 0;
+  let took = 0;
+
+  for (const rel of rels) {
+    const key = manifestKey(rel);
+    const repoRel = repoPathFor(key, templatePrompts, repoPrompts);
+    if (repoRel === undefined) {
+      // A stage this repo has not enabled. Nothing to carry into it.
+      streams.out(`  ${key}\n    not configured in this repo, skipped\n`);
+      continue;
+    }
+    const templateContent = await readFile(join(srcDir, rel), "utf8");
+    const current = await readIfPresent(join(repo, repoRel));
+    const status = classify(
+      current === undefined ? undefined : hashContent(current),
+      hashContent(templateContent),
+      manifest?.files[key],
+    );
+
+    if (status === "up-to-date") {
+      streams.out(`  ${repoRel}\n    up to date\n`);
+      continue;
+    }
+    if (status === "missing") {
+      // Scaffolding an absent file is what plain `init` is for. Doing it here
+      // would make --update write files nobody asked it to carry, and would
+      // break its one safety claim: it only ever writes what it can prove is
+      // untouched.
+      streams.out(`  ${repoRel}\n    absent; \`ghostrail init ${template}\` scaffolds it\n`);
+      continue;
+    }
+    if (status === "upstream-changed") {
+      // Still hashes to its baseline, so the repo never edited it and taking
+      // the template destroys nothing. This is the only case that writes.
+      await mkdir(dirname(join(repo, repoRel)), { recursive: true });
+      await writeFile(join(repo, repoRel), templateContent, "utf8");
+      written[key] = hashContent(templateContent);
+      took++;
+      streams.out(`  ${repoRel}\n    took the template's version (you had not edited it)\n`);
+      continue;
+    }
+
+    // Customized, or no baseline to prove otherwise. Never written.
+    const signals = missingSignals(current ?? "", templateContent);
+    if (isClean(signals)) {
+      streams.out(`  ${repoRel}\n    customized, nothing to take\n`);
+      continue;
+    }
+    streams.out(`  ${repoRel}\n    customized, and the template gained:\n`);
+    for (const name of signals.placeholders) {
+      streams.out(`      placeholder   {{${name}}}\n`);
+      pending++;
+    }
+    for (const name of signals.fields) {
+      streams.out(`      result field  "${name}"\n`);
+      pending++;
+    }
+  }
+
+  if (Object.keys(written).length > 0) {
+    await writeManifest(repo, mergeManifest(manifest, template, VERSION, written));
+  }
+
+  streams.out("\n");
+  if (took > 0) streams.out(`took ${took} file(s) you had not edited\n`);
+  if (pending === 0) {
+    streams.out("nothing needs placing by hand\n");
+    return 0;
+  }
+  streams.out(
+    `${pending} signal(s) need placing in prompts you have customized.\nRun \`/ghostrail update\` and the skill will port them into your own wording.\n`,
+  );
+  return 0;
+}
+
+/**
+ * `ghostrail init <template> [--repo <path>] [--force|--diff|--update]`: scaffold
  * `ghostrail.toml` and `prompts/` from a quickstart template. Safe for a fresh OR
  * an existing repo: existing files are left untouched (skipped) unless `--force`
- * is given. `--diff` reports drift instead of writing anything.
+ * is given. `--diff` reports drift instead of writing anything, and `--update`
+ * takes the template changes this repo never edited while naming what a
+ * customized file is missing.
  */
 export async function cmdInit(
   argv: readonly string[],
@@ -672,6 +801,7 @@ export async function cmdInit(
   let repo = cwd;
   let force = false;
   let diff = false;
+  let update = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = argv[i + 1];
@@ -682,6 +812,8 @@ export async function cmdInit(
       force = true;
     } else if (arg === "--diff") {
       diff = true;
+    } else if (arg === "--update") {
+      update = true;
     } else if (arg !== undefined && !arg.startsWith("-")) {
       template ??= arg;
     }
@@ -689,7 +821,7 @@ export async function cmdInit(
 
   if (template === undefined || !(TEMPLATES as readonly string[]).includes(template)) {
     streams.err(
-      `usage: ghostrail init <template> [--repo <path>] [--force|--diff]\ntemplates: ${TEMPLATES.join(", ")}\n`,
+      `usage: ghostrail init <template> [--repo <path>] [--force|--diff|--update]\ntemplates: ${TEMPLATES.join(", ")}\n`,
     );
     return 1;
   }
@@ -697,8 +829,24 @@ export async function cmdInit(
     streams.err("init: --diff is read-only and cannot be combined with --force\n");
     return 1;
   }
+  if (update && (force || diff)) {
+    // --force overwrites customizations and --diff writes nothing, so neither
+    // has a sensible ordering against --update. Refuse rather than pick one.
+    streams.err("init: --update cannot be combined with --force or --diff\n");
+    return 1;
+  }
 
   const srcDir = join(templatesDir(), template);
+  if (update) {
+    try {
+      return await applyTemplateUpdate(template, srcDir, repo, streams);
+    } catch (error) {
+      streams.err(
+        `init --update failed: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+      return 1;
+    }
+  }
   if (diff) {
     try {
       return await reportTemplateDiff(template, srcDir, repo, streams);
