@@ -4,7 +4,10 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.8.0] - 2026-08-20
+
+A template improvement can finally reach a repo that customized its prompts, and
+the pull requests the factory opens are readable.
 
 ### Added
 
@@ -42,8 +45,6 @@ All notable changes to ghostrail are documented here. The format follows
   copies by **role**, read from both configs. An unreadable config falls back to
   the template's layout rather than silently skipping every prompt, which is a
   different case from a repo that simply has no `[triage]` section.
-
-### Fixed
 
 - **The PR body was an unreadable wall of text with no test plan.** `prBody`
   dropped the agent's summary in verbatim and added nothing but a footer, and
