@@ -25,7 +25,7 @@ strategy). Follow them closely: they define how this work should read.
 ## Reporting your result (required, do this last)
 Write `.ghostrail/result.json` with exactly one of:
 
-- `{"status":"done","summary":"<one-paragraph summary of the draft>"}`
+- `{"status":"done","summary":"<what you drafted and why>","testPlan":"<how to review it>"}`
 - `{"status":"blocked","questions":"<what you need decided>"}`
 - `{"status":"failed","error":"<why>"}`
 - `{"status":"noop","reason":"<why nothing needed changing>"}`

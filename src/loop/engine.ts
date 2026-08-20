@@ -13,6 +13,7 @@ import type {
   Lock,
   Logger,
   Publisher,
+  PullRequestContent,
   Source,
   WorkItem,
 } from "./ports.js";
@@ -267,8 +268,16 @@ async function route(
       return { itemId: item.id, state: "failed", error: outcome.error };
 
     case "done":
-      return routeDone(deps, config, item, workspace, outcome.summary, outcome.type, logger);
+      return routeDone(deps, config, item, workspace, outcome.summary, prContent(outcome), logger);
   }
+}
+
+/** The optional PR parts of a done outcome, dropping the fields the agent omitted. */
+function prContent(outcome: Extract<AgentOutcome, { status: "done" }>): PullRequestContent {
+  return {
+    ...(outcome.type === undefined ? {} : { commitType: outcome.type }),
+    ...(outcome.testPlan === undefined ? {} : { testPlan: outcome.testPlan }),
+  };
 }
 
 async function routeDone(
@@ -277,7 +286,7 @@ async function routeDone(
   item: WorkItem,
   workspace: Workspace,
   summary: string,
-  type: string | undefined,
+  content: PullRequestContent,
   logger: Logger,
 ): Promise<RunResult> {
   if (config.gate.commands.length > 0) {
@@ -299,7 +308,7 @@ async function routeDone(
     if (!config.output.openPr) {
       return { itemId: item.id, state: "done", summary, gate };
     }
-    const pr = await deps.publisher.openPullRequest(item, workspace, summary, type);
+    const pr = await deps.publisher.openPullRequest(item, workspace, summary, content);
     logger.info(`${item.id}: opened ${pr.url}`);
     return { itemId: item.id, state: "done", summary, gate, prUrl: pr.url };
   }
@@ -307,7 +316,7 @@ async function routeDone(
   if (!config.output.openPr) {
     return { itemId: item.id, state: "done", summary };
   }
-  const pr = await deps.publisher.openPullRequest(item, workspace, summary, type);
+  const pr = await deps.publisher.openPullRequest(item, workspace, summary, content);
   logger.info(`${item.id}: opened ${pr.url}`);
   return { itemId: item.id, state: "done", summary, prUrl: pr.url };
 }

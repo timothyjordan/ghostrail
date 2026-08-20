@@ -83,6 +83,13 @@ export type AgentOutcome =
       summary: string;
       /** Conventional-commit type the agent chose (feat/fix/docs/...); sets the commit + PR title. */
       type?: string;
+      /**
+       * How a reviewer checks this change by hand. Absent when the agent did
+       * not offer one, which is the norm for a repo whose scaffolded prompt
+       * predates the field; the PR body then omits the section rather than
+       * heading an empty one.
+       */
+      testPlan?: string;
     }
   | { status: "blocked"; questions: string }
   | { status: "failed"; error: string }
@@ -141,6 +148,18 @@ export interface PullRequest {
   url: string;
 }
 
+/**
+ * The optional narrative parts of a factory pull request. These arrived as two
+ * bare trailing strings, which is exactly the shape a caller transposes, so
+ * they travel together and named.
+ */
+export interface PullRequestContent {
+  /** Conventional-commit type; sets the commit and PR title. Falls back to the publisher's default. */
+  commitType?: string;
+  /** How a reviewer checks the change by hand. Omitted from the body when absent. */
+  testPlan?: string;
+}
+
 /** Opens the pull request for a green run. Never merges. */
 export interface Publisher {
   /** Open a PR for a green run. `commitType` overrides the default conventional-commit type. */
@@ -148,7 +167,7 @@ export interface Publisher {
     item: WorkItem,
     workspace: Workspace,
     summary: string,
-    commitType?: string,
+    content?: PullRequestContent,
   ): Promise<PullRequest>;
 }
 

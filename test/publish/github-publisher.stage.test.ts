@@ -203,7 +203,7 @@ interface PublisherLike {
     item: WorkItem,
     workspace: Workspace,
     summary: string,
-    commitType?: string,
+    content?: { commitType?: string; testPlan?: string },
   ): Promise<PrRef>;
 }
 
@@ -404,7 +404,7 @@ describe("GitHubPublisher.openPullRequest — commit", () => {
 
   it("lets the per-call commitType override the configured default", async () => {
     const { backend, publisher } = makePublisher({ commitType: "fix" });
-    await publisher.openPullRequest(item, workspace, summary, "docs");
+    await publisher.openPullRequest(item, workspace, summary, { commitType: "docs" });
 
     const commit = backend.commands[indexOfSubcommand(backend.commands, "commit")];
     expect(commit).toContain(`docs: ${item.title} (${item.id})`);
