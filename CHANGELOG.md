@@ -6,6 +6,43 @@ All notable changes to ghostrail are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`ghostrail init <template> --update` carries a template change into a repo
+  that customized its prompts.** `init` copies the templates once, and
+  `customize` then tells the repo to edit them, so every later improvement was
+  stranded: `--diff` reported drift and stopped, and `--force` overwrites the
+  customization. Three improvements shipped in two days and none reached
+  `timothyjordan/testbotpro`; each was ported by hand.
+
+  Two jobs, split by whether the answer is mechanical. A file still hashing to
+  its recorded baseline was never edited, so a changed template can overwrite it.
+  A customized file is never written; instead `--update` names the **signals**
+  the template gained that the repo's copy lacks, which is what every hand port
+  actually consisted of:
+
+  ```
+    ghostrail/prompts/resolve-issue.md
+      customized, and the template gained:
+        placeholder   {{description}}
+        result field  "testPlan"
+  ```
+
+  A real three-way merge is not possible: the manifest records a sha256 per
+  file, not the text, so there is no base content to merge against, and many
+  repos have no manifest at all. Naming the signals is what can be done without
+  one, and it turns "diff 200 lines and infer intent" into a two-line list.
+
+### Fixed
+
+- **The drift report could not see a prompt the repo had relocated.** It walked
+  the *template's* file list, so a repo pointing `[agent].prompt` at
+  `ghostrail/prompts/` had every real prompt reported as `missing` alongside
+  three files that do not exist. Template files are now paired with the repo's
+  copies by **role**, read from both configs. An unreadable config falls back to
+  the template's layout rather than silently skipping every prompt, which is a
+  different case from a repo that simply has no `[triage]` section.
+
 ### Fixed
 
 - **The PR body was an unreadable wall of text with no test plan.** `prBody`
