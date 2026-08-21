@@ -1,8 +1,9 @@
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cmdImage, runInstallOffers } from "../../src/cli/commands.js";
+import { renderRegistry } from "../../src/global/registry.js";
 import { DEFAULT_FACTORY_IMAGE } from "../../src/image/build.js";
 import { at } from "../support/at.js";
 
@@ -405,5 +406,204 @@ describe("runInstallOffers", () => {
     expect(runDocker).toHaveBeenCalledTimes(1);
     // A failed optional extra must not abort the rest of the offers.
     expect(await exists(secretsPath)).toBe(true);
+  });
+});
+
+describe("runInstallOffers: the start offer", () => {
+  let tmp: string;
+  let home: string;
+
+  /** A registry with `count` ghostrails, written where the offer will look. */
+  async function registry(count: number): Promise<void> {
+    await mkdir(home, { recursive: true });
+    const entries = Array.from({ length: count }, (_, i) => ({
+      name: `g${i}`,
+      path: `/repos/g${i}`,
+      added: "2026-01-01",
+      watch: true,
+    }));
+    await writeFile(join(home, "ghostrails.toml"), renderRegistry(entries), "utf8");
+  }
+
+  /** Records that start was called, and never touches a service manager. */
+  function startSpy(code = 0) {
+    return vi.fn(async (_argv: readonly string[]) => code);
+  }
+
+  beforeEach(async () => {
+    tmp = await mkdtemp(join(tmpdir(), "ghostrail-start-offer-"));
+    home = join(tmp, "config", "ghostrail");
+  });
+
+  afterEach(async () => {
+    await rm(tmp, { recursive: true, force: true });
+  });
+
+  it("does not ask at all when no ghostrails are registered", async () => {
+    const c = capture();
+    const ask = askSpy(true);
+    const start = startSpy();
+
+    await runInstallOffers(
+      ["--no-image", "--no-secrets"],
+      c.streams,
+      { GHOSTRAIL_HOME: home },
+      {
+        ask,
+        start,
+        isTty: true,
+        launchEditor: editorSpy(),
+      },
+    );
+
+    // A first install has an empty registry; asking would be a question with no
+    // good answer.
+    expect(ask).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("does not ask when the registry cannot be parsed", async () => {
+    await mkdir(home, { recursive: true });
+    await writeFile(join(home, "ghostrails.toml"), "ghostrail = 3\n", "utf8");
+    const c = capture();
+    const ask = askSpy(true);
+    const start = startSpy();
+
+    await runInstallOffers(
+      ["--no-image", "--no-secrets"],
+      c.streams,
+      { GHOSTRAIL_HOME: home },
+      {
+        ask,
+        start,
+        isTty: true,
+        launchEditor: editorSpy(),
+      },
+    );
+
+    expect(ask).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("asks when ghostrails are registered, naming how many, and defaults to no", async () => {
+    await registry(2);
+    const c = capture();
+    const ask = askSpy(false);
+    const start = startSpy();
+
+    await runInstallOffers(
+      ["--no-image", "--no-secrets"],
+      c.streams,
+      { GHOSTRAIL_HOME: home },
+      {
+        ask,
+        start,
+        isTty: true,
+        launchEditor: editorSpy(),
+      },
+    );
+
+    expect(ask).toHaveBeenCalledTimes(1);
+    const [question, defaultYes] = ask.mock.calls[0] ?? [];
+    expect(question).toContain("2");
+    // Starting background processes that spend money is not a safe default.
+    expect(defaultYes).toBe(false);
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("starts them non-interactively when accepted", async () => {
+    await registry(1);
+    const c = capture();
+    const start = startSpy();
+
+    await runInstallOffers(
+      ["--no-image", "--no-secrets"],
+      c.streams,
+      { GHOSTRAIL_HOME: home },
+      {
+        ask: askSpy(true),
+        start,
+        isTty: true,
+        launchEditor: editorSpy(),
+      },
+    );
+
+    // The registry already records which should run; an installer is the wrong
+    // place to relitigate that, so it must not prompt per ghostrail.
+    expect(start).toHaveBeenCalledWith(["--yes"]);
+  });
+
+  it("--no-start skips it without asking", async () => {
+    await registry(1);
+    const c = capture();
+    const ask = askSpy(true);
+    const start = startSpy();
+
+    await runInstallOffers(
+      ["--no-image", "--no-secrets", "--no-start"],
+      c.streams,
+      { GHOSTRAIL_HOME: home },
+      { ask, start, isTty: true, launchEditor: editorSpy() },
+    );
+
+    expect(ask).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("--start accepts without asking, even off a TTY", async () => {
+    await registry(1);
+    const c = capture();
+    const ask = askSpy(false);
+    const start = startSpy();
+
+    await runInstallOffers(
+      ["--no-image", "--no-secrets", "--start"],
+      c.streams,
+      { GHOSTRAIL_HOME: home },
+      { ask, start, isTty: false, launchEditor: editorSpy() },
+    );
+
+    expect(ask).not.toHaveBeenCalled();
+    expect(start).toHaveBeenCalledWith(["--yes"]);
+  });
+
+  it("never asks off a TTY, and never starts anything", async () => {
+    await registry(3);
+    const c = capture();
+    const ask = askSpy(true);
+    const start = startSpy();
+
+    await runInstallOffers(
+      ["--no-image", "--no-secrets"],
+      c.streams,
+      { GHOSTRAIL_HOME: home },
+      {
+        ask,
+        start,
+        isTty: false,
+        launchEditor: editorSpy(),
+      },
+    );
+
+    expect(ask).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed start and still resolves, so the install is not a failure", async () => {
+    await registry(1);
+    const c = capture();
+
+    await expect(
+      runInstallOffers(
+        ["--no-image", "--no-secrets", "--start"],
+        c.streams,
+        {
+          GHOSTRAIL_HOME: home,
+        },
+        { ask: askSpy(true), start: startSpy(1), isTty: true, launchEditor: editorSpy() },
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(c.err.join("")).toContain("ghostrail start");
   });
 });

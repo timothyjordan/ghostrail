@@ -1626,6 +1626,26 @@ export async function runInstallOffers(
       streams.err("secrets setup failed; run `ghostrail secrets-setup --write` to retry\n");
     }
   }
+
+  // Only worth asking when there is something to start. A first install has an
+  // empty registry, so this mostly matters on a reinstall or an upgrade; the
+  // honest first-run sequence is install, then init, then start.
+  const registry = await globalStoreFor(env).readRegistry();
+  const registered = registry?.length ?? 0;
+  if (registered === 0) return;
+
+  const wantsStart = await decide(
+    offers.start,
+    `\nKeep your ${registered} registered ghostrail(s) running as background services?\nThey poll your tracker and run agents, which costs money. \`ghostrail stop\` undoes it.`,
+    false,
+  );
+  if (wantsStart) {
+    // Non-interactive on purpose: the registry already records which ghostrails
+    // should run, and an installer is the wrong place to relitigate that.
+    const start = deps.start ?? ((args: readonly string[]) => cmdStart(args, streams, env));
+    const code = await start(["--yes"]);
+    if (code !== 0) streams.err("could not start them; run `ghostrail start` to retry\n");
+  }
 }
 
 /**
@@ -1880,6 +1900,14 @@ export interface InstallDeps extends SecretsSetupDeps {
   isTty?: boolean;
   /** Answers a yes/no prompt; defaults to reading the terminal. */
   ask?: Asker;
+  /**
+   * Runs `start` when the offer is accepted; defaults to the real command.
+   *
+   * Injectable for the same blunt reason the ServiceManager is: without it, a
+   * test that accepts this offer installs and enables real user services on the
+   * developer's machine. That has already happened once on this project.
+   */
+  start?: (argv: readonly string[]) => Promise<number>;
 }
 
 /**

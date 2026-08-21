@@ -46,6 +46,7 @@ export const COMMANDS: readonly CommandHelp[] = [
     options: [
       "      --image / --no-image      Build the factory image (default: ask on a TTY)",
       "      --secrets / --no-secrets  Create the credentials file (default: ask on a TTY)",
+      "      --start / --no-start      Keep registered ghostrails running (default: ask on a TTY)",
     ],
   },
   {
