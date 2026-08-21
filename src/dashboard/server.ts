@@ -1,5 +1,6 @@
 import { type Server, type ServerResponse, createServer } from "node:http";
 import { join } from "node:path";
+import { isLoopback, normalizeToken } from "../board/server.js";
 import type { Ghostrail } from "../global/registry.js";
 import { FileStore } from "../store/file-store.js";
 import { DASHBOARD_PAGE_HTML } from "./page.js";
@@ -31,6 +32,13 @@ export interface DashboardOptions {
   bind?: string;
   /** When set, every request must present it. Inherited from the board's behaviour. */
   token?: string;
+  /**
+   * Permit a non-loopback bind with no token. Off by default, and only ever set
+   * from an explicit `--no-token`. Serving this unauthenticated exposes run
+   * history and hands anyone who can reach the host a route that rewrites which
+   * ghostrails run.
+   */
+  allowNoToken?: boolean;
 }
 
 /** The store dir inside a ghostrail. */
@@ -96,13 +104,28 @@ export async function collectViews(
  * compromised dashboard can do is change which ghostrails come up next time.
  */
 export function createDashboardServer(deps: DashboardDeps, options: DashboardOptions = {}): Server {
+  const bind = options.bind ?? "127.0.0.1";
+  // Normalized with the board's own helper, not a copy of it. An empty token
+  // satisfies "is auth configured" and then matches every request, so the
+  // server looks authenticated while accepting everyone; the two servers
+  // diverging on this rule is exactly how that got past once already.
+  const token = normalizeToken(options.token);
+
+  // The board refuses this for a read-only view. This surface can write, so
+  // refusing it here is the least it can do.
+  if (!isLoopback(bind) && token === undefined && options.allowNoToken !== true) {
+    throw new Error(
+      "a token is required to bind the dashboard to a non-loopback address (or pass --no-token to serve it unauthenticated)",
+    );
+  }
+
   return createServer((req, res) => {
     void (async () => {
       const url = new URL(req.url ?? "/", "http://localhost");
 
-      if (options.token !== undefined) {
+      if (token !== undefined) {
         const presented = req.headers["x-ghostrail-token"] ?? url.searchParams.get("token") ?? "";
-        if (presented !== options.token) return sendJson(res, 401, { error: "unauthorized" });
+        if (presented !== token) return sendJson(res, 401, { error: "unauthorized" });
       }
 
       const route = parseDashboardRoute(url.pathname);

@@ -87,7 +87,14 @@ export function createBoardServer(store: FileStore, options: BoardOptions = {}):
 }
 
 /** A token that is absent, empty, or only whitespace is no token at all. */
-function normalizeToken(token: string | undefined): string | undefined {
+/**
+ * An empty or whitespace-only token is no token.
+ *
+ * Exported so the dashboard uses this exact rule rather than restating it. The
+ * two servers diverging on their auth handling is precisely how the dashboard
+ * ended up accepting everyone when `GHOSTRAIL_BOARD_TOKEN=` was left blank.
+ */
+export function normalizeToken(token: string | undefined): string | undefined {
   if (token === undefined) return undefined;
   return token.trim().length === 0 ? undefined : token;
 }

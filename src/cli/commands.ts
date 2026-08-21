@@ -582,10 +582,17 @@ export function cmdDashboard(
     );
   }
 
-  const server = createDashboardServer(dashboardDeps(env, manager), {
-    bind: flags.bind,
-    ...(flags.token === undefined ? {} : { token: flags.token }),
-  });
+  let server: ReturnType<typeof createDashboardServer>;
+  try {
+    server = createDashboardServer(dashboardDeps(env, manager), {
+      bind: flags.bind,
+      ...(flags.token === undefined ? {} : { token: flags.token }),
+      ...(unauthenticated ? { allowNoToken: true } : {}),
+    });
+  } catch (error) {
+    streams.err(`${error instanceof Error ? error.message : String(error)}\n`);
+    return Promise.resolve(1);
+  }
 
   const candidates = flags.portExplicit
     ? [flags.port]
