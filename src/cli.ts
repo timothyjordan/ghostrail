@@ -13,6 +13,9 @@ import {
   cmdSecretsSetup,
   cmdSelfUpdate,
   cmdSkill,
+  cmdStart,
+  cmdStatus,
+  cmdStop,
   cmdTriage,
   cmdWatch,
 } from "./cli/commands.js";
@@ -78,6 +81,9 @@ export async function run(
   if (first === "self-update") return cmdSelfUpdate(rest, streams);
   if (first === "artifacts") return cmdArtifacts(rest, streams);
   if (first === "ls") return cmdLs(rest, streams);
+  if (first === "start") return cmdStart(rest, streams);
+  if (first === "stop") return cmdStop(rest, streams);
+  if (first === "status") return cmdStatus(rest, streams);
   if (first === "claude-setup") return cmdClaudeSetup(rest, streams);
   if (first === "secrets-setup") return cmdSecretsSetup(rest, streams);
 

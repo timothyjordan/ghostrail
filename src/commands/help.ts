@@ -141,6 +141,38 @@ export const COMMANDS: readonly CommandHelp[] = [
     ],
   },
   {
+    name: "start",
+    summary: "Start ghostrails as user services, choosing which ones",
+    detail:
+      "Offers each registered ghostrail, pre-answered from its watch flag, records your answers back to the registry, then installs and starts a user service for each one you chose and stops the ones you did not. The watch flag is the single record of what should be running, shared with `stop`, `status`, and the dashboard. Note that `watch` ticks the fix queue only: `respond` and `triage` still need their own schedule.",
+    usage: "ghostrail start [options]",
+    options: [
+      "  -a, --all             Start every registered ghostrail",
+      "  -n, --name <n>        Start this ghostrail (repeatable; name or path)",
+      "  -i, --interval <dur>  Poll interval for the service (default: 5m)",
+      "  -y, --yes             Do not prompt; use each ghostrail's watch flag",
+    ],
+  },
+  {
+    name: "stop",
+    summary: "Stop running ghostrails without changing what should run",
+    detail:
+      'Stops and disables the user services for the selected ghostrails. It deliberately leaves the watch flag alone, because "not running right now" and "should not be running" are different statements. A ghostrail mid-tick finishes its run first, so this can take minutes.',
+    usage: "ghostrail stop [options]",
+    options: [
+      "  -a, --all             Stop every registered ghostrail",
+      "  -n, --name <n>        Stop this ghostrail (repeatable; name or path)",
+    ],
+  },
+  {
+    name: "status",
+    summary: "What each ghostrail is doing, and what it should be doing",
+    detail:
+      "Prints every registered ghostrail with its watch flag (what should run), its service state (what is running), and whether its path still resolves.",
+    usage: "ghostrail status",
+    options: [],
+  },
+  {
     name: "ls",
     summary: "List the ghostrails this account knows about",
     detail:
