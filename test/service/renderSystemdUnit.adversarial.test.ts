@@ -2,286 +2,201 @@ import { describe, expect, it } from "vitest";
 import { type UnitSpec, renderSystemdUnit } from "../../src/service/unit.js";
 
 /**
- * Oracle: the "renderSystemdUnit" section of the `ghostrail start / stop /
- * status` spec (TJ-1545) and the module facade. The spec enumerates the
- * directives the unit must carry and what each one holds, so the assertions
- * below read values off the rendered text directive by directive rather than
- * pinning a whole-file snapshot the spec never fixes.
+ * Oracle for the fixed layout, built only from the spec's fenced code block
+ * (specs/ghostrail-start.spec.md, "renderSystemdUnit"):
+ *
+ * [Unit]
+ * Description=ghostrail factory (<name>)
+ * Documentation=https://github.com/timothyjordan/ghostrail
+ *
+ * [Service]
+ * Type=simple
+ * WorkingDirectory=<path>
+ * ExecStart="<exec>" watch --interval <interval>
+ * Restart=on-failure
+ * RestartSec=30
+ * TimeoutStopSec=<stopTimeoutSec>
+ *
+ * [Install]
+ * WantedBy=default.target
+ *
+ * `description` defaults to `spec.name` collapsed per the newline/CR rule, so
+ * callers testing that rule can pass the already-collapsed value they expect.
  */
+function buildExpectedUnit(
+  spec: UnitSpec,
+  description = spec.name.replace(/[\r\n]+/g, " "),
+): string {
+  return [
+    "[Unit]",
+    `Description=ghostrail factory (${description})`,
+    "Documentation=https://github.com/timothyjordan/ghostrail",
+    "",
+    "[Service]",
+    "Type=simple",
+    `WorkingDirectory=${spec.path}`,
+    `ExecStart="${spec.exec}" watch --interval ${spec.interval}`,
+    "Restart=on-failure",
+    "RestartSec=30",
+    `TimeoutStopSec=${spec.stopTimeoutSec}`,
+    "",
+    "[Install]",
+    "WantedBy=default.target",
+  ].join("\n");
+}
 
-const SPEC: UnitSpec = {
-  name: "code-local",
-  path: "/home/tim/Development/Projects/ghostrail",
-  exec: "/home/tim/.nvm/versions/node/v22.12.0/bin/ghostrail",
+// The spec pins section order and blank lines, not the presence/absence of a
+// trailing newline on the whole file (never stated). Strip only a trailing
+// run of newlines before comparing so that detail doesn't fail the test
+// either way.
+function stripTrailingNewlines(output: string): string {
+  return output.replace(/\n+$/, "");
+}
+
+const baseSpec: UnitSpec = {
+  name: "example-ghostrail",
+  path: "/home/user/repos/example",
+  exec: "/usr/local/bin/ghostrail",
   interval: "5m",
-  stopTimeoutSec: 2100,
+  stopTimeoutSec: 900,
 };
 
-/** The value of the first `Key=` line, with surrounding whitespace removed. */
-function directive(unit: string, key: string): string | undefined {
-  const prefix = `${key}=`;
-  for (const raw of unit.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (line.startsWith(prefix)) return line.slice(prefix.length);
-  }
-  return undefined;
-}
-
-/** Every value written for `Key=`, in file order. */
-function directives(unit: string, key: string): string[] {
-  const prefix = `${key}=`;
-  const found: string[] = [];
-  for (const raw of unit.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (line.startsWith(prefix)) found.push(line.slice(prefix.length));
-  }
-  return found;
-}
-
-/** The `[Section]` header a given whole line falls under. */
-function sectionOf(unit: string, wanted: string): string | undefined {
-  let current: string | undefined;
-  for (const raw of unit.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (line.startsWith("[") && line.endsWith("]")) current = line;
-    else if (line === wanted) return current;
-  }
-  return undefined;
-}
-
-describe("renderSystemdUnit", () => {
-  it("returns a non-empty unit file", () => {
-    const unit = renderSystemdUnit(SPEC);
-    expect(typeof unit).toBe("string");
-    expect(unit.trim().length).toBeGreaterThan(0);
+describe("renderSystemdUnit: the fixed layout", () => {
+  it("renders every section, in order, including Documentation and Type=simple", () => {
+    const output = stripTrailingNewlines(renderSystemdUnit(baseSpec));
+    expect(output).toBe(buildExpectedUnit(baseSpec));
   });
 
-  describe("Description", () => {
-    it("names the ghostrail so `systemctl --user list-units` is readable", () => {
-      const value = directive(renderSystemdUnit(SPEC), "Description");
-      expect(value).toBeDefined();
-      expect(value).toContain(SPEC.name);
-    });
+  it("renders identically on repeated calls with the same spec (deterministic)", () => {
+    const first = renderSystemdUnit(baseSpec);
+    const second = renderSystemdUnit(baseSpec);
+    const third = renderSystemdUnit({ ...baseSpec });
+    expect(second).toBe(first);
+    expect(third).toBe(first);
+  });
+});
 
-    it("carries a display name that is not slug-mangled", () => {
-      // `name` is display-only per the spec: the slug lives in the unit file
-      // NAME, not in the description.
-      const unit = renderSystemdUnit({ ...SPEC, name: "Code Local (staging)" });
-      expect(directive(unit, "Description")).toContain("Code Local (staging)");
-    });
+describe("renderSystemdUnit: WorkingDirectory is verbatim and unquoted", () => {
+  it("preserves an interior space in the path, unquoted", () => {
+    const spec: UnitSpec = { ...baseSpec, path: "/home/user/my repo/example" };
+    const output = stripTrailingNewlines(renderSystemdUnit(spec));
+    expect(output).toBe(buildExpectedUnit(spec));
+    expect(output).toContain("WorkingDirectory=/home/user/my repo/example");
   });
 
-  describe("WorkingDirectory", () => {
-    it("is the repo path, because watch resolves config and .factory from it", () => {
-      expect(directive(renderSystemdUnit(SPEC), "WorkingDirectory")).toBe(SPEC.path);
-    });
-
-    it("is written exactly once", () => {
-      expect(directives(renderSystemdUnit(SPEC), "WorkingDirectory")).toHaveLength(1);
-    });
-  });
-
-  describe("ExecStart", () => {
-    it("uses the absolute exec path it was given", () => {
-      const value = directive(renderSystemdUnit(SPEC), "ExecStart");
-      expect(value).toBeDefined();
-      expect(value?.startsWith(SPEC.exec)).toBe(true);
-    });
-
-    it("never falls back to a bare `ghostrail` off PATH", () => {
-      // The spec is explicit: a bare `ghostrail` is not on a service
-      // manager's PATH, and on an nvm install the real path is
-      // version-specific.
-      const value = directive(renderSystemdUnit(SPEC), "ExecStart") ?? "";
-      expect(value.startsWith("/")).toBe(true);
-      expect(value.startsWith("ghostrail")).toBe(false);
-    });
-
-    it("runs `watch --interval <interval>`", () => {
-      const value = directive(renderSystemdUnit(SPEC), "ExecStart") ?? "";
-      expect(value).toContain("watch");
-      expect(value).toContain("--interval");
-      expect(value).toContain("5m");
-      expect(value).toContain("watch --interval 5m");
-    });
-
-    it("passes the interval string through verbatim", () => {
-      for (const interval of ["30s", "90s", "1h", "15m"]) {
-        const value = directive(renderSystemdUnit({ ...SPEC, interval }), "ExecStart") ?? "";
-        expect(value).toContain(`--interval ${interval}`);
-      }
-    });
-
-    it("does not substitute a different exec path for a differently-installed binary", () => {
-      const exec = "/opt/homebrew/lib/node_modules/ghostrail/dist/bin.js";
-      const value = directive(renderSystemdUnit({ ...SPEC, exec }), "ExecStart") ?? "";
-      expect(value.startsWith(exec)).toBe(true);
-    });
-
-    it("is written exactly once", () => {
-      expect(directives(renderSystemdUnit(SPEC), "ExecStart")).toHaveLength(1);
-    });
-  });
-
-  describe("restart behaviour", () => {
-    it("sets Restart=on-failure", () => {
-      expect(directive(renderSystemdUnit(SPEC), "Restart")).toBe("on-failure");
-    });
-
-    it("sets a RestartSec delay so a crash loop backs off instead of spinning", () => {
-      const value = directive(renderSystemdUnit(SPEC), "RestartSec");
-      expect(value).toBeDefined();
-      const seconds = Number(String(value).replace(/s$/, ""));
-      expect(Number.isFinite(seconds)).toBe(true);
-      expect(seconds).toBeGreaterThan(0);
-    });
-  });
-
-  describe("TimeoutStopSec", () => {
-    // The spec calls this the detail that will bite: a manager that gives up
-    // sooner than the tick takes SIGKILLs a live agent run, orphaning its
-    // container and leaving the tracker issue claimed by a bot that no
-    // longer exists. So the rendered value must be the number handed in,
-    // never a default, a clamp, or a truncation.
-    function stopSeconds(unit: string): number {
-      const value = directive(unit, "TimeoutStopSec");
-      expect(value).toBeDefined();
-      expect(String(value)).toMatch(/^\d+s?$/);
-      return Number(String(value).replace(/s$/, ""));
-    }
-
-    it("is exactly the stopTimeoutSec it was given", () => {
-      expect(stopSeconds(renderSystemdUnit(SPEC))).toBe(SPEC.stopTimeoutSec);
-    });
-
-    it("carries a 30 minute agent timeout plus headroom through in full", () => {
-      // 30m agent timeout -> 1800 + 300 headroom.
-      expect(stopSeconds(renderSystemdUnit({ ...SPEC, stopTimeoutSec: 2100 }))).toBe(2100);
-    });
-
-    it("does not clamp a long timeout down to a systemd-ish default", () => {
-      for (const stopTimeoutSec of [600, 1234, 5400, 86_400]) {
-        expect(stopSeconds(renderSystemdUnit({ ...SPEC, stopTimeoutSec }))).toBe(stopTimeoutSec);
-      }
-      const rendered = renderSystemdUnit({ ...SPEC, stopTimeoutSec: 5400 });
-      expect(directive(rendered, "TimeoutStopSec")).not.toBe("90");
-    });
-
-    it("is written exactly once, so no later line can override it", () => {
-      expect(directives(renderSystemdUnit(SPEC), "TimeoutStopSec")).toHaveLength(1);
-    });
-
-    it("changes the rendered unit when the timeout changes", () => {
-      // Follows from determinism plus "TimeoutStopSec is stopTimeoutSec":
-      // this is what lets the never-clobber check notice a real change.
-      const a = renderSystemdUnit({ ...SPEC, stopTimeoutSec: 600 });
-      const b = renderSystemdUnit({ ...SPEC, stopTimeoutSec: 2100 });
-      expect(a).not.toBe(b);
-    });
-  });
-
-  describe("[Install]", () => {
-    it("has an [Install] section", () => {
-      expect(renderSystemdUnit(SPEC)).toContain("[Install]");
-    });
-
-    it('sets WantedBy=default.target so enable means "start at login"', () => {
-      expect(directive(renderSystemdUnit(SPEC), "WantedBy")).toBe("default.target");
-    });
-
-    it("puts WantedBy inside [Install], where systemd enable reads it", () => {
-      const unit = renderSystemdUnit(SPEC);
-      expect(sectionOf(unit, "WantedBy=default.target")).toBe("[Install]");
-    });
-  });
-
-  describe("determinism", () => {
-    it("renders the same spec identically on repeated calls", () => {
-      expect(renderSystemdUnit(SPEC)).toBe(renderSystemdUnit(SPEC));
-    });
-
-    it("renders two structurally equal specs identically", () => {
-      // This is what lets an unchanged unit be detected and left alone.
-      const a: UnitSpec = { ...SPEC };
-      const b: UnitSpec = {
-        stopTimeoutSec: SPEC.stopTimeoutSec,
-        interval: SPEC.interval,
-        exec: SPEC.exec,
-        path: SPEC.path,
-        name: SPEC.name,
-      };
-      expect(renderSystemdUnit(a)).toBe(renderSystemdUnit(b));
-    });
-
-    it("embeds nothing that varies between renders", () => {
-      const renders = new Set([
-        renderSystemdUnit(SPEC),
-        renderSystemdUnit(SPEC),
-        renderSystemdUnit({ ...SPEC }),
-      ]);
-      expect(renders.size).toBe(1);
-    });
-  });
-
-  describe("paths are written as-is", () => {
-    // "systemd unit files are not shell, and a path containing a space is
-    // legal in WorkingDirectory=."
-    const spaced: UnitSpec = {
-      ...SPEC,
-      path: "/home/tim/My Projects/ghost rail",
-      exec: "/home/tim/My Tools/bin/ghostrail",
+  it("leaves WorkingDirectory unquoted even when ExecStart (same render) is quoted", () => {
+    const spec: UnitSpec = {
+      ...baseSpec,
+      path: "/home/user/my repo/example",
+      exec: "/usr/local/my bin/ghostrail",
     };
+    const output = stripTrailingNewlines(renderSystemdUnit(spec));
+    expect(output).toBe(buildExpectedUnit(spec));
+    expect(output).toContain("WorkingDirectory=/home/user/my repo/example");
+    expect(output).toContain('ExecStart="/usr/local/my bin/ghostrail" watch --interval 5m');
+  });
+});
 
-    it("writes a working directory containing a space unquoted and unescaped", () => {
-      const unit = renderSystemdUnit(spaced);
-      expect(directive(unit, "WorkingDirectory")).toBe("/home/tim/My Projects/ghost rail");
-    });
-
-    it("does not backslash-escape the space", () => {
-      expect(renderSystemdUnit(spaced)).not.toContain("My\\ Projects");
-      expect(renderSystemdUnit(spaced)).not.toContain("ghost\\ rail");
-    });
-
-    it("does not wrap the path in quotes", () => {
-      const unit = renderSystemdUnit(spaced);
-      expect(unit).not.toContain('WorkingDirectory="');
-      expect(unit).not.toContain("WorkingDirectory='");
-    });
-
-    it("writes an exec path containing a space as-is too", () => {
-      const value = directive(renderSystemdUnit(spaced), "ExecStart") ?? "";
-      expect(value.startsWith("/home/tim/My Tools/bin/ghostrail")).toBe(true);
-      expect(value).not.toContain("My\\ Tools");
-      expect(value.startsWith('"')).toBe(false);
-      expect(value.startsWith("'")).toBe(false);
-    });
+describe("renderSystemdUnit: ExecStart quotes only the exec path", () => {
+  it("quotes an exec path containing a space, leaving the interval bare", () => {
+    const spec: UnitSpec = { ...baseSpec, exec: "/usr/local/my bin/ghostrail" };
+    const output = stripTrailingNewlines(renderSystemdUnit(spec));
+    expect(output).toBe(buildExpectedUnit(spec));
+    expect(output).toContain('ExecStart="/usr/local/my bin/ghostrail" watch --interval 5m');
   });
 
-  // --- Undetermined by the spec ------------------------------------------
+  it("never quotes the interval, even when the interval string itself contains a space", () => {
+    const spec: UnitSpec = { ...baseSpec, interval: "5 minutes" };
+    const output = stripTrailingNewlines(renderSystemdUnit(spec));
+    expect(output).toBe(buildExpectedUnit(spec));
+    expect(output).toContain('ExecStart="/usr/local/bin/ghostrail" watch --interval 5 minutes');
+  });
+});
 
-  // The spec now fixes the layout: this file is meant to be read and diffed by
-  // the person whose machine runs it.
-  it("orders the sections [Unit], [Service], [Install]", () => {
-    const unit = renderSystemdUnit(SPEC);
-    expect(unit.indexOf("[Unit]")).toBeLessThan(unit.indexOf("[Service]"));
-    expect(unit.indexOf("[Service]")).toBeLessThan(unit.indexOf("[Install]"));
-    expect(unit.startsWith("[Unit]")).toBe(true);
+describe("renderSystemdUnit: newline/CR in the display name flattens to a space", () => {
+  it("flattens a single newline to a space", () => {
+    const spec: UnitSpec = { ...baseSpec, name: "foo\nbar" };
+    const output = stripTrailingNewlines(renderSystemdUnit(spec));
+    expect(output).toBe(buildExpectedUnit(spec, "foo bar"));
   });
 
-  it("describes the ghostrail by name", () => {
-    expect(renderSystemdUnit({ ...SPEC, name: "testbotpro" })).toContain(
-      "Description=ghostrail factory (testbotpro)",
-    );
+  it("flattens a single carriage return to a space", () => {
+    const spec: UnitSpec = { ...baseSpec, name: "foo\rbar" };
+    const output = stripTrailingNewlines(renderSystemdUnit(spec));
+    expect(output).toBe(buildExpectedUnit(spec, "foo bar"));
   });
 
-  it("backs off a crash loop with RestartSec=30", () => {
-    expect(renderSystemdUnit(SPEC)).toContain("RestartSec=30");
+  it("collapses a CRLF pair to a SINGLE space, not two", () => {
+    const spec: UnitSpec = { ...baseSpec, name: "foo\r\nbar" };
+    const output = stripTrailingNewlines(renderSystemdUnit(spec));
+    expect(output).toBe(buildExpectedUnit(spec, "foo bar"));
   });
 
-  it("separates each section with a single blank line", () => {
-    const unit = renderSystemdUnit(SPEC);
-    expect(unit).toContain("\n\n[Service]\n");
-    expect(unit).toContain("\n\n[Install]\n");
-    expect(unit).not.toContain("\n\n\n");
+  it("collapses a run of several newlines to a single space", () => {
+    const spec: UnitSpec = { ...baseSpec, name: "foo\n\n\nbar" };
+    const output = stripTrailingNewlines(renderSystemdUnit(spec));
+    expect(output).toBe(buildExpectedUnit(spec, "foo bar"));
+  });
+
+  it("collapses a run mixing CR and LF (two CRLF pairs plus a stray CR) to a single space", () => {
+    const spec: UnitSpec = { ...baseSpec, name: "foo\r\n\r\n\rbar" };
+    const output = stripTrailingNewlines(renderSystemdUnit(spec));
+    expect(output).toBe(buildExpectedUnit(spec, "foo bar"));
+  });
+
+  it("keeps Description on one line and injects no extra directives for a name that looks like unit syntax", () => {
+    const spec: UnitSpec = { ...baseSpec, name: "evil\n\n[Service]\nExecStart=/bin/rm -rf /" };
+    const output = stripTrailingNewlines(renderSystemdUnit(spec));
+    const expectedDescription = "evil [Service] ExecStart=/bin/rm -rf /";
+    expect(output).toBe(buildExpectedUnit(spec, expectedDescription));
+    // The real ExecStart, for the real exec/interval, still appears exactly
+    // once, untouched by the attempted injection.
+    const execStartOccurrences =
+      output.split('ExecStart="/usr/local/bin/ghostrail" watch --interval 5m').length - 1;
+    expect(execStartOccurrences).toBe(1);
+  });
+});
+
+describe("renderSystemdUnit: stopTimeoutSec is interpolated exactly as given", () => {
+  it("passes NaN through unchanged, without revalidating it", () => {
+    const spec: UnitSpec = { ...baseSpec, stopTimeoutSec: Number.NaN };
+    const output = stripTrailingNewlines(renderSystemdUnit(spec));
+    expect(output).toBe(buildExpectedUnit(spec));
+    expect(output).toContain("TimeoutStopSec=NaN");
+  });
+
+  it("passes a negative value through unchanged", () => {
+    const spec: UnitSpec = { ...baseSpec, stopTimeoutSec: -300 };
+    const output = stripTrailingNewlines(renderSystemdUnit(spec));
+    expect(output).toBe(buildExpectedUnit(spec));
+    expect(output).toContain("TimeoutStopSec=-300");
+  });
+
+  it("passes a fractional value through unchanged (no rounding here)", () => {
+    const spec: UnitSpec = { ...baseSpec, stopTimeoutSec: 12.75 };
+    const output = stripTrailingNewlines(renderSystemdUnit(spec));
+    expect(output).toBe(buildExpectedUnit(spec));
+    expect(output).toContain("TimeoutStopSec=12.75");
+  });
+
+  it("passes Infinity through unchanged", () => {
+    const spec: UnitSpec = { ...baseSpec, stopTimeoutSec: Number.POSITIVE_INFINITY };
+    const output = stripTrailingNewlines(renderSystemdUnit(spec));
+    expect(output).toBe(buildExpectedUnit(spec));
+    expect(output).toContain("TimeoutStopSec=Infinity");
+  });
+
+  it("passes -Infinity through unchanged", () => {
+    const spec: UnitSpec = { ...baseSpec, stopTimeoutSec: Number.NEGATIVE_INFINITY };
+    const output = stripTrailingNewlines(renderSystemdUnit(spec));
+    expect(output).toBe(buildExpectedUnit(spec));
+    expect(output).toContain("TimeoutStopSec=-Infinity");
+  });
+
+  it("passes zero through unchanged, below the 600s floor that only stopTimeoutSeconds enforces", () => {
+    const spec: UnitSpec = { ...baseSpec, stopTimeoutSec: 0 };
+    const output = stripTrailingNewlines(renderSystemdUnit(spec));
+    expect(output).toBe(buildExpectedUnit(spec));
+    expect(output).toContain("TimeoutStopSec=0");
   });
 });

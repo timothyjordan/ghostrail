@@ -2,182 +2,185 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { type UnitSpec, renderSystemdUnit } from "../../src/service/unit.js";
 
-/**
- * Properties drawn from the spec's claims about `renderSystemdUnit`:
- * it is deterministic (that is what lets an unchanged unit be recognised),
- * `ExecStart` carries the absolute exec path it was given, `WorkingDirectory`
- * is the repo path written as-is, and `TimeoutStopSec` is the stop timeout it
- * was handed rather than anything derived or defaulted.
- */
+// --- Generators -------------------------------------------------------
+//
+// Scoped to what the spec pins, per specs/ghostrail-start.spec.md
+// ("renderSystemdUnit"). Explicitly out of scope, and so excluded from every
+// generator below (never generated, not even as a skipped case): a quote in
+// the exec path, and leading/trailing whitespace in path or exec.
 
-const SEG_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ._-".split("");
+const printableChar = fc.integer({ min: 0x20, max: 0x7e }).map((n) => String.fromCharCode(n));
+const printableNonSpaceChar = fc
+  .integer({ min: 0x21, max: 0x7e })
+  .map((n) => String.fromCharCode(n));
+const printableNonQuoteChar = printableChar.filter((c) => c !== '"');
+const printableNonSpaceNonQuoteChar = printableNonSpaceChar.filter((c) => c !== '"');
 
-const segment = fc
-  .array(fc.constantFrom(...SEG_CHARS), { minLength: 1, maxLength: 10 })
+// A path: printable, no leading/trailing whitespace (out of scope), interior
+// spaces allowed. No newlines: the spec only defines newline handling for the
+// display name.
+const pathArb = fc
+  .tuple(printableNonSpaceChar, fc.array(printableChar, { maxLength: 20 }), printableNonSpaceChar)
+  .map(([first, middle, last]) => `${first}${middle.join("")}${last}`);
+
+// An exec path: like a path, but never containing a quote (out of scope).
+const execArb = fc
+  .tuple(
+    printableNonSpaceNonQuoteChar,
+    fc.array(printableNonQuoteChar, { maxLength: 20 }),
+    printableNonSpaceNonQuoteChar,
+  )
+  .map(([first, middle, last]) => `${first}${middle.join("")}${last}`);
+
+const intervalArb = fc
+  .array(printableChar, { minLength: 1, maxLength: 12 })
   .map((cs) => cs.join(""));
 
-/** Absolute paths, including ones with spaces: the spec says those are legal. */
-const absPath = fc
-  .array(segment, { minLength: 1, maxLength: 4 })
-  .map((parts) => `/${parts.join("/")}`);
+// A display name: mostly printable characters, occasionally a lone \n or \r,
+// so runs of them (including CRLF pairs, and runs touching the start/end)
+// come up under fuzzing.
+const nameCharArb = fc.oneof(
+  { weight: 8, arbitrary: printableChar },
+  { weight: 1, arbitrary: fc.constant("\n") },
+  { weight: 1, arbitrary: fc.constant("\r") },
+);
+const nameArb = fc.array(nameCharArb, { minLength: 1, maxLength: 40 }).map((cs) => cs.join(""));
 
-const interval = fc.constantFrom("30s", "90s", "5m", "15m", "1h", "2h30m");
+// stopTimeoutSec: the renderer interpolates it exactly as given, including
+// values stopTimeoutSeconds would never itself produce.
+const numberArb = fc.oneof(
+  fc.integer({ min: -100_000, max: 100_000 }),
+  fc.constantFrom(
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    0,
+    -0,
+    0.5,
+    -0.5,
+    600,
+    899.9,
+    12345.6789,
+    -1,
+  ),
+);
 
-/** A realistic spec: the shape `start` actually hands the renderer. */
-const realisticSpec: fc.Arbitrary<UnitSpec> = fc.record({
-  name: fc.string({ minLength: 1, maxLength: 30 }).filter((s) => !/[\r\n]/.test(s)),
-  path: absPath,
-  exec: absPath,
-  interval,
-  stopTimeoutSec: fc.integer({ min: 600, max: 604_800 }),
+const specArb: fc.Arbitrary<UnitSpec> = fc.record({
+  name: nameArb,
+  path: pathArb,
+  exec: execArb,
+  interval: intervalArb,
+  stopTimeoutSec: numberArb,
 });
 
-/** A hostile spec: anything the type system permits. */
-const anySpec: fc.Arbitrary<UnitSpec> = fc.record({
-  name: fc.string(),
-  path: fc.string(),
-  exec: fc.string(),
-  interval: fc.string(),
-  stopTimeoutSec: fc.integer({ min: -10_000, max: 10_000_000 }),
-});
+// --- Model (built only from the spec's fenced code block) -------------
 
-function directive(unit: string, key: string): string | undefined {
-  const prefix = `${key}=`;
-  for (const raw of unit.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (line.startsWith(prefix)) return line.slice(prefix.length);
-  }
-  return undefined;
+function collapseNewlines(name: string): string {
+  return name.replace(/[\r\n]+/g, " ");
 }
 
-describe("renderSystemdUnit properties", () => {
-  it("never throws, for any spec the type permits", () => {
+function buildExpectedUnit(spec: UnitSpec): string {
+  return [
+    "[Unit]",
+    `Description=ghostrail factory (${collapseNewlines(spec.name)})`,
+    "Documentation=https://github.com/timothyjordan/ghostrail",
+    "",
+    "[Service]",
+    "Type=simple",
+    `WorkingDirectory=${spec.path}`,
+    `ExecStart="${spec.exec}" watch --interval ${spec.interval}`,
+    "Restart=on-failure",
+    "RestartSec=30",
+    `TimeoutStopSec=${spec.stopTimeoutSec}`,
+    "",
+    "[Install]",
+    "WantedBy=default.target",
+  ].join("\n");
+}
+
+function stripTrailingNewlines(output: string): string {
+  return output.replace(/\n+$/, "");
+}
+
+// --- Properties ---------------------------------------------------------
+
+describe("renderSystemdUnit property: full layout matches the spec's model", () => {
+  it("renders the fixed layout exactly, for any in-scope spec, with newline/CR runs in the name collapsed to one space", () => {
     fc.assert(
-      fc.property(anySpec, (spec) => {
-        expect(() => renderSystemdUnit(spec)).not.toThrow();
+      fc.property(specArb, (spec) => {
+        const actual = stripTrailingNewlines(renderSystemdUnit(spec));
+        expect(actual).toBe(buildExpectedUnit(spec));
       }),
     );
   });
+});
 
-  it("always returns a string", () => {
+describe("renderSystemdUnit property: WorkingDirectory is verbatim and unquoted", () => {
+  it("writes WorkingDirectory as the exact path, no quotes, regardless of interior spaces", () => {
     fc.assert(
-      fc.property(anySpec, (spec) => {
-        expect(typeof renderSystemdUnit(spec)).toBe("string");
-      }),
-    );
-  });
-
-  it("is deterministic: repeated calls with the same spec render identically", () => {
-    fc.assert(
-      fc.property(anySpec, (spec) => {
-        expect(renderSystemdUnit(spec)).toBe(renderSystemdUnit(spec));
-      }),
-    );
-  });
-
-  it("is deterministic across distinct but structurally equal spec objects", () => {
-    fc.assert(
-      fc.property(realisticSpec, (spec) => {
-        const copy: UnitSpec = {
-          stopTimeoutSec: spec.stopTimeoutSec,
-          interval: spec.interval,
-          exec: spec.exec,
-          path: spec.path,
-          name: spec.name,
-        };
-        expect(renderSystemdUnit(copy)).toBe(renderSystemdUnit(spec));
-      }),
-    );
-  });
-
-  it("always contains the exec path it was given, on ExecStart", () => {
-    fc.assert(
-      fc.property(realisticSpec, (spec) => {
-        const unit = renderSystemdUnit(spec);
-        expect(unit).toContain(spec.exec);
-        expect(directive(unit, "ExecStart")?.startsWith(spec.exec)).toBe(true);
-      }),
-    );
-  });
-
-  it("always contains the stop timeout it was given, on TimeoutStopSec", () => {
-    fc.assert(
-      fc.property(realisticSpec, (spec) => {
-        const value = directive(renderSystemdUnit(spec), "TimeoutStopSec");
-        expect(value).toBeDefined();
-        expect(String(value)).toMatch(/^\d+s?$/);
-        expect(Number(String(value).replace(/s$/, ""))).toBe(spec.stopTimeoutSec);
-      }),
-    );
-  });
-
-  it("always writes the repo path verbatim as WorkingDirectory", () => {
-    fc.assert(
-      // The spec scopes this to paths without leading or trailing whitespace:
-      // systemd trims a directive value, so those cannot be represented at all.
       fc.property(
-        realisticSpec.filter((spec) => spec.path.trim() === spec.path),
-        (spec) => {
-          expect(directive(renderSystemdUnit(spec), "WorkingDirectory")).toBe(spec.path);
+        pathArb,
+        execArb,
+        intervalArb,
+        numberArb,
+        nameArb,
+        (path, exec, interval, stopTimeoutSec, name) => {
+          const spec: UnitSpec = { name, path, exec, interval, stopTimeoutSec };
+          const output = renderSystemdUnit(spec);
+          expect(output).toContain(`\nWorkingDirectory=${path}\n`);
         },
       ),
     );
   });
+});
 
-  it("writes an interior space in a path unquoted and unescaped", () => {
-    const unit = renderSystemdUnit({
-      name: "n",
-      path: "/repos/my repo",
-      exec: "/usr/bin/ghostrail",
-      interval: "5m",
-      stopTimeoutSec: 600,
-    });
-    expect(unit).toContain("WorkingDirectory=/repos/my repo\n");
-    expect(unit).not.toContain("my\\ repo");
-    expect(unit).not.toContain('"/repos/my repo"');
-  });
-
-  it("cannot represent a path with trailing whitespace, as the spec states", () => {
-    // The bytes are verbatim, but systemd trims the value it reads back, so the
-    // unit will fail to start rather than silently work on the wrong directory.
-    const unit = renderSystemdUnit({
-      name: "n",
-      path: "/repo ",
-      exec: "/usr/bin/ghostrail",
-      interval: "5m",
-      stopTimeoutSec: 600,
-    });
-    expect(unit).toContain("WorkingDirectory=/repo \n");
-    expect(directive(unit, "WorkingDirectory")).toBe("/repo");
-  });
-
-  it("always carries every directive the spec enumerates", () => {
+describe("renderSystemdUnit property: ExecStart quotes only the exec path", () => {
+  it("quotes exactly the exec path and never the interval", () => {
     fc.assert(
-      fc.property(realisticSpec, (spec) => {
-        const unit = renderSystemdUnit(spec);
-        for (const key of [
-          "Description",
-          "WorkingDirectory",
-          "ExecStart",
-          "Restart",
-          "RestartSec",
-          "TimeoutStopSec",
-          "WantedBy",
-        ]) {
-          expect(directive(unit, key)).toBeDefined();
-        }
-        expect(directive(unit, "Restart")).toBe("on-failure");
-        expect(directive(unit, "WantedBy")).toBe("default.target");
-        expect(unit).toContain("[Install]");
-      }),
+      fc.property(
+        pathArb,
+        execArb,
+        intervalArb,
+        numberArb,
+        nameArb,
+        (path, exec, interval, stopTimeoutSec, name) => {
+          const spec: UnitSpec = { name, path, exec, interval, stopTimeoutSec };
+          const output = renderSystemdUnit(spec);
+          expect(output).toContain(`\nExecStart="${exec}" watch --interval ${interval}\n`);
+        },
+      ),
     );
   });
+});
 
-  it("always runs watch at the interval it was given", () => {
+describe("renderSystemdUnit property: stopTimeoutSec passes through untouched", () => {
+  it("interpolates stopTimeoutSec exactly as given, never re-validated (NaN, negative, fractional, infinite all pass)", () => {
     fc.assert(
-      fc.property(realisticSpec, (spec) => {
-        const value = directive(renderSystemdUnit(spec), "ExecStart") ?? "";
-        expect(value).toContain(`watch --interval ${spec.interval}`);
+      fc.property(
+        numberArb,
+        pathArb,
+        execArb,
+        intervalArb,
+        nameArb,
+        (stopTimeoutSec, path, exec, interval, name) => {
+          const spec: UnitSpec = { name, path, exec, interval, stopTimeoutSec };
+          const output = renderSystemdUnit(spec);
+          expect(output).toContain(`\nTimeoutStopSec=${stopTimeoutSec}\n`);
+        },
+      ),
+    );
+  });
+});
+
+describe("renderSystemdUnit property: determinism", () => {
+  it("renders identically for the same spec on repeated calls, and for a structurally-equal fresh object", () => {
+    fc.assert(
+      fc.property(specArb, (spec) => {
+        const first = renderSystemdUnit(spec);
+        const second = renderSystemdUnit(spec);
+        const third = renderSystemdUnit({ ...spec });
+        expect(second).toBe(first);
+        expect(third).toBe(first);
       }),
     );
   });

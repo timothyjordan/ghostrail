@@ -78,10 +78,22 @@ export function stopTimeoutSeconds(timeoutMs: number): number {
  * Paths are written as-is: a unit file is not shell, and a path containing a
  * space is legal in `WorkingDirectory=`.
  */
+/**
+ * Flatten a value onto one line for a directive that is one line.
+ *
+ * A display name comes from the repo's own `ghostrail.toml`, so this is not a
+ * hostile-input defence so much as keeping a malformed name from silently
+ * meaning something else: an embedded newline in `Description=` would end that
+ * directive and hand whatever followed to systemd as further unit directives.
+ */
+function oneLine(value: string): string {
+  return value.replace(/[\r\n]+/g, " ");
+}
+
 export function renderSystemdUnit(spec: UnitSpec): string {
   return `${[
     "[Unit]",
-    `Description=ghostrail factory (${spec.name})`,
+    `Description=ghostrail factory (${oneLine(spec.name)})`,
     "Documentation=https://github.com/timothyjordan/ghostrail",
     "",
     "[Service]",
@@ -89,7 +101,10 @@ export function renderSystemdUnit(spec: UnitSpec): string {
     `WorkingDirectory=${spec.path}`,
     // Absolute: a bare `ghostrail` is not on a service manager's PATH, and on
     // an nvm install the real path is version-specific.
-    `ExecStart=${spec.exec} watch --interval ${spec.interval}`,
+    // Quoted: systemd word-splits ExecStart, so an unquoted path containing a
+    // space would run the wrong binary with the rest as arguments. Unlike
+    // WorkingDirectory, this line is not taken verbatim.
+    `ExecStart="${spec.exec}" watch --interval ${spec.interval}`,
     "Restart=on-failure",
     "RestartSec=30",
     // Long enough for an in-flight tick to finish. See stopTimeoutSeconds.
@@ -142,7 +157,13 @@ export const DASHBOARD_UNIT = "ghostrail-dashboard.service";
  * Its stop timeout is short on purpose. A ghostrail needs minutes because an
  * in-flight tick is not interrupted; an HTTP server has nothing to protect.
  */
-export function renderDashboardUnit(exec: string, port: number, bind: string): string {
+export function renderDashboardUnit(
+  exec: string,
+  port: number,
+  bind: string,
+  token?: string,
+  allowNoToken?: boolean,
+): string {
   return `${[
     "[Unit]",
     "Description=ghostrail dashboard (all ghostrails)",
@@ -150,7 +171,24 @@ export function renderDashboardUnit(exec: string, port: number, bind: string): s
     "",
     "[Service]",
     "Type=simple",
-    `ExecStart=${exec} dashboard --port ${port} --bind ${bind}`,
+    // By environment, not on the command line: ExecStart shows up in
+    // `systemctl cat` and in `ps` for every user on the machine, and a token
+    // either of those reveals is not a token. The value is quoted so a token
+    // containing a space still round-trips; callers reject one containing a
+    // quote or backslash rather than half-escaping it here.
+    // Blank is absent, here as well as in the CLI. Writing
+    // `Environment=GHOSTRAIL_BOARD_TOKEN=` would set the variable to nothing,
+    // which is the blank-token case that made the dashboard accept everyone.
+    // The caller normalizes too; this is the surface that makes the promise.
+    ...(token === undefined || token.trim().length === 0
+      ? []
+      : [`Environment=GHOSTRAIL_BOARD_TOKEN="${token}"`]),
+    // Quoted for the same reason as the ghostrail unit's ExecStart.
+    `ExecStart="${exec}" dashboard --port ${port} --bind ${bind}${
+      allowNoToken === true && (token === undefined || token.trim().length === 0)
+        ? " --no-token"
+        : ""
+    }`,
     "Restart=on-failure",
     "RestartSec=10",
     "TimeoutStopSec=30",

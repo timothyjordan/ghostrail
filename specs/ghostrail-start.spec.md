@@ -115,13 +115,59 @@ which is what lets an unchanged unit be detected and left alone.
 - `WantedBy=default.target`, so `enable` means "start at login".
 
 **The layout is fixed**, because this file is meant to be read and diffed by the
-person whose machine it runs on: sections in the order `[Unit]`, `[Service]`,
-`[Install]`, one blank line between them, and a `Description` of exactly
-`ghostrail factory (<name>)`.
+person whose machine it runs on. In full, and in this order:
 
-Paths are written as-is, with no quoting or escaping. A unit file is not shell,
-and a path containing an **interior** space is legal in `WorkingDirectory=` and
-survives unchanged.
+```
+[Unit]
+Description=ghostrail factory (<name>)
+Documentation=https://github.com/timothyjordan/ghostrail
+
+[Service]
+Type=simple
+WorkingDirectory=<path>
+ExecStart="<exec>" watch --interval <interval>
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=<stopTimeoutSec>
+
+[Install]
+WantedBy=default.target
+```
+
+Written out rather than described, because "the layout is fixed" is only a
+promise anyone can check against if the layout is here to check against.
+
+Values are written as-is, with one exception, because the two directives that
+take a path do not read it the same way.
+
+`WorkingDirectory=` is taken verbatim: a unit file is not shell, so a path
+containing an **interior** space is legal there and survives unquoted.
+
+`ExecStart=` is **word-split** by systemd into a command and its arguments. An
+unquoted exec path containing a space would run the wrong binary with the rest
+handed to it as arguments, which is why **the exec path is quoted**, and only
+the exec path. Treating both directives the same was the earlier reading here,
+and it was wrong: "a unit file is not shell" is true of the value systemd
+stores, not of the one line it parses as a command.
+
+**A newline in the display name is flattened to a space.** `Description=` is one
+line, so an embedded newline would end the directive and hand everything after
+it to systemd as further unit directives. The name comes from the repo's own
+`ghostrail.toml`, so this is less a hostile-input defence than a refusal to let a
+malformed name quietly mean something other than what it says. Carriage returns
+go the same way, and a **run** of them collapses to a single space: a CRLF pair
+is one line break, so rendering it as two spaces would be an odd way to say so.
+
+**`stopTimeoutSec` is interpolated as given.** Deciding what a sane timeout is
+belongs to `stopTimeoutSeconds`, which callers use; re-validating it here would
+put the same rule in two places and let them disagree. This renderer stays a
+pure function of its arguments.
+
+**A quote in the exec path is out of scope**, like a path with leading or
+trailing whitespace below. The exec path is ghostrail's own resolved install
+path rather than anything a user types, quoting covers the case that actually
+occurs (a space), and escaping it properly would mean escaping every other value
+in the file too.
 
 **Leading and trailing whitespace is a real limitation, not a preserved value.**
 systemd trims a directive value, so a repo path ending in a space renders as
