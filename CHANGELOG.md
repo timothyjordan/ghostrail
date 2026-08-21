@@ -8,6 +8,31 @@ All notable changes to ghostrail are documented here. The format follows
 
 ### Added
 
+- **`ghostrail start`, `stop`, and `status`.** A ghostrail can now be kept
+  running as a user service instead of `ghostrail watch &`, which dies with the
+  shell. `start` offers each registered ghostrail, pre-answered from its `watch`
+  flag, records the answers, and makes the services match. `stop` takes them
+  down without touching `watch`, because "not running right now" and "should not
+  be running" are different statements. `status` prints what each one should be
+  doing beside what it is doing.
+
+  Units are per-ghostrail and keyed on a hash of the repo path, not the name.
+  Names are display-only and duplicate freely: two repos scaffolded from the
+  same template are both `code-local`, so keying on the name would give them one
+  unit between them and starting the second would silently hijack the first.
+
+  `TimeoutStopSec` is derived from each ghostrail's own `[guardrails].timeout`
+  plus headroom. `watchLoop` checks its abort signal *before* each tick, so a
+  SIGTERM mid-tick does not interrupt the running agent: the tick finishes
+  first. A service manager that gives up sooner SIGKILLs a live agent run,
+  orphaning its container and leaving the tracker issue claimed by a bot that no
+  longer exists.
+
+  An edited unit file is never overwritten, systemd is detected rather than
+  assumed, and a platform with no supported manager gets the `watch` command to
+  run by hand rather than a stack trace. launchd is detected but not yet
+  supported, so a mac user gets an accurate message instead of a wrong one.
+
 - **A central registry of ghostrails.** A repo ghostrail watches is *a
   ghostrail*; `~/.config/ghostrail/ghostrails.toml` records which ones this
   account knows about. `ghostrail init` registers the repo it scaffolds, and

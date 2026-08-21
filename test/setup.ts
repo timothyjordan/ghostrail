@@ -15,4 +15,17 @@ import process from "node:process";
  * Set here rather than per file so a test written later cannot reintroduce it
  * by forgetting to pass an env.
  */
-process.env.GHOSTRAIL_HOME = mkdtempSync(join(tmpdir(), "ghostrail-test-home-"));
+const testHome = mkdtempSync(join(tmpdir(), "ghostrail-test-home-"));
+process.env.GHOSTRAIL_HOME = testHome;
+
+/**
+ * Belt and braces for the same class of mistake, one layer down.
+ *
+ * `systemdUnitDir` falls back to the real `~/.config` when XDG_CONFIG_HOME is
+ * unset, so a command that installs a unit would write into the developer's
+ * live systemd directory. That happened: an early version of the start/stop
+ * tests left four enabled units crash-looping against deleted temp dirs. The
+ * real fix is the injectable ServiceManager, so a test never reaches systemctl
+ * at all; this makes the fallback harmless even if one slips through.
+ */
+process.env.XDG_CONFIG_HOME = testHome;

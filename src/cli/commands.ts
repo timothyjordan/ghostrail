@@ -69,6 +69,14 @@ import {
   writeSecretsFile,
 } from "../secrets/index.js";
 import {
+  type ManagerKind,
+  type ServiceManager,
+  type UnitSpec,
+  stopTimeoutSeconds,
+  systemdManager,
+  unitName,
+} from "../service/index.js";
+import {
   applySkillPlan,
   describePlan,
   pathCtx,
@@ -592,6 +600,252 @@ export async function cmdLs(
   if (rows.some((row) => row.health !== "ok")) {
     streams.out("\nsome entries no longer resolve. remove one by deleting its block from\n");
     streams.out(`${store.registryPath()}\n`);
+  }
+  return 0;
+}
+
+/** Resolve the absolute path of the running ghostrail binary, for a unit file. */
+function ghostrailExecPath(): string {
+  return process.argv[1] ?? "ghostrail";
+}
+
+/** A ghostrail's configured agent timeout, for the unit's stop timeout. */
+async function agentTimeoutMs(repo: string): Promise<number> {
+  const raw = await readIfPresent(join(repo, "ghostrail.toml"));
+  if (raw !== undefined) {
+    const parsed = parseConfig(raw);
+    if (parsed.ok) return parsed.value.guardrails.timeoutMs;
+  }
+  return 30 * 60_000;
+}
+
+/** Flags shared by start/stop/status: which ghostrails to act on. */
+interface SelectFlags {
+  all: boolean;
+  names: string[];
+  interval: string;
+  yes: boolean;
+}
+
+function parseSelectFlags(argv: readonly string[]): SelectFlags {
+  const flags: SelectFlags = { all: false, names: [], interval: "5m", yes: false };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const next = argv[i + 1];
+    if (arg === "--all" || arg === "-a") flags.all = true;
+    else if ((arg === "--name" || arg === "-n") && next !== undefined) {
+      flags.names.push(next);
+      i++;
+    } else if ((arg === "--interval" || arg === "-i") && next !== undefined) {
+      flags.interval = next;
+      i++;
+    } else if (arg === "--yes" || arg === "-y") flags.yes = true;
+  }
+  return flags;
+}
+
+/** Load the registry, reporting the two failure shapes distinctly. */
+async function loadRegistry(
+  store: GlobalStore,
+  streams: CommandStreams,
+): Promise<Ghostrail[] | undefined> {
+  const entries = await store.readRegistry();
+  if (entries === undefined) {
+    streams.err(`cannot parse ${store.registryPath()}\n`);
+    return undefined;
+  }
+  if (entries.length === 0) {
+    streams.out("no ghostrails registered yet\n");
+    streams.out("`ghostrail init <template>` registers one, and\n");
+    streams.out("`ghostrail init <template> --update` adopts an existing repo\n");
+  }
+  return entries;
+}
+
+/** Say what platform we are on when there is no service manager to use. */
+function explainNoManager(kind: ManagerKind, streams: CommandStreams, interval: string): void {
+  if (kind === "launchd") {
+    streams.err("this machine uses launchd, which ghostrail cannot install services for yet\n");
+  } else {
+    streams.err("no user service manager found (looked for systemd)\n");
+  }
+  streams.err(
+    `run a ghostrail by hand instead:\n  cd <repo> && ghostrail watch --interval ${interval}\n`,
+  );
+}
+
+/**
+ * `ghostrail start`: choose which ghostrails should be running, record that in
+ * the registry, and make the services match.
+ */
+export async function cmdStart(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  ask: Asker = askOnTerminal,
+  isTty: boolean = process.stdin.isTTY === true,
+  manager: ServiceManager = systemdManager(env as NodeJS.ProcessEnv),
+): Promise<number> {
+  const flags = parseSelectFlags(argv);
+  const store = globalStoreFor(env);
+  const entries = await loadRegistry(store, streams);
+  if (entries === undefined) return 1;
+  if (entries.length === 0) return 0;
+
+  // Which ghostrails should be watched after this command.
+  let chosen: Ghostrail[];
+  if (flags.all) {
+    chosen = [...entries];
+  } else if (flags.names.length > 0) {
+    const wanted = new Set(flags.names);
+    chosen = entries.filter((e) => wanted.has(e.name) || wanted.has(e.path));
+    const missing = flags.names.filter((n) => !entries.some((e) => e.name === n || e.path === n));
+    for (const name of missing) streams.err(`no registered ghostrail named ${name}\n`);
+    if (missing.length > 0) return 1;
+  } else if (isTty && !flags.yes) {
+    streams.out("Which ghostrails do you want to start?\n");
+    chosen = [];
+    for (const entry of entries) {
+      // Pre-answered from `watch`, so the prompt reflects the standing decision
+      // rather than asking it fresh every time.
+      if (await ask(`  ${entry.name}  (${entry.path})`, entry.watch)) chosen.push(entry);
+    }
+  } else {
+    chosen = entries.filter((e) => e.watch);
+  }
+
+  const chosenPaths = new Set(chosen.map((e) => e.path));
+
+  // The selection IS the watch flag. One piece of state, so the CLI, the
+  // dashboard, and the units cannot disagree about what should be running.
+  const updated = entries.map((e) => ({ ...e, watch: chosenPaths.has(e.path) }));
+  await store.writeRegistry(updated);
+
+  const kind = await manager.kind();
+  if (kind !== "systemd") {
+    explainNoManager(kind, streams, flags.interval);
+    return 1;
+  }
+
+  let failed = false;
+  for (const entry of updated) {
+    const unit = unitName(entry.name, entry.path);
+    if (!entry.watch) {
+      const error = await manager.disable(unit);
+      if (error === undefined) streams.out(`  stopped  ${entry.name}\n`);
+      continue;
+    }
+    if ((await ghostrailHealth(entry.path)) !== "ok") {
+      streams.err(`  skipped  ${entry.name}: ${entry.path} has no ghostrail.toml\n`);
+      failed = true;
+      continue;
+    }
+    const spec: UnitSpec = {
+      name: entry.name,
+      path: entry.path,
+      exec: ghostrailExecPath(),
+      interval: flags.interval,
+      stopTimeoutSec: stopTimeoutSeconds(await agentTimeoutMs(entry.path)),
+    };
+    const { outcome, file } = await manager.install(spec);
+    if (outcome === "hand-edited") {
+      streams.err(`  skipped  ${entry.name}: ${file} was edited; remove it to regenerate\n`);
+      failed = true;
+      continue;
+    }
+    const error = await manager.enable(unit);
+    if (error !== undefined) {
+      streams.err(`  failed   ${entry.name}: ${error}\n`);
+      failed = true;
+      continue;
+    }
+    streams.out(
+      `  started  ${entry.name}  (${outcome === "written" ? "new unit" : "unit unchanged"})\n`,
+    );
+  }
+
+  streams.out(
+    "\n`watch` ticks the fix queue only; `respond` and `triage` still need their own schedule\n",
+  );
+  return failed ? 1 : 0;
+}
+
+/** `ghostrail stop`: take ghostrails down without changing what should run. */
+export async function cmdStop(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  manager: ServiceManager = systemdManager(env as NodeJS.ProcessEnv),
+): Promise<number> {
+  const flags = parseSelectFlags(argv);
+  const store = globalStoreFor(env);
+  const entries = await loadRegistry(store, streams);
+  if (entries === undefined) return 1;
+  if (entries.length === 0) return 0;
+
+  const wanted = new Set(flags.names);
+  const targets =
+    flags.names.length > 0
+      ? entries.filter((e) => wanted.has(e.name) || wanted.has(e.path))
+      : entries.filter((e) => flags.all || e.watch);
+
+  if (targets.length === 0) {
+    streams.out("nothing to stop\n");
+    return 0;
+  }
+  const kind = await manager.kind();
+  if (kind !== "systemd") {
+    explainNoManager(kind, streams, flags.interval);
+    return 1;
+  }
+
+  // Say this before the first stop, not after: an in-flight tick is not
+  // interrupted, so this can sit for minutes and look hung.
+  streams.out("stopping; a ghostrail mid-tick finishes its run first, which can take minutes\n");
+  let failed = false;
+  for (const entry of targets) {
+    const error = await manager.disable(unitName(entry.name, entry.path));
+    if (error !== undefined) {
+      streams.err(`  failed   ${entry.name}: ${error}\n`);
+      failed = true;
+      continue;
+    }
+    streams.out(`  stopped  ${entry.name}\n`);
+  }
+  // Deliberately does not touch `watch`: "not running now" and "should not run"
+  // are different statements, and only the operator makes the second one.
+  return failed ? 1 : 0;
+}
+
+/** `ghostrail status`: what each ghostrail is doing, and what it should be doing. */
+export async function cmdStatus(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  manager: ServiceManager = systemdManager(env as NodeJS.ProcessEnv),
+): Promise<number> {
+  const store = globalStoreFor(env);
+  const entries = await loadRegistry(store, streams);
+  if (entries === undefined) return 1;
+  if (entries.length === 0) return 0;
+
+  const kind = await manager.kind();
+  const units = entries.map((e) => unitName(e.name, e.path));
+  const states = kind === "systemd" ? await manager.states(units) : new Map<string, string>();
+
+  const width = Math.max(...entries.map((e) => e.name.length));
+  for (const [i, entry] of entries.entries()) {
+    const unit = units[i] as string;
+    const state = kind === "systemd" ? (states.get(unit) ?? "unknown") : "unknown";
+    const health = await ghostrailHealth(entry.path);
+    const wants = entry.watch ? "watch" : "  off";
+    const note = health === "ok" ? "" : `  (${health})`;
+    streams.out(
+      `  ${wants}  ${state.padEnd(8)}  ${entry.name.padEnd(width)}  ${entry.path}${note}\n`,
+    );
+  }
+  if (kind !== "systemd") {
+    streams.out("\nno supported service manager here, so nothing is reported as running\n");
   }
   return 0;
 }
