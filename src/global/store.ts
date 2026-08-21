@@ -1,5 +1,6 @@
-import { readFile, readdir } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { type Ghostrail, REGISTRY_FILE, parseRegistry, renderRegistry } from "./registry.js";
 
 export interface GlobalEnv {
   GHOSTRAIL_HOME?: string;
@@ -58,6 +59,31 @@ export class GlobalStore {
     } catch {
       return [];
     }
+  }
+
+  registryPath(): string {
+    return join(this.dir, REGISTRY_FILE);
+  }
+
+  /**
+   * The registered ghostrails. `undefined` means the file exists but could not
+   * be trusted, which is deliberately different from `[]` (nothing registered
+   * yet): a caller must be able to tell "broken" from "empty" so it can say so.
+   */
+  async readRegistry(): Promise<Ghostrail[] | undefined> {
+    let raw: string;
+    try {
+      raw = await readFile(this.registryPath(), "utf8");
+    } catch {
+      return [];
+    }
+    return parseRegistry(raw);
+  }
+
+  /** Write the registry, creating the global dir if this is the first entry. */
+  async writeRegistry(entries: readonly Ghostrail[]): Promise<void> {
+    await mkdir(this.dir, { recursive: true });
+    await writeFile(this.registryPath(), renderRegistry(entries), "utf8");
   }
 
   /** An artifact's contents by name (with or without `.md`), or undefined. */

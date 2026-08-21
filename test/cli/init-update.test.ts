@@ -157,7 +157,16 @@ describe("init --update: writes nothing it cannot prove is untouched", () => {
     await cmdInit(["code-local", "--repo", repo, "--update"], second.streams);
 
     expect(await tree(repo)).toEqual(afterFirst);
-    expect(second.text()).toBe(first.text());
+    // Registering is a one-time side effect, so the second run says less: it
+    // must not re-register a ghostrail that is already known. Everything it
+    // reports about the files themselves is unchanged.
+    expect(second.text()).not.toContain("registered ghostrail");
+    const files = (text: string) =>
+      text
+        .split("\n")
+        .filter((line) => !line.startsWith("registered ghostrail"))
+        .join("\n");
+    expect(files(second.text())).toBe(files(first.text()));
   });
 });
 

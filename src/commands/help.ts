@@ -141,6 +141,14 @@ export const COMMANDS: readonly CommandHelp[] = [
     ],
   },
   {
+    name: "ls",
+    summary: "List the ghostrails this account knows about",
+    detail:
+      "Prints the repos ghostrail is set up for, from the registry in your global config dir, with each one's watch flag and whether its path still resolves. `ghostrail init` registers a new ghostrail, and `ghostrail init <template> --update` adopts a repo that was set up before the registry existed. A stale entry is reported, never removed for you.",
+    usage: "ghostrail ls",
+    options: [],
+  },
+  {
     name: "artifacts",
     summary: "List shared artifacts in the global store",
     detail:

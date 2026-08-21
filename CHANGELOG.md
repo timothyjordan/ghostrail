@@ -4,6 +4,40 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **A central registry of ghostrails.** A repo ghostrail watches is *a
+  ghostrail*; `~/.config/ghostrail/ghostrails.toml` records which ones this
+  account knows about. `ghostrail init` registers the repo it scaffolds, and
+  `ghostrail init --update` adopts one that predates the registry, which is how
+  an existing factory joins without re-scaffolding. `ghostrail ls` prints them
+  with each one's `watch` flag and whether its path still resolves.
+
+  Until now the only answer to "which repos is ghostrail set up for" was
+  "whichever directories you happen to run it in": everything lived in the repo,
+  and `init` wrote nothing outside it. This is the foundation `ghostrail start`
+  needs to have something to offer.
+
+  `watch` is *desired* state, not live state. One flag, so the CLI, the
+  dashboard, and the service units cannot disagree about what should be running.
+
+  Registration never fails a command: an unwritable config dir warns and the
+  scaffold still succeeds. Neither path ever changes `watch` on an entry that
+  already exists, so re-running `--update` cannot switch a ghostrail back on
+  after you deliberately turned it off.
+
+### Fixed
+
+- **The test suite could write into your real `~/.config/ghostrail/`.** Teaching
+  `init` to register a ghostrail exposed it immediately: one run left twenty
+  `/tmp` paths in a live registry. Commands default `env` to `process.env`, and
+  `resolveGlobalDir` honours `GHOSTRAIL_HOME`, so any test calling a command
+  without an isolated env reached the developer's own config. `test/setup.ts`
+  now points the global dir at a throwaway directory for the whole suite, so a
+  test written later cannot reintroduce it by forgetting.
+
 ## [0.8.0] - 2026-08-20
 
 A template improvement can finally reach a repo that customized its prompts, and
