@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { access, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { spawnCollect } from "../backend/proc.js";
@@ -25,6 +25,7 @@ import {
   buildTriageDeps,
   resolveRepoSlug,
 } from "../factory/build.js";
+import { type Ghostrail, findByPath, upsert } from "../global/registry.js";
 import { GlobalStore, resolveGlobalDir } from "../global/store.js";
 import {
   DEFAULT_FACTORY_IMAGE,
@@ -543,6 +544,58 @@ export async function cmdArtifacts(
   return 0;
 }
 
+/**
+ * How a registered ghostrail stands on disk. A stale entry is reported and
+ * never auto-pruned: an unmounted drive or a moved repo does not mean the
+ * operator stopped wanting that ghostrail, and quietly deleting their config to
+ * tidy a listing would be presumptuous.
+ */
+export type GhostrailHealth = "ok" | "no config" | "missing";
+
+/** Check one registered path without trusting the registry's own claims. */
+export async function ghostrailHealth(path: string): Promise<GhostrailHealth> {
+  if (!(await pathExists(path))) return "missing";
+  return (await pathExists(join(path, "ghostrail.toml"))) ? "ok" : "no config";
+}
+
+/** `ghostrail ls`: the ghostrails this account knows about. */
+export async function cmdLs(
+  _argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+): Promise<number> {
+  const store = globalStoreFor(env);
+  const entries = await store.readRegistry();
+
+  if (entries === undefined) {
+    streams.err(`cannot parse ${store.registryPath()}\n`);
+    streams.err("fix or remove it; a registry that does not parse is treated as none at all\n");
+    return 1;
+  }
+  if (entries.length === 0) {
+    streams.out("no ghostrails registered yet\n");
+    streams.out("`ghostrail init <template>` registers a new one, and\n");
+    streams.out("`ghostrail init <template> --update` adopts a repo set up before the registry\n");
+    return 0;
+  }
+
+  const rows = await Promise.all(
+    entries.map(async (entry) => ({ entry, health: await ghostrailHealth(entry.path) })),
+  );
+  const width = Math.max(...rows.map((row) => row.entry.name.length));
+  streams.out(`${store.registryPath()}\n\n`);
+  for (const { entry, health } of rows) {
+    const watch = entry.watch ? "watch" : "  off";
+    const note = health === "ok" ? "" : `  (${health})`;
+    streams.out(`  ${watch}  ${entry.name.padEnd(width)}  ${entry.path}${note}\n`);
+  }
+  if (rows.some((row) => row.health !== "ok")) {
+    streams.out("\nsome entries no longer resolve. remove one by deleting its block from\n");
+    streams.out(`${store.registryPath()}\n`);
+  }
+  return 0;
+}
+
 /** The quickstart templates bundled with the package. */
 export const TEMPLATES = ["code-local", "content-loop"] as const;
 
@@ -665,6 +718,69 @@ async function reportTemplateDiff(
   return 0;
 }
 
+/** The global store for this environment. */
+function globalStoreFor(env: CommandEnv): GlobalStore {
+  return new GlobalStore(
+    resolveGlobalDir(
+      { GHOSTRAIL_HOME: env.GHOSTRAIL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
+      homedir(),
+    ),
+  );
+}
+
+/** A ghostrail's display name: `[factory].name`, else the directory. */
+async function ghostrailName(repo: string): Promise<string> {
+  const raw = await readIfPresent(join(repo, "ghostrail.toml"));
+  if (raw !== undefined) {
+    const parsed = parseConfig(raw);
+    if (parsed.ok && parsed.value.factory.name.length > 0) return parsed.value.factory.name;
+  }
+  return basename(repo);
+}
+
+/**
+ * Record this repo in the ghostrails registry, so `start` and the board have
+ * something to list. Adding only: an entry that already exists is left exactly
+ * as it is, because re-running `init --update` must not switch `watch` back on
+ * for a ghostrail the operator deliberately turned off.
+ *
+ * Never fails the command. Scaffolding the repo is the job; registering it is a
+ * convenience, and aborting a good scaffold over an unwritable config dir would
+ * be the worse trade.
+ */
+async function registerGhostrail(
+  repo: string,
+  env: CommandEnv,
+  streams: CommandStreams,
+): Promise<void> {
+  const store = globalStoreFor(env);
+  const path = resolve(repo);
+  try {
+    const entries = await store.readRegistry();
+    if (entries === undefined) {
+      streams.err(
+        `note: ${store.registryPath()} could not be parsed, so this ghostrail was not registered\n`,
+      );
+      return;
+    }
+    if (findByPath(entries, path) !== undefined) return;
+    const entry: Ghostrail = {
+      name: await ghostrailName(repo),
+      path,
+      added: new Date().toISOString().slice(0, 10),
+      watch: true,
+    };
+    await store.writeRegistry(upsert(entries, entry));
+    streams.out(`registered ghostrail "${entry.name}" (${path})\n`);
+  } catch (error) {
+    streams.err(
+      `note: could not register this ghostrail: ${
+        error instanceof Error ? error.message : String(error)
+      }\n`,
+    );
+  }
+}
+
 /**
  * Prompt paths a config file names, by role. `undefined` when the file cannot
  * be read or parsed, which is a different thing from a config that names no
@@ -698,6 +814,7 @@ async function applyTemplateUpdate(
   srcDir: string,
   repo: string,
   streams: CommandStreams,
+  env: CommandEnv,
 ): Promise<number> {
   const manifest = await readManifest(repo);
   const rels = await scaffoldFiles(srcDir);
@@ -772,6 +889,8 @@ async function applyTemplateUpdate(
     await writeManifest(repo, mergeManifest(manifest, template, VERSION, written));
   }
 
+  await registerGhostrail(repo, env, streams);
+
   streams.out("\n");
   if (took > 0) streams.out(`took ${took} file(s) you had not edited\n`);
   if (pending === 0) {
@@ -796,6 +915,7 @@ export async function cmdInit(
   argv: readonly string[],
   streams: CommandStreams,
   cwd = process.cwd(),
+  env: CommandEnv = process.env,
 ): Promise<number> {
   let template: string | undefined;
   let repo = cwd;
@@ -839,7 +959,7 @@ export async function cmdInit(
   const srcDir = join(templatesDir(), template);
   if (update) {
     try {
-      return await applyTemplateUpdate(template, srcDir, repo, streams);
+      return await applyTemplateUpdate(template, srcDir, repo, streams, env);
     } catch (error) {
       streams.err(
         `init --update failed: ${error instanceof Error ? error.message : String(error)}\n`,
@@ -905,7 +1025,7 @@ export async function cmdInit(
     );
   }
   streams.out("\n");
-  // A pointer, not an action: init does not write outside the repo's own files.
+  await registerGhostrail(repo, env, streams);
   streams.out("next: `ghostrail skill` installs the /ghostrail skill for your coding agent,\n");
   streams.out("      then run `/ghostrail customize` there to tailor the prompts to this repo\n");
   return 0;
