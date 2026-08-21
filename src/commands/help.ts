@@ -165,6 +165,10 @@ export const COMMANDS: readonly CommandHelp[] = [
       "  -i, --interval <dur>  Poll interval for the service (default: 5m)",
       "  -y, --yes             Do not prompt; use each ghostrail's watch flag",
       "      --no-dashboard    Do not start the cross-ghostrail dashboard",
+      "      --dashboard-bind <addr>   Address the dashboard binds (default: 127.0.0.1)",
+      "      --dashboard-port <n>      Port the dashboard binds (default: 5051)",
+      "      --dashboard-token <tok>   Required to bind the dashboard off loopback",
+      "      --dashboard-no-token      Serve it off loopback unauthenticated (a token wins)",
     ],
   },
   {
