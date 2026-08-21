@@ -4,6 +4,31 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`ghostrail install` offers to keep your ghostrails running.** It already
+  asks about the two things it cannot infer, the factory image and the
+  credentials file; keeping a factory running is the obvious next item, and
+  until now nobody learned it was possible without going looking.
+
+  It follows the conventions already there: `--start` / `--no-start` decide it
+  outright with the negative winning whatever the order, otherwise it asks, and
+  only on a TTY so a Dockerfile or CI install never blocks on stdin. It
+  **defaults to no**, because every other offer's default reflects how safe it
+  is to say yes and this one starts background processes that poll a tracker and
+  spend money.
+
+  Accepting runs `start` non-interactively over whatever is already marked
+  `watch`. The registry records which ghostrails should run, and an installer is
+  the wrong place to relitigate that.
+
+  **The offer is skipped entirely when nothing is registered**, which is the
+  common case for a first install. That makes this mostly useful on a reinstall
+  or an upgrade, and the honest first-run sequence is still `install`, then
+  `init`, then `start`.
+
 ## [0.10.0] - 2026-08-21
 
 One place to see every ghostrail, started and stopped with them.
