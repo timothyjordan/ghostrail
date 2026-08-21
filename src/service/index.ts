@@ -14,6 +14,8 @@ export {
 } from "./manager.js";
 export {
   type UnitSpec,
+  DASHBOARD_UNIT,
+  renderDashboardUnit,
   parseUnitStates,
   renderSystemdUnit,
   stopTimeoutSeconds,

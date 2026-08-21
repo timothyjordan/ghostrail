@@ -4,6 +4,43 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **A cross-ghostrail dashboard, started and stopped with the ghostrails.**
+  `ghostrail start` now brings up a dashboard alongside them, `stop` takes it
+  down, and `status` lists it, so "what is this account running" has one answer
+  rather than two. `--no-dashboard` skips it for a headless machine.
+
+  It gets the same shape that already works: `watch` is the foreground per-repo
+  process a ghostrail's unit invokes, and `ghostrail dashboard` is the
+  foreground cross-ghostrail server the one shared dashboard unit invokes. Most
+  people will never type it.
+
+  The page shows every registered ghostrail with its `watch` flag as a checkbox,
+  live service state, health, and recent runs from that ghostrail's own
+  `.factory`. The checkbox is *desired* state and the page says so: a ticked box
+  beside an inactive unit reads as "will start", not "running".
+
+  `ghostrail board` and `ghostrail watch` are untouched, still single-repo and
+  still run from the repo directory.
+
+  The write route sets the `watch` flag and nothing else. It never starts or
+  stops anything, so the worst a compromised dashboard can do is change which
+  ghostrails come up next time rather than spend money, and it refuses a path
+  that is not already registered rather than letting HTTP register arbitrary
+  filesystem paths.
+
+  **A CSRF guard ships with it.** The token story is inherited from `board`
+  unchanged, which means no token on a loopback bind, so without this any
+  website the operator visited could POST a form to the port and flip their
+  watch flags. A request is refused when `Sec-Fetch-Site` says it is not
+  same-origin, or when the content type is one of the three a form can send
+  without a preflight. Every value of a repeated header counts, not the first,
+  so leading with an innocent spelling cannot walk past it. TJ-1554 holds the
+  wider auth question.
+
 ## [0.9.0] - 2026-08-21
 
 ghostrail knows which repos it is set up for, and can keep them running.

@@ -1,0 +1,109 @@
+import type { IncomingHttpHeaders } from "node:http";
+
+/**
+ * Pure routing and request vetting for the cross-ghostrail dashboard. Split
+ * from the server so the parts worth being careful about, especially the write
+ * route's guard, are testable without a socket.
+ */
+
+export type DashboardRoute =
+  | { kind: "page" }
+  | { kind: "ghostrails" }
+  | { kind: "watch" }
+  | { kind: "notfound" };
+
+/** Map a request pathname to a route. Total; never throws. */
+export function parseDashboardRoute(pathname: string): DashboardRoute {
+  const parts = pathname.split("/").filter((p) => p.length > 0);
+  // Nothing but slashes is the root. `//` reaching a server is unusual but a
+  // proxy or a hand-built link produces it, and serving the page beats a 404
+  // for something that means the root by every reading.
+  if (parts.length === 0) return { kind: "page" };
+  if (parts[0] !== "api" || parts.length !== 2) return { kind: "notfound" };
+  if (parts[1] === "ghostrails") return { kind: "ghostrails" };
+  if (parts[1] === "watch") return { kind: "watch" };
+  return { kind: "notfound" };
+}
+
+/**
+ * Every value for a header, case-insensitively.
+ *
+ * All of them, not the first. Node hands back an array for a repeated header,
+ * and a guard that inspects only `value[0]` can be walked past by sending the
+ * innocent spelling first. For a check whose whole job is refusing a request,
+ * "any value looks like an attack" is the only safe reading.
+ *
+ * Case-insensitive on the name because Node lowercases them but a hand-built
+ * object does not have to.
+ */
+function headerValues(headers: IncomingHttpHeaders, name: string): string[] {
+  const wanted = name.toLowerCase();
+  const values: string[] = [];
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() !== wanted || value === undefined) continue;
+    if (Array.isArray(value)) values.push(...value);
+    else values.push(String(value));
+  }
+  return values;
+}
+
+/** The three content types a form can send without a CORS preflight. */
+const FORM_TYPES = ["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"];
+
+/**
+ * True when a request looks cross-origin, which the write route refuses.
+ *
+ * This is not the token decision (TJ-1554 owns that). It is hygiene for a
+ * mutating route: a plain HTML form on any website can POST to a loopback port
+ * cross-origin, and by inherited board behaviour there is no token in the way
+ * unless the bind is non-loopback. Without this, any page the operator visits
+ * could flip their watch flags.
+ *
+ * A request with neither signal, such as `curl` sending JSON, is allowed.
+ * Locking that out is a token's job: anything able to set arbitrary headers can
+ * also read a token, so refusing it would break scripting for no gain.
+ */
+export function isCrossOriginWrite(headers: IncomingHttpHeaders): boolean {
+  // Browsers send this unconditionally and script cannot forge it. Any value
+  // that is not same-origin rejects, so a repeated header cannot smuggle one
+  // past by leading with the innocent spelling.
+  const sites = headerValues(headers, "sec-fetch-site");
+  if (sites.some((site) => site.trim().toLowerCase() !== "same-origin")) return true;
+
+  // Requiring a non-form content type forces a preflight a form cannot satisfy.
+  return headerValues(headers, "content-type").some((value) => {
+    const media = value.split(";")[0]?.trim().toLowerCase() ?? "";
+    return FORM_TYPES.includes(media);
+  });
+}
+
+/** True if `value` is a plain object (not null, not an array). */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Parse the write body: `{ path, watch }`. Undefined for anything else, which
+ * the route answers with 400.
+ *
+ * An empty `path` is rejected rather than passed through: it can never match a
+ * registered ghostrail, so accepting it would only produce a confusing 404.
+ */
+/**
+ * Unknown keys alongside the two it needs are ignored, and the entry still
+ * parses. Same forward compatibility the registry uses: a later dashboard that
+ * sends an extra field must not make an older server reject the write outright.
+ */
+export function parseWatchUpdate(body: string): { path: string; watch: boolean } | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(value)) return undefined;
+  const { path, watch } = value;
+  if (typeof path !== "string" || path.length === 0) return undefined;
+  if (typeof watch !== "boolean") return undefined;
+  return { path, watch };
+}

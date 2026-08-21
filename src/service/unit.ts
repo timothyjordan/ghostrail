@@ -130,3 +130,32 @@ export function parseUnitStates(stdout: string): Map<string, string> {
   }
   return states;
 }
+
+/** The unit that runs the cross-ghostrail dashboard. Only ever one. */
+export const DASHBOARD_UNIT = "ghostrail-dashboard.service";
+
+/**
+ * The dashboard's unit. Unlike a ghostrail's, it has no `WorkingDirectory`
+ * tied to a repo: it serves all of them and reads the registry from the global
+ * config dir.
+ *
+ * Its stop timeout is short on purpose. A ghostrail needs minutes because an
+ * in-flight tick is not interrupted; an HTTP server has nothing to protect.
+ */
+export function renderDashboardUnit(exec: string, port: number, bind: string): string {
+  return `${[
+    "[Unit]",
+    "Description=ghostrail dashboard (all ghostrails)",
+    "Documentation=https://github.com/timothyjordan/ghostrail",
+    "",
+    "[Service]",
+    "Type=simple",
+    `ExecStart=${exec} dashboard --port ${port} --bind ${bind}`,
+    "Restart=on-failure",
+    "RestartSec=10",
+    "TimeoutStopSec=30",
+    "",
+    "[Install]",
+    "WantedBy=default.target",
+  ].join("\n")}\n`;
+}

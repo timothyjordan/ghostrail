@@ -141,6 +141,18 @@ export const COMMANDS: readonly CommandHelp[] = [
     ],
   },
   {
+    name: "dashboard",
+    summary: "Serve every registered ghostrail (started for you by `start`)",
+    detail:
+      "Serves a cross-ghostrail view: every registered ghostrail with its watch flag, live service state, health, and recent runs. The checkbox writes the watch flag and nothing else, so the dashboard never starts or stops anything itself; `ghostrail start` and the service units act on the flag. This is what the dashboard's service unit invokes, the way `watch` is what a ghostrail's unit invokes, so `ghostrail start` normally launches it for you. `ghostrail board` is the separate per-repo view.",
+    usage: "ghostrail dashboard [options]",
+    options: [
+      "  -p, --port <n>        Port to bind (default: 5051, falling back upward)",
+      "      --bind <addr>     Address to bind (default: 127.0.0.1)",
+      "      --token <token>   Require this token on every request",
+    ],
+  },
+  {
     name: "start",
     summary: "Start ghostrails as user services, choosing which ones",
     detail:
@@ -151,6 +163,7 @@ export const COMMANDS: readonly CommandHelp[] = [
       "  -n, --name <n>        Start this ghostrail (repeatable; name or path)",
       "  -i, --interval <dur>  Poll interval for the service (default: 5m)",
       "  -y, --yes             Do not prompt; use each ghostrail's watch flag",
+      "      --no-dashboard    Do not start the cross-ghostrail dashboard",
     ],
   },
   {
@@ -162,6 +175,7 @@ export const COMMANDS: readonly CommandHelp[] = [
     options: [
       "  -a, --all             Stop every registered ghostrail",
       "  -n, --name <n>        Stop this ghostrail (repeatable; name or path)",
+      "      --no-dashboard    Leave the dashboard running",
     ],
   },
   {
