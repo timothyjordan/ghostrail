@@ -159,3 +159,43 @@ export function renderDashboardUnit(exec: string, port: number, bind: string): s
     "WantedBy=default.target",
   ].join("\n")}\n`;
 }
+
+/** First line of a unit ghostrail generated, carrying a hash of the rest. */
+const GENERATED_PREFIX = "# ghostrail:generated ";
+
+/** sha256 of `body`, lowercase hex. */
+function digest(body: string): string {
+  return createHash("sha256").update(body, "utf8").digest("hex");
+}
+
+/**
+ * Stamp a unit body with a provenance marker.
+ *
+ * Deciding "was this hand-edited" by comparing the file to what would be
+ * written now conflates two different things, because the desired content also
+ * changes when the operator passes a different flag. `start --interval 10m`
+ * after a default `start` was reported as an edited unit, which was both the
+ * wrong diagnosis and the wrong advice.
+ *
+ * The marker records what ghostrail wrote, so a changed flag and a human edit
+ * stop looking alike. It is the first line and is excluded from its own hash.
+ */
+export function stampUnit(body: string): string {
+  return `${GENERATED_PREFIX}${digest(body)}\n${body}`;
+}
+
+/**
+ * True when `contents` still matches the marker ghostrail stamped into it.
+ *
+ * False for a unit with no marker, which includes every unit written before
+ * this existed. That is the safe direction: the operator is told to remove a
+ * file they can see rather than having one silently overwritten.
+ */
+export function isGeneratedUnit(contents: string): boolean {
+  const newline = contents.indexOf("\n");
+  if (newline === -1) return false;
+  const first = contents.slice(0, newline);
+  if (!first.startsWith(GENERATED_PREFIX)) return false;
+  const claimed = first.slice(GENERATED_PREFIX.length).trim();
+  return claimed.length > 0 && claimed === digest(contents.slice(newline + 1));
+}

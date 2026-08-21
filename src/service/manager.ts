@@ -1,9 +1,16 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import process from "node:process";
 import { spawnCollect } from "../backend/proc.js";
-import { type UnitSpec, parseUnitStates, renderSystemdUnit, unitName } from "./unit.js";
+import {
+  type UnitSpec,
+  isGeneratedUnit,
+  parseUnitStates,
+  renderSystemdUnit,
+  stampUnit,
+  unitName,
+} from "./unit.js";
 
 /**
  * Talking to the platform's user service manager. Detection is deliberate:
@@ -46,9 +53,25 @@ export async function installUnit(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ outcome: InstallOutcome; unit: string; file: string }> {
   const unit = unitName(spec.name, spec.path);
-  const dir = systemdUnitDir(env);
-  const file = join(dir, unit);
-  const wanted = renderSystemdUnit(spec);
+  const file = join(systemdUnitDir(env), unit);
+  const outcome = await writeUnitFile(file, renderSystemdUnit(spec), env);
+  return { outcome, unit, file };
+}
+
+/**
+ * Write a unit unless it is already right, or a human has edited it.
+ *
+ * Three cases, not two. Equality alone cannot tell "ghostrail wrote this and
+ * the operator has since asked for a different interval" from "someone edited
+ * this by hand", and treating the first as the second refused a change nobody
+ * made. The provenance marker separates them.
+ */
+async function writeUnitFile(
+  file: string,
+  body: string,
+  env: NodeJS.ProcessEnv,
+): Promise<InstallOutcome> {
+  const wanted = stampUnit(body);
 
   let current: string | undefined;
   try {
@@ -56,12 +79,14 @@ export async function installUnit(
   } catch {
     current = undefined;
   }
-  if (current === wanted) return { outcome: "unchanged", unit, file };
-  if (current !== undefined) return { outcome: "hand-edited", unit, file };
+  if (current === wanted) return "unchanged";
+  // Ours and untouched, so replacing it destroys nothing even though the
+  // content differs. This is the changed-flag case.
+  if (current !== undefined && !isGeneratedUnit(current)) return "hand-edited";
 
-  await mkdir(dir, { recursive: true });
+  await mkdir(dirname(file), { recursive: true });
   await writeFile(file, wanted, "utf8");
-  return { outcome: "written", unit, file };
+  return "written";
 }
 
 /** Run a systemctl user subcommand, returning its exit code and output. */
@@ -142,21 +167,7 @@ export function systemdManager(env: NodeJS.ProcessEnv = process.env): ServiceMan
   return {
     kind: detectManager,
     install: (spec) => installUnit(spec, env),
-    installRaw: async (unit, contents) => {
-      const dir = systemdUnitDir(env);
-      const file = join(dir, unit);
-      let current: string | undefined;
-      try {
-        current = await readFile(file, "utf8");
-      } catch {
-        current = undefined;
-      }
-      if (current === contents) return "unchanged";
-      if (current !== undefined) return "hand-edited";
-      await mkdir(dir, { recursive: true });
-      await writeFile(file, contents, "utf8");
-      return "written";
-    },
+    installRaw: (unit, contents) => writeUnitFile(join(systemdUnitDir(env), unit), contents, env),
     enable: async (unit) => {
       await reload();
       return enableAndStart(unit);
