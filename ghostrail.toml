@@ -9,6 +9,7 @@ base_branch = "main"
 [source]
 kind = "linear"
 team = "TJ"                 # the timothyjordan team key
+project = "ghostrail"
 eligible = { state = "Todo", label = "factory", assignee = "unassigned" }
 
 [agent]
