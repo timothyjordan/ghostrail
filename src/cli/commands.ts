@@ -18,6 +18,7 @@ import { buildProposal, writeProfile } from "../claude-profile/index.js";
 import { parseDuration } from "../config/duration.js";
 import { parseConfig, parseMergedConfig } from "../config/load.js";
 import type { GhostrailConfig } from "../config/schema.js";
+import { type DashboardDeps, createDashboardServer } from "../dashboard/index.js";
 import {
   STORE_DIR,
   buildLoopDeps,
@@ -69,9 +70,11 @@ import {
   writeSecretsFile,
 } from "../secrets/index.js";
 import {
+  DASHBOARD_UNIT,
   type ManagerKind,
   type ServiceManager,
   type UnitSpec,
+  renderDashboardUnit,
   stopTimeoutSeconds,
   systemdManager,
   unitName,
@@ -530,6 +533,85 @@ export function cmdBoard(
   });
 }
 
+/** The cross-ghostrail dashboard's default port, one above the board's. */
+export const DEFAULT_DASHBOARD_PORT = 5051;
+
+/** Build the dashboard server's dependencies from the real environment. */
+function dashboardDeps(env: CommandEnv, manager: ServiceManager): DashboardDeps {
+  const store = globalStoreFor(env);
+  return {
+    readRegistry: () => store.readRegistry(),
+    writeRegistry: (entries) => store.writeRegistry(entries),
+    health: ghostrailHealth,
+    states: async (entries) => {
+      if ((await manager.kind()) !== "systemd") return new Map();
+      const units = entries.map((e) => unitName(e.name, e.path));
+      const byUnit = await manager.states(units);
+      // Keyed by path, since that is a ghostrail's identity everywhere else.
+      return new Map(entries.map((e, i) => [e.path, byUnit.get(units[i] as string) ?? "unknown"]));
+    },
+  };
+}
+
+/**
+ * `ghostrail dashboard`: serve every registered ghostrail.
+ *
+ * This is what the dashboard's service unit invokes, the way `watch` is what a
+ * ghostrail's unit invokes. Running it by hand works, but `ghostrail start` is
+ * how most people will meet it.
+ */
+export function cmdDashboard(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  manager: ServiceManager = systemdManager(env as NodeJS.ProcessEnv),
+): Promise<number> {
+  const flags = parseBoardFlags(argv, {
+    repo: ".",
+    port: DEFAULT_DASHBOARD_PORT,
+    bind: "127.0.0.1",
+    portExplicit: false,
+    noToken: false,
+    ...(env.GHOSTRAIL_BOARD_TOKEN === undefined ? {} : { token: env.GHOSTRAIL_BOARD_TOKEN }),
+  });
+
+  const unauthenticated = flags.noToken && flags.token === undefined;
+  if (unauthenticated && !isLoopback(flags.bind)) {
+    streams.err(
+      `serving the dashboard unauthenticated on ${flags.bind}: anyone who can reach this host can read your run history and change which ghostrails run\n`,
+    );
+  }
+
+  const server = createDashboardServer(dashboardDeps(env, manager), {
+    bind: flags.bind,
+    ...(flags.token === undefined ? {} : { token: flags.token }),
+  });
+
+  const candidates = flags.portExplicit
+    ? [flags.port]
+    : portCandidates(flags.port, PORT_FALLBACK_ATTEMPTS);
+
+  return new Promise<number>((resolve) => {
+    let index = 0;
+    server.on("error", (error) => {
+      const next = candidates[index + 1];
+      if (isAddressInUse(error) && next !== undefined) {
+        index++;
+        server.listen(next, flags.bind);
+        return;
+      }
+      streams.err(`dashboard error: ${error.message}\n`);
+      resolve(1);
+    });
+
+    const first = candidates[0] ?? flags.port;
+    server.listen(first, flags.bind, () => {
+      const bound = candidates[index] ?? first;
+      streams.out(`ghostrail dashboard on http://${flags.bind}:${bound}/\n`);
+    });
+  });
+}
+
 /** `ghostrail artifacts`: list the shared artifacts available in the global store. */
 export async function cmdArtifacts(
   argv: readonly string[],
@@ -625,10 +707,18 @@ interface SelectFlags {
   names: string[];
   interval: string;
   yes: boolean;
+  /** The dashboard comes up with the ghostrails unless this is set. */
+  noDashboard: boolean;
 }
 
 function parseSelectFlags(argv: readonly string[]): SelectFlags {
-  const flags: SelectFlags = { all: false, names: [], interval: "5m", yes: false };
+  const flags: SelectFlags = {
+    all: false,
+    names: [],
+    interval: "5m",
+    yes: false,
+    noDashboard: false,
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = argv[i + 1];
@@ -640,6 +730,7 @@ function parseSelectFlags(argv: readonly string[]): SelectFlags {
       flags.interval = next;
       i++;
     } else if (arg === "--yes" || arg === "-y") flags.yes = true;
+    else if (arg === "--no-dashboard") flags.noDashboard = true;
   }
   return flags;
 }
@@ -764,6 +855,27 @@ export async function cmdStart(
     );
   }
 
+  // The dashboard is how you see what any of this is doing, so it comes up with
+  // the ghostrails rather than being a command to remember.
+  if (!flags.noDashboard) {
+    const outcome = await manager.installRaw(
+      DASHBOARD_UNIT,
+      renderDashboardUnit(ghostrailExecPath(), DEFAULT_DASHBOARD_PORT, "127.0.0.1"),
+    );
+    if (outcome === "hand-edited") {
+      streams.err("  skipped  dashboard: its unit was edited; remove it to regenerate\n");
+      failed = true;
+    } else {
+      const error = await manager.enable(DASHBOARD_UNIT);
+      if (error === undefined) {
+        streams.out(`  started  dashboard  http://127.0.0.1:${DEFAULT_DASHBOARD_PORT}/\n`);
+      } else {
+        streams.err(`  failed   dashboard: ${error}\n`);
+        failed = true;
+      }
+    }
+  }
+
   streams.out(
     "\n`watch` ticks the fix queue only; `respond` and `triage` still need their own schedule\n",
   );
@@ -812,6 +924,17 @@ export async function cmdStop(
     }
     streams.out(`  stopped  ${entry.name}\n`);
   }
+
+  // The dashboard came up with them, so it goes down with them. Leaving it
+  // serving a board of things that are not running would be its own confusion.
+  if (!flags.noDashboard) {
+    const error = await manager.disable(DASHBOARD_UNIT);
+    if (error === undefined) streams.out("  stopped  dashboard\n");
+    else {
+      streams.err(`  failed   dashboard: ${error}\n`);
+      failed = true;
+    }
+  }
   // Deliberately does not touch `watch`: "not running now" and "should not run"
   // are different statements, and only the operator makes the second one.
   return failed ? 1 : 0;
@@ -844,7 +967,13 @@ export async function cmdStatus(
       `  ${wants}  ${state.padEnd(8)}  ${entry.name.padEnd(width)}  ${entry.path}${note}\n`,
     );
   }
-  if (kind !== "systemd") {
+  if (kind === "systemd") {
+    // Listed with the ghostrails so "what is running" has one answer, not two.
+    const dash = (await manager.states([DASHBOARD_UNIT])).get(DASHBOARD_UNIT) ?? "unknown";
+    streams.out(
+      `\n        ${dash.padEnd(8)}  dashboard  http://127.0.0.1:${DEFAULT_DASHBOARD_PORT}/\n`,
+    );
+  } else {
     streams.out("\nno supported service manager here, so nothing is reported as running\n");
   }
   return 0;

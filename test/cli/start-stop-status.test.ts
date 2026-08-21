@@ -45,6 +45,10 @@ function fakeManager(kind: ManagerKind = "systemd") {
       calls.installed.push(unit);
       return { outcome: "written", unit, file: `/fake/${unit}` };
     },
+    installRaw: async (unit) => {
+      calls.installed.push(unit);
+      return "written";
+    },
     enable: async (unit) => {
       calls.enabled.push(unit);
       return undefined;

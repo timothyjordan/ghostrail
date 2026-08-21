@@ -127,6 +127,8 @@ export async function unitStates(units: readonly string[]): Promise<Map<string, 
  */
 export interface ServiceManager {
   kind(): Promise<ManagerKind>;
+  /** Write a unit file verbatim, for units with no UnitSpec (the dashboard). */
+  installRaw(unit: string, contents: string): Promise<InstallOutcome>;
   install(spec: UnitSpec): Promise<{ outcome: InstallOutcome; unit: string; file: string }>;
   /** Enable and start. Returns an error message, or undefined on success. */
   enable(unit: string): Promise<string | undefined>;
@@ -140,6 +142,21 @@ export function systemdManager(env: NodeJS.ProcessEnv = process.env): ServiceMan
   return {
     kind: detectManager,
     install: (spec) => installUnit(spec, env),
+    installRaw: async (unit, contents) => {
+      const dir = systemdUnitDir(env);
+      const file = join(dir, unit);
+      let current: string | undefined;
+      try {
+        current = await readFile(file, "utf8");
+      } catch {
+        current = undefined;
+      }
+      if (current === contents) return "unchanged";
+      if (current !== undefined) return "hand-edited";
+      await mkdir(dir, { recursive: true });
+      await writeFile(file, contents, "utf8");
+      return "written";
+    },
     enable: async (unit) => {
       await reload();
       return enableAndStart(unit);
