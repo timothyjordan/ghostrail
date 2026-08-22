@@ -1749,7 +1749,14 @@ export async function cmdSelfUpdate(
   const runSkill =
     deps.runSkill ?? ((args: readonly string[]) => spawnCollect(["ghostrail", "skill", ...args]));
 
-  streams.out(`updating ghostrail (currently ${current})...\n`);
+  streams.out(`updating ghostrail (currently ${current})...\n\n`);
+
+  // Everything about the CLI binary itself is grouped under this header, so a
+  // reader can tell it apart from the "skills:" section finishWithSkill prints
+  // next. Before this, "already up to date" (the skills' status) landed right
+  // after "updated X -> Y" (the CLI's status) with nothing marking which one
+  // it described.
+  streams.out("ghostrail:\n");
 
   // Resolve `latest` BEFORE installing. This is what makes the "version did not
   // change" branch below meaningful: with the already-current case ruled out
@@ -1758,14 +1765,14 @@ export async function cmdSelfUpdate(
   // used to blame a split install for what was simply nothing to do.
   const latest = await readLatest();
   if (latest !== undefined && latest === current) {
-    streams.out(`already on the latest version (${current})\n`);
+    streams.out(`  already on the latest version (${current})\n`);
     return finishWithSkill(argv, streams, runSkill);
   }
 
   const installResult = await install("latest");
   if (installResult.exitCode !== 0) {
     streams.err(installResult.stderr || installResult.stdout);
-    streams.err(`update failed (npm exited ${installResult.exitCode})\n`);
+    streams.err(`  update failed (npm exited ${installResult.exitCode})\n`);
     return 1;
   }
 
@@ -1775,7 +1782,7 @@ export async function cmdSelfUpdate(
   // nothing. Ask the binary that PATH actually finds.
   const installed = await readInstalled();
   if (installed === undefined) {
-    streams.err("updated, but `ghostrail` is not on your PATH to verify it\n");
+    streams.err("  updated, but `ghostrail` is not on your PATH to verify it\n");
     return 1;
   }
   if (installed === current) {
@@ -1783,15 +1790,15 @@ export async function cmdSelfUpdate(
     // blaming a split install is sound — unless we never learned what `latest`
     // is, in which case say that instead of asserting a newer version exists.
     if (latest === undefined) {
-      streams.err(`could not determine the latest version; ghostrail is still ${current}\n`);
+      streams.err(`  could not determine the latest version; ghostrail is still ${current}\n`);
     } else {
-      streams.err(`still on ${current} after updating; the new version went somewhere else\n`);
+      streams.err(`  still on ${current} after updating; the new version went somewhere else\n`);
     }
     await reportInstallLocations(streams, deps);
     return 1;
   }
 
-  streams.out(`updated ${current} -> ${installed}\n`);
+  streams.out(`  updated ${current} -> ${installed}\n`);
 
   // Only now is the skill worth reinstalling. Running it after a failed update
   // would spawn the OLD binary, write the OLD skill, and report it as current.
@@ -1802,12 +1809,17 @@ export async function cmdSelfUpdate(
  * Run the skill step and map its result to an exit code. Shared by the two
  * success paths (a real update, and already being on the latest), both of which
  * are running the newest binary on PATH.
+ *
+ * Its own section header keeps the skill step's forwarded stdout (including
+ * its "already up to date") from reading as a continuation of the "ghostrail:"
+ * section above, which is what made the two easy to conflate.
  */
 async function finishWithSkill(
   argv: readonly string[],
   streams: CommandStreams,
   runSkill: (args: readonly string[]) => Promise<ExecResult>,
 ): Promise<number> {
+  streams.out("\nskills:\n");
   const skill = await runSkill(argv);
   streams.out(skill.stdout);
   if (skill.exitCode !== 0) {
