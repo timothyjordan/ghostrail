@@ -20,6 +20,7 @@ export {
   stampUnit,
   parseUnitStates,
   renderSystemdUnit,
+  servicePath,
   stopTimeoutSeconds,
   unitName,
 } from "./unit.js";

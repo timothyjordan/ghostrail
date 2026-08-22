@@ -75,6 +75,7 @@ import {
   type ServiceManager,
   type UnitSpec,
   renderDashboardUnit,
+  servicePath,
   stopTimeoutSeconds,
   systemdManager,
   unitName,
@@ -870,6 +871,10 @@ export async function cmdStart(
       exec: ghostrailExecPath(),
       interval: flags.interval,
       stopTimeoutSec: stopTimeoutSeconds(await agentTimeoutMs(entry.path)),
+      // Captured here, from the shell that ran `start`, because this is the
+      // only moment ghostrail sees the operator's environment. The service
+      // itself only ever sees the manager's.
+      searchPath: servicePath(env.PATH, ghostrailExecPath()),
     };
     const { outcome, file } = await manager.install(spec);
     if (outcome === "hand-edited") {
