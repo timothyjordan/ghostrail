@@ -31,11 +31,14 @@ export interface RetentionPolicy {
  * this same event log (Appendix C) and is deferred to a later phase.
  */
 export class FileStore implements EventSink {
+  /** The store's root directory, e.g. `<repo>/.factory`. */
+  readonly dir: string;
   private readonly eventsPath: string;
   private readonly runsDir: string;
   private readonly artifactsDir: string;
 
   constructor(dir: string) {
+    this.dir = dir;
     this.eventsPath = join(dir, "events.ndjson");
     this.runsDir = join(dir, "runs");
     this.artifactsDir = join(dir, "artifacts");

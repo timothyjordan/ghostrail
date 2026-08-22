@@ -94,6 +94,120 @@ describe("watchLoop", () => {
     expect(tick).toHaveBeenCalledTimes(2);
     expect(warn).toHaveBeenCalled();
   });
+
+  it("does not tick while isEnabled is false, and polls at intervalMs", async () => {
+    const controller = new AbortController();
+    const tick = vi.fn(async () => {});
+    const isEnabled = vi.fn(async () => false);
+    const sleep = vi.fn(async (_ms: number, _signal: AbortSignal) => {
+      controller.abort();
+    });
+
+    const count = await watchLoop({
+      tick,
+      intervalMs: 250,
+      signal: controller.signal,
+      isEnabled,
+      sleep,
+    });
+
+    expect(count).toBe(0);
+    expect(tick).not.toHaveBeenCalled();
+    expect(sleep).toHaveBeenCalledWith(250, controller.signal);
+  });
+
+  it("finishes an in-flight tick before honoring isEnabled turning false", async () => {
+    const controller = new AbortController();
+    let enabled = true;
+    const tick = vi.fn(async () => {
+      // Flips mid-tick; the check only happens between iterations, so this
+      // tick call itself is unaffected.
+      enabled = false;
+    });
+    const isEnabled = () => enabled;
+    let sleepCalls = 0;
+    const sleep = vi.fn(async () => {
+      sleepCalls++;
+      if (sleepCalls === 2) controller.abort();
+    });
+
+    const count = await watchLoop({
+      tick,
+      intervalMs: 10,
+      signal: controller.signal,
+      isEnabled,
+      sleep,
+    });
+
+    expect(tick).toHaveBeenCalledTimes(1);
+    expect(count).toBe(1);
+  });
+
+  it("resumes ticking once isEnabled becomes true again", async () => {
+    const controller = new AbortController();
+    const tick = vi.fn(async () => {});
+    let enabled = false;
+    const isEnabled = () => enabled;
+    let sleepCalls = 0;
+    const sleep = vi.fn(async () => {
+      sleepCalls++;
+      if (sleepCalls === 2) enabled = true;
+      if (sleepCalls === 4) controller.abort();
+    });
+
+    const count = await watchLoop({
+      tick,
+      intervalMs: 10,
+      signal: controller.signal,
+      isEnabled,
+      sleep,
+    });
+
+    expect(tick).toHaveBeenCalledTimes(2);
+    expect(count).toBe(2);
+  });
+
+  it("logs once on the transition into and out of paused, not on every poll", async () => {
+    const controller = new AbortController();
+    const tick = vi.fn(async () => {});
+    let enabled = false;
+    const isEnabled = () => enabled;
+    const info = vi.fn();
+    let sleepCalls = 0;
+    const sleep = vi.fn(async () => {
+      sleepCalls++;
+      if (sleepCalls === 3) enabled = true;
+      if (sleepCalls === 4) controller.abort();
+    });
+
+    await watchLoop({
+      tick,
+      intervalMs: 10,
+      signal: controller.signal,
+      isEnabled,
+      sleep,
+      logger: { info, warn: vi.fn() },
+    });
+
+    expect(info).toHaveBeenCalledTimes(2);
+  });
+
+  it("treats an omitted isEnabled as always enabled", async () => {
+    const controller = new AbortController();
+    const tick = vi.fn(async () => {});
+    const sleep = vi.fn(async () => {});
+
+    const count = await watchLoop({
+      tick,
+      intervalMs: 10,
+      signal: controller.signal,
+      maxTicks: 2,
+      sleep,
+    });
+
+    expect(count).toBe(2);
+    expect(tick).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("interruptibleSleep", () => {

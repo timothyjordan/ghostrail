@@ -14,6 +14,13 @@ export interface WatchOptions {
   maxTicks?: number;
   sleep?: Sleep;
   logger?: Logger;
+  /**
+   * Checked before each tick. `false` pauses the loop: no new tick starts (an
+   * in-flight one always finishes), and the loop polls again every
+   * `intervalMs` until this returns `true` or `signal` aborts. Omitted, the
+   * loop is always enabled.
+   */
+  isEnabled?: () => Promise<boolean> | boolean;
 }
 
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
@@ -44,9 +51,23 @@ export async function watchLoop(options: WatchOptions): Promise<number> {
   const { tick, intervalMs, signal, maxTicks } = options;
   const logger = options.logger ?? nullLogger;
   const sleep = options.sleep ?? interruptibleSleep;
+  const isEnabled = options.isEnabled ?? (() => true);
 
   let count = 0;
+  let paused = false;
   while (!signal.aborted) {
+    if (!(await isEnabled())) {
+      if (!paused) {
+        logger.info("paused: finishing in-flight work, not picking up new ticks");
+        paused = true;
+      }
+      await sleep(intervalMs, signal);
+      continue;
+    }
+    if (paused) {
+      logger.info("resumed");
+      paused = false;
+    }
     try {
       await tick();
     } catch (error) {
