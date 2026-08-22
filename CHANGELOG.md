@@ -4,7 +4,21 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.13.0] - 2026-08-22
+
+### Added
+
+- **A pause switch on the board.** `ghostrail board` was read-only, so the only
+  way to stop a `ghostrail watch` loop was to send it a signal on the machine it
+  runs on, and the page could not even show whether it was running. Its
+  checkbox now stops and starts that ghostrail's loop.
+
+  Stopping is graceful: the tick already in flight finishes, no new one starts,
+  and the loop idles until it is switched back on. The two processes coordinate
+  through a `control.json` in the same `<repo>/.factory` directory the run store
+  and the tick lock already share, so this needs no socket and no IPC. A
+  ghostrail whose control file is absent, unreadable, or malformed is running,
+  which is exactly how every loop behaved before the file existed.
 
 ### Fixed
 
