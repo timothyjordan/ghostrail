@@ -4,6 +4,25 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0] - 2026-08-22
+
+### Added
+
+- **Run detail on the board.** Each row in the run table twirls open into a
+  panel with the item, the branch, cost and tokens, per-gate-step results, the
+  comment ghostrail posted back to the tracker, and every artifact as a link.
+
+  The summary was already being computed on each outcome and then discarded; it
+  now reaches the stored row, so the panel can show what the run actually said
+  rather than only that it finished.
+
+  For a run that opened a PR, the panel polls `/api/runs/:id/pr-status`, backed
+  by a new `GitHost.getPrStatus`, and shows live open/merged state and CI check
+  status with links to GitHub, on the same refresh as the rest of the page. When
+  `gh` is missing or unauthenticated the route reports itself unavailable and
+  the board serves everything else normally, so an unauthenticated machine loses
+  one panel rather than the dashboard.
+
 ## [0.13.0] - 2026-08-22
 
 ### Added
