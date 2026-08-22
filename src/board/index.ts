@@ -4,6 +4,7 @@ export {
   isLoopback,
   normalizeToken,
   parseRoute,
+  type PrStatusReader,
   type Route,
 } from "./server.js";
 export { PAGE_HTML } from "./page.js";

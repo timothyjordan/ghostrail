@@ -67,6 +67,9 @@ function makeHost(): { host: GitHost; captured: () => PrSpec | undefined } {
       return [];
     },
     async postComment() {},
+    async getPrStatus() {
+      return { state: "open" as const, url: "", checks: [] };
+    },
   };
   return { host, captured: () => spec };
 }

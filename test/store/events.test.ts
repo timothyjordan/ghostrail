@@ -222,6 +222,43 @@ describe("applyEvent", () => {
     expect(withoutError.state).toBe("done");
     expect(withoutError.error).toBeUndefined();
   });
+
+  it("sets summary from outcome only when present", () => {
+    const withSummary = applyEvent(emptyRow("r"), {
+      type: "outcome",
+      runId: "r",
+      ts: 1,
+      state: "blocked",
+      summary: "which endpoint should this call?",
+    });
+    expect(withSummary.summary).toBe("which endpoint should this call?");
+
+    const withoutSummary = applyEvent(emptyRow("r"), {
+      type: "outcome",
+      runId: "r",
+      ts: 1,
+      state: "done",
+    });
+    expect(withoutSummary.summary).toBeUndefined();
+  });
+
+  it("lets a later outcome's summary overwrite an earlier one", () => {
+    const first = applyEvent(emptyRow("r"), {
+      type: "outcome",
+      runId: "r",
+      ts: 1,
+      state: "failed",
+      summary: "first",
+    });
+    const second = applyEvent(first, {
+      type: "outcome",
+      runId: "r",
+      ts: 2,
+      state: "done",
+      summary: "second",
+    });
+    expect(second.summary).toBe("second");
+  });
 });
 
 describe("foldRun", () => {

@@ -59,6 +59,7 @@ describe("GitHubPublisher", () => {
       findOpenPrByBranch: vi.fn(async () => undefined),
       listComments: vi.fn(async () => []),
       postComment: vi.fn(async () => {}),
+      getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
     };
 
     const publisher = new GitHubPublisher(backend, host, { baseBranch: "main" });

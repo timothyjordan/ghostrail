@@ -26,7 +26,14 @@ export type RunEvent =
     }
   | { type: "pr_opened"; runId: string; ts: number; prNumber: number; prUrl: string }
   | { type: "artifact"; runId: string; ts: number; name: string; hash: string }
-  | { type: "outcome"; runId: string; ts: number; state: string; error?: string };
+  | {
+      type: "outcome";
+      runId: string;
+      ts: number;
+      state: string;
+      error?: string;
+      summary?: string;
+    };
 
 /** A sink the loop emits run events to. A no-op sink means "don't record". */
 export interface EventSink {
@@ -65,6 +72,8 @@ export interface RunRow {
   prNumber?: number;
   prUrl?: string;
   error?: string;
+  /** The completion comment: blocked questions, a noop's reason, or a done run's summary. */
+  summary?: string;
   artifacts: ArtifactRef[];
   /** Epoch millis of the first and last events seen. */
   startedAt?: number;
@@ -122,6 +131,7 @@ export function applyEvent(row: RunRow, event: RunEvent): RunRow {
     case "outcome":
       next.state = event.state;
       if (event.error !== undefined) next.error = event.error;
+      if (event.summary !== undefined) next.summary = event.summary;
       break;
   }
   return next;

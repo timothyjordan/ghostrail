@@ -1,5 +1,6 @@
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
 import { readControl, writeControl } from "../loop/control.js";
+import type { PrStatus } from "../publish/githost.js";
 import type { FileStore, RunFilter } from "../store/file-store.js";
 import { PAGE_HTML } from "./page.js";
 import { computeStats } from "./stats.js";
@@ -9,6 +10,7 @@ export type Route =
   | { kind: "runs" }
   | { kind: "run"; id: string }
   | { kind: "events"; id: string }
+  | { kind: "prStatus"; id: string }
   | { kind: "stats" }
   | { kind: "artifact"; hash: string }
   | { kind: "control" }
@@ -25,6 +27,7 @@ export function parseRoute(pathname: string): Route {
     const id = decodeURIComponent(parts[2] ?? "");
     if (parts.length === 3) return { kind: "run", id };
     if (parts.length === 4 && parts[3] === "events") return { kind: "events", id };
+    if (parts.length === 4 && parts[3] === "pr-status") return { kind: "prStatus", id };
     return { kind: "notfound" };
   }
   if (parts[1] === "stats" && parts.length === 2) return { kind: "stats" };
@@ -33,6 +36,11 @@ export function parseRoute(pathname: string): Route {
     return { kind: "artifact", hash: decodeURIComponent(parts[2] ?? "") };
   }
   return { kind: "notfound" };
+}
+
+/** The narrow read the board needs to show live PR/CI status; a `GitHost` satisfies it. */
+export interface PrStatusReader {
+  getPrStatus(prNumber: number): Promise<PrStatus>;
 }
 
 const MAX_CONTROL_BODY_BYTES = 4096;
@@ -68,6 +76,8 @@ export interface BoardOptions {
    * who can reach the host.
    */
   allowNoToken?: boolean;
+  /** Optional live PR/CI status reader. Without it, `/api/runs/:id/pr-status` reports unavailable. */
+  gitHost?: PrStatusReader;
 }
 
 /** True for an address only this machine can reach, where a token is optional. */
@@ -168,6 +178,31 @@ async function handle(
     case "events":
       sendJson(res, 200, await store.getEvents(route.id));
       return;
+    case "prStatus": {
+      const row = await store.getRun(route.id);
+      if (row === undefined) {
+        sendJson(res, 404, { error: "not found" });
+        return;
+      }
+      if (row.prNumber === undefined) {
+        sendJson(res, 404, { error: "no pull request for this run" });
+        return;
+      }
+      if (options.gitHost === undefined) {
+        sendJson(res, 200, { available: false });
+        return;
+      }
+      try {
+        const status = await options.gitHost.getPrStatus(row.prNumber);
+        sendJson(res, 200, { available: true, ...status });
+      } catch (error) {
+        sendJson(res, 200, {
+          available: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return;
+    }
     case "stats":
       sendJson(res, 200, computeStats(await store.listRuns()));
       return;

@@ -1,5 +1,13 @@
-export { GhHost, type GhRunner, ghOpenPrArgs, parseCommentList, parseOpenPrList } from "./gh.js";
 export {
+  GhHost,
+  type GhRunner,
+  ghOpenPrArgs,
+  parseCommentList,
+  parseOpenPrList,
+  parsePrStatus,
+} from "./gh.js";
+export {
+  type CheckRun,
   type GitHost,
   GHOSTRAIL_MARKER,
   commitMessage,
@@ -7,6 +15,7 @@ export {
   type PrComment,
   type PrRef,
   type PrSpec,
+  type PrStatus,
   parsePrUrl,
   prBody,
 } from "./githost.js";

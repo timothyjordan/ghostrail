@@ -66,6 +66,17 @@ name. `ghostrail install` does the CLI and the skill in one step, and
   Which one to use, and what each actually isolates: [choosing a backend](backends.md).
 - **Gate** — the oracle: your CI commands, run in the workspace.
 
+## The board's run detail
+
+Every row on the board's summary table twirls open into the run's full detail:
+the gate step results, the error or comment text ghostrail posted back to the
+tracker, and the PR it opened. For a run with a PR, the board also reads the
+PR's live GitHub state — open/merged and CI checks in progress or concluded,
+each linked back to GitHub — through `gh`, refreshed on the same interval as
+the rest of the page. `gh` needs to be installed and authenticated for that
+part; without it, or without an `origin` remote `gh` can resolve, everything
+else on the board still works, and PR status just reports as unknown.
+
 ## Viewing the board from another machine
 
 `ghostrail board` binds `127.0.0.1`, so it is reachable only from the host. To
