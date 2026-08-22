@@ -16,6 +16,7 @@ const FALLBACK = "/usr/local/bin:/usr/bin:/bin";
 const UNSAFE = ['"', "\\", "\n", "\r"] as const;
 
 const baseSpec = {
+  repo: "github.com/acme/widgets",
   name: "code-local",
   path: "/home/op/repos/widget",
   exec: "/home/op/.nvm/versions/node/v22.3.0/bin/ghostrail",

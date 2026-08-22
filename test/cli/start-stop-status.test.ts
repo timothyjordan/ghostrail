@@ -37,7 +37,12 @@ function capture() {
 
 /** Records what a command asked the manager to do, and does none of it. */
 function fakeManager(kind: ManagerKind = "systemd") {
-  const calls = { installed: [] as string[], enabled: [] as string[], disabled: [] as string[] };
+  const calls = {
+    installed: [] as string[],
+    enabled: [] as string[],
+    disabled: [] as string[],
+    removed: [] as string[],
+  };
   const manager: ServiceManager = {
     kind: async () => kind,
     install: async (spec) => {
@@ -56,6 +61,9 @@ function fakeManager(kind: ManagerKind = "systemd") {
     disable: async (unit) => {
       calls.disabled.push(unit);
       return undefined;
+    },
+    remove: async (unit) => {
+      calls.removed.push(unit);
     },
     states: async (units) => new Map(units.map((u) => [u, "active"])),
   };

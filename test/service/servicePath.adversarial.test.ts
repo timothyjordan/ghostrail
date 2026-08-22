@@ -28,6 +28,7 @@ function entries(result: string): string[] {
 
 function makeSpec(overrides: Partial<UnitSpec> = {}): UnitSpec {
   return {
+    repo: "github.com/acme/widgets",
     name: "code-local",
     path: "/home/op/repos/widget",
     exec: "/home/op/.nvm/versions/node/v22.0.0/bin/ghostrail",

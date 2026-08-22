@@ -57,6 +57,7 @@ function stripTrailingNewlines(output: string): string {
 
 const baseSpec: UnitSpec = {
   name: "example-ghostrail",
+  repo: "github.com/example/example",
   path: "/home/user/repos/example",
   exec: "/usr/local/bin/ghostrail",
   interval: "5m",

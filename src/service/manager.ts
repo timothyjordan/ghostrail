@@ -52,7 +52,7 @@ export async function installUnit(
   spec: UnitSpec,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ outcome: InstallOutcome; unit: string; file: string }> {
-  const unit = unitName(spec.name, spec.path);
+  const unit = unitName(spec.name, spec.repo);
   const file = join(systemdUnitDir(env), unit);
   const outcome = await writeUnitFile(file, renderSystemdUnit(spec), env);
   return { outcome, unit, file };
@@ -159,6 +159,8 @@ export interface ServiceManager {
   enable(unit: string): Promise<string | undefined>;
   /** Stop and disable. Returns an error message, or undefined on success. */
   disable(unit: string): Promise<string | undefined>;
+  /** Delete a unit file. Absent is success: the goal is that it is not there. */
+  remove(unit: string): Promise<void>;
   states(units: readonly string[]): Promise<Map<string, string>>;
 }
 
@@ -173,6 +175,7 @@ export function systemdManager(env: NodeJS.ProcessEnv = process.env): ServiceMan
       return enableAndStart(unit);
     },
     disable: disableAndStop,
+    remove: (unit) => removeUnit(unit, env),
     states: unitStates,
   };
 }

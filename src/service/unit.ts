@@ -11,7 +11,12 @@ import { dirname, isAbsolute } from "node:path";
 export interface UnitSpec {
   /** The ghostrail's display name, for the unit description. */
   name: string;
-  /** Absolute path to the repo. Becomes the working directory. */
+  /**
+   * The repo this ghostrail is for, canonical. Decides the unit's name, so one
+   * repo gets one unit however many checkouts of it exist.
+   */
+  repo: string;
+  /** Absolute path to the checkout. Becomes the working directory. */
   path: string;
   /** Absolute path to the ghostrail binary. */
   exec: string;
@@ -35,14 +40,18 @@ function slug(name: string): string {
 /**
  * The unit file name for a ghostrail: `ghostrail-<slug>-<hash>.service`.
  *
- * The hash of the path is not decoration. `name` is display-only and duplicates
- * are entirely legal: two repos scaffolded from the same template are both
- * called `code-local`. Keying the unit on the name alone would give them one
- * unit between them, so starting the second would silently hijack the first.
- * The identity is the path, so the path is what disambiguates.
+ * The hash is not decoration. `name` is display-only and duplicates are
+ * entirely legal: two repos scaffolded from the same template are both called
+ * `code-local`. Keying the unit on the name alone would give them one unit
+ * between them, so starting the second would silently hijack the first.
+ *
+ * What it hashes is the ghostrail's identity, which is its repo. Hashing the
+ * checkout path instead gave every clone of one repo its own unit, so two
+ * checkouts became two watchers polling the same tracker query and racing each
+ * other for the same items.
  */
-export function unitName(name: string, path: string): string {
-  const hash = createHash("sha256").update(path, "utf8").digest("hex").slice(0, 8);
+export function unitName(name: string, identity: string): string {
+  const hash = createHash("sha256").update(identity, "utf8").digest("hex").slice(0, 8);
   return `ghostrail-${slug(name)}-${hash}.service`;
 }
 

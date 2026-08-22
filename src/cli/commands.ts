@@ -27,7 +27,8 @@ import {
   repoGhRunner,
   resolveRepoSlug,
 } from "../factory/build.js";
-import { type Ghostrail, findByPath, upsert } from "../global/registry.js";
+import { type Ghostrail, entryKey, findByKey, findByPath, upsert } from "../global/registry.js";
+import { canonicalRepoId, localRepoId } from "../global/repo-id.js";
 import { GlobalStore, resolveGlobalDir } from "../global/store.js";
 import {
   DEFAULT_FACTORY_IMAGE,
@@ -565,7 +566,7 @@ function dashboardDeps(env: CommandEnv, manager: ServiceManager): DashboardDeps 
     health: ghostrailHealth,
     states: async (entries) => {
       if ((await manager.kind()) !== "systemd") return new Map();
-      const units = entries.map((e) => unitName(e.name, e.path));
+      const units = entries.map((e) => unitName(e.name, entryKey(e)));
       const byUnit = await manager.states(units);
       // Keyed by path, since that is a ghostrail's identity everywhere else.
       return new Map(entries.map((e, i) => [e.path, byUnit.get(units[i] as string) ?? "unknown"]));
@@ -819,6 +820,36 @@ function explainNoManager(kind: ManagerKind, streams: CommandStreams, interval: 
 }
 
 /**
+ * Stop and delete units this ghostrail owned under an earlier name.
+ *
+ * Two things move a unit's name: adopting a repo identity (the hash stops being
+ * of the checkout path) and renaming the ghostrail. Both leave an enabled unit
+ * behind that still points at the same repo, which is a second watcher for work
+ * only one should do. Best-effort: failing to tidy up must never stop `start`.
+ */
+async function retireStaleUnits(
+  manager: ServiceManager,
+  entry: Ghostrail,
+  current: string,
+  streams: CommandStreams,
+): Promise<void> {
+  const candidates = new Set([
+    unitName(entry.name, entry.path),
+    ...(entry.repo === undefined ? [] : [unitName(entry.name, entry.repo)]),
+  ]);
+  candidates.delete(current);
+  for (const stale of candidates) {
+    try {
+      await manager.disable(stale);
+      await manager.remove(stale);
+    } catch {
+      // Tidying is a courtesy; the ghostrail still starts without it.
+      streams.err(`  note     ${entry.name}: could not remove the old unit ${stale}\n`);
+    }
+  }
+}
+
+/**
  * `ghostrail start`: choose which ghostrails should be running, record that in
  * the registry, and make the services match.
  */
@@ -873,7 +904,13 @@ export async function cmdStart(
 
   let failed = false;
   for (const entry of updated) {
-    const unit = unitName(entry.name, entry.path);
+    const unit = unitName(entry.name, entryKey(entry));
+    // A unit this ghostrail used to own. The name is a hash of the identity, so
+    // it changes when a path-keyed entry gains a repo identity, and again if
+    // the display name changes. Left alone, the old unit stays enabled and
+    // pointed at the same repo, so two watchers race exactly as they did before
+    // any of this. Retire it before installing the new one.
+    await retireStaleUnits(manager, entry, unit, streams);
     if (!entry.watch) {
       const error = await manager.disable(unit);
       if (error === undefined) streams.out(`  stopped  ${entry.name}\n`);
@@ -886,6 +923,7 @@ export async function cmdStart(
     }
     const spec: UnitSpec = {
       name: entry.name,
+      repo: entryKey(entry),
       path: entry.path,
       exec: ghostrailExecPath(),
       interval: flags.interval,
@@ -1016,7 +1054,7 @@ export async function cmdStop(
   streams.out("stopping; a ghostrail mid-tick finishes its run first, which can take minutes\n");
   let failed = false;
   for (const entry of targets) {
-    const error = await manager.disable(unitName(entry.name, entry.path));
+    const error = await manager.disable(unitName(entry.name, entryKey(entry)));
     if (error !== undefined) {
       streams.err(`  failed   ${entry.name}: ${error}\n`);
       failed = true;
@@ -1053,7 +1091,7 @@ export async function cmdStatus(
   if (entries.length === 0) return 0;
 
   const kind = await manager.kind();
-  const units = entries.map((e) => unitName(e.name, e.path));
+  const units = entries.map((e) => unitName(e.name, entryKey(e)));
   const states = kind === "systemd" ? await manager.states(units) : new Map<string, string>();
 
   const width = Math.max(...entries.map((e) => e.name.length));
@@ -1231,6 +1269,19 @@ async function ghostrailName(repo: string): Promise<string> {
  * convenience, and aborting a good scaffold over an unwritable config dir would
  * be the worse trade.
  */
+/**
+ * The repo identity for a checkout: its `origin`, canonicalized, else its path.
+ *
+ * The path fallback is deliberate and visible (`local:` prefixed), not an
+ * accident: a repo with no remote genuinely has no identity beyond where it
+ * sits, and inventing one would be the bug this whole change exists to fix.
+ */
+async function resolveRepoId(path: string): Promise<string> {
+  const origin = await spawnCollect(["git", "-C", path, "remote", "get-url", "origin"]);
+  const canonical = origin.exitCode === 0 ? canonicalRepoId(origin.stdout) : undefined;
+  return canonical ?? localRepoId(path);
+}
+
 async function registerGhostrail(
   repo: string,
   env: CommandEnv,
@@ -1246,9 +1297,23 @@ async function registerGhostrail(
       );
       return;
     }
-    if (findByPath(entries, path) !== undefined) return;
+    const repoId = await resolveRepoId(path);
+    const existing = findByKey(entries, repoId);
+    if (existing !== undefined) {
+      // A second checkout of a repo that already has a ghostrail. Adopt this
+      // checkout as the hint and say so, rather than adding a second ghostrail
+      // that would poll the same tracker query and race the first for its work.
+      if (existing.path === path) return;
+      await store.writeRegistry(upsert(entries, { ...existing, repo: repoId, path }));
+      streams.out(
+        `this repo already has the ghostrail "${existing.name}"; pointed it at this checkout\n` +
+          `  was: ${existing.path}\n  now: ${path}\n`,
+      );
+      return;
+    }
     const entry: Ghostrail = {
       name: await ghostrailName(repo),
+      repo: repoId,
       path,
       added: new Date().toISOString().slice(0, 10),
       watch: true,
