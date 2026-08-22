@@ -15,7 +15,9 @@ export {
 export {
   type UnitSpec,
   DASHBOARD_UNIT,
+  isGeneratedUnit,
   renderDashboardUnit,
+  stampUnit,
   parseUnitStates,
   renderSystemdUnit,
   stopTimeoutSeconds,

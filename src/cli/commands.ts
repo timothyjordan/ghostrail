@@ -13,7 +13,7 @@ import {
   isValidPort,
   portCandidates,
 } from "../board/port.js";
-import { createBoardServer, isLoopback } from "../board/server.js";
+import { createBoardServer, isLoopback, normalizeToken } from "../board/server.js";
 import { buildProposal, writeProfile } from "../claude-profile/index.js";
 import { parseDuration } from "../config/duration.js";
 import { parseConfig, parseMergedConfig } from "../config/load.js";
@@ -582,10 +582,17 @@ export function cmdDashboard(
     );
   }
 
-  const server = createDashboardServer(dashboardDeps(env, manager), {
-    bind: flags.bind,
-    ...(flags.token === undefined ? {} : { token: flags.token }),
-  });
+  let server: ReturnType<typeof createDashboardServer>;
+  try {
+    server = createDashboardServer(dashboardDeps(env, manager), {
+      bind: flags.bind,
+      ...(flags.token === undefined ? {} : { token: flags.token }),
+      ...(unauthenticated ? { allowNoToken: true } : {}),
+    });
+  } catch (error) {
+    streams.err(`${error instanceof Error ? error.message : String(error)}\n`);
+    return Promise.resolve(1);
+  }
 
   const candidates = flags.portExplicit
     ? [flags.port]
@@ -709,6 +716,17 @@ interface SelectFlags {
   yes: boolean;
   /** The dashboard comes up with the ghostrails unless this is set. */
   noDashboard: boolean;
+  /** Address the dashboard binds. Loopback unless asked otherwise. */
+  dashboardBind: string;
+  dashboardPort: number;
+  /** Token for the dashboard, required to bind it anywhere but loopback. */
+  dashboardToken: string | undefined;
+  /**
+   * Opt out of authentication for a non-loopback bind, the same escape hatch
+   * `ghostrail dashboard --no-token` already offers. A token wins over it, so a
+   * contradictory command line serves the authenticated reading.
+   */
+  dashboardNoToken: boolean;
 }
 
 function parseSelectFlags(argv: readonly string[]): SelectFlags {
@@ -718,6 +736,10 @@ function parseSelectFlags(argv: readonly string[]): SelectFlags {
     interval: "5m",
     yes: false,
     noDashboard: false,
+    dashboardBind: "127.0.0.1",
+    dashboardPort: DEFAULT_DASHBOARD_PORT,
+    dashboardToken: undefined,
+    dashboardNoToken: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -731,6 +753,17 @@ function parseSelectFlags(argv: readonly string[]): SelectFlags {
       i++;
     } else if (arg === "--yes" || arg === "-y") flags.yes = true;
     else if (arg === "--no-dashboard") flags.noDashboard = true;
+    else if (arg === "--dashboard-bind" && next !== undefined) {
+      flags.dashboardBind = next;
+      i++;
+    } else if (arg === "--dashboard-port" && next !== undefined) {
+      const port = Number(next);
+      if (Number.isInteger(port) && port >= 1 && port <= 65535) flags.dashboardPort = port;
+      i++;
+    } else if (arg === "--dashboard-token" && next !== undefined) {
+      flags.dashboardToken = next;
+      i++;
+    } else if (arg === "--dashboard-no-token") flags.dashboardNoToken = true;
   }
   return flags;
 }
@@ -858,9 +891,50 @@ export async function cmdStart(
   // The dashboard is how you see what any of this is doing, so it comes up with
   // the ghostrails rather than being a command to remember.
   if (!flags.noDashboard) {
+    const token = normalizeToken(flags.dashboardToken) ?? env.GHOSTRAIL_BOARD_TOKEN;
+    // Refuse here rather than writing a unit that will crash-loop on startup.
+    // The server refuses the same combination; catching it now means the
+    // operator reads one clear sentence instead of hunting through journalctl.
+    // Quoting in a unit file only goes so far. Rather than half-escaping, refuse
+    // a token that cannot be written cleanly and say which characters are out.
+    if (token !== undefined && /["'\\\n\r]/.test(token)) {
+      streams.err(
+        "  skipped  dashboard: a dashboard token cannot contain quotes, backslashes, or newlines\n",
+      );
+      return 1;
+    }
+    // A token wins over --dashboard-no-token, matching `dashboard` itself:
+    // given a contradictory command line, serve the authenticated reading.
+    // Non-loopback is part of the condition, so a loopback unit never carries
+    // `--no-token`. On loopback the flag changes nothing today, but it would sit
+    // in the unit waiting for someone to hand-edit the bind, and then quietly
+    // mean "serve this to the network unauthenticated".
+    const unauthenticated =
+      flags.dashboardNoToken &&
+      normalizeToken(token) === undefined &&
+      !isLoopback(flags.dashboardBind);
+    if (!isLoopback(flags.dashboardBind) && normalizeToken(token) === undefined) {
+      if (!unauthenticated) {
+        streams.err(
+          `  skipped  dashboard: --dashboard-bind ${flags.dashboardBind} needs --dashboard-token or --dashboard-no-token, since this surface can change which ghostrails run\n`,
+        );
+        return 1;
+      }
+      // Loud, because it is not a footgun anyone should hit silently: the unit
+      // outlives the command, and nothing later in its life says it is open.
+      streams.err(
+        `  warning  dashboard: serving ${flags.dashboardBind} unauthenticated; anyone who can reach this host can change which ghostrails run\n`,
+      );
+    }
     const outcome = await manager.installRaw(
       DASHBOARD_UNIT,
-      renderDashboardUnit(ghostrailExecPath(), DEFAULT_DASHBOARD_PORT, "127.0.0.1"),
+      renderDashboardUnit(
+        ghostrailExecPath(),
+        flags.dashboardPort,
+        flags.dashboardBind,
+        normalizeToken(token),
+        unauthenticated,
+      ),
     );
     if (outcome === "hand-edited") {
       streams.err("  skipped  dashboard: its unit was edited; remove it to regenerate\n");
@@ -868,7 +942,9 @@ export async function cmdStart(
     } else {
       const error = await manager.enable(DASHBOARD_UNIT);
       if (error === undefined) {
-        streams.out(`  started  dashboard  http://127.0.0.1:${DEFAULT_DASHBOARD_PORT}/\n`);
+        streams.out(
+          `  started  dashboard  http://${flags.dashboardBind}:${flags.dashboardPort}/\n`,
+        );
       } else {
         streams.err(`  failed   dashboard: ${error}\n`);
         failed = true;

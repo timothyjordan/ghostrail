@@ -4,6 +4,60 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Reach the dashboard from another machine, on purpose.
+
+### Added
+
+- **`ghostrail start --dashboard-bind`, `--dashboard-port`, and
+  `--dashboard-token`.** The dashboard unit hardcoded `--bind 127.0.0.1`, so it
+  was reachable only from the machine running it. That was by design and is now
+  a choice you make.
+
+  A non-loopback bind needs a token, and `start` says so before it writes
+  anything rather than leaving you to find out from `journalctl` why the service
+  crash-loops. `--dashboard-no-token` is the deliberate way past that, matching
+  `ghostrail dashboard --no-token`; it warns every time, because the unit
+  outlives the command and nothing later in its life says the dashboard is open.
+  A token wins over the opt-out whatever the order.
+
+  The flag is only written into the unit for a non-loopback bind. On loopback it
+  would change nothing today and sit there waiting for someone to hand-edit the
+  bind, at which point it quietly means "serve this to the network
+  unauthenticated".
+
+### Fixed
+
+- **The dashboard refused nothing.** `ghostrail board` has always required a
+  token to bind off loopback. The dashboard never inherited that, so the surface
+  that can *write* allowed what the read-only one refuses. `POST /api/watch`
+  changes which ghostrails run, so it is now the stricter of the two, not the
+  looser.
+
+- **An exec path containing a space ran the wrong binary.** systemd word-splits
+  `ExecStart`, so `/opt/my apps/ghostrail` ran `/opt/my` with the rest as
+  arguments. The exec path is now quoted in both unit kinds.
+
+  The rule it was following, "paths are written as-is, with no quoting", is true
+  of `WorkingDirectory`, which systemd stores verbatim. Generalizing it from one
+  directive to the one line systemd parses as a command was the mistake.
+
+- **A dashboard token containing a space was silently truncated**, and one
+  containing a quote or backslash could change what the unit file meant. The
+  `Environment=` value is quoted, and `start` now refuses a token containing a
+  quote, backslash, or newline instead of half-escaping it.
+
+- **Passing a different flag looked identical to a hand edit.** `start` decided
+  a unit was hand-edited by comparing it to what it would write now, so
+  `start --interval 10m` after a default `start` was refused as someone else's
+  work. Generated units now carry a provenance marker, and the check asks
+  whether the file still matches its own stamp.
+
+  Units written before this have no marker and are reported as hand-edited,
+  which is the safe direction: delete them and re-run `start` to regenerate them
+  stamped.
+
 ## [0.11.0] - 2026-08-21
 
 `install` offers to keep your ghostrails running.
