@@ -1,5 +1,6 @@
 export { branchName, slugify } from "./branch.js";
 export { mapWithConcurrency } from "./concurrency.js";
+export { type RunBudget, createRunBudget } from "./budget.js";
 export { type LoopDeps, runTick } from "./engine.js";
 export { interruptibleSleep, type Sleep, watchLoop, type WatchOptions } from "./watch.js";
 export type {

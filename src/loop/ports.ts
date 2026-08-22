@@ -76,33 +76,46 @@ export interface TriageSource extends Source {
   markDecomposed(parent: WorkItem): Promise<void>;
 }
 
+/**
+ * What one agent run spent, when the agent said. Intersected onto every outcome
+ * rather than added to the "done" one: a failed or timed-out run still costs
+ * money, and a ceiling that only counted successes would be easiest to overrun
+ * exactly when things are going wrong.
+ */
+export interface AgentSpend {
+  /** Undefined when the agent reported no cost. Never treated as zero. */
+  costUsd?: number;
+}
+
 /** The outcome an agent reports after working an item. */
-export type AgentOutcome =
-  | {
-      status: "done";
-      summary: string;
-      /** Conventional-commit type the agent chose (feat/fix/docs/...); sets the commit + PR title. */
-      type?: string;
-      /**
-       * How a reviewer checks this change by hand. Absent when the agent did
-       * not offer one, which is the norm for a repo whose scaffolded prompt
-       * predates the field; the PR body then omits the section rather than
-       * heading an empty one.
-       */
-      testPlan?: string;
-    }
-  | { status: "blocked"; questions: string }
-  | { status: "failed"; error: string }
-  | {
-      status: "noop";
-      /**
-       * Why nothing changed, in the agent's own words. Present when the agent
-       * said so in its result document, or when it wrote no result at all and
-       * the reason was recovered from its output envelope. Undefined only when
-       * there was nothing to recover.
-       */
-      reason?: string;
-    };
+export type AgentOutcome = AgentSpend &
+  (
+    | {
+        status: "done";
+        summary: string;
+        /** Conventional-commit type the agent chose (feat/fix/docs/...); sets the commit + PR title. */
+        type?: string;
+        /**
+         * How a reviewer checks this change by hand. Absent when the agent did
+         * not offer one, which is the norm for a repo whose scaffolded prompt
+         * predates the field; the PR body then omits the section rather than
+         * heading an empty one.
+         */
+        testPlan?: string;
+      }
+    | { status: "blocked"; questions: string }
+    | { status: "failed"; error: string }
+    | {
+        status: "noop";
+        /**
+         * Why nothing changed, in the agent's own words. Present when the agent
+         * said so in its result document, or when it wrote no result at all and
+         * the reason was recovered from its output envelope. Undefined only when
+         * there was nothing to recover.
+         */
+        reason?: string;
+      }
+  );
 
 /** Everything an agent needs to work one item in its provisioned workspace. */
 export interface AgentContext {

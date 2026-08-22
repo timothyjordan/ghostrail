@@ -60,6 +60,48 @@ export function resultFromJson(stdout: string): string | undefined {
   return undefined;
 }
 
+/**
+ * The `total_cost_usd` of the agent's output envelope, or undefined.
+ *
+ * Lives next to {@link resultFromJson} and tries the same two shapes, because
+ * both read one field out of the same payload: `--output-format json` puts the
+ * envelope in the whole text, `stream-json` puts it on the last non-empty line.
+ * Two parsers for one envelope would drift.
+ *
+ * Undefined covers every way of not knowing: absent, not a number, NaN,
+ * infinite, or negative. A non-finite cost poisons every sum it enters, and a
+ * negative one would let a single run refund the tick's budget. Zero is a
+ * value, not a miss: a run that genuinely cost nothing reported a cost, and the
+ * caller charges an assumption for a run that reported none.
+ *
+ * Never throws. Unparseable output means a missing cost, not a failed run: the
+ * work happened, and failing it over its accounting would be worse than not
+ * knowing what it spent.
+ */
+export function costFromJson(stdout: string): number | undefined {
+  const lines = stdout.split("\n").filter((line) => line.trim().length > 0);
+  const lastLine = lines[lines.length - 1];
+  for (const candidate of [stdout, lastLine]) {
+    if (candidate === undefined) continue;
+    const cost = costField(candidate);
+    if (cost !== undefined) return cost;
+  }
+  return undefined;
+}
+
+/** The usable `total_cost_usd` of one JSON object, or undefined. */
+function costField(text: string): number | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== "object" || parsed === null) return undefined;
+    const cost = (parsed as { total_cost_usd?: unknown }).total_cost_usd;
+    if (typeof cost !== "number" || !Number.isFinite(cost) || cost < 0) return undefined;
+    return cost;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The non-empty string `result` of one JSON object, or undefined. */
 function resultField(text: string): string | undefined {
   try {

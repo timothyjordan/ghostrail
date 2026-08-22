@@ -79,7 +79,11 @@ describe("runTick in-repo parallelism", () => {
           if (active >= concurrency) releaseBarrier();
           await barrier;
           active--;
-          return { status: "noop" };
+          // A measured zero, not silence. The tick charges an unreported cost
+          // the per-item budget rather than nothing, so a fake agent that says
+          // nothing would exhaust the run budget and skip the later items,
+          // which would make this a budget test instead of a parallelism one.
+          return { status: "noop", costUsd: 0 };
         },
       },
       gate: { run: async () => ({ passed: true, steps: [] }) },
@@ -120,7 +124,11 @@ describe("runTick in-repo parallelism", () => {
           maxActive = Math.max(maxActive, active);
           await Promise.resolve();
           active--;
-          return { status: "noop" };
+          // A measured zero, not silence. The tick charges an unreported cost
+          // the per-item budget rather than nothing, so a fake agent that says
+          // nothing would exhaust the run budget and skip the later items,
+          // which would make this a budget test instead of a parallelism one.
+          return { status: "noop", costUsd: 0 };
         },
       },
       gate: { run: async () => ({ passed: true, steps: [] }) },
