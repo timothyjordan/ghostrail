@@ -70,11 +70,11 @@ jobs:
           test -f dist/bin.js || { echo "missing dist/bin.js" >&2; exit 1; }
           head -1 dist/bin.js | grep -q '^#!/usr/bin/env node' \
             || { echo "dist/bin.js is missing its shebang" >&2; exit 1; }
-          for f in templates/code-local/ghostrail.toml \
-                   templates/code-local/prompts/resolve-issue.md \
-                   templates/code-local/prompts/respond.md \
-                   templates/code-local/prompts/triage.md \
-                   templates/content-loop/ghostrail.toml \
+          for f in templates/code/ghostrail.toml \
+                   templates/code/prompts/resolve-issue.md \
+                   templates/code/prompts/respond.md \
+                   templates/code/prompts/triage.md \
+                   templates/content/ghostrail.toml \
                    docker/factory.Dockerfile; do
             test -f "$f" || { echo "missing $f" >&2; exit 1; }
           done

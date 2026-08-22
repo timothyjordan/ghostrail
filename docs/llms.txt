@@ -7,8 +7,8 @@ Ghostrail finds eligible work in your tracker, isolates it, runs a sandboxed cod
 ## Docs
 - [Overview](https://ghostrail.dev/index.md): what ghostrail is, the loop, and the adapter seams
 - [Spec](https://ghostrail.dev/SPEC.md): the config surface and the loop stages
-- [Quickstart: code-local](https://ghostrail.dev/templates/code-local): a code factory on your own hardware
-- [Quickstart: content-loop](https://ghostrail.dev/templates/content-loop): a content factory (agent writes files, draft PRs)
+- [Quickstart: code](https://ghostrail.dev/templates/code): a code factory on your own hardware
+- [Quickstart: content](https://ghostrail.dev/templates/content): a content factory (agent writes files, draft PRs)
 
 ## Concepts
 - Source adapter: where work comes from (Linear today; GitHub Issues, Beads later)
