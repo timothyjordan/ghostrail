@@ -17,6 +17,43 @@ import type {
 const KIND = "local-worktree";
 
 /**
+ * The argv for `git worktree add`, after the `-C <repo>` that selects the
+ * repository. Each value is its own element, so a directory or branch
+ * containing a space survives: the command is spawned directly, never through
+ * a shell.
+ *
+ * Create mode uses `-B`, not `-b`. A factory branch name is derived from the
+ * item id, so every attempt at an item reuses it, and `-b` refuses a branch
+ * that exists. Provisioning creates the branch before the agent runs, and
+ * teardown removes the worktree without removing the branch, so one failed run
+ * left a branch behind that wedged the item forever: every later tick claimed
+ * it, failed here, and reset it, five minutes apart, never reaching the agent.
+ *
+ * Resetting it is safe, and for a stronger reason than the remote case
+ * TJ-1522 handled. That one force-pushes over a stale remote branch only after
+ * checking no PR is open; here nothing has been published at all, so the
+ * leftover holds at most a commit nobody has seen. The clone path has always
+ * done this, with `checkout -B`.
+ *
+ * `-B` does not make this reckless. Git still refuses a branch checked out in
+ * another worktree, and that refusal is wanted: a concurrent run owns it. The
+ * fix is for litter, not for contention.
+ *
+ * Attach mode is unchanged. It exists to check out a branch that already
+ * exists, and `baseBranch` is ignored there by definition.
+ */
+export function worktreeAddArgs(
+  dir: string,
+  branch: string,
+  baseBranch: string,
+  mode?: "create" | "attach",
+): string[] {
+  return mode === "attach"
+    ? ["worktree", "add", dir, branch]
+    : ["worktree", "add", "-B", branch, dir, baseBranch];
+}
+
+/**
  * The zero-infrastructure default backend: a git worktree in the current
  * environment. Fastest and least isolated, best for a trusted solo repo. Each
  * provision adds a worktree on a fresh branch off the base; teardown removes it.
@@ -63,12 +100,12 @@ export class LocalWorktreeBackend implements Backend {
       };
     }
 
-    // "create" makes a new branch off the base; "attach" checks out an existing branch.
-    const addArgs =
-      spec.mode === "attach"
-        ? ["worktree", "add", dir, spec.branch]
-        : ["worktree", "add", "-b", spec.branch, dir, spec.baseBranch];
-    const result = await spawnCollect(["git", "-C", spec.repoPath, ...addArgs]);
+    const result = await spawnCollect([
+      "git",
+      "-C",
+      spec.repoPath,
+      ...worktreeAddArgs(dir, spec.branch, spec.baseBranch, spec.mode),
+    ]);
     if (result.exitCode !== 0) {
       throw new Error(
         `local-worktree provision failed: ${result.stderr.trim() || result.stdout.trim()}`,

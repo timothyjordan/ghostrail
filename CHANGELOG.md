@@ -4,6 +4,29 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **One failed run wedged an item forever.** A factory branch name is derived
+  from the item id, so every attempt at an item reuses it. Provisioning created
+  the branch before the agent ran, and teardown removed the worktree without
+  removing the branch, so any failure after provisioning left one behind. Every
+  later tick then died on `fatal: a branch named '...' already exists`, claiming
+  the item and resetting it five minutes apart, never reaching the agent and
+  never even writing a failure comment. Only deleting the branch by hand broke
+  the loop.
+
+  The local-worktree backend now provisions with `git worktree add -B`
+  ("create or reset a branch") instead of `-b` ("create a new branch"), which is
+  what the clone path has always done with `checkout -B`. A retry starts from
+  the base branch, not from wherever the abandoned attempt left off.
+
+  Resetting is safe for a stronger reason than the remote case: a leftover
+  factory branch holds at most a commit that was never pushed and that nobody
+  has seen. Git still refuses a branch checked out in another worktree, which is
+  wanted, since a concurrent run owns it.
+
 ## [0.12.1] - 2026-08-22
 
 ### Fixed
