@@ -8,6 +8,7 @@ base_branch = "main"          # default: "main"
 
 [source]                       # where work comes from
 kind = "linear"                # linear | github-issues | beads
+team = "TJ"                    # required for linear: its team key
 project = "echotime"
 eligible = { state = "Todo", label = "factory", unassigned = true }
 
@@ -34,8 +35,16 @@ commands = [
 max_items_per_run = 3
 budget_usd_per_item = 3
 timeout = "30m"
-max_cost_usd_per_run = 5
+max_cost_usd_per_run = 5       # ceiling for one tick; checked before each claim,
+                               # so it bounds what is STARTED. With concurrency
+                               # above 1, items already running can carry the
+                               # total past it. A run reporting no cost is
+                               # charged budget_usd_per_item rather than nothing.
 claim_ttl = "2h"
+concurrency = 1                # items worked at once per tick; 1 is sequential.
+                               # The per-tick total is still capped by
+                               # max_items_per_run, so raise both to see an
+                               # effect, and expect spend to scale with it.
 
 [output]
 open_pr = true

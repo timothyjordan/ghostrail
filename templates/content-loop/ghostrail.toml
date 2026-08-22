@@ -29,6 +29,10 @@ kind = "local-worktree"
 max_items_per_run = 3
 budget_usd_per_item = 3
 timeout = "30m"
+concurrency = 1                # items worked at once; raise it (with
+                               # max_items_per_run) to work several at a time.
+                               # Spend scales with it; max_cost_usd_per_run is
+                               # the ceiling for one tick.
 
 [output]
 open_pr = true

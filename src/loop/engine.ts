@@ -5,6 +5,7 @@ import { stageArtifacts } from "../global/stage.js";
 import type { GlobalStore } from "../global/store.js";
 import type { EventSink, RunEvent } from "../store/events.js";
 import { branchName } from "./branch.js";
+import { type RunBudget, createRunBudget } from "./budget.js";
 import { mapWithConcurrency } from "./concurrency.js";
 import type {
   Agent,
@@ -120,11 +121,25 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
       `discovered ${eligible.length} eligible item(s), taking ${items.length} (concurrency ${concurrency})`,
     );
 
+    // One budget for the whole tick, shared by every worker. Safe to share
+    // because JS runs them on one thread: a charge cannot interleave with a
+    // check. See createRunBudget for why an unmeasured run is not free.
+    const budget = createRunBudget(
+      config.guardrails.maxCostUsdPerRun,
+      config.guardrails.budgetUsdPerItem,
+    );
+
     // runItem never throws (it catches and returns a failed result), so the
     // bounded map cannot reject and every item is accounted for, in order.
     results = await mapWithConcurrency(items, concurrency, (item) =>
-      runItem(deps, config, item, logger),
+      runItem(deps, config, item, logger, budget),
     );
+
+    if (budget.unmeasured() > 0) {
+      logger.warn(
+        `${budget.unmeasured()} run(s) reported no cost and were charged the per-item budget; the $${budget.spentUsd().toFixed(2)} total is an upper bound, not a measurement`,
+      );
+    }
   } finally {
     await deps.lock.release();
   }
@@ -137,10 +152,23 @@ async function runItem(
   config: GhostrailConfig,
   item: WorkItem,
   logger: Logger,
+  budget: RunBudget,
 ): Promise<RunResult> {
   let workspace: Workspace | undefined;
   const runId = randomUUID();
   try {
+    // Before the claim, deliberately. An item left in Todo needs no rollback,
+    // where one claimed and then abandoned has to be reset, and a reset that
+    // fails leaves the item assigned to a bot that is not working it. The cost
+    // of checking here is that the cap bounds what is STARTED, not what is
+    // finished: with concurrency N, N items can already be in flight.
+    if (budget.exhausted()) {
+      logger.info(
+        `${item.id}: run budget of $${config.guardrails.maxCostUsdPerRun} reached ($${budget.spentUsd().toFixed(2)} spent), leaving it for the next tick`,
+      );
+      return { itemId: item.id, state: "skipped" };
+    }
+
     const claimed = await deps.source.claim(item);
     if (!claimed) {
       logger.info(`${item.id}: claim lost, skipping`);
@@ -182,11 +210,13 @@ async function runItem(
       agent: config.agent,
       guardrails: config.guardrails,
     });
+    budget.charge(outcome.costUsd);
     await emitEvent(deps.events, {
       type: "agent_finished",
       runId,
       ts: Date.now(),
       status: outcome.status,
+      ...(outcome.costUsd === undefined ? {} : { costUsd: outcome.costUsd }),
     });
 
     const result = await route(deps, config, item, workspace, outcome, logger);

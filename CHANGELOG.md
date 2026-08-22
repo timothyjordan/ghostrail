@@ -4,6 +4,52 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`max_cost_usd_per_run` enforced nothing.** It was declared, parsed,
+  documented, and read by nothing, so a tick had no spending ceiling at all. It
+  could not have had one: cost was never captured either. `claude` reports
+  `total_cost_usd` in the same envelope ghostrail already parsed for the result
+  field, `AgentOutcome` had nowhere to put it, and `agent_finished` was emitted
+  without it despite the event declaring the field.
+
+  Cost now flows from the envelope to the run row, and a tick stops claiming
+  once it reaches the cap. The check happens **before the claim**, so an item
+  over the ceiling is left in Todo rather than claimed and then reset. That also
+  means the cap bounds what is *started*: with concurrency above 1, items
+  already running can carry the total past it.
+
+  A run that reports no cost is charged `budget_usd_per_item` rather than
+  nothing, and the tick says how many were charged that way. Charging zero would
+  let an agent that reports nothing silently switch the cap off, which is worse
+  than not having one, because you would believe it was there.
+
+- **`respond` handled PRs one at a time**, ignoring `concurrency`, which `run`
+  and `triage` have always honored. It now uses the same guardrail.
+
+  Two things had to be true first. A PR whose host lookup threw took down the
+  whole pass, which was survivable sequentially and is not when siblings are in
+  flight, so a failure is now one failed result. And `FileWatermarkStore` wrote
+  by read-modify-write over the whole map, so two overlapping writes lost one of
+  the watermarks and those comments would be answered twice; writes are now
+  serialized.
+
+- **The example config did not load.** `source.team` is required for linear and
+  the file omitted it, so following its own "copy to `ghostrail.toml`" produced
+  an error about a key the example never mentioned.
+
+### Changed
+
+- **`concurrency` is documented where you would look for it.** The example
+  config's `[guardrails]` block says "all optional; defaults shown" and did not
+  show it, and neither template mentioned it, so a fully implemented feature was
+  invisible and every factory ran one item at a time without anything saying
+  that was a choice. Both now carry it, with a note that `max_items_per_run`
+  still bounds the tick and that spend scales with it. A test holds the example
+  to its own promise.
+
 ## [0.12.2] - 2026-08-22
 
 ### Changed
