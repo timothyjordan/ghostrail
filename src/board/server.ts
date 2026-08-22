@@ -1,4 +1,5 @@
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
+import { readControl, writeControl } from "../loop/control.js";
 import type { FileStore, RunFilter } from "../store/file-store.js";
 import { PAGE_HTML } from "./page.js";
 import { computeStats } from "./stats.js";
@@ -10,6 +11,7 @@ export type Route =
   | { kind: "events"; id: string }
   | { kind: "stats" }
   | { kind: "artifact"; hash: string }
+  | { kind: "control" }
   | { kind: "notfound" };
 
 /** Map a request pathname to a board route. Pure. */
@@ -26,10 +28,32 @@ export function parseRoute(pathname: string): Route {
     return { kind: "notfound" };
   }
   if (parts[1] === "stats" && parts.length === 2) return { kind: "stats" };
+  if (parts[1] === "control" && parts.length === 2) return { kind: "control" };
   if (parts[1] === "artifacts" && parts.length === 3) {
     return { kind: "artifact", hash: decodeURIComponent(parts[2] ?? "") };
   }
   return { kind: "notfound" };
+}
+
+const MAX_CONTROL_BODY_BYTES = 4096;
+
+/** Read a request body, rejecting once it exceeds a small cap. */
+function readBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_CONTROL_BODY_BYTES) {
+        req.destroy();
+        reject(new Error("body too large"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
 }
 
 export interface BoardOptions {
@@ -58,10 +82,12 @@ function sendJson(res: ServerResponse, status: number, data: unknown): void {
 }
 
 /**
- * Build the board's HTTP server over the store: a static page plus a small read
- * API (`/api/runs`, `/api/runs/:id`, `/api/runs/:id/events`, `/api/stats`,
- * `/api/artifacts/:hash`). When a token is configured (required whenever the
- * bind is not loopback), every request must present it.
+ * Build the board's HTTP server over the store: a static page plus a small
+ * read API (`/api/runs`, `/api/runs/:id`, `/api/runs/:id/events`,
+ * `/api/stats`, `/api/artifacts/:hash`) and one read/write route,
+ * `/api/control`, that starts/stops the ghostrail this board serves. When a
+ * token is configured (required whenever the bind is not loopback), every
+ * request must present it.
  */
 export function createBoardServer(store: FileStore, options: BoardOptions = {}): Server {
   const bind = options.bind ?? "127.0.0.1";
@@ -145,6 +171,28 @@ async function handle(
     case "stats":
       sendJson(res, 200, computeStats(await store.listRuns()));
       return;
+    case "control": {
+      if (req.method === "POST") {
+        let payload: unknown;
+        try {
+          payload = JSON.parse(await readBody(req));
+        } catch {
+          sendJson(res, 400, { error: "invalid JSON body" });
+          return;
+        }
+        const enabled =
+          typeof payload === "object" && payload !== null && "enabled" in payload
+            ? (payload as { enabled: unknown }).enabled
+            : undefined;
+        if (typeof enabled !== "boolean") {
+          sendJson(res, 400, { error: "enabled must be a boolean" });
+          return;
+        }
+        await writeControl(store.dir, { enabled });
+      }
+      sendJson(res, 200, await readControl(store.dir));
+      return;
+    }
     case "artifact": {
       const blob = await store.getArtifact(route.hash);
       if (blob === undefined) {

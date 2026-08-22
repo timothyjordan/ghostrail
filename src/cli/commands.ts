@@ -51,6 +51,7 @@ import {
   writeManifest,
 } from "../init/template.js";
 import { FileLock } from "../lock/file-lock.js";
+import { readControl } from "../loop/control.js";
 import { type LoopDeps, runTick } from "../loop/engine.js";
 import type { Logger } from "../loop/ports.js";
 import { watchLoop } from "../loop/watch.js";
@@ -319,10 +320,12 @@ export async function cmdWatch(
   process.once("SIGTERM", onSignal);
   streams.err(`watching every ${watch.intervalLabel}; press Ctrl-C to stop\n`);
   try {
+    const controlDir = join(flags.repo, STORE_DIR);
     const ticks = await watchLoop({
       intervalMs: watch.intervalMs,
       signal: controller.signal,
       logger: makeLogger(streams, setup.secrets),
+      isEnabled: async () => (await readControl(controlDir)).enabled,
       ...(watch.maxTicks === undefined ? {} : { maxTicks: watch.maxTicks }),
       tick: async () => {
         const result = await runTick(setup.deps, setup.config);

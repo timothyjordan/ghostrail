@@ -133,6 +133,10 @@ describe("parseRoute", () => {
     expect(parseRoute("/api/stats")).toEqual({ kind: "stats" });
   });
 
+  it("maps '/api/control' to the control route", () => {
+    expect(parseRoute("/api/control")).toEqual({ kind: "control" });
+  });
+
   it("maps '/api/artifacts/<hash>' to the artifact route", () => {
     expect(parseRoute("/api/artifacts/deadbeef")).toEqual({
       kind: "artifact",

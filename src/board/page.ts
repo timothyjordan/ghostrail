@@ -18,20 +18,45 @@ export const PAGE_HTML = `<!doctype html>
   .done { color: #2a9d3a; } .failed { color: #d33; } .blocked { color: #d90; }
   .noop, .skipped { opacity: .6; } .muted { opacity: .6; }
   a { color: inherit; }
+  .toggle { font-size: .8rem; font-weight: normal; margin-left: .75rem; }
 </style>
 </head>
 <body>
-<h1>ghostrail board</h1>
+<h1>ghostrail board <label class="toggle"><input type="checkbox" id="running" /> running</label></h1>
 <div class="stats" id="stats"></div>
 <table><thead><tr><th>Run</th><th>Item</th><th>State</th><th>Backend</th><th>Gate</th><th>PR</th><th>When</th></tr></thead>
 <tbody id="rows"></tbody></table>
 <script>
 const esc = (s) => String(s ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+const runningBox = document.getElementById("running");
+let toggling = false;
+runningBox.addEventListener("change", async () => {
+  const wanted = runningBox.checked;
+  toggling = true;
+  runningBox.disabled = true;
+  try {
+    const res = await fetch("api/control", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ enabled: wanted }),
+    });
+    if (!res.ok) throw new Error("toggle failed");
+    const state = await res.json();
+    runningBox.checked = state.enabled;
+  } catch {
+    runningBox.checked = !wanted;
+  } finally {
+    runningBox.disabled = false;
+    toggling = false;
+  }
+});
 async function refresh() {
-  const [runs, stats] = await Promise.all([
+  const [runs, stats, control] = await Promise.all([
     fetch("api/runs").then((r) => r.json()),
     fetch("api/stats").then((r) => r.json()),
+    fetch("api/control").then((r) => r.json()),
   ]);
+  if (!toggling) runningBox.checked = control.enabled;
   document.getElementById("stats").innerHTML = [
     ["runs", stats.total],
     ["success", (stats.successRate * 100).toFixed(0) + "%"],
