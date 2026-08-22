@@ -1,0 +1,124 @@
+/**
+ * What a customized scaffolded file is missing relative to the template it came
+ * from. The manifest records a hash per file, not the text, so a three-way
+ * merge is impossible for repos that already exist. What is possible, and what
+ * every hand port has actually consisted of, is naming the two things a
+ * template gains that a prompt must mention to work: a placeholder the renderer
+ * substitutes, and a field the result parser reads.
+ */
+
+/** Placeholders and result-document fields a file is missing. */
+export interface Signals {
+  /** `{{name}}` placeholders the template renders and this file never mentions. */
+  placeholders: string[];
+  /** Result-document keys the template documents and this file does not. */
+  fields: string[];
+}
+
+/**
+ * `{{name}}`, with no inner spaces. The renderer substitutes exactly this
+ * shape, so `{{ id }}` is deliberately not a match: reporting it would send
+ * someone chasing a placeholder that never fires.
+ */
+const PLACEHOLDER = /\{\{([A-Za-z0-9_]+)\}\}/g;
+
+/** A JSON key. Applied only to lines that also mention `"status"`. */
+const JSON_KEY = /"([A-Za-z0-9_]+)"\s*:/g;
+
+/** Sorted, deduplicated. A set with a stable order, so output never churns. */
+function sortedSet(values: Iterable<string>): string[] {
+  return [...new Set(values)].sort();
+}
+
+/**
+ * Every distinct `{{name}}` in the text, sorted and deduplicated. The array is
+ * fresh on every call, so a caller may keep or mutate it freely.
+ *
+ * Case is preserved and significant: `{{ID}}` and `{{id}}` are two entries and
+ * both are extracted. This is a syntactic scan, so a template writing `{{ID}}`
+ * yields `ID` even though the renderer would not substitute it. That is a bug
+ * in the template, and hiding it helps nobody.
+ */
+export function extractPlaceholders(text: string): string[] {
+  const names: string[] = [];
+  for (const match of text.matchAll(PLACEHOLDER)) names.push(match[1] as string);
+  return sortedSet(names);
+}
+
+/**
+ * Every distinct JSON key named on a line that also mentions `"status"`.
+ *
+ * Scoping to those lines is what keeps prose elsewhere in a prompt from
+ * contributing a field. `status` itself is excluded: it is the discriminator,
+ * present in every example, and never the thing a repo is missing.
+ */
+export function extractResultFields(text: string): string[] {
+  const fields: string[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.includes('"status"')) continue;
+    for (const match of line.matchAll(JSON_KEY)) {
+      const key = match[1] as string;
+      if (key !== "status") fields.push(key);
+    }
+  }
+  return sortedSet(fields);
+}
+
+/**
+ * What `template` has and `current` lacks. The difference runs one way only: a
+ * repo carrying extra placeholders or fields is ahead or simply different, not
+ * drifting behind, and `--update` has nothing to say about that.
+ */
+export function missingSignals(current: string, template: string): Signals {
+  const has = (values: string[]) => new Set(values);
+  const mine = { p: has(extractPlaceholders(current)), f: has(extractResultFields(current)) };
+  return {
+    placeholders: extractPlaceholders(template).filter((name) => !mine.p.has(name)),
+    fields: extractResultFields(template).filter((name) => !mine.f.has(name)),
+  };
+}
+
+/** True when there is nothing for a human to place. */
+export function isClean(signals: Signals): boolean {
+  return signals.placeholders.length === 0 && signals.fields.length === 0;
+}
+
+/** The prompt roles a config can name, in report order. */
+export type PromptRole = "agent" | "respond" | "triage";
+
+/** Prompt paths a config names, by role. A role the config omits is absent. */
+export type PromptPaths = Partial<Record<PromptRole, string>>;
+
+/**
+ * Pair a template file with the repo file that plays the same part.
+ *
+ * The template's own config says which of its files fills each prompt role; the
+ * repo's config says where that role lives in the repo. Pairing by role rather
+ * than by path is the whole point: a repo that relocated its prompts (as
+ * testbotpro did, to `ghostrail/prompts/`) was invisible to a path-based
+ * comparison, which reported every real prompt as missing and named three files
+ * that do not exist.
+ *
+ * Two absences need opposite answers, which is why `repoPrompts` is nullable:
+ *
+ * - `undefined` means the repo's config could not be read or parsed. Nothing is
+ *   known about where anything lives, so fall back to the template's own path.
+ *   Treating it as "no roles configured" would skip every prompt in the repo and
+ *   report nothing at all, which is worse than guessing.
+ * - A present object with the role missing means the config was read and simply
+ *   does not enable that stage. There is nothing to compare, so skip it.
+ *
+ * Anything that is not a template prompt keeps its own relative path.
+ */
+export function repoPathFor(
+  templateRel: string,
+  templatePrompts: PromptPaths,
+  repoPrompts: PromptPaths | undefined,
+): string | undefined {
+  const roles: PromptRole[] = ["agent", "respond", "triage"];
+  for (const role of roles) {
+    if (templatePrompts[role] !== templateRel) continue;
+    return repoPrompts === undefined ? templateRel : repoPrompts[role];
+  }
+  return templateRel;
+}

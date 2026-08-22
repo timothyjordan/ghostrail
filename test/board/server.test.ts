@@ -138,4 +138,62 @@ describe("board server", () => {
     const base = await start({ token: "s3cr3t" });
     expect((await fetch(`${base}/api/runs/r1/pr-status`)).status).toBe(401);
   });
+
+  it("defaults /api/control to enabled and lets a POST toggle it", async () => {
+    const base = await start();
+
+    const initial = (await (await fetch(`${base}/api/control`)).json()) as { enabled: boolean };
+    expect(initial).toEqual({ enabled: true });
+
+    const off = await fetch(`${base}/api/control`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(off.status).toBe(200);
+    expect(await off.json()).toEqual({ enabled: false });
+
+    const persisted = (await (await fetch(`${base}/api/control`)).json()) as { enabled: boolean };
+    expect(persisted).toEqual({ enabled: false });
+
+    const on = await fetch(`${base}/api/control`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ enabled: true }),
+    });
+    expect(await on.json()).toEqual({ enabled: true });
+  });
+
+  it("rejects a control POST with a non-boolean enabled and writes nothing", async () => {
+    const base = await start();
+
+    const res = await fetch(`${base}/api/control`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ enabled: "yes" }),
+    });
+    expect(res.status).toBe(400);
+
+    const state = (await (await fetch(`${base}/api/control`)).json()) as { enabled: boolean };
+    expect(state).toEqual({ enabled: true });
+  });
+
+  it("rejects a control POST with invalid JSON", async () => {
+    const base = await start();
+    const res = await fetch(`${base}/api/control`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "not json",
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it("requires the token on /api/control like every other route", async () => {
+    const base = await start({ token: "s3cr3t" });
+    expect((await fetch(`${base}/api/control`)).status).toBe(401);
+    const ok = await fetch(`${base}/api/control`, {
+      headers: { "x-ghostrail-token": "s3cr3t" },
+    });
+    expect(ok.status).toBe(200);
+  });
 });

@@ -33,13 +33,16 @@ export const askOnTerminal: Asker = async (question, defaultYes) => {
 export interface InstallOffers {
   image: boolean | undefined;
   secrets: boolean | undefined;
+  /** Keep the registered ghostrails running as services. */
+  start: boolean | undefined;
 }
 
 /**
- * Parse `--image`/`--no-image` and `--secrets`/`--no-secrets`. A negative flag
- * wins over a positive one whatever the order, so a scripted `--no-image`
- * cannot be undone by a stray `--image`. Unset stays `undefined`, which is
- * "no preference stated" rather than a refusal.
+ * Parse `--image`/`--no-image`, `--secrets`/`--no-secrets`, and
+ * `--start`/`--no-start`. A negative flag wins over a positive one whatever the
+ * order, so a scripted `--no-image` cannot be undone by a stray `--image`.
+ * Unset stays `undefined`, which is "no preference stated" rather than a
+ * refusal.
  */
 export function parseInstallOffers(argv: readonly string[]): InstallOffers {
   const decide = (yes: string, no: string): boolean | undefined => {
@@ -50,5 +53,6 @@ export function parseInstallOffers(argv: readonly string[]): InstallOffers {
   return {
     image: decide("--image", "--no-image"),
     secrets: decide("--secrets", "--no-secrets"),
+    start: decide("--start", "--no-start"),
   };
 }

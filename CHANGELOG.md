@@ -4,7 +4,382 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.13.0] - 2026-08-22
+
+### Added
+
+- **A pause switch on the board.** `ghostrail board` was read-only, so the only
+  way to stop a `ghostrail watch` loop was to send it a signal on the machine it
+  runs on, and the page could not even show whether it was running. Its
+  checkbox now stops and starts that ghostrail's loop.
+
+  Stopping is graceful: the tick already in flight finishes, no new one starts,
+  and the loop idles until it is switched back on. The two processes coordinate
+  through a `control.json` in the same `<repo>/.factory` directory the run store
+  and the tick lock already share, so this needs no socket and no IPC. A
+  ghostrail whose control file is absent, unreadable, or malformed is running,
+  which is exactly how every loop behaved before the file existed.
+
+### Fixed
+
+- **`max_cost_usd_per_run` enforced nothing.** It was declared, parsed,
+  documented, and read by nothing, so a tick had no spending ceiling at all. It
+  could not have had one: cost was never captured either. `claude` reports
+  `total_cost_usd` in the same envelope ghostrail already parsed for the result
+  field, `AgentOutcome` had nowhere to put it, and `agent_finished` was emitted
+  without it despite the event declaring the field.
+
+  Cost now flows from the envelope to the run row, and a tick stops claiming
+  once it reaches the cap. The check happens **before the claim**, so an item
+  over the ceiling is left in Todo rather than claimed and then reset. That also
+  means the cap bounds what is *started*: with concurrency above 1, items
+  already running can carry the total past it.
+
+  A run that reports no cost is charged `budget_usd_per_item` rather than
+  nothing, and the tick says how many were charged that way. Charging zero would
+  let an agent that reports nothing silently switch the cap off, which is worse
+  than not having one, because you would believe it was there.
+
+- **`respond` handled PRs one at a time**, ignoring `concurrency`, which `run`
+  and `triage` have always honored. It now uses the same guardrail.
+
+  Two things had to be true first. A PR whose host lookup threw took down the
+  whole pass, which was survivable sequentially and is not when siblings are in
+  flight, so a failure is now one failed result. And `FileWatermarkStore` wrote
+  by read-modify-write over the whole map, so two overlapping writes lost one of
+  the watermarks and those comments would be answered twice; writes are now
+  serialized.
+
+- **The example config did not load.** `source.team` is required for linear and
+  the file omitted it, so following its own "copy to `ghostrail.toml`" produced
+  an error about a key the example never mentioned.
+
+### Changed
+
+- **`concurrency` is documented where you would look for it.** The example
+  config's `[guardrails]` block says "all optional; defaults shown" and did not
+  show it, and neither template mentioned it, so a fully implemented feature was
+  invisible and every factory ran one item at a time without anything saying
+  that was a choice. Both now carry it, with a note that `max_items_per_run`
+  still bounds the tick and that spend scales with it. A test holds the example
+  to its own promise.
+
+## [0.12.2] - 2026-08-22
+
+### Changed
+
+- **`self-update` says which thing each line is about.** The command updates two
+  separate things, the CLI and the agent skills, and printed both as one
+  undifferentiated stream. So `already up to date` (the skills' status) landed
+  directly under `updated 0.7.2 -> 0.7.3` (the CLI's), with nothing saying which
+  one it described, and the obvious reading was that it contradicted the line
+  above it.
+
+  The output now has a `ghostrail:` section and a `skills:` section, each with
+  its statuses indented under it. Every status line, success or failure, sits in
+  the section it belongs to.
+
+### Fixed
+
+- **One failed run wedged an item forever.** A factory branch name is derived
+  from the item id, so every attempt at an item reuses it. Provisioning created
+  the branch before the agent ran, and teardown removed the worktree without
+  removing the branch, so any failure after provisioning left one behind. Every
+  later tick then died on `fatal: a branch named '...' already exists`, claiming
+  the item and resetting it five minutes apart, never reaching the agent and
+  never even writing a failure comment. Only deleting the branch by hand broke
+  the loop.
+
+  The local-worktree backend now provisions with `git worktree add -B`
+  ("create or reset a branch") instead of `-b` ("create a new branch"), which is
+  what the clone path has always done with `checkout -B`. A retry starts from
+  the base branch, not from wherever the abandoned attempt left off.
+
+  Resetting is safe for a stronger reason than the remote case: a leftover
+  factory branch holds at most a commit that was never pushed and that nobody
+  has seen. Git still refuses a branch checked out in another worktree, which is
+  wanted, since a concurrent run owns it.
+
+## [0.12.1] - 2026-08-22
+
+### Fixed
+
+- **A ghostrail running as a service could not find the tools it spawns.** Every
+  tick failed with `claude exited 127: spawn claude ENOENT` before doing any
+  work, and the issue it had claimed rolled straight back to Todo.
+
+  The generated unit carried no `Environment=PATH=`, so the service ran with the
+  service manager's PATH: `/usr/bin` and friends. `claude` lives in
+  `~/.local/bin` and an nvm node lives under `~/.nvm`, so a bare `claude` was
+  never going to resolve. The gate commands would have failed the same way one
+  step later.
+
+  `start` now captures the PATH of the shell that ran it and writes it into the
+  unit. Capturing the shell's own PATH is the point: it is the environment you
+  have already proven `ghostrail run` works in, and a gate command is arbitrary,
+  so listing the tools we happen to know about would have fixed `claude` and
+  left `cargo` broken in exactly the same way.
+
+  Empty and relative entries are dropped, since both mean the working directory
+  to a PATH lookup and that directory is a repo an agent is actively writing to.
+  Entries carrying a quote, backslash, or newline are dropped rather than
+  half-escaped. `%` is doubled, because systemd expands specifiers in
+  `Environment=` values.
+
+  The PATH is a snapshot. An nvm version bump moves the node bin dir and the
+  unit keeps pointing at the old one until `start` runs again, the same tradeoff
+  the absolute `ExecStart` already makes.
+
+## [0.12.0] - 2026-08-22
+
+Reach the dashboard from another machine, on purpose.
+
+### Added
+
+- **`ghostrail start --dashboard-bind`, `--dashboard-port`, and
+  `--dashboard-token`.** The dashboard unit hardcoded `--bind 127.0.0.1`, so it
+  was reachable only from the machine running it. That was by design and is now
+  a choice you make.
+
+  A non-loopback bind needs a token, and `start` says so before it writes
+  anything rather than leaving you to find out from `journalctl` why the service
+  crash-loops. `--dashboard-no-token` is the deliberate way past that, matching
+  `ghostrail dashboard --no-token`; it warns every time, because the unit
+  outlives the command and nothing later in its life says the dashboard is open.
+  A token wins over the opt-out whatever the order.
+
+  The flag is only written into the unit for a non-loopback bind. On loopback it
+  would change nothing today and sit there waiting for someone to hand-edit the
+  bind, at which point it quietly means "serve this to the network
+  unauthenticated".
+
+### Fixed
+
+- **The dashboard refused nothing.** `ghostrail board` has always required a
+  token to bind off loopback. The dashboard never inherited that, so the surface
+  that can *write* allowed what the read-only one refuses. `POST /api/watch`
+  changes which ghostrails run, so it is now the stricter of the two, not the
+  looser.
+
+- **An exec path containing a space ran the wrong binary.** systemd word-splits
+  `ExecStart`, so `/opt/my apps/ghostrail` ran `/opt/my` with the rest as
+  arguments. The exec path is now quoted in both unit kinds.
+
+  The rule it was following, "paths are written as-is, with no quoting", is true
+  of `WorkingDirectory`, which systemd stores verbatim. Generalizing it from one
+  directive to the one line systemd parses as a command was the mistake.
+
+- **A dashboard token containing a space was silently truncated**, and one
+  containing a quote or backslash could change what the unit file meant. The
+  `Environment=` value is quoted, and `start` now refuses a token containing a
+  quote, backslash, or newline instead of half-escaping it.
+
+- **Passing a different flag looked identical to a hand edit.** `start` decided
+  a unit was hand-edited by comparing it to what it would write now, so
+  `start --interval 10m` after a default `start` was refused as someone else's
+  work. Generated units now carry a provenance marker, and the check asks
+  whether the file still matches its own stamp.
+
+  Units written before this have no marker and are reported as hand-edited,
+  which is the safe direction: delete them and re-run `start` to regenerate them
+  stamped.
+
+## [0.11.0] - 2026-08-21
+
+`install` offers to keep your ghostrails running.
+
+### Added
+
+- **`ghostrail install` offers to keep your ghostrails running.** It already
+  asks about the two things it cannot infer, the factory image and the
+  credentials file; keeping a factory running is the obvious next item, and
+  until now nobody learned it was possible without going looking.
+
+  It follows the conventions already there: `--start` / `--no-start` decide it
+  outright with the negative winning whatever the order, otherwise it asks, and
+  only on a TTY so a Dockerfile or CI install never blocks on stdin. It
+  **defaults to no**, because every other offer's default reflects how safe it
+  is to say yes and this one starts background processes that poll a tracker and
+  spend money.
+
+  Accepting runs `start` non-interactively over whatever is already marked
+  `watch`. The registry records which ghostrails should run, and an installer is
+  the wrong place to relitigate that.
+
+  **The offer is skipped entirely when nothing is registered**, which is the
+  common case for a first install. That makes this mostly useful on a reinstall
+  or an upgrade, and the honest first-run sequence is still `install`, then
+  `init`, then `start`.
+
+## [0.10.0] - 2026-08-21
+
+One place to see every ghostrail, started and stopped with them.
+
+### Added
+
+- **A cross-ghostrail dashboard, started and stopped with the ghostrails.**
+  `ghostrail start` now brings up a dashboard alongside them, `stop` takes it
+  down, and `status` lists it, so "what is this account running" has one answer
+  rather than two. `--no-dashboard` skips it for a headless machine.
+
+  It gets the same shape that already works: `watch` is the foreground per-repo
+  process a ghostrail's unit invokes, and `ghostrail dashboard` is the
+  foreground cross-ghostrail server the one shared dashboard unit invokes. Most
+  people will never type it.
+
+  The page shows every registered ghostrail with its `watch` flag as a checkbox,
+  live service state, health, and recent runs from that ghostrail's own
+  `.factory`. The checkbox is *desired* state and the page says so: a ticked box
+  beside an inactive unit reads as "will start", not "running".
+
+  `ghostrail board` and `ghostrail watch` are untouched, still single-repo and
+  still run from the repo directory.
+
+  The write route sets the `watch` flag and nothing else. It never starts or
+  stops anything, so the worst a compromised dashboard can do is change which
+  ghostrails come up next time rather than spend money, and it refuses a path
+  that is not already registered rather than letting HTTP register arbitrary
+  filesystem paths.
+
+  **A CSRF guard ships with it.** The token story is inherited from `board`
+  unchanged, which means no token on a loopback bind, so without this any
+  website the operator visited could POST a form to the port and flip their
+  watch flags. A request is refused when `Sec-Fetch-Site` says it is not
+  same-origin, or when the content type is one of the three a form can send
+  without a preflight. Every value of a repeated header counts, not the first,
+  so leading with an innocent spelling cannot walk past it. TJ-1554 holds the
+  wider auth question.
+
+## [0.9.0] - 2026-08-21
+
+ghostrail knows which repos it is set up for, and can keep them running.
+
+### Added
+
+- **`ghostrail start`, `stop`, and `status`.** A ghostrail can now be kept
+  running as a user service instead of `ghostrail watch &`, which dies with the
+  shell. `start` offers each registered ghostrail, pre-answered from its `watch`
+  flag, records the answers, and makes the services match. `stop` takes them
+  down without touching `watch`, because "not running right now" and "should not
+  be running" are different statements. `status` prints what each one should be
+  doing beside what it is doing.
+
+  Units are per-ghostrail and keyed on a hash of the repo path, not the name.
+  Names are display-only and duplicate freely: two repos scaffolded from the
+  same template are both `code-local`, so keying on the name would give them one
+  unit between them and starting the second would silently hijack the first.
+
+  `TimeoutStopSec` is derived from each ghostrail's own `[guardrails].timeout`
+  plus headroom. `watchLoop` checks its abort signal *before* each tick, so a
+  SIGTERM mid-tick does not interrupt the running agent: the tick finishes
+  first. A service manager that gives up sooner SIGKILLs a live agent run,
+  orphaning its container and leaving the tracker issue claimed by a bot that no
+  longer exists.
+
+  An edited unit file is never overwritten, systemd is detected rather than
+  assumed, and a platform with no supported manager gets the `watch` command to
+  run by hand rather than a stack trace. launchd is detected but not yet
+  supported, so a mac user gets an accurate message instead of a wrong one.
+
+- **A central registry of ghostrails.** A repo ghostrail watches is *a
+  ghostrail*; `~/.config/ghostrail/ghostrails.toml` records which ones this
+  account knows about. `ghostrail init` registers the repo it scaffolds, and
+  `ghostrail init --update` adopts one that predates the registry, which is how
+  an existing factory joins without re-scaffolding. `ghostrail ls` prints them
+  with each one's `watch` flag and whether its path still resolves.
+
+  Until now the only answer to "which repos is ghostrail set up for" was
+  "whichever directories you happen to run it in": everything lived in the repo,
+  and `init` wrote nothing outside it. This is the foundation `ghostrail start`
+  needs to have something to offer.
+
+  `watch` is *desired* state, not live state. One flag, so the CLI, the
+  dashboard, and the service units cannot disagree about what should be running.
+
+  Registration never fails a command: an unwritable config dir warns and the
+  scaffold still succeeds. Neither path ever changes `watch` on an entry that
+  already exists, so re-running `--update` cannot switch a ghostrail back on
+  after you deliberately turned it off.
+
+### Fixed
+
+- **The test suite could write into your real `~/.config/ghostrail/`.** Teaching
+  `init` to register a ghostrail exposed it immediately: one run left twenty
+  `/tmp` paths in a live registry. Commands default `env` to `process.env`, and
+  `resolveGlobalDir` honours `GHOSTRAIL_HOME`, so any test calling a command
+  without an isolated env reached the developer's own config. `test/setup.ts`
+  now points the global dir at a throwaway directory for the whole suite, so a
+  test written later cannot reintroduce it by forgetting.
+
+## [0.8.0] - 2026-08-20
+
+A template improvement can finally reach a repo that customized its prompts, and
+the pull requests the factory opens are readable.
+
+### Added
+
+- **`ghostrail init <template> --update` carries a template change into a repo
+  that customized its prompts.** `init` copies the templates once, and
+  `customize` then tells the repo to edit them, so every later improvement was
+  stranded: `--diff` reported drift and stopped, and `--force` overwrites the
+  customization. Three improvements shipped in two days and none reached
+  `timothyjordan/testbotpro`; each was ported by hand.
+
+  Two jobs, split by whether the answer is mechanical. A file still hashing to
+  its recorded baseline was never edited, so a changed template can overwrite it.
+  A customized file is never written; instead `--update` names the **signals**
+  the template gained that the repo's copy lacks, which is what every hand port
+  actually consisted of:
+
+  ```
+    ghostrail/prompts/resolve-issue.md
+      customized, and the template gained:
+        placeholder   {{description}}
+        result field  "testPlan"
+  ```
+
+  A real three-way merge is not possible: the manifest records a sha256 per
+  file, not the text, so there is no base content to merge against, and many
+  repos have no manifest at all. Naming the signals is what can be done without
+  one, and it turns "diff 200 lines and infer intent" into a two-line list.
+
+### Fixed
+
+- **The drift report could not see a prompt the repo had relocated.** It walked
+  the *template's* file list, so a repo pointing `[agent].prompt` at
+  `ghostrail/prompts/` had every real prompt reported as `missing` alongside
+  three files that do not exist. Template files are now paired with the repo's
+  copies by **role**, read from both configs. An unreadable config falls back to
+  the template's layout rather than silently skipping every prompt, which is a
+  different case from a repo that simply has no `[triage]` section.
+
+- **The PR body was an unreadable wall of text with no test plan.** `prBody`
+  dropped the agent's summary in verbatim and added nothing but a footer, and
+  agents write that summary as one unbroken paragraph. A real example,
+  `testbotpro#53`: 1,400 characters covering what had shipped, the remaining
+  gap, the implementation, the files wired, the tests added, the docs touched,
+  and a version bump, all in a single block. Every fact true, none findable.
+  Nothing said how to check the change by hand.
+
+  The body is now composed markdown: a `## What changed` section, a
+  `## How to test` section when there is one, then a `---` rule separating
+  ghostrail's own footer from the agent's prose. The summary is trimmed and
+  otherwise passed through byte for byte, because guessing at paragraph breaks
+  would corrupt code fences; structure comes from the headings around it. The
+  exact layout is pinned by a golden test, since the rendered body is the point.
+
+  The `done` result gains an optional `testPlan`, and the templates now ask for
+  a lead sentence plus bullets rather than one paragraph, with a test plan of
+  concrete commands rather than a repeat of the gate. A missing `testPlan` omits
+  the section rather than heading an empty one, so a repo whose scaffolded
+  prompt predates the field gets the structural half immediately and the rest
+  when its prompt catches up (see TJ-1534).
+
+  `Publisher.openPullRequest` took `commitType` as a bare fourth positional.
+  Two adjacent optional strings is the shape a caller transposes, so they became
+  one named `PullRequestContent`.
+
+## [0.7.5] - 2026-08-19
 
 A noop no longer loses the work, and the agent gets told what the issue says.
 
@@ -29,6 +404,22 @@ terminal.
   noop again, indefinitely, at full agent cost per tick. Both doc statements now
   match the code, as does `test/specs/runTick.md`, which was separately stale on
   `blocked` never resetting.
+
+- **The noop reason never fired for an agent that followed the prompt.** The
+  entry below gave the noop outcome a reason but only filled it on the path
+  where the agent writes no result document, which is the rare path. The
+  scaffolded prompts document a noop as `{"status":"noop"}` and never mention a
+  reason, so a well-behaved agent writes one without any, and the comment still
+  read "The agent gave no reason". Caught by a real `ghostrail run` against
+  `timothyjordan/testbotpro`, not by the tests.
+
+  A noop that arrives without a usable reason now takes one from the envelope's
+  `result` field, whether or not a result document was written. That keeps the
+  feature working on prompts written before `reason` existed, which matters
+  because `init` copies the templates once and a repo keeps its copy. The
+  templates now document `reason` as well, so a well-behaved agent supplies a
+  better one than the recovery can reconstruct, and `respond` puts it in its PR
+  comment the way the loop puts it in its tracker comment.
 
 - **A silent agent and a deliberate noop were indistinguishable.** The adapter
   returned `{status:"noop"}` both when the agent wrote that document itself and
@@ -79,6 +470,11 @@ terminal.
 ## [0.7.4] - 2026-08-18
 
 A container run can open its PR.
+
+**Cut but never published.** No `v0.7.4` tag was pushed, so npm went from 0.7.3
+straight to 0.7.5 and these fixes ship inside it. The entry stays as written,
+because the work is real and the version gap should have an explanation rather
+than a hole.
 
 Five failures stood between a green run and a PR, each one hidden behind the
 last. They are listed in the order a run hits them.

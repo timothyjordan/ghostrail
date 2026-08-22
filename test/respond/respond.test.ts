@@ -134,6 +134,29 @@ describe("respondTick", () => {
     expect(exec.mock.calls.some((c) => (c[1] as string[]).includes("push"))).toBe(false);
   });
 
+  it("puts the agent's noop reason into the PR comment", async () => {
+    const { host, posted } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
+    const { backend } = fakeBackend();
+    const results = await respondTick(
+      deps(host, backend, {
+        status: "noop",
+        reason: "the feedback was already addressed in a1b2c3d",
+      }),
+      config,
+    );
+    expect(results[0]?.state).toBe("noop");
+    expect(posted[0]?.body).toContain("No changes were needed");
+    expect(posted[0]?.body).toContain("the feedback was already addressed in a1b2c3d");
+  });
+
+  it("says only the fixed line when a noop carries no reason", async () => {
+    const { host, posted } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
+    const { backend } = fakeBackend();
+    const results = await respondTick(deps(host, backend, { status: "noop" }), config);
+    expect(results[0]?.state).toBe("noop");
+    expect(posted[0]?.body).toContain("No changes were needed");
+  });
+
   it("treats a done outcome with no committable change as a noop", async () => {
     const { host, posted } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
     // git commit returns non-zero (nothing to commit); everything else succeeds.

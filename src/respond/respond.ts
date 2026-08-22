@@ -1,6 +1,7 @@
 import { writeWorkspaceFile } from "../backend/fs.js";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, Guardrails } from "../config/schema.js";
+import { mapWithConcurrency } from "../loop/concurrency.js";
 import type { Agent, AgentOutcome, Comment, Logger, Source, WorkItem } from "../loop/ports.js";
 import {
   GHOSTRAIL_MARKER,
@@ -68,6 +69,16 @@ export function renderFeedback(comments: readonly PrComment[]): string {
   return `# New feedback to address\n\n${blocks.join("\n\n---\n\n")}\n`;
 }
 
+/**
+ * The PR comment for a respond pass that changed nothing. Same reasoning as the
+ * loop's noop comment: the reason is the only account anyone gets of why the
+ * feedback produced no change, so it goes in the comment when there is one.
+ */
+function noopComment(reason: string | undefined): string {
+  const opening = "No changes were needed for the latest feedback.";
+  return reason === undefined ? opening : `${opening}\n\n${reason}`;
+}
+
 /** Comment body ghostrail posts, always carrying the marker so it never re-reads its own. */
 function markedComment(body: string): string {
   return `${body}\n\n${GHOSTRAIL_MARKER}`;
@@ -89,11 +100,37 @@ export async function respondTick(
   const prs = await deps.host.listOpenPrs(config.label);
   logger.info(`respond: ${prs.length} open ${config.label} PR(s)`);
 
-  const results: RespondResult[] = [];
-  for (const pr of prs) {
-    results.push(await respondToPr(deps, config, pr, logger));
+  // Same helper the fix loop and triage use, on the same guardrail. Each PR is
+  // an independent agent run of comparable cost and duration, so a sequential
+  // pass took as long as the sum of them, and this is the pass a human is most
+  // likely to be waiting on: it exists to answer review comments.
+  return mapWithConcurrency(prs, config.guardrails.concurrency, (pr) =>
+    respondToPrSafely(deps, config, pr, logger),
+  );
+}
+
+/**
+ * `respondToPr`, guaranteed not to throw.
+ *
+ * `mapWithConcurrency` has no error handling by design, so one rejection would
+ * reject the whole batch and abandon the siblings already in flight. The fix
+ * loop meets that contract by having `runItem` catch everything; respond has to
+ * meet it too. One PR whose host lookup fails is one failed result, not a dead
+ * pass.
+ */
+async function respondToPrSafely(
+  deps: RespondDeps,
+  config: RespondConfig,
+  pr: OpenPr,
+  logger: Logger,
+): Promise<RespondResult> {
+  try {
+    return await respondToPr(deps, config, pr, logger);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn(`respond #${pr.number}: ${message}`);
+    return { prNumber: pr.number, state: "failed", summary: message };
   }
-  return results;
 }
 
 /**
@@ -203,10 +240,7 @@ async function routeRespond(
       return { prNumber: pr.number, state: "failed", summary: outcome.error };
 
     case "noop":
-      await deps.host.postComment(
-        pr.number,
-        markedComment("No changes were needed for the latest feedback."),
-      );
+      await deps.host.postComment(pr.number, markedComment(noopComment(outcome.reason)));
       return { prNumber: pr.number, state: "noop" };
 
     case "done": {

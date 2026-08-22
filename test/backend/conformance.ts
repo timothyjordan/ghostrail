@@ -135,6 +135,37 @@ export function backendConformance(
       }
     });
 
+    // The regression behind TJ-1564. A factory branch name is derived from the
+    // item id, so every attempt reuses it, and teardown removes the worktree
+    // without removing the branch. `worktree add -b` then refused the leftover,
+    // and the item was claimed and reset every tick, forever, without ever
+    // reaching the agent.
+    test("provisions over a branch an earlier run left behind", async () => {
+      const abandoned = await backend.provision(spec("work/stale"));
+      // Committed, so the retry inheriting this branch would be visible as
+      // content rather than only as a ref that happens to exist.
+      await backend.exec(
+        abandoned,
+        sh(
+          "printf 'from the abandoned attempt' > MARKER.txt && git add -A && " +
+            "git -c user.email=test@ghostrail.dev -c user.name='Ghostrail Test' " +
+            "commit -q -m 'never reviewed, never pushed'",
+        ),
+      );
+      await backend.teardown(abandoned);
+
+      const retry = await backend.provision(spec("work/stale"));
+      try {
+        expect(retry.branch).toBe("work/stale");
+        // From the base branch, not from where the abandoned attempt left off.
+        const result = await backend.exec(retry, sh("cat MARKER.txt"));
+        expect(result.exitCode).toBe(0);
+        expect(result.stdout).toContain("hello");
+      } finally {
+        await backend.teardown(retry);
+      }
+    });
+
     test("teardown is idempotent", async () => {
       const ws = await backend.provision(spec("work/teardown"));
       await backend.teardown(ws);

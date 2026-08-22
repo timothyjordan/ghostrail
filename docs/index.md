@@ -94,6 +94,14 @@ Then open `http://<host>:5050/?token=<token>`, or send `x-ghostrail-token`.
 it once and just pass `--bind`. If you pass both a token and `--no-token`, the
 token wins.
 
+## Pausing and resuming from the board
+
+The board's "running" checkbox pauses and resumes the `ghostrail watch`
+process for that repo in real time: a `ghostrail watch` process checks it
+before every tick, so unchecking it finishes the tick already in progress,
+picks up no new work, and idles until it's checked again. It does not stop
+the `watch` process itself; use Ctrl-C or SIGTERM for that.
+
 The board speaks plain HTTP, so a token protects against casual access, not
 against anyone reading the traffic. On a network you do not control, the better
 answer is not to expose it at all:

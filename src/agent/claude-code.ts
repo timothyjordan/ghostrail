@@ -1,8 +1,8 @@
 import { join } from "node:path";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, Guardrails } from "../config/schema.js";
-import type { Agent, AgentContext, AgentOutcome } from "../loop/ports.js";
-import { describeAgentFailure, describeSilentRun } from "./failure.js";
+import type { Agent, AgentContext, AgentOutcome, AgentSpend } from "../loop/ports.js";
+import { costFromJson, describeAgentFailure, describeSilentRun, spokenReason } from "./failure.js";
 import { renderPrompt } from "./prompt.js";
 import { parseAgentResult } from "./result.js";
 
@@ -117,16 +117,33 @@ export class ClaudeCodeAgent implements Agent {
         ? {}
         : { env: { HOME: profileDir, CLAUDE_CONFIG_DIR: join(profileDir, ".claude") } }),
     });
+    // Read once, before any return, and attached to every one of them. A run
+    // that timed out or failed still spent money, and the tick's ceiling is
+    // only honest if those count too. A partial envelope simply yields no cost,
+    // which the caller charges as an assumption rather than as free.
+    const spend = withSpend(costFromJson(run.stdout));
+
     if (run.timedOut) {
-      return { status: "failed", error: "agent timed out" };
+      return { ...spend, status: "failed", error: "agent timed out" };
     }
 
     const raw = await readFile(backend, workspace, RESULT_PATH);
     if (raw !== undefined && raw.trim().length > 0) {
-      return parseAgentResult(raw);
+      const outcome = parseAgentResult(raw);
+      // The scaffolded prompts document a noop as `{"status":"noop"}` and say
+      // nothing about a reason, so a well-behaved agent writes one without any.
+      // Its closing statement is still in the envelope, and a repo that was
+      // scaffolded before `reason` existed keeps its old prompt forever, so the
+      // recovery has to work here and not only when the document is missing.
+      if (outcome.status === "noop" && outcome.reason === undefined) {
+        const spoken = spokenReason(run.stdout);
+        if (spoken !== undefined) return { ...spend, status: "noop", reason: spoken };
+      }
+      return { ...spend, ...outcome };
     }
     if (run.exitCode !== 0) {
       return {
+        ...spend,
         status: "failed",
         error: describeAgentFailure(run.exitCode, run.stdout, run.stderr),
       };
@@ -135,6 +152,11 @@ export class ClaudeCodeAgent implements Agent {
     // nothing was reported and nothing should be published, but it is not the
     // same event as an agent that deliberately wrote {"status":"noop"}. Carry
     // what the agent said so the two can be told apart after the fact.
-    return { status: "noop", reason: describeSilentRun(run.stdout, run.stderr) };
+    return { ...spend, status: "noop", reason: describeSilentRun(run.stdout, run.stderr) };
   }
+}
+
+/** An optional cost as a spreadable object, so absent stays absent. */
+function withSpend(costUsd: number | undefined): AgentSpend {
+  return costUsd === undefined ? {} : { costUsd };
 }

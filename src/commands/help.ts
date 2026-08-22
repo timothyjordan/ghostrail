@@ -27,11 +27,13 @@ export const COMMANDS: readonly CommandHelp[] = [
     name: "init",
     summary: "Scaffold a repo from a template (code-local, content-loop)",
     detail:
-      "Writes ghostrail.toml and the prompts into a repo, skipping anything that already exists. Pick code-local for a code repo gated by CI, or content-loop for a writing repo with no code gate. Afterwards, run /ghostrail customize in your coding agent to tailor the prompts and gate commands to the codebase.",
+      "Writes ghostrail.toml and the prompts into a repo, skipping anything that already exists. Pick code-local for a code repo gated by CI, or content-loop for a writing repo with no code gate. Afterwards, run /ghostrail customize in your coding agent to tailor the prompts and gate commands to the codebase. Later, when a ghostrail release improves a template, `--update` carries what it can into your repo and names what your customized prompts still need.",
     usage: "ghostrail init <template> [options]",
     options: [
       "  -C, --repo <path>     Repo to scaffold into (default: cwd)",
       "      --diff            Report how your files differ from the template",
+      "      --update          Take template changes you never edited, and name",
+      "                        what your customized prompts are missing",
       "      --force           Overwrite existing files (destroys your edits)",
     ],
   },
@@ -44,6 +46,7 @@ export const COMMANDS: readonly CommandHelp[] = [
     options: [
       "      --image / --no-image      Build the factory image (default: ask on a TTY)",
       "      --secrets / --no-secrets  Create the credentials file (default: ask on a TTY)",
+      "      --start / --no-start      Keep registered ghostrails running (default: ask on a TTY)",
     ],
   },
   {
@@ -137,6 +140,64 @@ export const COMMANDS: readonly CommandHelp[] = [
       "      --token <token>   Require this token on every request",
       "      --no-token        Serve unauthenticated off loopback (trusted networks only)",
     ],
+  },
+  {
+    name: "dashboard",
+    summary: "Serve every registered ghostrail (started for you by `start`)",
+    detail:
+      "Serves a cross-ghostrail view: every registered ghostrail with its watch flag, live service state, health, and recent runs. The checkbox writes the watch flag and nothing else, so the dashboard never starts or stops anything itself; `ghostrail start` and the service units act on the flag. This is what the dashboard's service unit invokes, the way `watch` is what a ghostrail's unit invokes, so `ghostrail start` normally launches it for you. `ghostrail board` is the separate per-repo view.",
+    usage: "ghostrail dashboard [options]",
+    options: [
+      "  -p, --port <n>        Port to bind (default: 5051, falling back upward)",
+      "      --bind <addr>     Address to bind (default: 127.0.0.1)",
+      "      --token <token>   Require this token on every request",
+    ],
+  },
+  {
+    name: "start",
+    summary: "Start ghostrails as user services, choosing which ones",
+    detail:
+      "Offers each registered ghostrail, pre-answered from its watch flag, records your answers back to the registry, then installs and starts a user service for each one you chose and stops the ones you did not. The watch flag is the single record of what should be running, shared with `stop`, `status`, and the dashboard. Note that `watch` ticks the fix queue only: `respond` and `triage` still need their own schedule.",
+    usage: "ghostrail start [options]",
+    options: [
+      "  -a, --all             Start every registered ghostrail",
+      "  -n, --name <n>        Start this ghostrail (repeatable; name or path)",
+      "  -i, --interval <dur>  Poll interval for the service (default: 5m)",
+      "  -y, --yes             Do not prompt; use each ghostrail's watch flag",
+      "      --no-dashboard    Do not start the cross-ghostrail dashboard",
+      "      --dashboard-bind <addr>   Address the dashboard binds (default: 127.0.0.1)",
+      "      --dashboard-port <n>      Port the dashboard binds (default: 5051)",
+      "      --dashboard-token <tok>   Required to bind the dashboard off loopback",
+      "      --dashboard-no-token      Serve it off loopback unauthenticated (a token wins)",
+    ],
+  },
+  {
+    name: "stop",
+    summary: "Stop running ghostrails without changing what should run",
+    detail:
+      'Stops and disables the user services for the selected ghostrails. It deliberately leaves the watch flag alone, because "not running right now" and "should not be running" are different statements. A ghostrail mid-tick finishes its run first, so this can take minutes.',
+    usage: "ghostrail stop [options]",
+    options: [
+      "  -a, --all             Stop every registered ghostrail",
+      "  -n, --name <n>        Stop this ghostrail (repeatable; name or path)",
+      "      --no-dashboard    Leave the dashboard running",
+    ],
+  },
+  {
+    name: "status",
+    summary: "What each ghostrail is doing, and what it should be doing",
+    detail:
+      "Prints every registered ghostrail with its watch flag (what should run), its service state (what is running), and whether its path still resolves.",
+    usage: "ghostrail status",
+    options: [],
+  },
+  {
+    name: "ls",
+    summary: "List the ghostrails this account knows about",
+    detail:
+      "Prints the repos ghostrail is set up for, from the registry in your global config dir, with each one's watch flag and whether its path still resolves. `ghostrail init` registers a new ghostrail, and `ghostrail init <template> --update` adopts a repo that was set up before the registry existed. A stale entry is reported, never removed for you.",
+    usage: "ghostrail ls",
+    options: [],
   },
   {
     name: "artifacts",

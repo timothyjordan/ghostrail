@@ -111,12 +111,9 @@ describe("GitHubPublisher commit type", () => {
     const { host, captured } = makeHost();
     const options: PublisherOptions = { baseBranch: "main", commitType: "chore" };
 
-    await new GitHubPublisher(backend, host, options).openPullRequest(
-      item,
-      workspace,
-      "summary",
-      "feat",
-    );
+    await new GitHubPublisher(backend, host, options).openPullRequest(item, workspace, "summary", {
+      commitType: "feat",
+    });
 
     const expected = commitMessage(item.id, item.title, "feat");
     expect(commitMessageArg(execCalls)).toBe(expected);

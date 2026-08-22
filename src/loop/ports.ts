@@ -76,26 +76,46 @@ export interface TriageSource extends Source {
   markDecomposed(parent: WorkItem): Promise<void>;
 }
 
+/**
+ * What one agent run spent, when the agent said. Intersected onto every outcome
+ * rather than added to the "done" one: a failed or timed-out run still costs
+ * money, and a ceiling that only counted successes would be easiest to overrun
+ * exactly when things are going wrong.
+ */
+export interface AgentSpend {
+  /** Undefined when the agent reported no cost. Never treated as zero. */
+  costUsd?: number;
+}
+
 /** The outcome an agent reports after working an item. */
-export type AgentOutcome =
-  | {
-      status: "done";
-      summary: string;
-      /** Conventional-commit type the agent chose (feat/fix/docs/...); sets the commit + PR title. */
-      type?: string;
-    }
-  | { status: "blocked"; questions: string }
-  | { status: "failed"; error: string }
-  | {
-      status: "noop";
-      /**
-       * Why nothing changed, in the agent's own words. Present when the agent
-       * said so in its result document, or when it wrote no result at all and
-       * the reason was recovered from its output envelope. Undefined only when
-       * there was nothing to recover.
-       */
-      reason?: string;
-    };
+export type AgentOutcome = AgentSpend &
+  (
+    | {
+        status: "done";
+        summary: string;
+        /** Conventional-commit type the agent chose (feat/fix/docs/...); sets the commit + PR title. */
+        type?: string;
+        /**
+         * How a reviewer checks this change by hand. Absent when the agent did
+         * not offer one, which is the norm for a repo whose scaffolded prompt
+         * predates the field; the PR body then omits the section rather than
+         * heading an empty one.
+         */
+        testPlan?: string;
+      }
+    | { status: "blocked"; questions: string }
+    | { status: "failed"; error: string }
+    | {
+        status: "noop";
+        /**
+         * Why nothing changed, in the agent's own words. Present when the agent
+         * said so in its result document, or when it wrote no result at all and
+         * the reason was recovered from its output envelope. Undefined only when
+         * there was nothing to recover.
+         */
+        reason?: string;
+      }
+  );
 
 /** Everything an agent needs to work one item in its provisioned workspace. */
 export interface AgentContext {
@@ -141,6 +161,18 @@ export interface PullRequest {
   url: string;
 }
 
+/**
+ * The optional narrative parts of a factory pull request. These arrived as two
+ * bare trailing strings, which is exactly the shape a caller transposes, so
+ * they travel together and named.
+ */
+export interface PullRequestContent {
+  /** Conventional-commit type; sets the commit and PR title. Falls back to the publisher's default. */
+  commitType?: string;
+  /** How a reviewer checks the change by hand. Omitted from the body when absent. */
+  testPlan?: string;
+}
+
 /** Opens the pull request for a green run. Never merges. */
 export interface Publisher {
   /** Open a PR for a green run. `commitType` overrides the default conventional-commit type. */
@@ -148,7 +180,7 @@ export interface Publisher {
     item: WorkItem,
     workspace: Workspace,
     summary: string,
-    commitType?: string,
+    content?: PullRequestContent,
   ): Promise<PullRequest>;
 }
 

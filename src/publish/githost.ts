@@ -134,11 +134,27 @@ export function commitMessage(id: string, title: string, type = "fix"): string {
 }
 
 /**
- * Build the PR body: the agent's summary, a footer linking the tracker item, and
- * the hidden ghostrail marker so the respond pass can recognize its own PRs.
+ * Build the PR body: the agent's summary under a heading, an optional test plan
+ * under its own, a ruled-off footer linking the tracker item, and the hidden
+ * ghostrail marker so the respond pass can recognize its own PRs.
+ *
+ * The summary is trimmed and otherwise passed through byte for byte. Agents
+ * write it as one long paragraph and it is tempting to reflow, but guessing at
+ * paragraph breaks would corrupt code fences and lists. Structure comes from
+ * the headings around it; the prose itself is the prompt's job.
  */
-export function prBody(item: WorkItem, summary: string): string {
-  const lines = [summary.trim(), "", `Factory run for ${item.id}.`];
+export function prBody(item: WorkItem, summary: string, testPlan?: string): string {
+  const lines = ["## What changed", "", summary.trim()];
+
+  // Only when there is one: a heading over nothing is worse than no heading.
+  const plan = testPlan?.trim();
+  if (plan !== undefined && plan.length > 0) {
+    lines.push("", "## How to test", "", plan);
+  }
+
+  // The rule separates ghostrail's own text from the agent's. Running them
+  // together is a good part of what made the old body hard to scan.
+  lines.push("", "---", "", `Factory run for ${item.id}.`);
   if (item.url !== undefined && item.url.length > 0) lines.push(item.url);
   lines.push("", GHOSTRAIL_MARKER);
   return lines.join("\n");

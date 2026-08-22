@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { access, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { spawnCollect } from "../backend/proc.js";
@@ -13,11 +13,12 @@ import {
   isValidPort,
   portCandidates,
 } from "../board/port.js";
-import { createBoardServer, isLoopback } from "../board/server.js";
+import { createBoardServer, isLoopback, normalizeToken } from "../board/server.js";
 import { buildProposal, writeProfile } from "../claude-profile/index.js";
 import { parseDuration } from "../config/duration.js";
-import { parseMergedConfig } from "../config/load.js";
+import { parseConfig, parseMergedConfig } from "../config/load.js";
 import type { GhostrailConfig } from "../config/schema.js";
+import { type DashboardDeps, createDashboardServer } from "../dashboard/index.js";
 import {
   STORE_DIR,
   buildLoopDeps,
@@ -26,6 +27,7 @@ import {
   repoGhRunner,
   resolveRepoSlug,
 } from "../factory/build.js";
+import { type Ghostrail, findByPath, upsert } from "../global/registry.js";
 import { GlobalStore, resolveGlobalDir } from "../global/store.js";
 import {
   DEFAULT_FACTORY_IMAGE,
@@ -33,6 +35,14 @@ import {
   dockerDir,
   parseImageFlags,
 } from "../image/build.js";
+import {
+  type PromptPaths,
+  type Signals,
+  extractPlaceholders,
+  isClean,
+  missingSignals,
+  repoPathFor,
+} from "../init/drift.js";
 import {
   type FileStatus,
   classify,
@@ -42,6 +52,7 @@ import {
   writeManifest,
 } from "../init/template.js";
 import { FileLock } from "../lock/file-lock.js";
+import { readControl } from "../loop/control.js";
 import { type LoopDeps, runTick } from "../loop/engine.js";
 import type { Logger } from "../loop/ports.js";
 import { watchLoop } from "../loop/watch.js";
@@ -61,6 +72,17 @@ import {
   secretValuesOf,
   writeSecretsFile,
 } from "../secrets/index.js";
+import {
+  DASHBOARD_UNIT,
+  type ManagerKind,
+  type ServiceManager,
+  type UnitSpec,
+  renderDashboardUnit,
+  servicePath,
+  stopTimeoutSeconds,
+  systemdManager,
+  unitName,
+} from "../service/index.js";
 import {
   applySkillPlan,
   describePlan,
@@ -300,10 +322,12 @@ export async function cmdWatch(
   process.once("SIGTERM", onSignal);
   streams.err(`watching every ${watch.intervalLabel}; press Ctrl-C to stop\n`);
   try {
+    const controlDir = join(flags.repo, STORE_DIR);
     const ticks = await watchLoop({
       intervalMs: watch.intervalMs,
       signal: controller.signal,
       logger: makeLogger(streams, setup.secrets),
+      isEnabled: async () => (await readControl(controlDir)).enabled,
       ...(watch.maxTicks === undefined ? {} : { maxTicks: watch.maxTicks }),
       tick: async () => {
         const result = await runTick(setup.deps, setup.config);
@@ -529,6 +553,92 @@ export async function cmdBoard(
   });
 }
 
+/** The cross-ghostrail dashboard's default port, one above the board's. */
+export const DEFAULT_DASHBOARD_PORT = 5051;
+
+/** Build the dashboard server's dependencies from the real environment. */
+function dashboardDeps(env: CommandEnv, manager: ServiceManager): DashboardDeps {
+  const store = globalStoreFor(env);
+  return {
+    readRegistry: () => store.readRegistry(),
+    writeRegistry: (entries) => store.writeRegistry(entries),
+    health: ghostrailHealth,
+    states: async (entries) => {
+      if ((await manager.kind()) !== "systemd") return new Map();
+      const units = entries.map((e) => unitName(e.name, e.path));
+      const byUnit = await manager.states(units);
+      // Keyed by path, since that is a ghostrail's identity everywhere else.
+      return new Map(entries.map((e, i) => [e.path, byUnit.get(units[i] as string) ?? "unknown"]));
+    },
+  };
+}
+
+/**
+ * `ghostrail dashboard`: serve every registered ghostrail.
+ *
+ * This is what the dashboard's service unit invokes, the way `watch` is what a
+ * ghostrail's unit invokes. Running it by hand works, but `ghostrail start` is
+ * how most people will meet it.
+ */
+export function cmdDashboard(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  manager: ServiceManager = systemdManager(env as NodeJS.ProcessEnv),
+): Promise<number> {
+  const flags = parseBoardFlags(argv, {
+    repo: ".",
+    port: DEFAULT_DASHBOARD_PORT,
+    bind: "127.0.0.1",
+    portExplicit: false,
+    noToken: false,
+    ...(env.GHOSTRAIL_BOARD_TOKEN === undefined ? {} : { token: env.GHOSTRAIL_BOARD_TOKEN }),
+  });
+
+  const unauthenticated = flags.noToken && flags.token === undefined;
+  if (unauthenticated && !isLoopback(flags.bind)) {
+    streams.err(
+      `serving the dashboard unauthenticated on ${flags.bind}: anyone who can reach this host can read your run history and change which ghostrails run\n`,
+    );
+  }
+
+  let server: ReturnType<typeof createDashboardServer>;
+  try {
+    server = createDashboardServer(dashboardDeps(env, manager), {
+      bind: flags.bind,
+      ...(flags.token === undefined ? {} : { token: flags.token }),
+      ...(unauthenticated ? { allowNoToken: true } : {}),
+    });
+  } catch (error) {
+    streams.err(`${error instanceof Error ? error.message : String(error)}\n`);
+    return Promise.resolve(1);
+  }
+
+  const candidates = flags.portExplicit
+    ? [flags.port]
+    : portCandidates(flags.port, PORT_FALLBACK_ATTEMPTS);
+
+  return new Promise<number>((resolve) => {
+    let index = 0;
+    server.on("error", (error) => {
+      const next = candidates[index + 1];
+      if (isAddressInUse(error) && next !== undefined) {
+        index++;
+        server.listen(next, flags.bind);
+        return;
+      }
+      streams.err(`dashboard error: ${error.message}\n`);
+      resolve(1);
+    });
+
+    const first = candidates[0] ?? flags.port;
+    server.listen(first, flags.bind, () => {
+      const bound = candidates[index] ?? first;
+      streams.out(`ghostrail dashboard on http://${flags.bind}:${bound}/\n`);
+    });
+  });
+}
+
 /** `ghostrail artifacts`: list the shared artifacts available in the global store. */
 export async function cmdArtifacts(
   argv: readonly string[],
@@ -548,6 +658,424 @@ export async function cmdArtifacts(
     return 0;
   }
   streams.out(`artifacts:\n${names.map((name) => `  ${name}`).join("\n")}\n`);
+  return 0;
+}
+
+/**
+ * How a registered ghostrail stands on disk. A stale entry is reported and
+ * never auto-pruned: an unmounted drive or a moved repo does not mean the
+ * operator stopped wanting that ghostrail, and quietly deleting their config to
+ * tidy a listing would be presumptuous.
+ */
+export type GhostrailHealth = "ok" | "no config" | "missing";
+
+/** Check one registered path without trusting the registry's own claims. */
+export async function ghostrailHealth(path: string): Promise<GhostrailHealth> {
+  if (!(await pathExists(path))) return "missing";
+  return (await pathExists(join(path, "ghostrail.toml"))) ? "ok" : "no config";
+}
+
+/** `ghostrail ls`: the ghostrails this account knows about. */
+export async function cmdLs(
+  _argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+): Promise<number> {
+  const store = globalStoreFor(env);
+  const entries = await store.readRegistry();
+
+  if (entries === undefined) {
+    streams.err(`cannot parse ${store.registryPath()}\n`);
+    streams.err("fix or remove it; a registry that does not parse is treated as none at all\n");
+    return 1;
+  }
+  if (entries.length === 0) {
+    streams.out("no ghostrails registered yet\n");
+    streams.out("`ghostrail init <template>` registers a new one, and\n");
+    streams.out("`ghostrail init <template> --update` adopts a repo set up before the registry\n");
+    return 0;
+  }
+
+  const rows = await Promise.all(
+    entries.map(async (entry) => ({ entry, health: await ghostrailHealth(entry.path) })),
+  );
+  const width = Math.max(...rows.map((row) => row.entry.name.length));
+  streams.out(`${store.registryPath()}\n\n`);
+  for (const { entry, health } of rows) {
+    const watch = entry.watch ? "watch" : "  off";
+    const note = health === "ok" ? "" : `  (${health})`;
+    streams.out(`  ${watch}  ${entry.name.padEnd(width)}  ${entry.path}${note}\n`);
+  }
+  if (rows.some((row) => row.health !== "ok")) {
+    streams.out("\nsome entries no longer resolve. remove one by deleting its block from\n");
+    streams.out(`${store.registryPath()}\n`);
+  }
+  return 0;
+}
+
+/** Resolve the absolute path of the running ghostrail binary, for a unit file. */
+function ghostrailExecPath(): string {
+  return process.argv[1] ?? "ghostrail";
+}
+
+/** A ghostrail's configured agent timeout, for the unit's stop timeout. */
+async function agentTimeoutMs(repo: string): Promise<number> {
+  const raw = await readIfPresent(join(repo, "ghostrail.toml"));
+  if (raw !== undefined) {
+    const parsed = parseConfig(raw);
+    if (parsed.ok) return parsed.value.guardrails.timeoutMs;
+  }
+  return 30 * 60_000;
+}
+
+/** Flags shared by start/stop/status: which ghostrails to act on. */
+interface SelectFlags {
+  all: boolean;
+  names: string[];
+  interval: string;
+  yes: boolean;
+  /** The dashboard comes up with the ghostrails unless this is set. */
+  noDashboard: boolean;
+  /** Address the dashboard binds. Loopback unless asked otherwise. */
+  dashboardBind: string;
+  dashboardPort: number;
+  /** Token for the dashboard, required to bind it anywhere but loopback. */
+  dashboardToken: string | undefined;
+  /**
+   * Opt out of authentication for a non-loopback bind, the same escape hatch
+   * `ghostrail dashboard --no-token` already offers. A token wins over it, so a
+   * contradictory command line serves the authenticated reading.
+   */
+  dashboardNoToken: boolean;
+}
+
+function parseSelectFlags(argv: readonly string[]): SelectFlags {
+  const flags: SelectFlags = {
+    all: false,
+    names: [],
+    interval: "5m",
+    yes: false,
+    noDashboard: false,
+    dashboardBind: "127.0.0.1",
+    dashboardPort: DEFAULT_DASHBOARD_PORT,
+    dashboardToken: undefined,
+    dashboardNoToken: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const next = argv[i + 1];
+    if (arg === "--all" || arg === "-a") flags.all = true;
+    else if ((arg === "--name" || arg === "-n") && next !== undefined) {
+      flags.names.push(next);
+      i++;
+    } else if ((arg === "--interval" || arg === "-i") && next !== undefined) {
+      flags.interval = next;
+      i++;
+    } else if (arg === "--yes" || arg === "-y") flags.yes = true;
+    else if (arg === "--no-dashboard") flags.noDashboard = true;
+    else if (arg === "--dashboard-bind" && next !== undefined) {
+      flags.dashboardBind = next;
+      i++;
+    } else if (arg === "--dashboard-port" && next !== undefined) {
+      const port = Number(next);
+      if (Number.isInteger(port) && port >= 1 && port <= 65535) flags.dashboardPort = port;
+      i++;
+    } else if (arg === "--dashboard-token" && next !== undefined) {
+      flags.dashboardToken = next;
+      i++;
+    } else if (arg === "--dashboard-no-token") flags.dashboardNoToken = true;
+  }
+  return flags;
+}
+
+/** Load the registry, reporting the two failure shapes distinctly. */
+async function loadRegistry(
+  store: GlobalStore,
+  streams: CommandStreams,
+): Promise<Ghostrail[] | undefined> {
+  const entries = await store.readRegistry();
+  if (entries === undefined) {
+    streams.err(`cannot parse ${store.registryPath()}\n`);
+    return undefined;
+  }
+  if (entries.length === 0) {
+    streams.out("no ghostrails registered yet\n");
+    streams.out("`ghostrail init <template>` registers one, and\n");
+    streams.out("`ghostrail init <template> --update` adopts an existing repo\n");
+  }
+  return entries;
+}
+
+/** Say what platform we are on when there is no service manager to use. */
+function explainNoManager(kind: ManagerKind, streams: CommandStreams, interval: string): void {
+  if (kind === "launchd") {
+    streams.err("this machine uses launchd, which ghostrail cannot install services for yet\n");
+  } else {
+    streams.err("no user service manager found (looked for systemd)\n");
+  }
+  streams.err(
+    `run a ghostrail by hand instead:\n  cd <repo> && ghostrail watch --interval ${interval}\n`,
+  );
+}
+
+/**
+ * `ghostrail start`: choose which ghostrails should be running, record that in
+ * the registry, and make the services match.
+ */
+export async function cmdStart(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  ask: Asker = askOnTerminal,
+  isTty: boolean = process.stdin.isTTY === true,
+  manager: ServiceManager = systemdManager(env as NodeJS.ProcessEnv),
+): Promise<number> {
+  const flags = parseSelectFlags(argv);
+  const store = globalStoreFor(env);
+  const entries = await loadRegistry(store, streams);
+  if (entries === undefined) return 1;
+  if (entries.length === 0) return 0;
+
+  // Which ghostrails should be watched after this command.
+  let chosen: Ghostrail[];
+  if (flags.all) {
+    chosen = [...entries];
+  } else if (flags.names.length > 0) {
+    const wanted = new Set(flags.names);
+    chosen = entries.filter((e) => wanted.has(e.name) || wanted.has(e.path));
+    const missing = flags.names.filter((n) => !entries.some((e) => e.name === n || e.path === n));
+    for (const name of missing) streams.err(`no registered ghostrail named ${name}\n`);
+    if (missing.length > 0) return 1;
+  } else if (isTty && !flags.yes) {
+    streams.out("Which ghostrails do you want to start?\n");
+    chosen = [];
+    for (const entry of entries) {
+      // Pre-answered from `watch`, so the prompt reflects the standing decision
+      // rather than asking it fresh every time.
+      if (await ask(`  ${entry.name}  (${entry.path})`, entry.watch)) chosen.push(entry);
+    }
+  } else {
+    chosen = entries.filter((e) => e.watch);
+  }
+
+  const chosenPaths = new Set(chosen.map((e) => e.path));
+
+  // The selection IS the watch flag. One piece of state, so the CLI, the
+  // dashboard, and the units cannot disagree about what should be running.
+  const updated = entries.map((e) => ({ ...e, watch: chosenPaths.has(e.path) }));
+  await store.writeRegistry(updated);
+
+  const kind = await manager.kind();
+  if (kind !== "systemd") {
+    explainNoManager(kind, streams, flags.interval);
+    return 1;
+  }
+
+  let failed = false;
+  for (const entry of updated) {
+    const unit = unitName(entry.name, entry.path);
+    if (!entry.watch) {
+      const error = await manager.disable(unit);
+      if (error === undefined) streams.out(`  stopped  ${entry.name}\n`);
+      continue;
+    }
+    if ((await ghostrailHealth(entry.path)) !== "ok") {
+      streams.err(`  skipped  ${entry.name}: ${entry.path} has no ghostrail.toml\n`);
+      failed = true;
+      continue;
+    }
+    const spec: UnitSpec = {
+      name: entry.name,
+      path: entry.path,
+      exec: ghostrailExecPath(),
+      interval: flags.interval,
+      stopTimeoutSec: stopTimeoutSeconds(await agentTimeoutMs(entry.path)),
+      // Captured here, from the shell that ran `start`, because this is the
+      // only moment ghostrail sees the operator's environment. The service
+      // itself only ever sees the manager's.
+      searchPath: servicePath(env.PATH, ghostrailExecPath()),
+    };
+    const { outcome, file } = await manager.install(spec);
+    if (outcome === "hand-edited") {
+      streams.err(`  skipped  ${entry.name}: ${file} was edited; remove it to regenerate\n`);
+      failed = true;
+      continue;
+    }
+    const error = await manager.enable(unit);
+    if (error !== undefined) {
+      streams.err(`  failed   ${entry.name}: ${error}\n`);
+      failed = true;
+      continue;
+    }
+    streams.out(
+      `  started  ${entry.name}  (${outcome === "written" ? "new unit" : "unit unchanged"})\n`,
+    );
+  }
+
+  // The dashboard is how you see what any of this is doing, so it comes up with
+  // the ghostrails rather than being a command to remember.
+  if (!flags.noDashboard) {
+    const token = normalizeToken(flags.dashboardToken) ?? env.GHOSTRAIL_BOARD_TOKEN;
+    // Refuse here rather than writing a unit that will crash-loop on startup.
+    // The server refuses the same combination; catching it now means the
+    // operator reads one clear sentence instead of hunting through journalctl.
+    // Quoting in a unit file only goes so far. Rather than half-escaping, refuse
+    // a token that cannot be written cleanly and say which characters are out.
+    if (token !== undefined && /["'\\\n\r]/.test(token)) {
+      streams.err(
+        "  skipped  dashboard: a dashboard token cannot contain quotes, backslashes, or newlines\n",
+      );
+      return 1;
+    }
+    // A token wins over --dashboard-no-token, matching `dashboard` itself:
+    // given a contradictory command line, serve the authenticated reading.
+    // Non-loopback is part of the condition, so a loopback unit never carries
+    // `--no-token`. On loopback the flag changes nothing today, but it would sit
+    // in the unit waiting for someone to hand-edit the bind, and then quietly
+    // mean "serve this to the network unauthenticated".
+    const unauthenticated =
+      flags.dashboardNoToken &&
+      normalizeToken(token) === undefined &&
+      !isLoopback(flags.dashboardBind);
+    if (!isLoopback(flags.dashboardBind) && normalizeToken(token) === undefined) {
+      if (!unauthenticated) {
+        streams.err(
+          `  skipped  dashboard: --dashboard-bind ${flags.dashboardBind} needs --dashboard-token or --dashboard-no-token, since this surface can change which ghostrails run\n`,
+        );
+        return 1;
+      }
+      // Loud, because it is not a footgun anyone should hit silently: the unit
+      // outlives the command, and nothing later in its life says it is open.
+      streams.err(
+        `  warning  dashboard: serving ${flags.dashboardBind} unauthenticated; anyone who can reach this host can change which ghostrails run\n`,
+      );
+    }
+    const outcome = await manager.installRaw(
+      DASHBOARD_UNIT,
+      renderDashboardUnit(
+        ghostrailExecPath(),
+        flags.dashboardPort,
+        flags.dashboardBind,
+        normalizeToken(token),
+        unauthenticated,
+      ),
+    );
+    if (outcome === "hand-edited") {
+      streams.err("  skipped  dashboard: its unit was edited; remove it to regenerate\n");
+      failed = true;
+    } else {
+      const error = await manager.enable(DASHBOARD_UNIT);
+      if (error === undefined) {
+        streams.out(
+          `  started  dashboard  http://${flags.dashboardBind}:${flags.dashboardPort}/\n`,
+        );
+      } else {
+        streams.err(`  failed   dashboard: ${error}\n`);
+        failed = true;
+      }
+    }
+  }
+
+  streams.out(
+    "\n`watch` ticks the fix queue only; `respond` and `triage` still need their own schedule\n",
+  );
+  return failed ? 1 : 0;
+}
+
+/** `ghostrail stop`: take ghostrails down without changing what should run. */
+export async function cmdStop(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  manager: ServiceManager = systemdManager(env as NodeJS.ProcessEnv),
+): Promise<number> {
+  const flags = parseSelectFlags(argv);
+  const store = globalStoreFor(env);
+  const entries = await loadRegistry(store, streams);
+  if (entries === undefined) return 1;
+  if (entries.length === 0) return 0;
+
+  const wanted = new Set(flags.names);
+  const targets =
+    flags.names.length > 0
+      ? entries.filter((e) => wanted.has(e.name) || wanted.has(e.path))
+      : entries.filter((e) => flags.all || e.watch);
+
+  if (targets.length === 0) {
+    streams.out("nothing to stop\n");
+    return 0;
+  }
+  const kind = await manager.kind();
+  if (kind !== "systemd") {
+    explainNoManager(kind, streams, flags.interval);
+    return 1;
+  }
+
+  // Say this before the first stop, not after: an in-flight tick is not
+  // interrupted, so this can sit for minutes and look hung.
+  streams.out("stopping; a ghostrail mid-tick finishes its run first, which can take minutes\n");
+  let failed = false;
+  for (const entry of targets) {
+    const error = await manager.disable(unitName(entry.name, entry.path));
+    if (error !== undefined) {
+      streams.err(`  failed   ${entry.name}: ${error}\n`);
+      failed = true;
+      continue;
+    }
+    streams.out(`  stopped  ${entry.name}\n`);
+  }
+
+  // The dashboard came up with them, so it goes down with them. Leaving it
+  // serving a board of things that are not running would be its own confusion.
+  if (!flags.noDashboard) {
+    const error = await manager.disable(DASHBOARD_UNIT);
+    if (error === undefined) streams.out("  stopped  dashboard\n");
+    else {
+      streams.err(`  failed   dashboard: ${error}\n`);
+      failed = true;
+    }
+  }
+  // Deliberately does not touch `watch`: "not running now" and "should not run"
+  // are different statements, and only the operator makes the second one.
+  return failed ? 1 : 0;
+}
+
+/** `ghostrail status`: what each ghostrail is doing, and what it should be doing. */
+export async function cmdStatus(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  manager: ServiceManager = systemdManager(env as NodeJS.ProcessEnv),
+): Promise<number> {
+  const store = globalStoreFor(env);
+  const entries = await loadRegistry(store, streams);
+  if (entries === undefined) return 1;
+  if (entries.length === 0) return 0;
+
+  const kind = await manager.kind();
+  const units = entries.map((e) => unitName(e.name, e.path));
+  const states = kind === "systemd" ? await manager.states(units) : new Map<string, string>();
+
+  const width = Math.max(...entries.map((e) => e.name.length));
+  for (const [i, entry] of entries.entries()) {
+    const unit = units[i] as string;
+    const state = kind === "systemd" ? (states.get(unit) ?? "unknown") : "unknown";
+    const health = await ghostrailHealth(entry.path);
+    const wants = entry.watch ? "watch" : "  off";
+    const note = health === "ok" ? "" : `  (${health})`;
+    streams.out(
+      `  ${wants}  ${state.padEnd(8)}  ${entry.name.padEnd(width)}  ${entry.path}${note}\n`,
+    );
+  }
+  if (kind === "systemd") {
+    // Listed with the ghostrails so "what is running" has one answer, not two.
+    const dash = (await manager.states([DASHBOARD_UNIT])).get(DASHBOARD_UNIT) ?? "unknown";
+    streams.out(
+      `\n        ${dash.padEnd(8)}  dashboard  http://127.0.0.1:${DEFAULT_DASHBOARD_PORT}/\n`,
+    );
+  } else {
+    streams.out("\nno supported service manager here, so nothing is reported as running\n");
+  }
   return 0;
 }
 
@@ -673,21 +1201,210 @@ async function reportTemplateDiff(
   return 0;
 }
 
+/** The global store for this environment. */
+function globalStoreFor(env: CommandEnv): GlobalStore {
+  return new GlobalStore(
+    resolveGlobalDir(
+      { GHOSTRAIL_HOME: env.GHOSTRAIL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
+      homedir(),
+    ),
+  );
+}
+
+/** A ghostrail's display name: `[factory].name`, else the directory. */
+async function ghostrailName(repo: string): Promise<string> {
+  const raw = await readIfPresent(join(repo, "ghostrail.toml"));
+  if (raw !== undefined) {
+    const parsed = parseConfig(raw);
+    if (parsed.ok && parsed.value.factory.name.length > 0) return parsed.value.factory.name;
+  }
+  return basename(repo);
+}
+
 /**
- * `ghostrail init <template> [--repo <path>] [--force|--diff]`: scaffold
+ * Record this repo in the ghostrails registry, so `start` and the board have
+ * something to list. Adding only: an entry that already exists is left exactly
+ * as it is, because re-running `init --update` must not switch `watch` back on
+ * for a ghostrail the operator deliberately turned off.
+ *
+ * Never fails the command. Scaffolding the repo is the job; registering it is a
+ * convenience, and aborting a good scaffold over an unwritable config dir would
+ * be the worse trade.
+ */
+async function registerGhostrail(
+  repo: string,
+  env: CommandEnv,
+  streams: CommandStreams,
+): Promise<void> {
+  const store = globalStoreFor(env);
+  const path = resolve(repo);
+  try {
+    const entries = await store.readRegistry();
+    if (entries === undefined) {
+      streams.err(
+        `note: ${store.registryPath()} could not be parsed, so this ghostrail was not registered\n`,
+      );
+      return;
+    }
+    if (findByPath(entries, path) !== undefined) return;
+    const entry: Ghostrail = {
+      name: await ghostrailName(repo),
+      path,
+      added: new Date().toISOString().slice(0, 10),
+      watch: true,
+    };
+    await store.writeRegistry(upsert(entries, entry));
+    streams.out(`registered ghostrail "${entry.name}" (${path})\n`);
+  } catch (error) {
+    streams.err(
+      `note: could not register this ghostrail: ${
+        error instanceof Error ? error.message : String(error)
+      }\n`,
+    );
+  }
+}
+
+/**
+ * Prompt paths a config file names, by role. `undefined` when the file cannot
+ * be read or parsed, which is a different thing from a config that names no
+ * prompts, and the two need opposite handling in {@link repoPathFor}.
+ */
+async function promptPathsAt(configPath: string): Promise<PromptPaths | undefined> {
+  const raw = await readIfPresent(configPath);
+  if (raw === undefined) return undefined;
+  const parsed = parseConfig(raw);
+  if (!parsed.ok) return undefined;
+  const { agent, respond, triage } = parsed.value;
+  return {
+    agent: agent.prompt,
+    ...(respond === undefined ? {} : { respond: respond.prompt }),
+    ...(triage === undefined ? {} : { triage: triage.prompt }),
+  };
+}
+
+/**
+ * `ghostrail init <template> --update`: take the template changes this repo
+ * never edited, and name what a customized file is missing.
+ *
+ * Two jobs split by whether the answer is mechanical. A file still matching its
+ * recorded baseline was never touched, so a changed template can overwrite it.
+ * A file the repo edited is never written; instead the placeholders and result
+ * fields the template gained are named, because that is what every hand port has
+ * actually consisted of, and the skill places them in the repo's own wording.
+ */
+async function applyTemplateUpdate(
+  template: string,
+  srcDir: string,
+  repo: string,
+  streams: CommandStreams,
+  env: CommandEnv,
+): Promise<number> {
+  const manifest = await readManifest(repo);
+  const rels = await scaffoldFiles(srcDir);
+  const templatePrompts = (await promptPathsAt(join(srcDir, "ghostrail.toml"))) ?? {};
+  const repoPrompts = await promptPathsAt(join(repo, "ghostrail.toml"));
+
+  // The installed template is the last PUBLISHED release, so say what was
+  // compared against: a repo can be current with the release and behind main.
+  streams.out(`comparing against ${template} @ ${VERSION}\n\n`);
+
+  const written: Record<string, string> = {};
+  let pending = 0;
+  let took = 0;
+
+  for (const rel of rels) {
+    const key = manifestKey(rel);
+    const repoRel = repoPathFor(key, templatePrompts, repoPrompts);
+    if (repoRel === undefined) {
+      // A stage this repo has not enabled. Nothing to carry into it.
+      streams.out(`  ${key}\n    not configured in this repo, skipped\n`);
+      continue;
+    }
+    const templateContent = await readFile(join(srcDir, rel), "utf8");
+    const current = await readIfPresent(join(repo, repoRel));
+    const status = classify(
+      current === undefined ? undefined : hashContent(current),
+      hashContent(templateContent),
+      manifest?.files[key],
+    );
+
+    if (status === "up-to-date") {
+      streams.out(`  ${repoRel}\n    up to date\n`);
+      continue;
+    }
+    if (status === "missing") {
+      // Scaffolding an absent file is what plain `init` is for. Doing it here
+      // would make --update write files nobody asked it to carry, and would
+      // break its one safety claim: it only ever writes what it can prove is
+      // untouched.
+      streams.out(`  ${repoRel}\n    absent; \`ghostrail init ${template}\` scaffolds it\n`);
+      continue;
+    }
+    if (status === "upstream-changed") {
+      // Still hashes to its baseline, so the repo never edited it and taking
+      // the template destroys nothing. This is the only case that writes.
+      await mkdir(dirname(join(repo, repoRel)), { recursive: true });
+      await writeFile(join(repo, repoRel), templateContent, "utf8");
+      written[key] = hashContent(templateContent);
+      took++;
+      streams.out(`  ${repoRel}\n    took the template's version (you had not edited it)\n`);
+      continue;
+    }
+
+    // Customized, or no baseline to prove otherwise. Never written.
+    const signals = missingSignals(current ?? "", templateContent);
+    if (isClean(signals)) {
+      streams.out(`  ${repoRel}\n    customized, nothing to take\n`);
+      continue;
+    }
+    streams.out(`  ${repoRel}\n    customized, and the template gained:\n`);
+    for (const name of signals.placeholders) {
+      streams.out(`      placeholder   {{${name}}}\n`);
+      pending++;
+    }
+    for (const name of signals.fields) {
+      streams.out(`      result field  "${name}"\n`);
+      pending++;
+    }
+  }
+
+  if (Object.keys(written).length > 0) {
+    await writeManifest(repo, mergeManifest(manifest, template, VERSION, written));
+  }
+
+  await registerGhostrail(repo, env, streams);
+
+  streams.out("\n");
+  if (took > 0) streams.out(`took ${took} file(s) you had not edited\n`);
+  if (pending === 0) {
+    streams.out("nothing needs placing by hand\n");
+    return 0;
+  }
+  streams.out(
+    `${pending} signal(s) need placing in prompts you have customized.\nRun \`/ghostrail update\` and the skill will port them into your own wording.\n`,
+  );
+  return 0;
+}
+
+/**
+ * `ghostrail init <template> [--repo <path>] [--force|--diff|--update]`: scaffold
  * `ghostrail.toml` and `prompts/` from a quickstart template. Safe for a fresh OR
  * an existing repo: existing files are left untouched (skipped) unless `--force`
- * is given. `--diff` reports drift instead of writing anything.
+ * is given. `--diff` reports drift instead of writing anything, and `--update`
+ * takes the template changes this repo never edited while naming what a
+ * customized file is missing.
  */
 export async function cmdInit(
   argv: readonly string[],
   streams: CommandStreams,
   cwd = process.cwd(),
+  env: CommandEnv = process.env,
 ): Promise<number> {
   let template: string | undefined;
   let repo = cwd;
   let force = false;
   let diff = false;
+  let update = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = argv[i + 1];
@@ -698,6 +1415,8 @@ export async function cmdInit(
       force = true;
     } else if (arg === "--diff") {
       diff = true;
+    } else if (arg === "--update") {
+      update = true;
     } else if (arg !== undefined && !arg.startsWith("-")) {
       template ??= arg;
     }
@@ -705,7 +1424,7 @@ export async function cmdInit(
 
   if (template === undefined || !(TEMPLATES as readonly string[]).includes(template)) {
     streams.err(
-      `usage: ghostrail init <template> [--repo <path>] [--force|--diff]\ntemplates: ${TEMPLATES.join(", ")}\n`,
+      `usage: ghostrail init <template> [--repo <path>] [--force|--diff|--update]\ntemplates: ${TEMPLATES.join(", ")}\n`,
     );
     return 1;
   }
@@ -713,8 +1432,24 @@ export async function cmdInit(
     streams.err("init: --diff is read-only and cannot be combined with --force\n");
     return 1;
   }
+  if (update && (force || diff)) {
+    // --force overwrites customizations and --diff writes nothing, so neither
+    // has a sensible ordering against --update. Refuse rather than pick one.
+    streams.err("init: --update cannot be combined with --force or --diff\n");
+    return 1;
+  }
 
   const srcDir = join(templatesDir(), template);
+  if (update) {
+    try {
+      return await applyTemplateUpdate(template, srcDir, repo, streams, env);
+    } catch (error) {
+      streams.err(
+        `init --update failed: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+      return 1;
+    }
+  }
   if (diff) {
     try {
       return await reportTemplateDiff(template, srcDir, repo, streams);
@@ -773,7 +1508,7 @@ export async function cmdInit(
     );
   }
   streams.out("\n");
-  // A pointer, not an action: init does not write outside the repo's own files.
+  await registerGhostrail(repo, env, streams);
   streams.out("next: `ghostrail skill` installs the /ghostrail skill for your coding agent,\n");
   streams.out("      then run `/ghostrail customize` there to tailor the prompts to this repo\n");
   return 0;
@@ -991,6 +1726,26 @@ export async function runInstallOffers(
       streams.err("secrets setup failed; run `ghostrail secrets-setup --write` to retry\n");
     }
   }
+
+  // Only worth asking when there is something to start. A first install has an
+  // empty registry, so this mostly matters on a reinstall or an upgrade; the
+  // honest first-run sequence is install, then init, then start.
+  const registry = await globalStoreFor(env).readRegistry();
+  const registered = registry?.length ?? 0;
+  if (registered === 0) return;
+
+  const wantsStart = await decide(
+    offers.start,
+    `\nKeep your ${registered} registered ghostrail(s) running as background services?\nThey poll your tracker and run agents, which costs money. \`ghostrail stop\` undoes it.`,
+    false,
+  );
+  if (wantsStart) {
+    // Non-interactive on purpose: the registry already records which ghostrails
+    // should run, and an installer is the wrong place to relitigate that.
+    const start = deps.start ?? ((args: readonly string[]) => cmdStart(args, streams, env));
+    const code = await start(["--yes"]);
+    if (code !== 0) streams.err("could not start them; run `ghostrail start` to retry\n");
+  }
 }
 
 /**
@@ -1013,7 +1768,14 @@ export async function cmdSelfUpdate(
   const runSkill =
     deps.runSkill ?? ((args: readonly string[]) => spawnCollect(["ghostrail", "skill", ...args]));
 
-  streams.out(`updating ghostrail (currently ${current})...\n`);
+  streams.out(`updating ghostrail (currently ${current})...\n\n`);
+
+  // Everything about the CLI binary itself is grouped under this header, so a
+  // reader can tell it apart from the "skills:" section finishWithSkill prints
+  // next. Before this, "already up to date" (the skills' status) landed right
+  // after "updated X -> Y" (the CLI's status) with nothing marking which one
+  // it described.
+  streams.out("ghostrail:\n");
 
   // Resolve `latest` BEFORE installing. This is what makes the "version did not
   // change" branch below meaningful: with the already-current case ruled out
@@ -1022,14 +1784,14 @@ export async function cmdSelfUpdate(
   // used to blame a split install for what was simply nothing to do.
   const latest = await readLatest();
   if (latest !== undefined && latest === current) {
-    streams.out(`already on the latest version (${current})\n`);
+    streams.out(`  already on the latest version (${current})\n`);
     return finishWithSkill(argv, streams, runSkill);
   }
 
   const installResult = await install("latest");
   if (installResult.exitCode !== 0) {
     streams.err(installResult.stderr || installResult.stdout);
-    streams.err(`update failed (npm exited ${installResult.exitCode})\n`);
+    streams.err(`  update failed (npm exited ${installResult.exitCode})\n`);
     return 1;
   }
 
@@ -1039,7 +1801,7 @@ export async function cmdSelfUpdate(
   // nothing. Ask the binary that PATH actually finds.
   const installed = await readInstalled();
   if (installed === undefined) {
-    streams.err("updated, but `ghostrail` is not on your PATH to verify it\n");
+    streams.err("  updated, but `ghostrail` is not on your PATH to verify it\n");
     return 1;
   }
   if (installed === current) {
@@ -1047,15 +1809,15 @@ export async function cmdSelfUpdate(
     // blaming a split install is sound — unless we never learned what `latest`
     // is, in which case say that instead of asserting a newer version exists.
     if (latest === undefined) {
-      streams.err(`could not determine the latest version; ghostrail is still ${current}\n`);
+      streams.err(`  could not determine the latest version; ghostrail is still ${current}\n`);
     } else {
-      streams.err(`still on ${current} after updating; the new version went somewhere else\n`);
+      streams.err(`  still on ${current} after updating; the new version went somewhere else\n`);
     }
     await reportInstallLocations(streams, deps);
     return 1;
   }
 
-  streams.out(`updated ${current} -> ${installed}\n`);
+  streams.out(`  updated ${current} -> ${installed}\n`);
 
   // Only now is the skill worth reinstalling. Running it after a failed update
   // would spawn the OLD binary, write the OLD skill, and report it as current.
@@ -1066,12 +1828,17 @@ export async function cmdSelfUpdate(
  * Run the skill step and map its result to an exit code. Shared by the two
  * success paths (a real update, and already being on the latest), both of which
  * are running the newest binary on PATH.
+ *
+ * Its own section header keeps the skill step's forwarded stdout (including
+ * its "already up to date") from reading as a continuation of the "ghostrail:"
+ * section above, which is what made the two easy to conflate.
  */
 async function finishWithSkill(
   argv: readonly string[],
   streams: CommandStreams,
   runSkill: (args: readonly string[]) => Promise<ExecResult>,
 ): Promise<number> {
+  streams.out("\nskills:\n");
   const skill = await runSkill(argv);
   streams.out(skill.stdout);
   if (skill.exitCode !== 0) {
@@ -1245,6 +2012,14 @@ export interface InstallDeps extends SecretsSetupDeps {
   isTty?: boolean;
   /** Answers a yes/no prompt; defaults to reading the terminal. */
   ask?: Asker;
+  /**
+   * Runs `start` when the offer is accepted; defaults to the real command.
+   *
+   * Injectable for the same blunt reason the ServiceManager is: without it, a
+   * test that accepts this offer installs and enables real user services on the
+   * developer's machine. That has already happened once on this project.
+   */
+  start?: (argv: readonly string[]) => Promise<number>;
 }
 
 /**
