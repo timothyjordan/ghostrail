@@ -1,4 +1,4 @@
-import type { GitHost, OpenPr, PrComment, PrRef, PrSpec } from "./githost.js";
+import type { CheckRun, GitHost, OpenPr, PrComment, PrRef, PrSpec, PrStatus } from "./githost.js";
 import { parsePrUrl } from "./githost.js";
 
 /** Runs `gh` with the given args (in the repo) and resolves its result. */
@@ -107,6 +107,58 @@ export function parseCommentList(stdout: string): PrComment[] {
   return result;
 }
 
+/** Map GitHub's PR state (`OPEN`/`CLOSED`/`MERGED`) to the lowercase form the board uses. */
+function normalizePrState(value: unknown): PrStatus["state"] {
+  if (value === "CLOSED") return "closed";
+  if (value === "MERGED") return "merged";
+  return "open";
+}
+
+/** One entry of `gh`'s `statusCheckRollup`, as a GitHub Actions check run or a legacy commit status. */
+function parseCheckRun(row: unknown): CheckRun | undefined {
+  if (row === null || typeof row !== "object") return undefined;
+  const record = row as Record<string, unknown>;
+
+  if (typeof record.name === "string" && typeof record.status === "string") {
+    const conclusion = typeof record.conclusion === "string" ? record.conclusion : "";
+    return {
+      name: record.name,
+      status: record.status.toLowerCase(),
+      ...(conclusion.length > 0 ? { conclusion: conclusion.toLowerCase() } : {}),
+      ...(typeof record.detailsUrl === "string" ? { url: record.detailsUrl } : {}),
+    };
+  }
+
+  if (typeof record.context === "string" && typeof record.state === "string") {
+    const pending = record.state.toUpperCase() === "PENDING";
+    return {
+      name: record.context,
+      status: pending ? "in_progress" : "completed",
+      ...(pending ? {} : { conclusion: record.state.toLowerCase() }),
+      ...(typeof record.targetUrl === "string" ? { url: record.targetUrl } : {}),
+    };
+  }
+
+  return undefined;
+}
+
+/** Parse `gh pr view --json state,mergedAt,url,statusCheckRollup` output into a {@link PrStatus}. */
+export function parsePrStatus(stdout: string): PrStatus {
+  const parsed = JSON.parse(stdout) as unknown;
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`expected a JSON object from gh pr view, got: ${stdout.trim()}`);
+  }
+  const record = parsed as Record<string, unknown>;
+  const rollup = Array.isArray(record.statusCheckRollup) ? record.statusCheckRollup : [];
+
+  return {
+    state: normalizePrState(record.state),
+    ...(typeof record.mergedAt === "string" ? { mergedAt: record.mergedAt } : {}),
+    url: typeof record.url === "string" ? record.url : "",
+    checks: rollup.map(parseCheckRun).filter((check): check is CheckRun => check !== undefined),
+  };
+}
+
 function safeJsonArray(text: string): unknown[] {
   try {
     const value = JSON.parse(text);
@@ -202,6 +254,17 @@ export class GhHost implements GitHost {
 
   async postComment(prNumber: number, body: string): Promise<void> {
     await this.exec(["pr", "comment", String(prNumber), "--body", body]);
+  }
+
+  async getPrStatus(prNumber: number): Promise<PrStatus> {
+    const result = await this.exec([
+      "pr",
+      "view",
+      String(prNumber),
+      "--json",
+      "state,mergedAt,url,statusCheckRollup",
+    ]);
+    return parsePrStatus(result.stdout);
   }
 
   private async exec(args: readonly string[]): Promise<{ stdout: string; stderr: string }> {

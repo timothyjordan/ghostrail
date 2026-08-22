@@ -23,6 +23,7 @@ import {
   buildLoopDeps,
   buildRespondDeps,
   buildTriageDeps,
+  repoGhRunner,
   resolveRepoSlug,
 } from "../factory/build.js";
 import { GlobalStore, resolveGlobalDir } from "../global/store.js";
@@ -44,6 +45,7 @@ import { FileLock } from "../lock/file-lock.js";
 import { type LoopDeps, runTick } from "../loop/engine.js";
 import type { Logger } from "../loop/ports.js";
 import { watchLoop } from "../loop/watch.js";
+import { GhHost, parseRepoSlug } from "../publish/gh.js";
 import { respondTick } from "../respond/respond.js";
 import {
   GLOBAL_SECRETS_FILE,
@@ -430,8 +432,20 @@ export function parseBoardFlags(argv: readonly string[], defaults: BoardFlags): 
   return flags;
 }
 
+/**
+ * Best-effort `owner/repo` slug for the board's PR-status lookups, from the
+ * repo's `origin` remote. Undefined (rather than thrown) when `repo` is not a
+ * git checkout or has no `origin`: the board still starts, and `gh` simply
+ * cannot resolve a repo for it, which the PR-status endpoint reports as
+ * `available: false` rather than failing the whole command.
+ */
+async function resolveBoardRepoSlug(repo: string): Promise<string | undefined> {
+  const origin = await spawnCollect(["git", "-C", repo, "remote", "get-url", "origin"]);
+  return origin.exitCode === 0 ? parseRepoSlug(origin.stdout) : undefined;
+}
+
 /** `ghostrail board`: serve the run store as a dashboard. Runs until stopped. */
-export function cmdBoard(
+export async function cmdBoard(
   argv: readonly string[],
   streams: CommandStreams,
   env: CommandEnv = process.env,
@@ -462,10 +476,12 @@ export function cmdBoard(
   }
 
   const store = new FileStore(join(flags.repo, STORE_DIR));
+  const gitHost = new GhHost(repoGhRunner(flags.repo), await resolveBoardRepoSlug(flags.repo));
   let server: ReturnType<typeof createBoardServer>;
   try {
     server = createBoardServer(store, {
       bind: flags.bind,
+      gitHost,
       ...(flags.token === undefined ? {} : { token: flags.token }),
       ...(unauthenticated ? { allowNoToken: true } : {}),
     });

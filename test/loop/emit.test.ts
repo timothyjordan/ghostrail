@@ -87,6 +87,34 @@ describe("runTick event emission", () => {
     const pr = events.find((e) => e.type === "pr_opened");
     expect(pr).toMatchObject({ prNumber: 9 });
     const outcome = events.find((e) => e.type === "outcome");
-    expect(outcome).toMatchObject({ state: "done" });
+    expect(outcome).toMatchObject({ state: "done", summary: "fixed" });
+  });
+
+  it("carries a blocked run's questions onto the outcome event as summary", async () => {
+    const events: RunEvent[] = [];
+    const deps: LoopDeps = {
+      repoPath: "/repo",
+      source: {
+        listEligible: async () => [{ id: "TJ-1", title: "Bug" }],
+        claim: async () => true,
+        comment: async () => {},
+        reassignToHuman: async () => {},
+        listComments: async () => [],
+        reset: async () => {},
+      },
+      backend,
+      agent: { run: async () => ({ status: "blocked", questions: "which database?" }) },
+      gate: { run: async () => ({ passed: true, steps: [] }) },
+      publisher: {
+        openPullRequest: async () => ({ number: 9, url: "https://github.com/o/r/pull/9" }),
+      },
+      lock: { acquire: async () => true, release: async () => {} },
+      events: { emit: vi.fn(async (e: RunEvent) => void events.push(e)) },
+    };
+
+    await runTick(deps, makeConfig());
+
+    const outcome = events.find((e) => e.type === "outcome");
+    expect(outcome).toMatchObject({ state: "blocked", summary: "which database?" });
   });
 });

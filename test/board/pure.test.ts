@@ -129,6 +129,20 @@ describe("parseRoute", () => {
     });
   });
 
+  it("maps '/api/runs/<id>/pr-status' to the prStatus route", () => {
+    expect(parseRoute("/api/runs/abc/pr-status")).toEqual({
+      kind: "prStatus",
+      id: "abc",
+    });
+  });
+
+  it("decodes a URI-encoded run id on the prStatus route", () => {
+    expect(parseRoute("/api/runs/TJ%2D1/pr-status")).toEqual({
+      kind: "prStatus",
+      id: "TJ-1",
+    });
+  });
+
   it("maps '/api/stats' to the stats route", () => {
     expect(parseRoute("/api/stats")).toEqual({ kind: "stats" });
   });

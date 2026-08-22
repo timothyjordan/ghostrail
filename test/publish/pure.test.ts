@@ -6,6 +6,7 @@ import {
   ghOpenPrArgs,
   parseCommentList,
   parseOpenPrList,
+  parsePrStatus,
   parsePrUrl,
   prBody,
 } from "../../src/publish/index.js";
@@ -276,5 +277,112 @@ describe("parseCommentList", () => {
 
   it("returns [] when comments is missing", () => {
     expect(parseCommentList("{}")).toEqual([]);
+  });
+});
+
+describe("parsePrStatus", () => {
+  it("lowercases OPEN/CLOSED/MERGED state", () => {
+    expect(parsePrStatus(JSON.stringify({ state: "OPEN", url: "u" })).state).toBe("open");
+    expect(parsePrStatus(JSON.stringify({ state: "CLOSED", url: "u" })).state).toBe("closed");
+    expect(parsePrStatus(JSON.stringify({ state: "MERGED", url: "u" })).state).toBe("merged");
+  });
+
+  it("falls back to open for an unrecognized or missing state", () => {
+    expect(parsePrStatus(JSON.stringify({ state: "WEIRD", url: "u" })).state).toBe("open");
+    expect(parsePrStatus(JSON.stringify({ url: "u" })).state).toBe("open");
+  });
+
+  it("passes through mergedAt when it is a string", () => {
+    const status = parsePrStatus(
+      JSON.stringify({ state: "MERGED", url: "u", mergedAt: "2026-01-01T00:00:00Z" }),
+    );
+    expect(status.mergedAt).toBe("2026-01-01T00:00:00Z");
+  });
+
+  it("omits mergedAt when null or absent", () => {
+    expect(
+      parsePrStatus(JSON.stringify({ state: "OPEN", url: "u", mergedAt: null })).mergedAt,
+    ).toBeUndefined();
+    expect(parsePrStatus(JSON.stringify({ state: "OPEN", url: "u" })).mergedAt).toBeUndefined();
+  });
+
+  it("maps a GitHub Actions check run, dropping an unconcluded conclusion", () => {
+    const status = parsePrStatus(
+      JSON.stringify({
+        state: "OPEN",
+        url: "u",
+        statusCheckRollup: [
+          { name: "build", status: "IN_PROGRESS", conclusion: "", detailsUrl: "https://x/1" },
+        ],
+      }),
+    );
+    expect(status.checks).toEqual([{ name: "build", status: "in_progress", url: "https://x/1" }]);
+  });
+
+  it("maps a concluded GitHub Actions check run", () => {
+    const status = parsePrStatus(
+      JSON.stringify({
+        state: "OPEN",
+        url: "u",
+        statusCheckRollup: [
+          { name: "build", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://x/1" },
+        ],
+      }),
+    );
+    expect(status.checks).toEqual([
+      { name: "build", status: "completed", conclusion: "success", url: "https://x/1" },
+    ]);
+  });
+
+  it("maps a legacy pending commit status to in_progress with no conclusion", () => {
+    const status = parsePrStatus(
+      JSON.stringify({
+        state: "OPEN",
+        url: "u",
+        statusCheckRollup: [{ context: "ci/circleci", state: "PENDING", targetUrl: "https://x/2" }],
+      }),
+    );
+    expect(status.checks).toEqual([
+      { name: "ci/circleci", status: "in_progress", url: "https://x/2" },
+    ]);
+  });
+
+  it("maps a legacy concluded commit status to completed with its state as the conclusion", () => {
+    const status = parsePrStatus(
+      JSON.stringify({
+        state: "OPEN",
+        url: "u",
+        statusCheckRollup: [{ context: "ci/circleci", state: "SUCCESS", targetUrl: "https://x/2" }],
+      }),
+    );
+    expect(status.checks).toEqual([
+      { name: "ci/circleci", status: "completed", conclusion: "success", url: "https://x/2" },
+    ]);
+  });
+
+  it("drops a rollup entry missing its required fields", () => {
+    const status = parsePrStatus(
+      JSON.stringify({ state: "OPEN", url: "u", statusCheckRollup: [{ status: "COMPLETED" }] }),
+    );
+    expect(status.checks).toEqual([]);
+  });
+
+  it("treats a missing, null, or non-array statusCheckRollup as no checks", () => {
+    expect(parsePrStatus(JSON.stringify({ state: "OPEN", url: "u" })).checks).toEqual([]);
+    expect(
+      parsePrStatus(JSON.stringify({ state: "OPEN", url: "u", statusCheckRollup: null })).checks,
+    ).toEqual([]);
+    expect(
+      parsePrStatus(JSON.stringify({ state: "OPEN", url: "u", statusCheckRollup: "x" })).checks,
+    ).toEqual([]);
+  });
+
+  it("throws on malformed JSON", () => {
+    expect(() => parsePrStatus("not json")).toThrow();
+  });
+
+  it("throws when the parsed JSON is not an object", () => {
+    expect(() => parsePrStatus("[1,2,3]")).toThrow();
+    expect(() => parsePrStatus("null")).toThrow();
   });
 });

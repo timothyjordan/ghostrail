@@ -76,4 +76,66 @@ describe("board server", () => {
   it("refuses to bind a non-loopback address without a token", () => {
     expect(() => createBoardServer(store, { bind: "0.0.0.0" })).toThrow(/token/);
   });
+
+  it("reports pr-status unavailable when no gitHost is configured", async () => {
+    await store.append({ type: "pr_opened", runId: "r1", ts: 1100, prNumber: 9, prUrl: "u" });
+    const base = await start();
+    const res = await fetch(`${base}/api/runs/r1/pr-status`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ available: false });
+  });
+
+  it("404s pr-status for a run with no PR", async () => {
+    const base = await start();
+    const res = await fetch(`${base}/api/runs/r1/pr-status`);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "no pull request for this run" });
+  });
+
+  it("404s pr-status for an unknown run id", async () => {
+    const base = await start();
+    const res = await fetch(`${base}/api/runs/missing/pr-status`);
+    expect(res.status).toBe(404);
+  });
+
+  it("returns the gitHost's status when one is configured", async () => {
+    await store.append({ type: "pr_opened", runId: "r1", ts: 1100, prNumber: 9, prUrl: "u" });
+    const gitHost = {
+      getPrStatus: async (prNumber: number) => ({
+        state: "merged" as const,
+        mergedAt: "2026-01-01T00:00:00Z",
+        url: `https://github.com/o/r/pull/${prNumber}`,
+        checks: [{ name: "build", status: "completed", conclusion: "success" }],
+      }),
+    };
+    const base = await start({ gitHost });
+    const res = await fetch(`${base}/api/runs/r1/pr-status`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      available: true,
+      state: "merged",
+      mergedAt: "2026-01-01T00:00:00Z",
+      url: "https://github.com/o/r/pull/9",
+      checks: [{ name: "build", status: "completed", conclusion: "success" }],
+    });
+  });
+
+  it("reports unavailable with the error message when the gitHost call rejects", async () => {
+    await store.append({ type: "pr_opened", runId: "r1", ts: 1100, prNumber: 9, prUrl: "u" });
+    const gitHost = {
+      getPrStatus: async () => {
+        throw new Error("gh: command not found");
+      },
+    };
+    const base = await start({ gitHost });
+    const res = await fetch(`${base}/api/runs/r1/pr-status`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ available: false, error: "gh: command not found" });
+  });
+
+  it("requires the token on the pr-status route when one is configured", async () => {
+    await store.append({ type: "pr_opened", runId: "r1", ts: 1100, prNumber: 9, prUrl: "u" });
+    const base = await start({ token: "s3cr3t" });
+    expect((await fetch(`${base}/api/runs/r1/pr-status`)).status).toBe(401);
+  });
 });

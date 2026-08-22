@@ -81,6 +81,25 @@ export interface PrComment {
   createdAt: string;
 }
 
+/** One CI check (a GitHub Actions run or a legacy commit status) on a PR's head commit. */
+export interface CheckRun {
+  name: string;
+  /** Lowercased: "queued" | "in_progress" | "completed" | other raw GitHub values. */
+  status: string;
+  /** Only present once `status` is "completed": "success" | "failure" | "cancelled" | ..., lowercased. */
+  conclusion?: string;
+  url?: string;
+}
+
+/** A PR's live state and CI checks, for the board's detail view. */
+export interface PrStatus {
+  state: "open" | "closed" | "merged";
+  /** ISO-8601 timestamp, present once merged. */
+  mergedAt?: string;
+  url: string;
+  checks: CheckRun[];
+}
+
 /** A code-hosting provider (GitHub today), abstracted so the flows are testable. */
 export interface GitHost {
   openPr(spec: PrSpec): Promise<PrRef>;
@@ -89,6 +108,8 @@ export interface GitHost {
   findOpenPrByBranch(headBranch: string): Promise<OpenPr | undefined>;
   listComments(prNumber: number): Promise<PrComment[]>;
   postComment(prNumber: number, body: string): Promise<void>;
+  /** The PR's live open/closed/merged state and CI checks. */
+  getPrStatus(prNumber: number): Promise<PrStatus>;
 }
 
 /**

@@ -44,6 +44,7 @@ function fakeHost(comments: PrComment[], prs: OpenPr[]) {
     postComment: vi.fn(async (prNumber: number, body: string) => {
       posted.push({ prNumber, body });
     }),
+    getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
   };
   return { host, posted };
 }

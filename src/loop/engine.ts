@@ -76,6 +76,7 @@ async function recordResult(
     ts,
     state: result.state,
     ...(result.error === undefined ? {} : { error: result.error }),
+    ...(result.summary === undefined ? {} : { summary: result.summary }),
   });
 }
 
