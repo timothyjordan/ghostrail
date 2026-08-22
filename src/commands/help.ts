@@ -25,9 +25,9 @@ const REPO_FLAGS = [
 export const COMMANDS: readonly CommandHelp[] = [
   {
     name: "init",
-    summary: "Scaffold a repo from a template (code-local, content-loop)",
+    summary: "Scaffold a repo from a template (code, content)",
     detail:
-      "Writes ghostrail.toml and the prompts into a repo, skipping anything that already exists. Pick code-local for a code repo gated by CI, or content-loop for a writing repo with no code gate. Afterwards, run /ghostrail customize in your coding agent to tailor the prompts and gate commands to the codebase. Later, when a ghostrail release improves a template, `--update` carries what it can into your repo and names what your customized prompts still need.",
+      "Writes ghostrail.toml and the prompts into a repo, skipping anything that already exists. Pick code for a code repo gated by CI, or content for a writing repo with no code gate. Afterwards, run /ghostrail customize in your coding agent to tailor the prompts and gate commands to the codebase. Later, when a ghostrail release improves a template, `--update` carries what it can into your repo and names what your customized prompts still need.",
     usage: "ghostrail init <template> [options]",
     options: [
       "  -C, --repo <path>     Repo to scaffold into (default: cwd)",

@@ -215,18 +215,18 @@ describe("classify (adversarial, spec-only)", () => {
 describe("mergeManifest (adversarial, spec-only)", () => {
   it("existing undefined -> { template, version, files: { ...written } }", () => {
     const written = { "a.txt": "hash-a", "b.txt": "hash-b" };
-    const result = mergeManifest(undefined, "code-local", "1.2.3", written);
+    const result = mergeManifest(undefined, "code", "1.2.3", written);
     expect(result).toEqual({
-      template: "code-local",
+      template: "code",
       version: "1.2.3",
       files: { "a.txt": "hash-a", "b.txt": "hash-b" },
     });
   });
 
   it("existing undefined and written empty -> files is an empty object", () => {
-    const result = mergeManifest(undefined, "code-local", "1.0.0", {});
+    const result = mergeManifest(undefined, "code", "1.0.0", {});
     expect(result).toEqual({
-      template: "code-local",
+      template: "code",
       version: "1.0.0",
       files: {},
     });
@@ -239,7 +239,7 @@ describe("mergeManifest (adversarial, spec-only)", () => {
       files: { "a.txt": "old-a", "b.txt": "old-b" },
     };
     const written = { "b.txt": "new-b", "c.txt": "new-c" };
-    const result = mergeManifest(existing, "code-local", "1.0.0", written);
+    const result = mergeManifest(existing, "code", "1.0.0", written);
     expect(result.files).toEqual({
       "a.txt": "old-a",
       "b.txt": "new-b",
@@ -273,7 +273,7 @@ describe("mergeManifest (adversarial, spec-only)", () => {
 
   it("template is set unconditionally from the argument: retargeting to a different template", () => {
     const existing: TemplateManifest = {
-      template: "code-local",
+      template: "code",
       version: "1.0.0",
       files: { "a.txt": "hash-a" },
     };
@@ -630,7 +630,7 @@ describe("readManifest (adversarial, spec-only)", () => {
   it("successfully reads a well-formed manifest with matching field values", async () => {
     const dir = await makeTempRepo();
     const manifest = {
-      template: "code-local",
+      template: "code",
       version: "0.3.0",
       files: { "AGENTS.md": sha256("agents content"), "ghostrail.toml": sha256("toml content") },
     };
@@ -658,7 +658,7 @@ describe("writeManifest (adversarial, spec-only)", () => {
   it("creates the manifest file when absent", async () => {
     const dir = await makeTempRepo();
     const manifest: TemplateManifest = {
-      template: "code-local",
+      template: "code",
       version: "1.0.0",
       files: { "a.txt": "hash-a" },
     };
@@ -670,7 +670,7 @@ describe("writeManifest (adversarial, spec-only)", () => {
   it("writes valid JSON with a trailing newline", async () => {
     const dir = await makeTempRepo();
     const manifest: TemplateManifest = {
-      template: "code-local",
+      template: "code",
       version: "1.0.0",
       files: { "a.txt": "hash-a" },
     };
@@ -714,7 +714,7 @@ describe("writeManifest (adversarial, spec-only)", () => {
   it("round-trips: reading back a manifest that was just written is deep-equal to what was written", async () => {
     const dir = await makeTempRepo();
     const manifest: TemplateManifest = {
-      template: "code-local",
+      template: "code",
       version: "1.4.2",
       files: {
         "AGENTS.md": sha256("agents"),
@@ -730,7 +730,7 @@ describe("writeManifest (adversarial, spec-only)", () => {
   it("round-trips a manifest with an empty files map", async () => {
     const dir = await makeTempRepo();
     const manifest: TemplateManifest = {
-      template: "code-local",
+      template: "code",
       version: "1.0.0",
       files: {},
     };
@@ -742,7 +742,7 @@ describe("writeManifest (adversarial, spec-only)", () => {
   it("round-trips a manifest whose file hash values were produced by hashContent, including an empty-content hash", async () => {
     const dir = await makeTempRepo();
     const manifest: TemplateManifest = {
-      template: "code-local",
+      template: "code",
       version: "1.0.0",
       files: {
         "empty.txt": hashContent(""),

@@ -35,7 +35,7 @@ describe("cmdInit into existing repo", () => {
 
   it("scaffolds into a fresh repo without copying the template README", async () => {
     const { streams } = capture();
-    expect(await cmdInit(["code-local", "--repo", repo], streams, repo)).toBe(0);
+    expect(await cmdInit(["code", "--repo", repo], streams, repo)).toBe(0);
     expect(await readFile(join(repo, "ghostrail.toml"), "utf8")).toContain("[factory]");
     expect(await exists(join(repo, "prompts", "resolve-issue.md"))).toBe(true);
     expect(await exists(join(repo, "README.md"))).toBe(false);
@@ -44,7 +44,7 @@ describe("cmdInit into existing repo", () => {
   it("preserves an existing ghostrail.toml but writes missing prompts", async () => {
     await writeFile(join(repo, "ghostrail.toml"), "KEEP ME");
     const { streams } = capture();
-    expect(await cmdInit(["code-local", "--repo", repo], streams, repo)).toBe(0);
+    expect(await cmdInit(["code", "--repo", repo], streams, repo)).toBe(0);
     expect(await readFile(join(repo, "ghostrail.toml"), "utf8")).toBe("KEEP ME");
     expect(await exists(join(repo, "prompts", "resolve-issue.md"))).toBe(true);
   });
@@ -52,7 +52,7 @@ describe("cmdInit into existing repo", () => {
   it("overwrites existing files with --force", async () => {
     await writeFile(join(repo, "ghostrail.toml"), "KEEP ME");
     const { streams } = capture();
-    expect(await cmdInit(["code-local", "--force", "--repo", repo], streams, repo)).toBe(0);
+    expect(await cmdInit(["code", "--force", "--repo", repo], streams, repo)).toBe(0);
     expect(await readFile(join(repo, "ghostrail.toml"), "utf8")).toContain("[factory]");
   });
 

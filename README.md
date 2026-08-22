@@ -20,7 +20,7 @@ A software factory is thin glue over three primitive layers: where work comes fr
 
 ```bash
 npx ghostrail install         # CLI + skill, then offers to set up your credentials
-ghostrail init code-local     # or: content-loop
+ghostrail init code     # or: content
 ghostrail run                      # one tick: claim, isolate, run, gate, open PRs
 ghostrail respond                  # fold new human PR comments back into branches
 ghostrail board                    # watch runs at http://127.0.0.1:5050/
@@ -211,7 +211,7 @@ later release can tell a file *you* edited apart from one the *template* changed
 Commit that file with the repo.
 
 ```bash
-ghostrail init code-local --diff    # read-only: how do my files differ?
+ghostrail init code --diff    # read-only: how do my files differ?
 ```
 
 Each scaffolded file reports as up to date, locally customized, safe to take

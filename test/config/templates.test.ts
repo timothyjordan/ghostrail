@@ -11,8 +11,8 @@ function templateToml(name: string): Promise<string> {
 }
 
 describe("shipped quickstart templates", () => {
-  it("code-local parses as a code factory with a CI gate", async () => {
-    const result = parseConfig(await templateToml("code-local"));
+  it("code parses as a code factory with a CI gate", async () => {
+    const result = parseConfig(await templateToml("code"));
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.gate.commands.length).toBeGreaterThan(0);
@@ -20,8 +20,8 @@ describe("shipped quickstart templates", () => {
     expect(result.value.backend.kind).toBe("local-worktree");
   });
 
-  it("content-loop parses as a content factory: no gate, draft PRs, staged artifacts", async () => {
-    const result = parseConfig(await templateToml("content-loop"));
+  it("content parses as a content factory: no gate, draft PRs, staged artifacts", async () => {
+    const result = parseConfig(await templateToml("content"));
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.gate.commands).toEqual([]);
