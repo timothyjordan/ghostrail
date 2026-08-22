@@ -4,6 +4,36 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A ghostrail running as a service could not find the tools it spawns.** Every
+  tick failed with `claude exited 127: spawn claude ENOENT` before doing any
+  work, and the issue it had claimed rolled straight back to Todo.
+
+  The generated unit carried no `Environment=PATH=`, so the service ran with the
+  service manager's PATH: `/usr/bin` and friends. `claude` lives in
+  `~/.local/bin` and an nvm node lives under `~/.nvm`, so a bare `claude` was
+  never going to resolve. The gate commands would have failed the same way one
+  step later.
+
+  `start` now captures the PATH of the shell that ran it and writes it into the
+  unit. Capturing the shell's own PATH is the point: it is the environment you
+  have already proven `ghostrail run` works in, and a gate command is arbitrary,
+  so listing the tools we happen to know about would have fixed `claude` and
+  left `cargo` broken in exactly the same way.
+
+  Empty and relative entries are dropped, since both mean the working directory
+  to a PATH lookup and that directory is a repo an agent is actively writing to.
+  Entries carrying a quote, backslash, or newline are dropped rather than
+  half-escaped. `%` is doubled, because systemd expands specifiers in
+  `Environment=` values.
+
+  The PATH is a snapshot. An nvm version bump moves the node bin dir and the
+  unit keeps pointing at the old one until `start` runs again, the same tradeoff
+  the absolute `ExecStart` already makes.
+
 ## [0.12.0] - 2026-08-22
 
 Reach the dashboard from another machine, on purpose.
