@@ -30,8 +30,9 @@ commands = [
 
 [guardrails]
 max_items_per_run = 2
-budget_usd_per_item = 5
-timeout = "30m"
+budget_usd_per_item = 50
+timeout = "40m"
+concurrency = 3
 
 [output]
 open_pr = true
