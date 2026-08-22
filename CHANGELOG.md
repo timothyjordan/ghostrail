@@ -4,7 +4,20 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.12.2] - 2026-08-22
+
+### Changed
+
+- **`self-update` says which thing each line is about.** The command updates two
+  separate things, the CLI and the agent skills, and printed both as one
+  undifferentiated stream. So `already up to date` (the skills' status) landed
+  directly under `updated 0.7.2 -> 0.7.3` (the CLI's), with nothing saying which
+  one it described, and the obvious reading was that it contradicted the line
+  above it.
+
+  The output now has a `ghostrail:` section and a `skills:` section, each with
+  its statuses indented under it. Every status line, success or failure, sits in
+  the section it belongs to.
 
 ### Fixed
 
