@@ -65,12 +65,23 @@ const numberArb = fc.oneof(
   ),
 );
 
+// searchPath: interpolated as given apart from the % doubling, so the
+// arbitrary includes a specifier-looking entry as well as plain ones.
+const searchPathArb = fc.constantFrom(
+  "/usr/local/bin:/usr/bin:/bin",
+  "/home/user/.local/bin:/usr/bin",
+  "/home/user/my tools/bin:/usr/bin",
+  "/opt/100%/bin:/usr/bin",
+  "/srv/%h/bin",
+);
+
 const specArb: fc.Arbitrary<UnitSpec> = fc.record({
   name: nameArb,
   path: pathArb,
   exec: execArb,
   interval: intervalArb,
   stopTimeoutSec: numberArb,
+  searchPath: searchPathArb,
 });
 
 // --- Model (built only from the spec's fenced code block) -------------
@@ -88,6 +99,7 @@ function buildExpectedUnit(spec: UnitSpec): string {
     "[Service]",
     "Type=simple",
     `WorkingDirectory=${spec.path}`,
+    `Environment=PATH="${spec.searchPath.replace(/%/g, "%%")}"`,
     `ExecStart="${spec.exec}" watch --interval ${spec.interval}`,
     "Restart=on-failure",
     "RestartSec=30",
@@ -125,7 +137,14 @@ describe("renderSystemdUnit property: WorkingDirectory is verbatim and unquoted"
         numberArb,
         nameArb,
         (path, exec, interval, stopTimeoutSec, name) => {
-          const spec: UnitSpec = { name, path, exec, interval, stopTimeoutSec };
+          const spec: UnitSpec = {
+            name,
+            path,
+            exec,
+            interval,
+            stopTimeoutSec,
+            searchPath: "/usr/bin",
+          };
           const output = renderSystemdUnit(spec);
           expect(output).toContain(`\nWorkingDirectory=${path}\n`);
         },
@@ -144,7 +163,14 @@ describe("renderSystemdUnit property: ExecStart quotes only the exec path", () =
         numberArb,
         nameArb,
         (path, exec, interval, stopTimeoutSec, name) => {
-          const spec: UnitSpec = { name, path, exec, interval, stopTimeoutSec };
+          const spec: UnitSpec = {
+            name,
+            path,
+            exec,
+            interval,
+            stopTimeoutSec,
+            searchPath: "/usr/bin",
+          };
           const output = renderSystemdUnit(spec);
           expect(output).toContain(`\nExecStart="${exec}" watch --interval ${interval}\n`);
         },
@@ -163,7 +189,14 @@ describe("renderSystemdUnit property: stopTimeoutSec passes through untouched", 
         intervalArb,
         nameArb,
         (stopTimeoutSec, path, exec, interval, name) => {
-          const spec: UnitSpec = { name, path, exec, interval, stopTimeoutSec };
+          const spec: UnitSpec = {
+            name,
+            path,
+            exec,
+            interval,
+            stopTimeoutSec,
+            searchPath: "/usr/bin",
+          };
           const output = renderSystemdUnit(spec);
           expect(output).toContain(`\nTimeoutStopSec=${stopTimeoutSec}\n`);
         },

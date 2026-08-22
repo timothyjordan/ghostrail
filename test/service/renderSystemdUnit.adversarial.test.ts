@@ -12,6 +12,7 @@ import { type UnitSpec, renderSystemdUnit } from "../../src/service/unit.js";
  * [Service]
  * Type=simple
  * WorkingDirectory=<path>
+ * Environment=PATH="<searchPath, % doubled>"
  * ExecStart="<exec>" watch --interval <interval>
  * Restart=on-failure
  * RestartSec=30
@@ -35,6 +36,7 @@ function buildExpectedUnit(
     "[Service]",
     "Type=simple",
     `WorkingDirectory=${spec.path}`,
+    `Environment=PATH="${spec.searchPath.replace(/%/g, "%%")}"`,
     `ExecStart="${spec.exec}" watch --interval ${spec.interval}`,
     "Restart=on-failure",
     "RestartSec=30",
@@ -59,6 +61,7 @@ const baseSpec: UnitSpec = {
   exec: "/usr/local/bin/ghostrail",
   interval: "5m",
   stopTimeoutSec: 900,
+  searchPath: "/usr/local/bin:/usr/bin:/bin",
 };
 
 describe("renderSystemdUnit: the fixed layout", () => {

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { dirname, isAbsolute } from "node:path";
 
 /**
  * Rendering and naming for the user service units that keep a ghostrail
@@ -18,6 +19,8 @@ export interface UnitSpec {
   interval: string;
   /** How long the manager waits for a clean stop, in seconds. */
   stopTimeoutSec: number;
+  /** PATH the service runs with. Build it with {@link servicePath}. */
+  searchPath: string;
 }
 
 /** Lowercase, non-alphanumeric runs collapsed to `-`, trimmed. */
@@ -90,6 +93,60 @@ function oneLine(value: string): string {
   return value.replace(/[\r\n]+/g, " ");
 }
 
+/**
+ * Never empty: a unit carrying `Environment=PATH=""` would be worse than one
+ * carrying no PATH at all, since it loses even the manager's own default.
+ */
+const FALLBACK_PATH = "/usr/local/bin:/usr/bin:/bin";
+
+/** Characters that would break out of the quoted `Environment=` value. */
+const UNWRITABLE = /["\\\r\n]/;
+
+/**
+ * The PATH a generated unit runs with, from the PATH of the shell that ran
+ * `ghostrail start` plus the directory holding the ghostrail binary.
+ *
+ * The captured shell PATH is the oracle on purpose. It is the environment the
+ * operator has already proven `ghostrail run` works in, and it covers tools
+ * this code has never heard of: a gate command is arbitrary, so enumerating the
+ * ones we know about (`claude`, `node`, `pnpm`) would fix today's failure and
+ * leave `cargo` or `make` broken in exactly the same way.
+ *
+ * Without this the service inherits the manager's PATH, which on a normal Linux
+ * user session is `/usr/bin` and friends. `claude` lives in `~/.local/bin` and
+ * an nvm node lives under `~/.nvm`, so the first thing a tick did was spawn a
+ * bare `claude` and get ENOENT.
+ */
+export function servicePath(inherited: string | undefined, exec: string): string {
+  const kept: string[] = [];
+  for (const entry of (inherited ?? "").split(":")) {
+    // Empty means "the working directory" to a PATH lookup, and the working
+    // directory here is a repo a coding agent is actively writing to. A service
+    // that prefers a binary the agent just wrote is a worse failure than the
+    // one being fixed. Relative entries mean the same thing, one step removed.
+    if (!isAbsolute(entry)) continue;
+    // Dropped rather than half-escaped, the same call the dashboard token
+    // makes: the value is written quoted, and these are the characters that
+    // would end the quoting early or escape whatever follows.
+    if (UNWRITABLE.test(entry)) continue;
+    if (!kept.includes(entry)) kept.push(entry);
+  }
+
+  // Added only when missing, and never moved when already there. On an nvm
+  // install this directory holds node and ghostrail itself, and it is the one
+  // entry the service certainly needs, because it is the binary the unit runs.
+  // Hoisting it when it is already listed would silently reorder the
+  // operator's own PATH, changing which binary wins wherever two directories
+  // hold the same tool. Fixing a missing entry is the job; re-ranking the ones
+  // that are there is not.
+  const execDir = isAbsolute(exec) ? dirname(exec) : undefined;
+  if (execDir !== undefined && !UNWRITABLE.test(execDir) && !kept.includes(execDir)) {
+    kept.unshift(execDir);
+  }
+
+  return kept.length > 0 ? kept.join(":") : FALLBACK_PATH;
+}
+
 export function renderSystemdUnit(spec: UnitSpec): string {
   return `${[
     "[Unit]",
@@ -99,6 +156,15 @@ export function renderSystemdUnit(spec: UnitSpec): string {
     "[Service]",
     "Type=simple",
     `WorkingDirectory=${spec.path}`,
+    // The service manager's PATH is not the operator's, and everything a tick
+    // does is spawn something by bare name: the agent, then every gate command.
+    // See servicePath for what goes in it.
+    // Quoted, because `Environment=` splits its argument on whitespace into
+    // separate assignments, so an entry containing a space would become a
+    // second, malformed one. `%` is doubled because systemd expands specifiers
+    // (`%h` and friends) here, and a directory named with one is not a request
+    // to substitute the home directory.
+    `Environment=PATH="${spec.searchPath.replace(/%/g, "%%")}"`,
     // Absolute: a bare `ghostrail` is not on a service manager's PATH, and on
     // an nvm install the real path is version-specific.
     // Quoted: systemd word-splits ExecStart, so an unquoted path containing a
