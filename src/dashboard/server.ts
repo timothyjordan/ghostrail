@@ -2,7 +2,8 @@ import { type Server, type ServerResponse, createServer } from "node:http";
 import { homedir } from "node:os";
 import process from "node:process";
 import { isLoopback, normalizeToken } from "../board/server.js";
-import { type Ghostrail, entryKey } from "../global/registry.js";
+import { resolveStateDir } from "../factory/state.js";
+import type { Ghostrail } from "../global/registry.js";
 import { repoStateDir } from "../global/state-dir.js";
 import { FileStore } from "../store/file-store.js";
 import { DASHBOARD_PAGE_HTML } from "./page.js";
@@ -28,6 +29,14 @@ export interface DashboardDeps {
   health(path: string): Promise<GhostrailHealth>;
   /** Live unit state per ghostrail path. */
   states(entries: readonly Ghostrail[]): Promise<Map<string, string>>;
+  /**
+   * Where this ghostrail's runs are, resolved the way a run resolves it.
+   *
+   * Injected rather than worked out here because it is the one thing the
+   * dashboard and the watcher must agree on, and the way they stopped agreeing
+   * was each working it out for itself.
+   */
+  stateDir(entry: Ghostrail): Promise<string>;
 }
 
 export interface DashboardOptions {
@@ -80,11 +89,7 @@ export async function collectViews(
     let runs: GhostrailView["runs"] = [];
     if (health === "ok") {
       try {
-        // Keyed on the ghostrail's identity, not its checkout, so a repo's
-        // runs are one history however many clones of it exist.
-        const rows = await new FileStore(
-          repoStateDir(entryKey(entry), process.env, homedir()),
-        ).listRuns({});
+        const rows = await new FileStore(await deps.stateDir(entry)).listRuns({});
         runs = rows.slice(0, RUNS_PER_GHOSTRAIL).map((row) => ({
           runId: row.runId,
           ...(row.itemId === undefined ? {} : { itemId: row.itemId }),
@@ -177,4 +182,20 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
       return sendJson(res, 404, { error: "not found" });
     })().catch(() => sendJson(res, 500, { error: "internal error" }));
   });
+}
+
+/**
+ * The default state-dir resolver: the registry's identity when it has one, else
+ * the repo itself.
+ *
+ * The fast path matters because a listing asks once per ghostrail per request,
+ * and an entry that already knows its identity has nothing to look up. The slow
+ * path is the one that has to be right: a registry written before identities
+ * existed has no `repo`, and falling back to its path keys a directory nothing
+ * ever writes to, which is exactly how the dashboard came to show no runs.
+ */
+export function defaultStateDir(entry: Ghostrail): Promise<string> {
+  return entry.repo === undefined
+    ? resolveStateDir(entry.path)
+    : Promise.resolve(repoStateDir(entry.repo, process.env, homedir()));
 }

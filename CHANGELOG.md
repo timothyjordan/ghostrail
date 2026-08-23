@@ -8,6 +8,25 @@ All notable changes to ghostrail are documented here. The format follows
 
 ### Fixed
 
+- **The dashboard showed no runs for a ghostrail registered before 0.15.0.** The
+  runs existed; it was reading an empty directory.
+
+  A run resolves its state directory from the repo, at run time, from
+  `[factory].source` or the checkout's origin. The dashboard derived it from the
+  registry instead, and an entry written before repo identities has no `repo`,
+  so it fell back to the path and keyed a directory nothing ever writes to. Two
+  callers, two answers, one of them empty.
+
+  Both now ask the same resolver, with the registry's identity used only as a
+  fast path when it is already there. A repo with no remote still resolves, to
+  the directory a run would pick for it.
+
+  This is the failure the whole one-ghostrail-per-repo change existed to remove,
+  reappearing inside the fix for it: two places disagreeing about what
+  identifies a ghostrail. The test that would have caught it now exists, and it
+  asserts the thing that actually matters, that the two callers agree, rather
+  than that the function works.
+
 - **`self-update` blamed a split install for a stale npm cache.** It resolved
   0.15.1, installed 0.15.0, saw the version had not changed, and reported the
   one cause it knew about, printing two install paths that *agreed* directly

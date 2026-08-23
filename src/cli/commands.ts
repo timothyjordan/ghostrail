@@ -18,7 +18,7 @@ import { buildProposal, writeProfile } from "../claude-profile/index.js";
 import { parseDuration } from "../config/duration.js";
 import { parseConfig, parseMergedConfig } from "../config/load.js";
 import type { GhostrailConfig } from "../config/schema.js";
-import { type DashboardDeps, createDashboardServer } from "../dashboard/index.js";
+import { type DashboardDeps, createDashboardServer, defaultStateDir } from "../dashboard/index.js";
 import {
   buildLoopDeps,
   buildRespondDeps,
@@ -617,6 +617,7 @@ function dashboardDeps(env: CommandEnv, manager: ServiceManager): DashboardDeps 
     readRegistry: () => store.readRegistry(),
     writeRegistry: (entries) => store.writeRegistry(entries),
     health: ghostrailHealth,
+    stateDir: defaultStateDir,
     states: async (entries) => {
       if ((await manager.kind()) !== "systemd") return new Map();
       const units = entries.map((e) => unitName(e.name, entryKey(e)));
