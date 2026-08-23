@@ -18,15 +18,26 @@ import { LinearSource, createFetchRequester } from "../source/linear.js";
 import { FileStore } from "../store/file-store.js";
 import type { TriageDeps } from "../triage/engine.js";
 
-/** The store directory inside a repo (gitignored). */
+/**
+ * The store directory a ghostrail used to keep inside its checkout.
+ *
+ * Kept only so a checkout that still has one can be carried over; nothing
+ * writes here any more. See `stateDirFor` for where state lives now.
+ */
 export const STORE_DIR = ".factory";
 
 export { DEFAULT_FORWARD_ENV };
 
 /** Runtime inputs the config cannot supply: paths, secrets, and injectables. */
 export interface BuildContext {
-  /** Absolute path to the repo the factory operates on. */
+  /** Absolute path to the checkout the factory operates on. */
   repoPath: string;
+  /**
+   * Where this repo's state lives, outside the checkout and keyed by the repo's
+   * identity. Runs, events, artifacts, and respond watermarks all land here, so
+   * two clones of one repo share one history instead of splitting it.
+   */
+  stateDir: string;
   /** Linear personal API key (from the environment, never the config). */
   linearApiKey: string;
   /** The global lock instance. */
@@ -119,7 +130,7 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
     gate: new CommandGate(),
     publisher,
     lock: ctx.lock,
-    events: new FileStore(join(ctx.repoPath, STORE_DIR)),
+    events: new FileStore(ctx.stateDir),
     ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
@@ -171,7 +182,7 @@ export function buildRespondDeps(
     host,
     backend,
     agent: new ClaudeCodeAgent(ctx.claudeProfileDir),
-    watermarks: new FileWatermarkStore(join(ctx.repoPath, ".factory", "watermarks.json")),
+    watermarks: new FileWatermarkStore(join(ctx.stateDir, "watermarks.json")),
     // Fold in tracker (Linear) comments too, not just PR comments.
     source: buildSource(config, ctx),
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),

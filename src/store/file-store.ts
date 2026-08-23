@@ -31,7 +31,7 @@ export interface RetentionPolicy {
  * this same event log (Appendix C) and is deferred to a later phase.
  */
 export class FileStore implements EventSink {
-  /** The store's root directory, e.g. `<repo>/.factory`. */
+  /** The store's root directory: this repo's state dir, outside any checkout. */
   readonly dir: string;
   private readonly eventsPath: string;
   private readonly runsDir: string;

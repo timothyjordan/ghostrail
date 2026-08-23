@@ -1,7 +1,9 @@
 import { type Server, type ServerResponse, createServer } from "node:http";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import process from "node:process";
 import { isLoopback, normalizeToken } from "../board/server.js";
-import type { Ghostrail } from "../global/registry.js";
+import { type Ghostrail, entryKey } from "../global/registry.js";
+import { repoStateDir } from "../global/state-dir.js";
 import { FileStore } from "../store/file-store.js";
 import { DASHBOARD_PAGE_HTML } from "./page.js";
 import { isCrossOriginWrite, parseDashboardRoute, parseWatchUpdate } from "./routes.js";
@@ -14,7 +16,7 @@ export interface GhostrailView extends Ghostrail {
   health: GhostrailHealth;
   /** Live unit state, e.g. `active`. `unknown` when no manager could be asked. */
   state: string;
-  /** Most recent runs from this ghostrail's own `.factory`, newest first. */
+  /** Most recent runs from this repo's state, newest first. */
   runs: { runId: string; itemId?: string; state?: string; title?: string }[];
 }
 
@@ -42,7 +44,6 @@ export interface DashboardOptions {
 }
 
 /** The store dir inside a ghostrail. */
-const STORE_DIR = ".factory";
 
 /** How many runs to show per ghostrail. Enough to see recent activity, not a log. */
 const RUNS_PER_GHOSTRAIL = 5;
@@ -74,12 +75,16 @@ export async function collectViews(
   const views: GhostrailView[] = [];
   for (const entry of entries) {
     const health = await deps.health(entry.path);
-    // A ghostrail with no .factory yet is still a ghostrail; it just has
+    // A ghostrail with no state yet is still a ghostrail; it just has
     // nothing to report. Never let a missing store turn a row into an error.
     let runs: GhostrailView["runs"] = [];
     if (health === "ok") {
       try {
-        const rows = await new FileStore(join(entry.path, STORE_DIR)).listRuns({});
+        // Keyed on the ghostrail's identity, not its checkout, so a repo's
+        // runs are one history however many clones of it exist.
+        const rows = await new FileStore(
+          repoStateDir(entryKey(entry), process.env, homedir()),
+        ).listRuns({});
         runs = rows.slice(0, RUNS_PER_GHOSTRAIL).map((row) => ({
           runId: row.runId,
           ...(row.itemId === undefined ? {} : { itemId: row.itemId }),
