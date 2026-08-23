@@ -58,6 +58,7 @@ import {
   writeManifest,
 } from "../init/template.js";
 import { FileLock } from "../lock/file-lock.js";
+import { concurrencyAdvice } from "../loop/advice.js";
 import { readControl } from "../loop/control.js";
 import { type LoopDeps, runTick } from "../loop/engine.js";
 import type { Logger } from "../loop/ports.js";
@@ -250,6 +251,8 @@ async function prepareLoop(
   const state = await prepareState(flags.repo, config, env, streams);
   const work = await resolveWorkRepo({ repoPath: flags.repo, stateDir: state.dir, config, env });
   if (work.note !== undefined) streams.err(`${work.note}\n`);
+  const advice = concurrencyAdvice(config);
+  if (advice !== undefined) streams.err(`${advice}\n`);
   // One lock per repo, not per checkout. This is the line that stops two clones
   // of one repo running overlapping ticks: while the store lived inside each
   // checkout they took different locks and nothing serialized them.
@@ -961,6 +964,11 @@ export async function cmdStart(
       failed = true;
       continue;
     }
+    // Said here as well as at run time: this is where someone configures a
+    // ghostrail, and the moment they can still change their mind cheaply.
+    const startConfig = await configAt(entry.path);
+    const startAdvice = startConfig === undefined ? undefined : concurrencyAdvice(startConfig);
+    if (startAdvice !== undefined) streams.err(`  note     ${entry.name}: ${startAdvice}\n`);
     const spec: UnitSpec = {
       name: entry.name,
       repo: entryKey(entry),

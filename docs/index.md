@@ -27,7 +27,9 @@ A tick discovers eligible tracker items and, for each (up to a guardrail), claim
 it, provisions an isolated workspace, runs the agent, gates a successful change,
 and routes the outcome to a PR (done), back to a human (blocked/noop), or a
 reset (failed). Items run one at a time by default; set `[guardrails].concurrency`
-to process several per tick. A separate `ghostrail respond` folds new human
+to process several per tick. Above 1, `local-worktree` runs share your tool
+caches and the machine, while a container backend gives each run its own
+filesystem; `run` and `start` say which applies to your config. A separate `ghostrail respond` folds new human
 comments, from the PR and from its tracker issue, back into the branch.
 Everything runs under a single global lock.
 
