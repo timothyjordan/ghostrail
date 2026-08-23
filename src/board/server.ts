@@ -1,7 +1,7 @@
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
-import { readControl, writeControl } from "../loop/control.js";
+import type { RunControl } from "../loop/control.js";
 import type { PrStatus } from "../publish/githost.js";
-import type { FileStore, RunFilter } from "../store/file-store.js";
+import type { RunFilter, RunStore } from "../store/port.js";
 import { PAGE_HTML } from "./page.js";
 import { computeStats } from "./stats.js";
 
@@ -78,6 +78,12 @@ export interface BoardOptions {
   allowNoToken?: boolean;
   /** Optional live PR/CI status reader. Without it, `/api/runs/:id/pr-status` reports unavailable. */
   gitHost?: PrStatusReader;
+  /**
+   * The run/pause flag. Without it, `/api/control` reports the ghostrail as
+   * running and refuses to change it: a board that cannot reach the flag should
+   * say so rather than claim a pause it did not perform.
+   */
+  control?: RunControl;
 }
 
 /** True for an address only this machine can reach, where a token is optional. */
@@ -99,7 +105,7 @@ function sendJson(res: ServerResponse, status: number, data: unknown): void {
  * token is configured (required whenever the bind is not loopback), every
  * request must present it.
  */
-export function createBoardServer(store: FileStore, options: BoardOptions = {}): Server {
+export function createBoardServer(store: RunStore, options: BoardOptions = {}): Server {
   const bind = options.bind ?? "127.0.0.1";
   // An empty or whitespace-only token is no token. Treating it as one would be
   // the worst of both: it satisfies the guard below, and then every request
@@ -136,7 +142,7 @@ export function normalizeToken(token: string | undefined): string | undefined {
 }
 
 async function handle(
-  store: FileStore,
+  store: RunStore,
   options: BoardOptions,
   req: IncomingMessage,
   res: ServerResponse,
@@ -207,6 +213,10 @@ async function handle(
       sendJson(res, 200, computeStats(await store.listRuns()));
       return;
     case "control": {
+      // From the options this request was handed, not a closure: `handle` is a
+      // module-level function, and a free `control` here silently resolved to a
+      // global at compile time and threw at runtime.
+      const control = options.control;
       if (req.method === "POST") {
         let payload: unknown;
         try {
@@ -223,9 +233,13 @@ async function handle(
           sendJson(res, 400, { error: "enabled must be a boolean" });
           return;
         }
-        await writeControl(store.dir, { enabled });
+        if (control === undefined) {
+          sendJson(res, 503, { error: "this board cannot change the run flag" });
+          return;
+        }
+        await control.write({ enabled });
       }
-      sendJson(res, 200, await readControl(store.dir));
+      sendJson(res, 200, control === undefined ? { enabled: true } : await control.read());
       return;
     }
     case "artifact": {

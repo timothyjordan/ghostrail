@@ -36,3 +36,24 @@ export async function writeControl(dir: string, state: ControlState): Promise<vo
   await mkdir(dir, { recursive: true });
   await writeFile(controlPath(dir), `${JSON.stringify(state)}\n`, "utf8");
 }
+
+/**
+ * Reading and writing a ghostrail's run/pause flag, behind a port.
+ *
+ * Separate from the run store because they are different concerns that only
+ * happened to share a directory. The board used to reach through the store to
+ * its `dir` to get at this, which worked exactly as long as every store was a
+ * directory on this machine.
+ */
+export interface RunControl {
+  read(): Promise<ControlState>;
+  write(state: ControlState): Promise<void>;
+}
+
+/** The control flag as a file in `dir`, which is what a local ghostrail has. */
+export function fileControl(dir: string): RunControl {
+  return {
+    read: () => readControl(dir),
+    write: (state) => writeControl(dir, state),
+  };
+}

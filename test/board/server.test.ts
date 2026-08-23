@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createBoardServer } from "../../src/board/server.js";
+import { fileControl } from "../../src/loop/control.js";
 import { FileStore } from "../../src/store/file-store.js";
 
 async function listen(server: Server): Promise<string> {
@@ -31,7 +32,10 @@ describe("board server", () => {
   });
 
   function start(options = {}): Promise<string> {
-    const server = createBoardServer(store, options);
+    // A real board is given one; the port exists so a store that is not a
+    // directory can still be paused. Without it `/api/control` reports the
+    // ghostrail running and refuses to change it, which is its own test below.
+    const server = createBoardServer(store, { control: fileControl(dir), ...options });
     servers.push(server);
     return listen(server);
   }
@@ -195,5 +199,51 @@ describe("board server", () => {
       headers: { "x-ghostrail-token": "s3cr3t" },
     });
     expect(ok.status).toBe(200);
+  });
+});
+
+/**
+ * The port TJ-1589 extracted exists so a store that is not a directory on this
+ * machine can still back a board. A board with no way to reach the run flag
+ * must say so rather than claim a pause it did not perform.
+ */
+describe("a board with no control port", () => {
+  let dir: string;
+  let store: FileStore;
+  const servers: Server[] = [];
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "ghostrail-board-nc-"));
+    store = new FileStore(dir);
+  });
+
+  afterEach(async () => {
+    for (const server of servers.splice(0)) await new Promise((r) => server.close(r));
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  async function startBare(): Promise<string> {
+    const server = createBoardServer(store, {});
+    servers.push(server);
+    return listen(server);
+  }
+
+  it("reports the ghostrail as running", async () => {
+    const base = await startBare();
+    const res = await fetch(`${base}/api/control`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ enabled: true });
+  });
+
+  it("refuses to change it, rather than pretending", async () => {
+    const base = await startBare();
+    const res = await fetch(`${base}/api/control`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(res.status).toBe(503);
+    // And still reports running afterwards: nothing was written anywhere.
+    expect(await (await fetch(`${base}/api/control`)).json()).toEqual({ enabled: true });
   });
 });
