@@ -1,3 +1,5 @@
+import { IN_PROGRESS_STATE } from "../store/events.js";
+
 /** The self-contained board page: polls the read API and renders runs + stats. */
 export const PAGE_HTML = `<!doctype html>
 <html lang="en">
@@ -171,7 +173,7 @@ function rowHtml(r) {
   const gate = (r.gate || []).map((s) => (s.exitCode === 0 ? "✓" : "✗")).join("");
   const pr = r.prUrl ? '<a href="' + esc(r.prUrl) + '">#' + esc(r.prNumber) + "</a>" : "";
   const when = fmtWhen(r.startedAt);
-  const state = esc(r.state || "in-progress");
+  const state = esc(r.state || ${JSON.stringify(IN_PROGRESS_STATE)});
   const main = "<tr class=run-row>" +
     "<td><button class='twirl" + (isOpen ? " open" : "") + "' data-run-id='" + esc(r.runId) + "'>▶</button></td>" +
     "<td class=muted>" + esc(r.runId.slice(0, 8)) + "</td>" +

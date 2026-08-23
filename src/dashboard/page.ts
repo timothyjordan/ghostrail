@@ -1,3 +1,5 @@
+import { IN_PROGRESS_STATE } from "../store/events.js";
+
 /**
  * The dashboard page. Inline, like the board's, so the package ships one file
  * and the server needs no static asset handling.
@@ -44,7 +46,7 @@ function render(ghostrails) {
     el.className = "gr";
     const runs = g.runs.length
       ? '<ul class="runs">' + g.runs.map((r) =>
-          "<li>" + esc(r.itemId || r.runId) + " — " + esc(r.state || "?") +
+          "<li>" + esc(r.itemId || r.runId) + " — " + esc(r.state || ${JSON.stringify(IN_PROGRESS_STATE)}) +
           (r.title ? " — " + esc(r.title) : "") + "</li>").join("") + "</ul>"
       : '<p class="none">' + (g.health === "ok" ? "no runs yet" : esc(g.health)) + "</p>";
     el.innerHTML =
