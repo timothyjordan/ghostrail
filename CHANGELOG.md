@@ -4,6 +4,63 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.2] - 2026-08-23
+
+### Fixed
+
+- **`init` stops telling you to install a skill you already have.** The
+  `next:` hint after a plain `ghostrail init` recommended `ghostrail skill`
+  unconditionally, so a repeat `init` repeated advice already followed. It now
+  checks, reusing what `ghostrail skill --check` reports on, and falls back to
+  the original two-line hint if that check cannot run (TJ-1471, #94).
+
+- **The `/ghostrail` skill no longer risks starting a run during `customize`**
+  (TJ-1503, #92). Documentation only.
+
+- **The dashboard showed no runs for a ghostrail registered before 0.15.0.** The
+  runs existed; it was reading an empty directory.
+
+  A run resolves its state directory from the repo, at run time, from
+  `[factory].source` or the checkout's origin. The dashboard derived it from the
+  registry instead, and an entry written before repo identities has no `repo`,
+  so it fell back to the path and keyed a directory nothing ever writes to. Two
+  callers, two answers, one of them empty.
+
+  Both now ask the same resolver, with the registry's identity used only as a
+  fast path when it is already there. A repo with no remote still resolves, to
+  the directory a run would pick for it.
+
+  This is the failure the whole one-ghostrail-per-repo change existed to remove,
+  reappearing inside the fix for it: two places disagreeing about what
+  identifies a ghostrail. The test that would have caught it now exists, and it
+  asserts the thing that actually matters, that the two callers agree, rather
+  than that the function works.
+
+- **`self-update` blamed a split install for a stale npm cache.** It resolved
+  0.15.1, installed 0.15.0, saw the version had not changed, and reported the
+  one cause it knew about, printing two install paths that *agreed* directly
+  above a line saying they might not. That sent an operator looking for a second
+  node install that did not exist.
+
+  Nothing was misinstalled. `npm view` reads the registry while `npm install`
+  may resolve the moving `latest` tag from a cached packument, so for a few
+  minutes after a release the two disagree and npm reinstalls the version
+  already present, exiting 0.
+
+  `self-update` now installs the exact version it resolved rather than the tag,
+  which closes that window: a stale cache produces a real npm error instead of a
+  silent no-op. And when the version still does not change, the explanation
+  follows the evidence. Two paths under one install prefix means the
+  split-install answer is disproved, so it says what was expected against what
+  landed and gives the exact-version command that gets through. Two paths under
+  different prefixes still get the original message, now stated rather than
+  hedged.
+
+  The prefix comparison is the part worth knowing: npm's global root and its bin
+  directory are siblings, `<prefix>/lib/node_modules` against
+  `<prefix>/bin/ghostrail`, so a check for the binary living *under* the root
+  would call every healthy install a split one.
+
 ## [0.15.1] - 2026-08-23
 
 ### Fixed

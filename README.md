@@ -10,7 +10,7 @@ Ghostrail turns a repo into a factory by dropping in one config file and one pro
 
 A software factory is thin glue over three primitive layers: where work comes from, what agent does the work, and where the work runs in isolation. Most people rebuild that glue per repo. Ghostrail extracts it once, so the tracker, the agent job, the gate, and the isolation backend are all configuration:
 
-- **Config-driven.** A `ghostrail.toml` plus a prompt file is the whole factory.
+- **Config-driven.** A [`ghostrail.toml`](#configuration-reference) plus a prompt file is the whole factory.
 - **Pluggable backends.** `local-worktree` and `container-per-run` ship first-class; Firecracker, E2B, and remote sandboxes are adapters behind the same five-verb interface.
 - **Pluggable agents.** Claude Code headless is the day-one agent, behind an `[agent]` seam so other agents can slot in.
 - **Local and simple by default.** The quickstart runs on your own hardware with zero infrastructure and no additional cost. Cloud backends and a hosted board are opt-in.
@@ -30,6 +30,206 @@ ghostrail board                    # watch runs at http://127.0.0.1:5050/
 `ghostrail start --interval <dur>` run ticks on a loop. For exactly what a
 tick does end to end, and how the `[guardrails]` levers interact (including
 combinations that quietly do nothing), see [how a tick works](docs/ticks.md).
+
+## Configuration reference
+
+`ghostrail.toml` is the whole factory: one file, one table per adapter seam.
+Every key below is read and validated in
+[`src/config/load.ts`](./src/config/load.ts); the defaults come from
+[`src/config/schema.ts`](./src/config/schema.ts) — this table is checked
+against that code, not against the illustrative templates under
+[`templates/`](./templates) or [`examples/`](./examples), which drift.
+
+A few things apply across every table, worth knowing before you read them:
+
+- **Durations are strings.** `timeout` and `claim_ttl` are parsed by a small
+  parser that accepts a whole positive number plus one unit: `"30m"`, `"2h"`,
+  `"90s"`. A bare number (`30`) is a validation error, not minutes.
+- **An invalid value does not stop the rest of the file from validating.**
+  Every key is checked independently: a missing or malformed value is
+  recorded as an error and that one key falls back to its default, so one
+  typo doesn't hide problems elsewhere in the file. That said, `ghostrail
+  run`/`watch` still refuse to start if *any* error was recorded — look for
+  `config error at <path>: ...` lines on stderr. A couple of lookups made
+  before a run starts (like the factory name in early log output) instead
+  treat a config that fails to validate as absent and quietly fall back to
+  their own hardcoded default, without printing anything.
+- **An omitted section takes every default in it.** `[guardrails]`,
+  `[backend]`, `[gate]`, and `[output]` can all be left out of the file
+  entirely.
+
+### `[factory]`
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `name` | string | any non-empty string | none | yes |
+| `base_branch` | string | any non-empty string | `"main"` | no |
+| `source` | string | a git URL or local path | none — operates on `--repo` in place | no |
+
+### `[source]`
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `kind` | string | `"linear"` \| `"github-issues"` \| `"beads"` | `"linear"`* | yes |
+| `team` | string | tracker team key | `""` | yes for `linear`, no otherwise |
+| `project` | string | project name within the team | none | no |
+
+\* A missing or invalid `kind` is recorded as an error, then falls back to
+`"linear"` rather than blocking the rest of the file — see the note above.
+
+#### `[source.eligible]`
+
+Filters which tracker items are eligible work. The same shape is reused,
+verbatim, by [`[triage.eligible]`](#triage-optional).
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `state` | string | a tracker workflow state name | none — not filtered | no |
+| `label` | string or array of strings | one or more label names (AND'd) | `[]` — not filtered | no |
+| `assignee` | string | `"unassigned"` \| `"me"` \| a user email or id | none — not filtered | no |
+
+### `[agent]`
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `kind` | string | `"claude-code"` today | `"claude-code"`* | yes |
+| `prompt` | string | path to a prompt file, relative to the config | none | yes |
+| `allowed_tools` | array of strings | tool names the agent may call | `["Read", "Edit", "Write", "Bash", "Grep", "Glob"]` | no |
+
+\* Same fallback as `[source].kind`: missing or invalid is an error, and the
+field still resolves to `"claude-code"`.
+
+### `[backend]`
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `kind` | string | `"local-worktree"` \| `"container"` \| `"firecracker"` \| `"e2b"` \| `"remote"` | `"local-worktree"` | no |
+| `image` | string | a container image reference | none | no — needed once `kind = "container"` |
+| `managed_checkout` | boolean | `true` \| `false` | `true` | no |
+
+`managed_checkout` only affects `local-worktree`: `true` makes worktrees from
+a bare clone ghostrail owns under its own state dir; `false` borrows your
+working checkout instead. See [choosing a backend](docs/backends.md).
+
+### `[gate]`
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `commands` | array of strings | shell commands, run in order in the workspace | `[]` | no |
+
+### `[guardrails]`
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `max_items_per_run` | number | > 0 | `3` | no |
+| `budget_usd_per_item` | number or string | > 0, or `"unlimited"` | `3` | no |
+| `max_cost_usd_per_run` | number or string | > 0, or `"unlimited"` | `5` | no |
+| `timeout` | duration string | e.g. `"30m"` | `"30m"` | no |
+| `claim_ttl` | duration string | e.g. `"2h"` | `"2h"` | no |
+| `concurrency` | number | > 0 | `1` | no |
+
+- `budget_usd_per_item` does two jobs: it's the hard per-item cost ceiling,
+  *and* it's the cost ghostrail assumes for an item that finishes without
+  reporting any cost at all. Raising it to give one item more headroom also
+  raises what an unreported-cost item gets charged.
+- Either budget key also accepts the string `"unlimited"` to disable its cap
+  entirely. An item that reports no cost is then charged `$0` rather than
+  `budget_usd_per_item`, and the tick logs which cap is uncapped.
+- This table says what each key accepts. What each one bounds inside a tick,
+  and how they interact with `concurrency`, is covered in
+  [how a tick works](docs/ticks.md).
+
+### `[output]`
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `open_pr` | boolean | `true` \| `false` | `true` | no |
+| `draft` | boolean | `true` \| `false` | `false` | no |
+| `auto_merge` | boolean | `true` \| `false` | `false` | no |
+| `branch_prefix` | string | any non-empty string | `"ghostrail"` | no |
+| `commit_type` | string | a conventional-commit type, e.g. `"feat"`, `"fix"`, `"chore"` | `"chore"` | no |
+
+`auto_merge` is policy, not just a default: it hard-defaults to `false`
+because a human owns every merge. No combination of keys makes ghostrail
+merge its own PR.
+
+### Top level
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `artifacts` | array of strings | names of global artifacts under `~/.config/ghostrail/artifacts/` | `[]` | no |
+
+### `[respond]` (optional)
+
+Enables `ghostrail respond`. Omit the whole section to leave it disabled.
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `prompt` | string | path to a prompt file, relative to the config | none | yes, if `[respond]` is present |
+
+### `[triage]` (optional)
+
+Required by `ghostrail triage`; without it, that command has nothing to run.
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `prompt` | string | path to a prompt file, relative to the config | none | yes, if `[triage]` is present |
+| `eligible` | inline table | same shape as [`[source.eligible]`](#sourceeligible) | `{ labels: [] }` | no |
+
+### A complete example
+
+```toml
+[factory]
+name = "fix-bugs"
+base_branch = "main"            # default; shown for clarity
+
+[source]
+kind = "linear"                 # linear | github-issues | beads
+team = "TJ"                     # required for linear: its team key
+project = "myproject"           # optional: scope to one project
+eligible = { state = "Todo", label = "factory", assignee = "unassigned" }
+
+[agent]
+kind = "claude-code"
+prompt = "prompts/fix-bug.md"
+# allowed_tools defaults to ["Read", "Edit", "Write", "Bash", "Grep", "Glob"]
+
+[backend]
+kind = "local-worktree"         # default; container | firecracker | e2b | remote also declared
+# managed_checkout = true       # default: local-worktree owns its clone
+
+[gate]
+commands = [
+  "pnpm install --frozen-lockfile",
+  "pnpm lint",
+  "pnpm typecheck",
+  "pnpm test:unit",
+]
+
+[guardrails]
+max_items_per_run = 3           # default
+budget_usd_per_item = 3         # default; also the assumed cost of an unreported-cost item
+max_cost_usd_per_run = 5        # default
+timeout = "30m"                 # default
+claim_ttl = "2h"                # default
+concurrency = 1                 # default: one item at a time
+
+[output]
+open_pr = true                  # default
+draft = false                   # default
+auto_merge = false              # hard default: a human owns every merge
+branch_prefix = "ghostrail"     # default
+commit_type = "chore"           # default
+
+artifacts = ["style-guide"]     # optional: shared references staged into every run
+
+[respond]                       # optional: enables `ghostrail respond`
+prompt = "prompts/respond.md"
+
+[triage]                        # optional: required by `ghostrail triage`
+prompt = "prompts/triage.md"
+eligible = { state = "Todo", label = "triage", assignee = "unassigned" }
+```
 
 ## Credentials
 

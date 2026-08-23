@@ -39,7 +39,14 @@ For each processed item:
   `{ state: "skipped" }` and the backend is not provisioned, the agent is not
   run, and nothing is torn down for that item.
 - **Claim held.** Otherwise `backend.provision(item, config.factory.baseBranch)`
-  is called, then `agent.run({ item, workspace })`, and the outcome is routed:
+  is called, then `source.listComments(item)`, then `agent.run({ item, workspace })`,
+  and the outcome is routed:
+  - When `listComments` resolves a non-empty array, its rendered form is
+    written into the workspace at `.ghostrail/comments.md` before `agent.run`
+    is called, so a re-run after a `blocked` hand-off sees the bot's own past
+    question next to the human's reply. An empty array writes nothing. A
+    rejection is caught, logged, and treated as no comments — it does not fail
+    or reset the item.
   - **noop** -> `source.comment` (what happened, carrying the outcome's `reason`
     when it has one), then `source.reassignToHuman` are called; result state
     `"noop"`, with `summary` set to the reason when there is one; no PR is

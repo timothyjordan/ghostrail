@@ -105,7 +105,10 @@ export class ClaudeCodeAgent implements Agent {
       prompt: renderPrompt(template, item),
       allowedTools: agent.allowedTools,
       addDir: ".",
-      maxBudgetUsd: guardrails.budgetUsdPerItem,
+      // "unlimited" means no --max-budget-usd flag at all, not a very large one.
+      ...(guardrails.budgetUsdPerItem === "unlimited"
+        ? {}
+        : { maxBudgetUsd: guardrails.budgetUsdPerItem }),
       ...(profileDir === undefined
         ? {}
         : { settingsPath: join(profileDir, ".claude", "settings.json") }),

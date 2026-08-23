@@ -5,7 +5,7 @@ user-invocable: true
 argument-hint: "[customize | init | update | doctor | status | run | respond | triage]"
 license: Apache-2.0
 metadata:
-  version: 0.3.0
+  version: 0.5.0
 allowed-tools:
   - Read
   - Write
@@ -68,6 +68,13 @@ this tailors them to *this* repo. Never guess: read before proposing.
      they should be. Ask rather than invent tracker identifiers.
 4. **Do not touch** `[output].auto_merge` (it must stay `false`) or invent
    credentials.
+5. **Never run `<GR> run`, `<GR> triage`, or `<GR> respond` to check your edits.**
+   Those act on real tracker items, per the confirm-first rule under **run ·
+   respond · triage** below, and that rule has no "just checking" exception:
+   zero eligible items still means the command executed for real. If you want
+   to confirm `ghostrail.toml` still parses, read it back and reason about it,
+   or ask the user before running anything beyond `<GR> --help`-style
+   inspection; do not treat execution as a substitute for reading.
 
 State plainly what you changed and what still needs a human (tracker IDs, tokens).
 
@@ -157,33 +164,20 @@ Two things to tell the user plainly:
 
 ## doctor
 
-Diagnose a setup without changing anything. Check and report each, with the fix:
+Run `<GR> doctor` and relay its output. It probes the setup itself — including a
+real `claude -p` call inside the configured backend and a cheap Linear query, not
+just presence checks — so describe what it actually did rather than re-deriving
+checks here (that would drift from what the command does). It never prints a
+credential value, only names and outcomes. Add `--quick` when the operator wants
+a fast, no-network answer instead (it will say plainly which checks it skipped).
+Add `--json` when the output needs to be machine-parsed (e.g. for the board).
 
-- **CLI** — which form resolved, and its `<GR> version`.
-- **Config** — `ghostrail.toml` present, and it parses. Any ghostrail command
-  prints config errors with a dotted path; use that to point at the exact key.
-- **Prompts** — every path referenced by `[agent].prompt`, `[respond].prompt`,
-  and `[triage].prompt` exists.
-- **Gate** — `[gate].commands` is non-empty for a code factory, and the commands
-  actually exist in the project's scripts.
-- **Credentials** — report which of `LINEAR_API_KEY`, `GH_TOKEN`/`GITHUB_TOKEN`,
-  and `ANTHROPIC_API_KEY` **or** `CLAUDE_CODE_OAUTH_TOKEN` are set. Report only
-  set/unset, **never print a value**. Note that `ANTHROPIC_API_KEY` wins over the
-  OAuth token, so it must be unset to bill a Pro/Max subscription. Remember they
-  can come from a file as well as the environment: `~/.config/ghostrail/secrets.env`
-  and a repo's `.ghostrail.env`, which beat an exported variable of the same name.
-  When something is missing, the fix to suggest is `ghostrail secrets-setup --write`,
-  which scaffolds that file and opens it in the user's editor. Never offer to fill
-  in a value yourself.
-- **GitHub** — `gh auth status` succeeds.
-- **Container backend**, if `[backend].kind = "container"` — the configured
-  `image` exists locally (`docker images`). If not, the fix is
-  `ghostrail image build` (add `--tag` when the config names something other
-  than `ghostrail-factory:local`). No repo checkout is needed; the Dockerfile
-  ships in the package. A `local-worktree` factory needs no image at all, so do
-  not report a missing one as a problem.
+`doctor` reports whether `ghostrail.toml` parses, so there is never a reason to
+run `<GR> run`, `<GR> triage`, or `<GR> respond` just to surface a parse error;
+those execute for real even with zero eligible items.
 
-Finish with a short ordered list of what to fix first.
+`doctor` exits non-zero when any check fails, and prints an ordered "fix first"
+list; lead with that list, then offer to walk through it one item at a time.
 
 ---
 
@@ -199,7 +193,10 @@ view, suggest `<GR> board`.
 ## run · respond · triage
 
 Passthroughs. Before executing, state what will happen and confirm, because these
-act on real tracker items and can open real pull requests.
+act on real tracker items and can open real pull requests. This confirmation is
+required every time, including when the only goal is to see whether config
+parses or a prompt renders: "0 eligible items, nothing happened" is still a
+real execution, not a no-op you were entitled to skip asking about.
 
 - `run` — one tick over the fix queue. **If `[output].open_pr` is true, this opens
   a real PR.** Suggest a dry run first (`open_pr = false`) for a new setup.
@@ -216,6 +213,10 @@ and any PR URL. On failure, quote the actual error rather than paraphrasing.
 
 - **Never** set `auto_merge = true` or merge a factory PR. A human owns merges.
 - **Never** print or commit a secret. Report credentials as set/unset only.
+- **Never** run `run`, `triage`, or `respond` without asking first, including
+  from inside **customize**, **init**, **update**, or **doctor** — verifying
+  that a config or prompt change is well-formed is never a reason to skip the
+  confirmation those commands require.
 - Prefer editing the scaffolded prompts over rewriting them; they already encode
   the `.ghostrail/result.json` and `.ghostrail/triage.json` contracts the factory
   depends on, and breaking those breaks the loop.

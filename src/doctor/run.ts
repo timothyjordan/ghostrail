@@ -1,0 +1,184 @@
+/**
+ * Orchestrates `ghostrail doctor`: gathers facts (via the real probes, or
+ * fakes injected through `deps`) and hands each to the matching pure check in
+ * checks.ts, in the fixed order documented in specs/doctor-command.spec.md.
+ */
+
+import { access } from "node:fs/promises";
+import { join } from "node:path";
+import { DEFAULT_CLAUDE_PINS, buildProposal } from "../claude-profile/index.js";
+import type { ConfigError } from "../config/result.js";
+import type { BackendKind, GhostrailConfig } from "../config/schema.js";
+import type { RunRow } from "../store/events.js";
+import {
+  type ClaudeProbeResult,
+  type LinearProbeResult,
+  type PromptField,
+  checkBackend,
+  checkClaudeAuthCredential,
+  checkClaudeProbe,
+  checkClaudeProfile,
+  checkConfig,
+  checkGate,
+  checkGithubCredential,
+  checkHistory,
+  checkLinearCredential,
+  checkLinearProbe,
+  checkPrompt,
+  classifyCredential,
+} from "./checks.js";
+import {
+  isCommitted,
+  isDockerAvailable,
+  isImagePresent,
+  probeClaudeAuth,
+  probeLinearAuth,
+  readPackageScripts,
+} from "./probes.js";
+import type { DoctorCheck, DoctorReport } from "./types.js";
+
+export interface DoctorRunOptions {
+  /** The repo root: where prompt paths and package.json are resolved from. */
+  repoPath: string;
+  /** The already-parsed (or failed) config. */
+  config: { ok: true; value: GhostrailConfig } | { ok: false; errors: readonly ConfigError[] };
+  /** The environment after the secrets loader's overrides are applied. */
+  env: Record<string, string | undefined>;
+  /** Skip the probes that cost money or take real wall-clock time. */
+  quick: boolean;
+  /** The ghostrail Claude profile dir, if one is in use. */
+  claudeProfileDir?: string;
+  /** The source `~/.claude` a profile would have been composed from. */
+  claudeSourceHome: string;
+  /** Skills requested via `--pin` at `claude-setup` time; defaults to its own default. */
+  claudePins?: readonly string[];
+  /** The repo's recent runs, newest first (already read from its store). */
+  historyRows: readonly RunRow[];
+}
+
+/** Every probe `runDoctor` performs, overridable for tests. */
+export interface DoctorDeps {
+  isCommitted?: typeof isCommitted;
+  readPackageScripts?: typeof readPackageScripts;
+  isDockerAvailable?: typeof isDockerAvailable;
+  isImagePresent?: typeof isImagePresent;
+  probeClaudeAuth?: typeof probeClaudeAuth;
+  probeLinearAuth?: typeof probeLinearAuth;
+  buildClaudeProposal?: (
+    sourceHome: string,
+    profileDir: string,
+    pins: readonly string[],
+  ) => Promise<{ missingPins: string[] }>;
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function runDoctor(
+  options: DoctorRunOptions,
+  deps: DoctorDeps = {},
+): Promise<DoctorReport> {
+  const isCommittedFn = deps.isCommitted ?? isCommitted;
+  const readScripts = deps.readPackageScripts ?? readPackageScripts;
+  const dockerAvailableFn = deps.isDockerAvailable ?? isDockerAvailable;
+  const imagePresentFn = deps.isImagePresent ?? isImagePresent;
+  const claudeProbeFn = deps.probeClaudeAuth ?? probeClaudeAuth;
+  const linearProbeFn = deps.probeLinearAuth ?? probeLinearAuth;
+  const proposalFn = deps.buildClaudeProposal ?? buildProposal;
+
+  const checks: DoctorCheck[] = [checkConfig(options.config)];
+
+  let backendKind: BackendKind = "local-worktree";
+  let backendImage: string | undefined;
+
+  if (options.config.ok) {
+    const config = options.config.value;
+    backendKind = config.backend.kind;
+    backendImage = config.backend.image;
+
+    const promptFields: { field: PromptField; path: string | undefined }[] = [
+      { field: "agent.prompt", path: config.agent.prompt },
+      { field: "respond.prompt", path: config.respond?.prompt },
+      { field: "triage.prompt", path: config.triage?.prompt },
+    ];
+    for (const { field, path } of promptFields) {
+      if (path === undefined) continue;
+      const exists = await pathExists(join(options.repoPath, path));
+      const committed = exists ? await isCommittedFn(options.repoPath, path) : false;
+      checks.push(checkPrompt({ field, path, exists, committed }));
+    }
+
+    const scripts = await readScripts(options.repoPath);
+    checks.push(checkGate(config.gate.commands, scripts));
+
+    let dockerAvailable: boolean | undefined;
+    let imagePresent: boolean | undefined;
+    if (config.backend.kind === "container" && !options.quick) {
+      dockerAvailable = await dockerAvailableFn();
+      if (dockerAvailable && config.backend.image !== undefined) {
+        imagePresent = await imagePresentFn(config.backend.image);
+      }
+    }
+    checks.push(
+      checkBackend({
+        kind: config.backend.kind,
+        image: config.backend.image,
+        quick: options.quick,
+        dockerAvailable,
+        imagePresent,
+      }),
+    );
+  }
+
+  let missingPins: string[] = [];
+  if (options.claudeProfileDir !== undefined) {
+    const pins = options.claudePins ?? DEFAULT_CLAUDE_PINS;
+    const proposal = await proposalFn(options.claudeSourceHome, options.claudeProfileDir, pins);
+    missingPins = proposal.missingPins;
+  }
+  checks.push(checkClaudeProfile({ present: options.claudeProfileDir !== undefined, missingPins }));
+
+  const anthropicApiKey = options.env.ANTHROPIC_API_KEY;
+  const oauthToken = options.env.CLAUDE_CODE_OAUTH_TOKEN;
+  checks.push(checkClaudeAuthCredential(anthropicApiKey, oauthToken));
+  checks.push(checkLinearCredential(options.env.LINEAR_API_KEY));
+  checks.push(checkGithubCredential(options.env.GH_TOKEN, options.env.GITHUB_TOKEN));
+
+  const claudeAuthUsable =
+    classifyCredential(anthropicApiKey) === "set" || classifyCredential(oauthToken) === "set";
+  let claudeProbeResult: ClaudeProbeResult;
+  if (!claudeAuthUsable) {
+    claudeProbeResult = { kind: "not-run" };
+  } else if (options.quick) {
+    claudeProbeResult = { kind: "skipped" };
+  } else {
+    claudeProbeResult = await claudeProbeFn({
+      backendKind,
+      image: backendImage,
+      env: options.env,
+    });
+  }
+  checks.push(checkClaudeProbe(claudeProbeResult, backendKind));
+
+  const linearKeyUsable = classifyCredential(options.env.LINEAR_API_KEY) === "set";
+  let linearProbeResult: LinearProbeResult;
+  if (!linearKeyUsable) {
+    linearProbeResult = { kind: "not-run" };
+  } else if (options.quick) {
+    linearProbeResult = { kind: "skipped" };
+  } else {
+    // Safe: linearKeyUsable is only true when the key is set to a non-empty value.
+    linearProbeResult = await linearProbeFn(options.env.LINEAR_API_KEY as string);
+  }
+  checks.push(checkLinearProbe(linearProbeResult));
+
+  checks.push(checkHistory(options.historyRows));
+
+  return { checks };
+}

@@ -18,6 +18,13 @@ agents).
 
 {{description}}
 
+## Prior discussion
+
+If `.ghostrail/comments.md` exists, read it. It holds the comment thread on
+this issue, oldest first, and it can include a question a previous run of the
+factory asked and a human's reply. Treat an already-answered question as
+settled and act on the answer; do not ask it again.
+
 ## How this repo is laid out
 
 - `src/<area>/` holds the code, one directory per adapter seam or loop stage:

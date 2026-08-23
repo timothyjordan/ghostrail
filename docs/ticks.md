@@ -19,14 +19,16 @@ runs.
 | `ghostrail start --interval <dur>` | installs a systemd unit that runs `watch` | `5m` |
 
 The interval is the gap between ticks, not a deadline for one. `watchLoop`
-sleeps `intervalMs` only after a tick finishes (`src/loop/watch.ts:64`), so a
+sleeps `intervalMs` only after a tick finishes (`watchLoop` in
+`src/loop/watch.ts`), so a
 tick that runs long simply pushes the next one out by however long it took.
 `watch --interval 60s` against items that take 40 minutes still runs one tick
 at a time, 60 seconds apart, measured from each tick's end, not its start.
 
 ## The lock
 
-Before a tick touches anything, `runTick` takes a `FileLock` (`src/loop/engine.ts:110`),
+Before a tick touches anything, `runTick` takes a `FileLock`
+(`src/loop/engine.ts`),
 held for up to `claim_ttl` (default `2h`). The lock file lives in this repo's
 state directory, keyed by repo identity — `<XDG_STATE_HOME or ~/.local/state>/ghostrail/repos/<repo-key>/lock`
 by default, or under `$GHOSTRAIL_HOME/state` if that's set — so two clones of
@@ -46,6 +48,11 @@ in order:
 
 1. `source.listEligible()` asks the tracker for everything matching
    `[source].eligible` (state, label, assignee, and optionally `project`).
+   For the Linear source this is not a straight passthrough: a matching issue
+   that has children is treated as an epic, and its children become the
+   candidates instead of the epic itself, with any child still blocked by an
+   unfinished `blocks` dependency held back. See
+   [`specs/epic-dependencies.spec.md`](../specs/epic-dependencies.spec.md).
 2. `eligible.slice(0, maxItemsPerRun)` takes the front of that list for this
    tick. Whatever doesn't fit waits for the next one.
 3. `mapWithConcurrency(items, concurrency, runItem)` runs the batch with at
@@ -56,9 +63,10 @@ in order:
    agent, gated, and routed to a PR, back to a human, or reset.
 
 The budget check in step 4 happens *before* the claim, on purpose (see the
-comment at `src/loop/engine.ts:161`): an item left in Todo needs no rollback,
-where one claimed and abandoned has to be reset, and a reset that fails
-leaves the item assigned to a bot that isn't working it. The cost of checking
+comment above the budget check in `runItem`, `src/loop/engine.ts`): an item
+left in Todo needs no rollback, where one claimed and abandoned has to be
+reset, and a reset that fails leaves the item assigned to a bot that isn't
+working it. The cost of checking
 early is that the cap bounds what is **started**, not what **finishes** — see
 [overrun past the cap](#6-overrun-past-the-cap) below.
 
@@ -73,6 +81,12 @@ early is that the cap bounds what is **started**, not what **finishes** — see
 | `timeout` | per-item wall clock | `30m` |
 | `claim_ttl` | lock TTL and claim expiry | `2h` |
 | `[source].eligible` | what qualifies as work at all | n/a |
+
+Both budget keys also accept the string `"unlimited"` instead of a number,
+which disables that cap entirely. With `budget_usd_per_item = "unlimited"`,
+an item that reports no cost is charged `$0` rather than the per-item budget,
+so the run-total accounting below no longer holds; the tick logs which cap is
+uncapped.
 
 None of these act alone. The examples below show the interactions that
 matter in practice.
@@ -170,7 +184,8 @@ it, or the run cap quietly becomes the real limit on batch size instead of
 
 An agent run that reports no cost isn't charged $0. It's charged the full
 `budget_usd_per_item`, on the assumption that the run could have spent up to
-its own cap (`src/loop/budget.ts:55`). Charging zero would let an
+its own cap (`createRunBudget` in `src/loop/budget.ts`). Charging zero would
+let an
 unmeasured run silently disable the cap; charging the per-item ceiling keeps
 the cap honest at the cost of being pessimistic.
 
@@ -185,6 +200,11 @@ The practical effect: a generous `budget_usd_per_item` set for a worst-case
 item eats a run cap much faster than expected if runs routinely report no
 cost, because every one of them is charged the ceiling rather than what it
 actually spent.
+
+The one exception is `budget_usd_per_item = "unlimited"`: with no per-item
+ceiling left to assume, an unmeasured run is charged `$0` and contributes
+nothing toward `max_cost_usd_per_run`. It is still counted in the warning
+above, so the count can exceed what the total reflects.
 
 ### 6. Overrun past the cap
 
