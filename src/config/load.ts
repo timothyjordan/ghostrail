@@ -6,6 +6,7 @@ import {
   BACKEND_KINDS,
   type BackendConfig,
   type BackendKind,
+  type BudgetUsd,
   DEFAULT_ALLOWED_TOOLS,
   DEFAULT_BACKEND_KIND,
   DEFAULT_BASE_BRANCH,
@@ -93,6 +94,26 @@ class Ctx {
     if (value === undefined) return fallback;
     if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
       this.add(join(path, key), "must be a number greater than 0");
+      return fallback;
+    }
+    return value;
+  }
+
+  /**
+   * Read a positive, finite number, or the literal `"unlimited"`; records an
+   * error and returns the fallback otherwise.
+   */
+  positiveNumberOrUnlimited(
+    table: Record<string, unknown>,
+    key: string,
+    path: string,
+    fallback: BudgetUsd,
+  ): BudgetUsd {
+    const value = table[key];
+    if (value === undefined) return fallback;
+    if (value === "unlimited") return "unlimited";
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+      this.add(join(path, key), 'must be a number greater than 0, or "unlimited"');
       return fallback;
     }
     return value;
@@ -265,14 +286,14 @@ function validateGuardrails(ctx: Ctx, root: Record<string, unknown>): Guardrails
       "guardrails",
       DEFAULT_GUARDRAILS.maxItemsPerRun,
     ),
-    budgetUsdPerItem: ctx.positiveNumber(
+    budgetUsdPerItem: ctx.positiveNumberOrUnlimited(
       table,
       "budget_usd_per_item",
       "guardrails",
       DEFAULT_GUARDRAILS.budgetUsdPerItem,
     ),
     timeoutMs: ctx.durationMs(table, "timeout", "guardrails", DEFAULT_GUARDRAILS.timeoutMs),
-    maxCostUsdPerRun: ctx.positiveNumber(
+    maxCostUsdPerRun: ctx.positiveNumberOrUnlimited(
       table,
       "max_cost_usd_per_run",
       "guardrails",

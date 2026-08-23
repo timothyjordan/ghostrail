@@ -100,12 +100,19 @@ export interface TriageConfig {
   eligible: EligibleFilter;
 }
 
+/**
+ * A guardrail spending cap: a positive USD amount, or `"unlimited"` to
+ * disable the cap entirely. Applies to `budgetUsdPerItem` and
+ * `maxCostUsdPerRun`.
+ */
+export type BudgetUsd = number | "unlimited";
+
 export interface Guardrails {
   maxItemsPerRun: number;
-  budgetUsdPerItem: number;
+  budgetUsdPerItem: BudgetUsd;
   /** Per-item wall-clock cap, in milliseconds (parsed from e.g. `"30m"`). */
   timeoutMs: number;
-  maxCostUsdPerRun: number;
+  maxCostUsdPerRun: BudgetUsd;
   /** Claim time-to-live, in milliseconds (parsed from e.g. `"2h"`). */
   claimTtlMs: number;
   /**
