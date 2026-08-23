@@ -17,6 +17,13 @@ Match the surrounding code: its style, patterns, and test conventions.
 
 {{description}}
 
+## Prior discussion
+
+If `.ghostrail/comments.md` exists, read it. It holds the comment thread on
+this issue, oldest first, and it can include a question a previous run of the
+factory asked and a human's reply. Treat an already-answered question as
+settled and act on the answer; do not ask it again.
+
 ## What to do
 1. Locate the relevant code and understand how it is structured.
 2. Make the smallest correct change that resolves the issue.

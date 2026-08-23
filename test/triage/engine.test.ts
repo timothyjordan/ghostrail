@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Backend, ExecResult, ProvisionSpec, Workspace } from "../../src/backend/types.js";
 import type { GhostrailConfig } from "../../src/config/index.js";
+import { COMMENTS_PATH } from "../../src/loop/comments.js";
 import type { Agent, AgentOutcome, Lock, TriageSource } from "../../src/loop/ports.js";
 import type { TriageResult } from "../../src/triage/apply.js";
 import { TRIAGE_PLAN_PATH, type TriageDeps, triageTick } from "../../src/triage/engine.js";
@@ -232,5 +233,44 @@ describe("triageTick", () => {
     expect(r.itemId).toBe("TJ-1");
     expect(r.state).toBe("noop");
     expect(backend.provision).not.toHaveBeenCalled();
+  });
+
+  it("writes the comment thread to the workspace before the agent runs", async () => {
+    const source = makeSource();
+    source.listComments = vi.fn(async () => [
+      {
+        author: "ghostrail",
+        body: "should this split by seam?",
+        createdAt: "2026-01-01T00:00:00Z",
+      },
+      { author: "alice", body: "yes, one sub-issue per seam", createdAt: "2026-01-02T00:00:00Z" },
+    ]);
+    const backend = makeBackend(JSON.stringify({ status: "noop" }));
+    const deps = makeDeps({ source, backend });
+
+    await triageTick(deps, makeConfig());
+
+    expect(source.listComments).toHaveBeenCalledTimes(1);
+    const exec = backend.exec as unknown as ReturnType<typeof vi.fn>;
+    const writeCall = exec.mock.calls.find(
+      (call: unknown[]) =>
+        Array.isArray(call[1]) && (call[1] as string[]).join(" ").includes(COMMENTS_PATH),
+    );
+    expect(writeCall).toBeDefined();
+  });
+
+  it("writes nothing when the item has no comments", async () => {
+    const source = makeSource();
+    const backend = makeBackend(JSON.stringify({ status: "noop" }));
+    const deps = makeDeps({ source, backend });
+
+    await triageTick(deps, makeConfig());
+
+    const exec = backend.exec as unknown as ReturnType<typeof vi.fn>;
+    const writeCall = exec.mock.calls.find(
+      (call: unknown[]) =>
+        Array.isArray(call[1]) && (call[1] as string[]).join(" ").includes(COMMENTS_PATH),
+    );
+    expect(writeCall).toBeUndefined();
   });
 });

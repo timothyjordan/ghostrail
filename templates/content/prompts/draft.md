@@ -13,6 +13,13 @@ git: the factory owns commits, branches, and PRs.
 
 {{description}}
 
+## Prior discussion
+
+If `.ghostrail/comments.md` exists, read it. It holds the comment thread on
+this item, oldest first, and it can include a question a previous run of the
+factory asked and a human's reply. Treat an already-answered question as
+settled and act on the answer; do not ask it again.
+
 ## Shared references
 Read any files under `.ghostrail/artifacts/` (voice and style, formats,
 strategy). Follow them closely: they define how this work should read.

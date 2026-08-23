@@ -14,6 +14,13 @@ git and do not change any source files except the two output files below.
 
 {{description}}
 
+## Prior discussion
+
+If `.ghostrail/comments.md` exists, read it. It holds the comment thread on
+this issue, oldest first, and it can include a question a previous triage pass
+asked and a human's reply. Treat an already-answered question as settled and
+act on the answer; do not ask it again.
+
 ## What to do
 1. Read the issue and enough of the codebase to judge its scope.
 2. Decide:

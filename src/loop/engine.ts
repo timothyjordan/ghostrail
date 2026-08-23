@@ -6,6 +6,7 @@ import type { GlobalStore } from "../global/store.js";
 import type { EventSink, RunEvent } from "../store/events.js";
 import { branchName } from "./branch.js";
 import { type RunBudget, createRunBudget } from "./budget.js";
+import { writeCommentThread } from "./comments.js";
 import { mapWithConcurrency } from "./concurrency.js";
 import type {
   Agent,
@@ -203,6 +204,8 @@ async function runItem(
     if (deps.globalStore !== undefined && config.artifacts.length > 0) {
       await stageArtifacts(deps.backend, workspace, deps.globalStore, config.artifacts, logger);
     }
+
+    await writeCommentThread(deps.source, deps.backend, workspace, item, logger);
 
     const outcome = await deps.agent.run({
       backend: deps.backend,
