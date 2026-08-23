@@ -19,6 +19,14 @@ import type {
   WorkItem,
 } from "./ports.js";
 import type { RunResult, TickResult } from "./record.js";
+import {
+  isDue,
+  issueText,
+  lastScheduledAt,
+  nextDueAt,
+  parseRecurrence,
+  recurrenceComment,
+} from "./recurrence.js";
 
 /** The adapters and services a tick runs against. */
 export interface LoopDeps {
@@ -82,6 +90,46 @@ async function recordResult(
   });
 }
 
+/**
+ * Drop eligible items that carry a recurrence tag (`#weekly`, `#every-3d`, ...)
+ * but already ran within their interval. An item with no recurrence tag always
+ * passes through unchanged, and pays no `listComments` call: only tagged items
+ * need one to find their last "next eligible" marker.
+ */
+async function filterDue(source: Source, items: WorkItem[]): Promise<WorkItem[]> {
+  const now = new Date();
+  const due = await Promise.all(
+    items.map(async (item) => {
+      const recurrence = parseRecurrence(issueText(item));
+      if (recurrence === undefined) return true;
+      const comments = await source.listComments(item);
+      return isDue(lastScheduledAt(comments), now);
+    }),
+  );
+  return items.filter((_, index) => due[index]);
+}
+
+/**
+ * After a recurring item's `done` outcome, release it back to the eligible
+ * pool (the same `reset` call a failure uses) with a comment recording when it
+ * is next due, so `filterDue` skips it until that interval has elapsed. A
+ * non-recurring item is untouched: it stays claimed, exactly as before.
+ */
+async function rescheduleIfRecurring(
+  deps: LoopDeps,
+  item: WorkItem,
+  logger: Logger,
+): Promise<void> {
+  const recurrence = parseRecurrence(issueText(item));
+  if (recurrence === undefined) return;
+  const scheduledAt = nextDueAt(recurrence, new Date());
+  await deps.source.comment(item, recurrenceComment(recurrence, scheduledAt));
+  await deps.source.reset(item);
+  logger.info(
+    `${item.id}: recurring (${recurrence.label}), next eligible ${scheduledAt.toISOString()}`,
+  );
+}
+
 /** Swallow errors from a best-effort cleanup call so it can't mask the real outcome. */
 async function ignoreErrors(action: () => Promise<unknown>): Promise<void> {
   try {
@@ -116,7 +164,11 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
   let results: RunResult[] = [];
   try {
     const eligible = await deps.source.listEligible();
-    const items = eligible.slice(0, config.guardrails.maxItemsPerRun);
+    const due = await filterDue(deps.source, eligible);
+    if (due.length < eligible.length) {
+      logger.info(`${eligible.length - due.length} recurring item(s) not yet due, skipping`);
+    }
+    const items = due.slice(0, config.guardrails.maxItemsPerRun);
     const { concurrency } = config.guardrails;
     logger.info(
       `discovered ${eligible.length} eligible item(s), taking ${items.length} (concurrency ${concurrency})`,
@@ -221,6 +273,9 @@ async function runItem(
     });
 
     const result = await route(deps, config, item, workspace, outcome, logger);
+    if (result.state === "done") {
+      await rescheduleIfRecurring(deps, item, logger);
+    }
     await recordResult(deps.events, runId, result);
     return result;
   } catch (error) {

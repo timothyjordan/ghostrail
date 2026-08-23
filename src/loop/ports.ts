@@ -47,7 +47,10 @@ export interface Source {
   listComments(item: WorkItem): Promise<Comment[]>;
   /** Hand the item back to a human (reassign) when a decision is needed. */
   reassignToHuman(item: WorkItem): Promise<void>;
-  /** Return the item to the eligible pool (e.g. after a failure). */
+  /**
+   * Return the item to the eligible pool (e.g. after a failure, or after a
+   * recurring item's `done` outcome so it can run again on its schedule).
+   */
   reset(item: WorkItem): Promise<void>;
 }
 
