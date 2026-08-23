@@ -4,9 +4,14 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.15.0] - 2026-08-23
 
 ### Changed
+
+- **The templates are named `code` and `content`**, not `code-local` and
+  `content-loop` (TJ-1543). `ghostrail init code-local` no longer resolves;
+  `ghostrail init code` does. An existing repo is unaffected: the template name
+  is only read when scaffolding.
 
 - **The run store is behind a port**, so a repo's history can eventually live
   somewhere other than this machine.
