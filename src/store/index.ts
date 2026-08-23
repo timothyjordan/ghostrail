@@ -9,4 +9,5 @@ export {
   type RunEvent,
   type RunRow,
 } from "./events.js";
-export { FileStore, type RetentionPolicy, type RunFilter } from "./file-store.js";
+export { FileStore } from "./file-store.js";
+export type { RetentionPolicy, RunFilter, RunStore } from "./port.js";

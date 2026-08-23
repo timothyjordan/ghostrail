@@ -8,6 +8,26 @@ All notable changes to ghostrail are documented here. The format follows
 
 ### Changed
 
+- **The run store is behind a port**, so a repo's history can eventually live
+  somewhere other than this machine.
+
+  The write side was already abstract: the loop emits into an `EventSink`. The
+  read side was the concrete `FileStore`, which is what tied the board and the
+  dashboard to one implementation and one host. `RunStore` covers both, and
+  `FileStore` implements it unchanged.
+
+  Extracting it surfaced the coupling it was meant to remove: the board reached
+  through the store to its `dir` to read and write the pause flag, which works
+  exactly as long as every store is a directory. The flag now has its own port,
+  and a board given no way to reach it reports the ghostrail as running and
+  refuses to change it, rather than claiming a pause it did not perform.
+
+  No remote implementation ships here, on purpose. What the remote should be,
+  and how an append-only event log behaves on storage that cannot append, are
+  open questions in TJ-1589. Guessing at them would bake an answer into the
+  shape of the interface, which is the one thing this change exists to avoid.
+
+
 - **`run` and `start` say what raising `concurrency` will cost**, on the backend
   you actually have, instead of leaving it to be discovered.
 

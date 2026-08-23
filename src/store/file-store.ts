@@ -2,23 +2,11 @@ import { createHash } from "node:crypto";
 import { appendFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type EventSink, type RunEvent, type RunRow, applyEvent, emptyRow } from "./events.js";
+import type { RetentionPolicy, RunFilter, RunStore } from "./port.js";
 
-export interface RunFilter {
-  state?: string;
-  /** Only runs whose startedAt is at or after this epoch-millis timestamp. */
-  since?: number;
-}
-
-export interface RetentionPolicy {
-  /** Drop run rows older than this many ms (by startedAt). */
-  retainRunsMs?: number;
-  /** Drop events older than this many ms (by ts). */
-  retainEventsMs?: number;
-  /** Drop artifacts older than this many ms (by mtime). */
-  retainArtifactsMs?: number;
-  /** Cap total artifact bytes; oldest are removed first when over. */
-  maxArtifactBytes?: number;
-}
+// Re-exported so the many existing importers of these from here keep working;
+// they are defined next to the port they belong to.
+export type { RetentionPolicy, RunFilter } from "./port.js";
 
 /**
  * The local-by-default run store (research Appendix C). `events.ndjson` is the
@@ -30,7 +18,7 @@ export interface RetentionPolicy {
  * A derived SQLite index for O(1) history queries is a drop-in optimization over
  * this same event log (Appendix C) and is deferred to a later phase.
  */
-export class FileStore implements EventSink {
+export class FileStore implements RunStore {
   /** The store's root directory: this repo's state dir, outside any checkout. */
   readonly dir: string;
   private readonly eventsPath: string;

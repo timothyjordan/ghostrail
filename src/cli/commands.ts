@@ -59,6 +59,7 @@ import {
 } from "../init/template.js";
 import { FileLock } from "../lock/file-lock.js";
 import { concurrencyAdvice } from "../loop/advice.js";
+import { fileControl } from "../loop/control.js";
 import { readControl } from "../loop/control.js";
 import { type LoopDeps, runTick } from "../loop/engine.js";
 import type { Logger } from "../loop/ports.js";
@@ -550,6 +551,7 @@ export async function cmdBoard(
     server = createBoardServer(store, {
       bind: flags.bind,
       gitHost,
+      control: fileControl(store.dir),
       ...(flags.token === undefined ? {} : { token: flags.token }),
       ...(unauthenticated ? { allowNoToken: true } : {}),
     });
