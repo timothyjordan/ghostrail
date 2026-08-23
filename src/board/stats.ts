@@ -1,4 +1,4 @@
-import type { RunRow } from "../store/events.js";
+import { type RunRow, displayState } from "../store/events.js";
 
 export interface Stats {
   total: number;
@@ -41,7 +41,7 @@ export function computeStats(rows: readonly RunRow[]): Stats {
   let done = 0;
 
   for (const row of rows) {
-    const state = row.state ?? "in-progress";
+    const state = displayState(row.state);
     byState[state] = (byState[state] ?? 0) + 1;
     if (row.prNumber !== undefined) prCount++;
     if (row.state !== undefined) {
