@@ -1,6 +1,11 @@
 import type { EligibleFilter } from "../config/schema.js";
 import type { Comment, SubIssueSpec, TriageSource, WorkItem } from "../loop/ports.js";
 import { GHOSTRAIL_MARKER } from "../publish/githost.js";
+import {
+  type DependencyItem,
+  parseDependencyRoots,
+  resolveEpicDependencies,
+} from "./dependencies.js";
 
 /**
  * Issues a Linear GraphQL operation and resolves the `data` payload. Injectable
@@ -54,10 +59,48 @@ interface IssueNode {
   description?: string;
 }
 
+/**
+ * `inverseRelations(type: blocks)` on an issue is the incoming side of a
+ * `blocks` relation: the issues that block it (see `IssueRelationCreate`
+ * below, which always creates the relation from the blocker's side). Fetched
+ * on both roots and children so `resolveEpicDependencies` can gate readiness
+ * on them (TJ-1638); a query whose fake payload omits these fields (every
+ * existing test) parses to no children and no blockers, which is exactly the
+ * pre-TJ-1638 behavior.
+ */
 export const ELIGIBLE_ISSUES_QUERY = `
 query EligibleIssues($filter: IssueFilter!, $first: Int!) {
   issues(filter: $filter, first: $first, orderBy: updatedAt) {
-    nodes { id identifier title url description }
+    nodes {
+      id identifier title url description
+      inverseRelations(filter: { type: { eq: blocks } }) {
+        nodes {
+          issue {
+            id identifier
+            state { type }
+            labels { nodes { name } }
+            parent { id identifier labels { nodes { name } } }
+          }
+        }
+      }
+      children(first: 100) {
+        nodes {
+          id identifier title url description
+          state { name type }
+          assignee { id email }
+          inverseRelations(filter: { type: { eq: blocks } }) {
+            nodes {
+              issue {
+                id identifier
+                state { type }
+                labels { nodes { name } }
+                parent { id identifier labels { nodes { name } } }
+              }
+            }
+          }
+        }
+      }
+    }
   }
 }`;
 
@@ -326,14 +369,50 @@ export class LinearSource implements TriageSource {
       }),
       first: this.opts.maxItems,
     });
-    const nodes = parseIssueNodes(data);
-    for (const node of nodes) this.uuidByIdentifier.set(node.identifier, node.id);
-    return nodes.map((node) => ({
-      id: node.identifier,
-      title: node.title,
-      ...(node.url === undefined ? {} : { url: node.url }),
-      ...(node.description === undefined ? {} : { description: node.description }),
+
+    // Epics and dependencies (TJ-1638): a root with children is an epic, whose
+    // children (not the epic itself) are the workable candidates, gated on the
+    // `blocks` relations triage records. See specs/epic-dependencies.spec.md.
+    const roots = parseDependencyRoots(data, this.opts.eligible.labels);
+    for (const root of roots) {
+      this.uuidByIdentifier.set(root.identifier, root.id);
+      for (const child of root.children) this.uuidByIdentifier.set(child.identifier, child.id);
+    }
+    const discovery = resolveEpicDependencies(roots, this.opts.eligible, viewerId);
+    for (const blocked of discovery.blockedOutOfScope) {
+      await this.flagOutOfScopeDependency(blocked.item, blocked.blockerIdentifier);
+    }
+
+    return discovery.workable.map((item) => ({
+      id: item.identifier,
+      title: item.title,
+      ...(item.url === undefined ? {} : { url: item.url }),
+      ...(item.description === undefined ? {} : { description: item.description }),
     }));
+  }
+
+  /**
+   * An item blocked by a dependency outside the factory's scope never becomes
+   * eligible on its own: claim it (so it leaves the eligible pool and this
+   * doesn't repeat every tick), say why, and hand it to a human, the same way
+   * `runTick` routes a `blocked` agent outcome.
+   */
+  private async flagOutOfScopeDependency(
+    item: DependencyItem,
+    blockerIdentifier: string,
+  ): Promise<void> {
+    const workItem: WorkItem = {
+      id: item.identifier,
+      title: item.title,
+      ...(item.url === undefined ? {} : { url: item.url }),
+      ...(item.description === undefined ? {} : { description: item.description }),
+    };
+    await this.claim(workItem);
+    await this.comment(
+      workItem,
+      `This issue depends on ${blockerIdentifier}, which is outside the factory's scope (not tagged for this factory, and not a sub-issue of a tagged epic). A human needs to resolve the dependency before the factory can pick this up.`,
+    );
+    await this.reassignToHuman(workItem);
   }
 
   async claim(item: WorkItem): Promise<boolean> {

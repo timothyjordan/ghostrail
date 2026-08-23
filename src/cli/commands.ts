@@ -19,7 +19,7 @@ import { parseDuration } from "../config/duration.js";
 import { parseConfig, parseMergedConfig } from "../config/load.js";
 import type { ConfigError } from "../config/result.js";
 import type { GhostrailConfig } from "../config/schema.js";
-import { type DashboardDeps, createDashboardServer } from "../dashboard/index.js";
+import { type DashboardDeps, createDashboardServer, defaultStateDir } from "../dashboard/index.js";
 import {
   type DoctorDeps,
   hasFailure,
@@ -118,6 +118,7 @@ import { triageTick } from "../triage/engine.js";
 import type { Scope } from "../vendor/skilltend/paths.js";
 import { VERSION } from "../version.js";
 import { type Asker, askOnTerminal, parseInstallOffers } from "./prompt.js";
+import { describeStalledUpdate } from "./update-diagnosis.js";
 
 export interface CommandStreams {
   out: (text: string) => void;
@@ -624,6 +625,7 @@ function dashboardDeps(env: CommandEnv, manager: ServiceManager): DashboardDeps 
     readRegistry: () => store.readRegistry(),
     writeRegistry: (entries) => store.writeRegistry(entries),
     health: ghostrailHealth,
+    stateDir: defaultStateDir,
     states: async (entries) => {
       if ((await manager.kind()) !== "systemd") return new Map();
       const units = entries.map((e) => unitName(e.name, entryKey(e)));
@@ -1684,9 +1686,30 @@ export async function cmdInit(
   }
   streams.out("\n");
   await registerGhostrail(repo, env, streams);
-  streams.out("next: `ghostrail skill` installs the /ghostrail skill for your coding agent,\n");
-  streams.out("      then run `/ghostrail customize` there to tailor the prompts to this repo\n");
+  streams.out(await initNextStepsHint(env, cwd));
   return 0;
+}
+
+/**
+ * The `next:` hint at the end of a plain `ghostrail init`. Skips telling the
+ * user to run `ghostrail skill` when it is already installed and current, so
+ * a repeat `init` does not repeat advice already followed. Detection reuses
+ * the same plan `ghostrail skill --check` reports on; any failure there is
+ * best-effort only and falls back to the original two-line hint rather than
+ * failing `init`, which already succeeded at scaffolding.
+ */
+async function initNextStepsHint(env: CommandEnv, cwd: string): Promise<string> {
+  const customizeOnly =
+    "next: run `/ghostrail customize` in your coding agent to tailor the prompts to this repo\n";
+  const installAndCustomize =
+    "next: `ghostrail skill` installs the /ghostrail skill for your coding agent,\n" +
+    "      then run `/ghostrail customize` there to tailor the prompts to this repo\n";
+  try {
+    const plan = await planSkillInstall(pathCtx(env, cwd), { scope: "global" });
+    return plan.upToDate ? customizeOnly : installAndCustomize;
+  } catch {
+    return installAndCustomize;
+  }
 }
 
 interface SkillFlags {
@@ -1952,18 +1975,21 @@ export async function cmdSelfUpdate(
   // it described.
   streams.out("ghostrail:\n");
 
-  // Resolve `latest` BEFORE installing. This is what makes the "version did not
-  // change" branch below meaningful: with the already-current case ruled out
-  // first, an unchanged version can only mean the install went somewhere PATH
-  // does not resolve. Without this check the two are indistinguishable, and we
-  // used to blame a split install for what was simply nothing to do.
+  // Resolve `latest` BEFORE installing, so "nothing newer existed" is ruled out
+  // before anything else is inferred from an unchanged version.
   const latest = await readLatest();
   if (latest !== undefined && latest === current) {
     streams.out(`  already on the latest version (${current})\n`);
     return finishWithSkill(argv, streams, runSkill);
   }
 
-  const installResult = await install("latest");
+  // The exact version, not the tag. `npm view` reads the registry while
+  // `npm install` may resolve `latest` from a cached packument, so for a few
+  // minutes after a release the two disagree and npm cheerfully reinstalls the
+  // version already present, exits 0, and leaves nothing to distinguish that
+  // from a failed install. Naming the version closes the window: a stale cache
+  // now produces a real npm error instead of a silent no-op.
+  const installResult = await install(latest ?? "latest");
   if (installResult.exitCode !== 0) {
     streams.err(installResult.stderr || installResult.stdout);
     streams.err(`  update failed (npm exited ${installResult.exitCode})\n`);
@@ -1980,15 +2006,18 @@ export async function cmdSelfUpdate(
     return 1;
   }
   if (installed === current) {
-    // We only get here having already ruled out "nothing newer existed", so
-    // blaming a split install is sound — unless we never learned what `latest`
-    // is, in which case say that instead of asserting a newer version exists.
-    if (latest === undefined) {
-      streams.err(`  could not determine the latest version; ghostrail is still ${current}\n`);
-    } else {
-      streams.err(`  still on ${current} after updating; the new version went somewhere else\n`);
+    // Which explanation fits is decided by the machine, not assumed. Ruling out
+    // "nothing newer existed" does not leave a split install as the only
+    // possibility, and asserting it while printing two agreeing paths is what
+    // sent an operator looking for a second node install that did not exist.
+    const locations = await (deps.locations ?? probeInstallLocations)();
+    for (const line of describeStalledUpdate({
+      current,
+      ...(latest === undefined ? {} : { wanted: latest }),
+      locations,
+    })) {
+      streams.err(`  ${line}\n`);
     }
-    await reportInstallLocations(streams, deps);
     return 1;
   }
 
@@ -2055,23 +2084,6 @@ async function installedVersion(): Promise<string | undefined> {
   if (result.exitCode !== 0) return undefined;
   const version = result.stdout.trim();
   return version.length === 0 ? undefined : version;
-}
-
-/**
- * Print the two facts that identify a split install: where npm puts global
- * packages, and which `ghostrail` the shell actually runs. When they disagree,
- * that is the whole answer.
- */
-async function reportInstallLocations(
-  streams: CommandStreams,
-  deps: SelfUpdateDeps = {},
-): Promise<void> {
-  const { npmRoot, which } = await (deps.locations ?? probeInstallLocations)();
-  if (npmRoot !== undefined) streams.err(`  npm installs into: ${npmRoot}\n`);
-  if (which !== undefined) streams.err(`  your shell runs:   ${which}\n`);
-  streams.err(
-    "  If those disagree, you have more than one node version and the update landed under a different one.\n",
-  );
 }
 
 /** Ask npm where it installs, and the shell which ghostrail it runs. */

@@ -1,8 +1,9 @@
-import { cp, readdir, stat } from "node:fs/promises";
+import { cp, readFile, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { spawnCollect } from "../backend/proc.js";
+import { parseConfig } from "../config/load.js";
 import type { GhostrailConfig } from "../config/schema.js";
 import { canonicalRepoId, localRepoId } from "../global/repo-id.js";
 import { repoStateDir } from "../global/state-dir.js";
@@ -175,4 +176,51 @@ export async function resolveWorkRepo(options: {
     path: result.path,
     ...(result.fetched ? {} : { note: `could not fetch ${source}; runs branch from a stale base` }),
   };
+}
+
+/**
+ * A repo's state directory, resolved the way a run resolves it, from the repo
+ * itself.
+ *
+ * The dashboard needs the same answer the watcher reaches, and reaching it
+ * means reading the config for `[factory].source` and otherwise asking git for
+ * the origin. Deriving it from the registry instead is what made the two
+ * disagree: a registry entry written before repo identities has no `repo`, and
+ * falling back to its path keys a directory nothing ever writes to.
+ *
+ * Memoised for the life of the process. A listing asks per ghostrail per
+ * request, and a repo's origin does not change between two page refreshes. A
+ * rename is picked up on the next restart, which is the same freshness the
+ * registry itself has.
+ */
+const stateDirMemo = new Map<string, string>();
+
+export async function resolveStateDir(
+  repoPath: string,
+  env: GlobalEnv = process.env,
+  home: string = homedir(),
+): Promise<string> {
+  const memo = stateDirMemo.get(repoPath);
+  if (memo !== undefined) return memo;
+  const config = await configAt(repoPath);
+  const { dir } = await stateDirFor(repoPath, config, env, home);
+  stateDirMemo.set(repoPath, dir);
+  return dir;
+}
+
+/**
+ * A repo's parsed config, or undefined when it has none or it does not parse.
+ *
+ * Best-effort: a surface that only reads state should still work against a repo
+ * whose config is mid-edit, falling back to keying on the checkout's origin.
+ */
+async function configAt(repoPath: string): Promise<GhostrailConfig | undefined> {
+  let raw: string;
+  try {
+    raw = await readFile(join(repoPath, "ghostrail.toml"), "utf8");
+  } catch {
+    return undefined;
+  }
+  const parsed = parseConfig(raw);
+  return parsed.ok ? parsed.value : undefined;
 }

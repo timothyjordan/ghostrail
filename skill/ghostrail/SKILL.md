@@ -5,7 +5,7 @@ user-invocable: true
 argument-hint: "[customize | init | update | doctor | status | run | respond | triage]"
 license: Apache-2.0
 metadata:
-  version: 0.3.0
+  version: 0.5.0
 allowed-tools:
   - Read
   - Write
@@ -68,6 +68,13 @@ this tailors them to *this* repo. Never guess: read before proposing.
      they should be. Ask rather than invent tracker identifiers.
 4. **Do not touch** `[output].auto_merge` (it must stay `false`) or invent
    credentials.
+5. **Never run `<GR> run`, `<GR> triage`, or `<GR> respond` to check your edits.**
+   Those act on real tracker items, per the confirm-first rule under **run ·
+   respond · triage** below, and that rule has no "just checking" exception:
+   zero eligible items still means the command executed for real. If you want
+   to confirm `ghostrail.toml` still parses, read it back and reason about it,
+   or ask the user before running anything beyond `<GR> --help`-style
+   inspection; do not treat execution as a substitute for reading.
 
 State plainly what you changed and what still needs a human (tracker IDs, tokens).
 
@@ -165,6 +172,10 @@ credential value, only names and outcomes. Add `--quick` when the operator wants
 a fast, no-network answer instead (it will say plainly which checks it skipped).
 Add `--json` when the output needs to be machine-parsed (e.g. for the board).
 
+`doctor` reports whether `ghostrail.toml` parses, so there is never a reason to
+run `<GR> run`, `<GR> triage`, or `<GR> respond` just to surface a parse error;
+those execute for real even with zero eligible items.
+
 `doctor` exits non-zero when any check fails, and prints an ordered "fix first"
 list; lead with that list, then offer to walk through it one item at a time.
 
@@ -182,7 +193,10 @@ view, suggest `<GR> board`.
 ## run · respond · triage
 
 Passthroughs. Before executing, state what will happen and confirm, because these
-act on real tracker items and can open real pull requests.
+act on real tracker items and can open real pull requests. This confirmation is
+required every time, including when the only goal is to see whether config
+parses or a prompt renders: "0 eligible items, nothing happened" is still a
+real execution, not a no-op you were entitled to skip asking about.
 
 - `run` — one tick over the fix queue. **If `[output].open_pr` is true, this opens
   a real PR.** Suggest a dry run first (`open_pr = false`) for a new setup.
@@ -199,6 +213,10 @@ and any PR URL. On failure, quote the actual error rather than paraphrasing.
 
 - **Never** set `auto_merge = true` or merge a factory PR. A human owns merges.
 - **Never** print or commit a secret. Report credentials as set/unset only.
+- **Never** run `run`, `triage`, or `respond` without asking first, including
+  from inside **customize**, **init**, **update**, or **doctor** — verifying
+  that a config or prompt change is well-formed is never a reason to skip the
+  confirmation those commands require.
 - Prefer editing the scaffolded prompts over rewriting them; they already encode
   the `.ghostrail/result.json` and `.ghostrail/triage.json` contracts the factory
   depends on, and breaking those breaks the loop.
