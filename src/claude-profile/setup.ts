@@ -15,6 +15,14 @@ export interface SkillReport {
   pin: boolean;
 }
 
+/**
+ * Skills pinned by default when `--pin` names none explicitly. Shared by
+ * `claude-setup` (which uses it directly) and `doctor` (which recomputes
+ * `missingPins` against the same list, since claude-setup's own report of a
+ * missing pin is otherwise only ever seen once, at write time).
+ */
+export const DEFAULT_CLAUDE_PINS = ["testbotpro"] as const;
+
 /** A proposal for the factory Claude profile, derived from an existing ~/.claude. */
 export interface SetupProposal {
   sourceHome: string;

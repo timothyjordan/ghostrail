@@ -157,33 +157,16 @@ Two things to tell the user plainly:
 
 ## doctor
 
-Diagnose a setup without changing anything. Check and report each, with the fix:
+Run `<GR> doctor` and relay its output. It probes the setup itself — including a
+real `claude -p` call inside the configured backend and a cheap Linear query, not
+just presence checks — so describe what it actually did rather than re-deriving
+checks here (that would drift from what the command does). It never prints a
+credential value, only names and outcomes. Add `--quick` when the operator wants
+a fast, no-network answer instead (it will say plainly which checks it skipped).
+Add `--json` when the output needs to be machine-parsed (e.g. for the board).
 
-- **CLI** — which form resolved, and its `<GR> version`.
-- **Config** — `ghostrail.toml` present, and it parses. Any ghostrail command
-  prints config errors with a dotted path; use that to point at the exact key.
-- **Prompts** — every path referenced by `[agent].prompt`, `[respond].prompt`,
-  and `[triage].prompt` exists.
-- **Gate** — `[gate].commands` is non-empty for a code factory, and the commands
-  actually exist in the project's scripts.
-- **Credentials** — report which of `LINEAR_API_KEY`, `GH_TOKEN`/`GITHUB_TOKEN`,
-  and `ANTHROPIC_API_KEY` **or** `CLAUDE_CODE_OAUTH_TOKEN` are set. Report only
-  set/unset, **never print a value**. Note that `ANTHROPIC_API_KEY` wins over the
-  OAuth token, so it must be unset to bill a Pro/Max subscription. Remember they
-  can come from a file as well as the environment: `~/.config/ghostrail/secrets.env`
-  and a repo's `.ghostrail.env`, which beat an exported variable of the same name.
-  When something is missing, the fix to suggest is `ghostrail secrets-setup --write`,
-  which scaffolds that file and opens it in the user's editor. Never offer to fill
-  in a value yourself.
-- **GitHub** — `gh auth status` succeeds.
-- **Container backend**, if `[backend].kind = "container"` — the configured
-  `image` exists locally (`docker images`). If not, the fix is
-  `ghostrail image build` (add `--tag` when the config names something other
-  than `ghostrail-factory:local`). No repo checkout is needed; the Dockerfile
-  ships in the package. A `local-worktree` factory needs no image at all, so do
-  not report a missing one as a problem.
-
-Finish with a short ordered list of what to fix first.
+`doctor` exits non-zero when any check fails, and prints an ordered "fix first"
+list; lead with that list, then offer to walk through it one item at a time.
 
 ---
 
