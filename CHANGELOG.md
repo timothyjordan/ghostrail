@@ -4,9 +4,18 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.15.2] - 2026-08-23
 
 ### Fixed
+
+- **`init` stops telling you to install a skill you already have.** The
+  `next:` hint after a plain `ghostrail init` recommended `ghostrail skill`
+  unconditionally, so a repeat `init` repeated advice already followed. It now
+  checks, reusing what `ghostrail skill --check` reports on, and falls back to
+  the original two-line hint if that check cannot run (TJ-1471, #94).
+
+- **The `/ghostrail` skill no longer risks starting a run during `customize`**
+  (TJ-1503, #92). Documentation only.
 
 - **The dashboard showed no runs for a ghostrail registered before 0.15.0.** The
   runs existed; it was reading an empty directory.
