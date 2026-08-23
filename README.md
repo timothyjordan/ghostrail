@@ -26,6 +26,11 @@ ghostrail respond                  # fold new human PR comments back into branch
 ghostrail board                    # watch runs at http://127.0.0.1:5050/
 ```
 
+`ghostrail run` does one tick and exits; `ghostrail watch --interval <dur>` and
+`ghostrail start --interval <dur>` run ticks on a loop. For exactly what a
+tick does end to end, and how the `[guardrails]` levers interact (including
+combinations that quietly do nothing), see [how a tick works](docs/ticks.md).
+
 ## Configuration reference
 
 `ghostrail.toml` is the whole factory: one file, one table per adapter seam.
@@ -117,8 +122,8 @@ working checkout instead. See [choosing a backend](docs/backends.md).
 | Key | Type | Values | Default | Required |
 | --- | --- | --- | --- | --- |
 | `max_items_per_run` | number | > 0 | `3` | no |
-| `budget_usd_per_item` | number | > 0 | `3` | no |
-| `max_cost_usd_per_run` | number | > 0 | `5` | no |
+| `budget_usd_per_item` | number or string | > 0, or `"unlimited"` | `3` | no |
+| `max_cost_usd_per_run` | number or string | > 0, or `"unlimited"` | `5` | no |
 | `timeout` | duration string | e.g. `"30m"` | `"30m"` | no |
 | `claim_ttl` | duration string | e.g. `"2h"` | `"2h"` | no |
 | `concurrency` | number | > 0 | `1` | no |
@@ -127,14 +132,12 @@ working checkout instead. See [choosing a backend](docs/backends.md).
   *and* it's the cost ghostrail assumes for an item that finishes without
   reporting any cost at all. Raising it to give one item more headroom also
   raises what an unreported-cost item gets charged.
-- Neither budget key can express "unlimited" today
-  ([TJ-1581](https://linear.app/timothyjordan/issue/TJ-1581/featguardrails-allow-an-unlimited-budget-for-budget-usd-per-item-and)
-  tracks adding one); update this row once it ships.
+- Either budget key also accepts the string `"unlimited"` to disable its cap
+  entirely. An item that reports no cost is then charged `$0` rather than
+  `budget_usd_per_item`, and the tick logs which cap is uncapped.
 - This table says what each key accepts. What each one bounds inside a tick,
-  and how they interact with `concurrency`, is the subject of the tick
-  documentation (tracked in
-  [TJ-1580](https://linear.app/timothyjordan/issue/TJ-1580/docs-explain-how-a-tick-works-and-how-every-guardrail-lever-changes-it));
-  until it lands, see "How it works" in [`docs/index.md`](docs/index.md).
+  and how they interact with `concurrency`, is covered in
+  [how a tick works](docs/ticks.md).
 
 ### `[output]`
 
