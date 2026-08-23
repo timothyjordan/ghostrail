@@ -6,6 +6,29 @@ All notable changes to ghostrail are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **`run` and `start` say what raising `concurrency` will cost**, on the backend
+  you actually have, instead of leaving it to be discovered.
+
+  Not a gate. Six concurrent `git worktree add -B` calls against one repo were
+  tried before any of this was built, and all six succeeded: git is not the
+  constraint, so refusing would be the tool overruling someone who knows their
+  own setup.
+
+  What concurrent `local-worktree` runs really share is tool caches (one
+  pnpm or cargo store for every gate at once) and the machine (N agents plus N
+  gate runs). The warning names those, and points at the container backend,
+  which gives each run its own filesystem.
+
+  It names a shared git object store only when `managed_checkout` is off, since
+  the managed clone removed that hazard. A warning describing something the
+  operator already turned off costs trust in every other warning.
+
+  Said once per process rather than once per tick, so `watch` does not repeat it
+  every interval, and said at `start` too, because that is where someone
+  configures a ghostrail and can still change their mind cheaply.
+
 ### Fixed
 
 - **Deleting your checkout broke its ghostrail**, and your own git work shared

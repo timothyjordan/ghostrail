@@ -51,6 +51,10 @@ concurrency = 1                # items worked at once per tick; 1 is sequential.
                                # The per-tick total is still capped by
                                # max_items_per_run, so raise both to see an
                                # effect, and expect spend to scale with it.
+                               # Above 1, local-worktree runs share your tool
+                               # caches and this machine; container gives each
+                               # run its own filesystem. `run` and `start` say
+                               # which applies to your config.
 
 [output]
 open_pr = true
