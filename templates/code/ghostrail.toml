@@ -1,8 +1,8 @@
-# code-local: a code factory on your own hardware, zero infrastructure.
+# code: a code factory on your own hardware, zero infrastructure.
 # Point it at a repo and a tracker queue; it resolves issues and opens PRs you merge.
 
 [factory]
-name = "code-local"
+name = "code"
 base_branch = "main"
 
 [source]

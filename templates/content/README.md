@@ -1,10 +1,10 @@
-# content-loop
+# content
 
 A content factory: the agent writes a draft file, there is no code gate, and the
 PR opens as a draft for you to review. This is the `tjwrite`/`research` shape.
 
 ## Setup
-1. `ghostrail init content-loop` in your writing repo (or copy this folder in).
+1. `ghostrail init content` in your writing repo (or copy this folder in).
 2. Edit `ghostrail.toml`: set `source.project`, the `eligible` filter, and the
    `artifacts` list to the shared references you want staged into each run.
 3. Put those references in your global store as Markdown, e.g.

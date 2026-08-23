@@ -28,7 +28,7 @@ import { cmdInit } from "../../src/cli/commands.js";
 import { MANIFEST_FILE } from "../../src/init/template.js";
 import type { TemplateManifest } from "../../src/init/template.js";
 
-const TEMPLATE_DIR = fileURLToPath(new URL("../../templates/code-local/", import.meta.url));
+const TEMPLATE_DIR = fileURLToPath(new URL("../../templates/code/", import.meta.url));
 
 function capture() {
   const out: string[] = [];
@@ -113,7 +113,7 @@ describe("ghostrail init: template provenance", () => {
 
   it("records a baseline for every file a fresh init actually writes", async () => {
     const { streams } = capture();
-    expect(await cmdInit(["code-local"], streams, repo)).toBe(0);
+    expect(await cmdInit(["code"], streams, repo)).toBe(0);
 
     const written = (await listFiles(repo)).filter((f) => f !== MANIFEST_FILE);
     expect(written.length).toBeGreaterThan(0);
@@ -133,7 +133,7 @@ describe("ghostrail init: template provenance", () => {
     await writeFile(join(repo, "prompts", "resolve-issue.md"), "// USER EDITED\n", "utf8");
 
     const { streams } = capture();
-    expect(await cmdInit(["code-local"], streams, repo)).toBe(0);
+    expect(await cmdInit(["code"], streams, repo)).toBe(0);
 
     // The user's edit must survive untouched.
     expect(await readFile(join(repo, "prompts", "resolve-issue.md"), "utf8")).toBe(
@@ -154,7 +154,7 @@ describe("ghostrail init: template provenance", () => {
     await writeFile(join(repo, "ghostrail.toml"), toml, "utf8");
 
     const { streams } = capture();
-    expect(await cmdInit(["code-local"], streams, repo)).toBe(0);
+    expect(await cmdInit(["code"], streams, repo)).toBe(0);
 
     const manifest = await requireManifest(repo);
     expect(manifest).toBeDefined();
@@ -167,13 +167,13 @@ describe("ghostrail init: template provenance", () => {
 
     const wrongButRecorded = sha256("this-hash-is-deliberately-wrong-but-already-recorded");
     await writeManifestRaw(repo, {
-      template: "code-local",
+      template: "code",
       version: "0.0.0-test",
       files: { "ghostrail.toml": wrongButRecorded },
     });
 
     const { streams } = capture();
-    expect(await cmdInit(["code-local"], streams, repo)).toBe(0);
+    expect(await cmdInit(["code"], streams, repo)).toBe(0);
 
     const manifest = await requireManifest(repo);
     expect(manifest).toBeDefined();
@@ -186,13 +186,13 @@ describe("ghostrail init: template provenance", () => {
     await writeFile(join(repo, "ghostrail.toml"), "STALE CONTENT\n", "utf8");
     const staleBaseline = sha256("some-old-baseline-that-no-longer-applies");
     await writeManifestRaw(repo, {
-      template: "code-local",
+      template: "code",
       version: "0.0.0-test",
       files: { "ghostrail.toml": staleBaseline },
     });
 
     const { streams } = capture();
-    expect(await cmdInit(["code-local", "--force"], streams, repo)).toBe(0);
+    expect(await cmdInit(["code", "--force"], streams, repo)).toBe(0);
 
     const toml = await templateContent("ghostrail.toml");
     expect(await readFile(join(repo, "ghostrail.toml"), "utf8")).toBe(toml);
@@ -205,17 +205,17 @@ describe("ghostrail init: template provenance", () => {
 
   it("--diff is read-only and idempotent on a repo that has already been initialized", async () => {
     const { streams } = capture();
-    expect(await cmdInit(["code-local"], streams, repo)).toBe(0);
+    expect(await cmdInit(["code"], streams, repo)).toBe(0);
 
     const before = await snapshot(repo);
     expect(Object.keys(before).length).toBeGreaterThan(0);
 
     const { streams: s1 } = capture();
-    expect(await cmdInit(["code-local", "--diff"], s1, repo)).toBe(0);
+    expect(await cmdInit(["code", "--diff"], s1, repo)).toBe(0);
     expect(await snapshot(repo)).toEqual(before);
 
     const { streams: s2 } = capture();
-    expect(await cmdInit(["code-local", "--diff"], s2, repo)).toBe(0);
+    expect(await cmdInit(["code", "--diff"], s2, repo)).toBe(0);
     expect(await snapshot(repo)).toEqual(before);
   });
 
@@ -224,22 +224,22 @@ describe("ghostrail init: template provenance", () => {
     expect(Object.keys(before).length).toBe(0);
 
     const { streams } = capture();
-    expect(await cmdInit(["code-local", "--diff"], streams, repo)).toBe(0);
+    expect(await cmdInit(["code", "--diff"], streams, repo)).toBe(0);
     expect(await snapshot(repo)).toEqual(before);
 
     const { streams: s2 } = capture();
-    expect(await cmdInit(["code-local", "--diff"], s2, repo)).toBe(0);
+    expect(await cmdInit(["code", "--diff"], s2, repo)).toBe(0);
     expect(await snapshot(repo)).toEqual(before);
   });
 
   it("--diff exits 0 when template files are entirely missing from the repo", async () => {
     const { streams } = capture();
-    expect(await cmdInit(["code-local", "--diff"], streams, repo)).toBe(0);
+    expect(await cmdInit(["code", "--diff"], streams, repo)).toBe(0);
   });
 
   it("--diff exits 0 when a file is in conflict (both baseline and template diverged from current)", async () => {
     const { streams } = capture();
-    await cmdInit(["code-local"], streams, repo);
+    await cmdInit(["code"], streams, repo);
 
     await writeFile(join(repo, "ghostrail.toml"), "LOCALLY EDITED AFTER INIT\n", "utf8");
     const manifest = await requireManifest(repo);
@@ -250,20 +250,20 @@ describe("ghostrail init: template provenance", () => {
     });
 
     const { streams: s2 } = capture();
-    expect(await cmdInit(["code-local", "--diff"], s2, repo)).toBe(0);
+    expect(await cmdInit(["code", "--diff"], s2, repo)).toBe(0);
   });
 
   it("--diff exits 0 when everything is up to date", async () => {
     const { streams } = capture();
-    await cmdInit(["code-local"], streams, repo);
+    await cmdInit(["code"], streams, repo);
 
     const { streams: s2 } = capture();
-    expect(await cmdInit(["code-local", "--diff"], s2, repo)).toBe(0);
+    expect(await cmdInit(["code", "--diff"], s2, repo)).toBe(0);
   });
 
   it("--diff combined with --force is a usage error and writes nothing, even on an empty repo", async () => {
     const { streams, err } = capture();
-    const code = await cmdInit(["code-local", "--diff", "--force"], streams, repo);
+    const code = await cmdInit(["code", "--diff", "--force"], streams, repo);
     expect(code).not.toBe(0);
     expect(err.join("").length).toBeGreaterThan(0);
     expect(await listFiles(repo)).toEqual([]);
@@ -271,11 +271,11 @@ describe("ghostrail init: template provenance", () => {
 
   it("--diff combined with --force is a usage error and changes nothing in an already-initialized repo", async () => {
     const { streams } = capture();
-    await cmdInit(["code-local"], streams, repo);
+    await cmdInit(["code"], streams, repo);
     const before = await snapshot(repo);
 
     const { streams: s2, err } = capture();
-    const code = await cmdInit(["code-local", "--diff", "--force"], s2, repo);
+    const code = await cmdInit(["code", "--diff", "--force"], s2, repo);
     expect(code).not.toBe(0);
     expect(err.join("").length).toBeGreaterThan(0);
     expect(await snapshot(repo)).toEqual(before);
@@ -290,12 +290,12 @@ describe("ghostrail init: template provenance", () => {
       const custom = "CUSTOM UNRELATED CONTENT\n";
       await writeFile(join(repoX, "ghostrail.toml"), custom, "utf8");
       await writeFile(join(repoY, "ghostrail.toml"), custom, "utf8");
-      await writeManifestRaw(repoY, { template: "code-local", version: "0.0.0-test", files: {} });
+      await writeManifestRaw(repoY, { template: "code", version: "0.0.0-test", files: {} });
 
       const x = capture();
       const y = capture();
-      expect(await cmdInit(["code-local", "--diff"], x.streams, repoX)).toBe(0);
-      expect(await cmdInit(["code-local", "--diff"], y.streams, repoY)).toBe(0);
+      expect(await cmdInit(["code", "--diff"], x.streams, repoX)).toBe(0);
+      expect(await cmdInit(["code", "--diff"], y.streams, repoY)).toBe(0);
 
       // The only meaningful difference between the two repos is the presence
       // of a manifest that records zero baselines. Per spec, "the header and
@@ -329,10 +329,10 @@ describe("ghostrail init: template provenance", () => {
 
   it("never classifies or diffs the manifest file itself as a reported row", async () => {
     const { streams } = capture();
-    await cmdInit(["code-local"], streams, repo);
+    await cmdInit(["code"], streams, repo);
 
     const { streams: s2, out } = capture();
-    expect(await cmdInit(["code-local", "--diff"], s2, repo)).toBe(0);
+    expect(await cmdInit(["code", "--diff"], s2, repo)).toBe(0);
 
     const text = out.join("");
     expect(text.length).toBeGreaterThan(0);
@@ -353,15 +353,15 @@ describe("ghostrail init: template provenance", () => {
     await writeFile(join(repo, "ghostrail.toml"), unique, "utf8");
 
     const { streams, out, err } = capture();
-    expect(await cmdInit(["code-local", "--diff"], streams, repo)).toBe(0);
+    expect(await cmdInit(["code", "--diff"], streams, repo)).toBe(0);
 
     const text = out.join("") + err.join("");
     expect(text).not.toContain("UNIQUE_MARKER_CONTENT_zzz123_should_never_be_echoed");
     // The status is not up-to-date (current differs from template, no
     // baseline), so the absolute path of the shipped template file must be
     // printed. The template file lives under a directory literally named
-    // "templates/code-local", so any correct absolute path to it must
+    // "templates/code", so any correct absolute path to it must
     // contain that suffix.
-    expect(text).toMatch(/\/templates\/code-local\/ghostrail\.toml/);
+    expect(text).toMatch(/\/templates\/code\/ghostrail\.toml/);
   });
 });
