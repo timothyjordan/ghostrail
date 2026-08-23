@@ -13,7 +13,24 @@ import { parse as parseToml } from "smol-toml";
 export interface Ghostrail {
   /** Display name, from `[factory].name` or the directory. Never an identity. */
   name: string;
-  /** Absolute path to the repo. This is the identity. */
+  /**
+   * The repo this ghostrail is for, canonical (`host/owner/name`), or
+   * `local:<path>` for a repo with no usable remote. **This is the identity.**
+   *
+   * Optional only for backward compatibility: a registry written before repo
+   * identities existed has none, and an entry without one falls back to being
+   * keyed on its `path`, exactly as it was. This file is advertised as
+   * hand-editable, and refusing to read yesterday's one would be the worst
+   * possible reading of that promise.
+   */
+  repo?: string;
+  /**
+   * Absolute path to the checkout most recently used for this repo.
+   *
+   * A hint, for a human reading the file and for a local-worktree run that
+   * needs somewhere to make worktrees from. Not the identity: two checkouts of
+   * one repo are one ghostrail, which is the whole point of `repo`.
+   */
   path: string;
   /** ISO date the entry was added, for the operator. Nothing reads it. */
   added: string;
@@ -44,10 +61,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** One entry, or undefined if any required field is missing or wrong-typed. */
 function parseEntry(raw: unknown): Ghostrail | undefined {
   if (!isRecord(raw)) return undefined;
-  const { name, path, added, watch } = raw;
+  const { name, repo, path, added, watch } = raw;
   if (typeof name !== "string" || typeof path !== "string") return undefined;
   if (typeof added !== "string" || typeof watch !== "boolean") return undefined;
-  return { name, path, added, watch };
+  // Absent is legal (a pre-identity registry); present but not a string is not.
+  if (repo !== undefined && typeof repo !== "string") return undefined;
+  return { name, ...(repo === undefined ? {} : { repo }), path, added, watch };
 }
 
 /**
@@ -64,9 +83,10 @@ function parseEntry(raw: unknown): Ghostrail | undefined {
  * than fatal, so a registry written by a later ghostrail still reads here.
  * Order is preserved exactly, and the array is fresh on every call.
  *
- * Two entries at the same path are malformed for the same reason: a parsed
- * registry never contains duplicate paths, which is what lets `upsert` and
- * `findByPath` stay as simple as they are.
+ * Two entries for the same ghostrail are malformed for the same reason: a
+ * parsed registry never contains duplicate keys, which is what lets `upsert`
+ * and `findByKey` stay as simple as they are. The key is the repo identity, or
+ * the path for an entry written before identities existed.
  */
 export function parseRegistry(toml: string): Ghostrail[] | undefined {
   let root: unknown;
@@ -82,16 +102,17 @@ export function parseRegistry(toml: string): Ghostrail[] | undefined {
   if (!Array.isArray(raw)) return undefined;
 
   const entries: Ghostrail[] = [];
-  const paths = new Set<string>();
+  const keys = new Set<string>();
   for (const item of raw) {
     const entry = parseEntry(item);
     if (entry === undefined) return undefined;
-    // `path` is the identity, so two blocks claiming it is a contradiction
-    // rather than a preference to resolve. Copying a block and forgetting to
-    // change the path is a plausible hand-edit, and honouring either one of
-    // them would silently ignore an edit the operator clearly meant.
-    if (paths.has(entry.path)) return undefined;
-    paths.add(entry.path);
+    // Two blocks claiming one ghostrail is a contradiction rather than a
+    // preference to resolve. Copying a block and forgetting to change the repo
+    // is a plausible hand-edit, and honouring either one of them would silently
+    // ignore an edit the operator clearly meant.
+    const key = entryKey(entry);
+    if (keys.has(key)) return undefined;
+    keys.add(key);
     entries.push(entry);
   }
   return entries;
@@ -116,6 +137,7 @@ export function renderRegistry(entries: readonly Ghostrail[]): string {
     [
       "[[ghostrail]]",
       `name  = ${quote(entry.name)}`,
+      ...(entry.repo === undefined ? [] : [`repo  = ${quote(entry.repo)}`]),
       `path  = ${quote(entry.path)}`,
       `added = ${quote(entry.added)}`,
       `watch = ${entry.watch}`,
@@ -126,19 +148,41 @@ export function renderRegistry(entries: readonly Ghostrail[]): string {
   return `${[HEADER, ...blocks].join("\n\n")}\n`;
 }
 
+/**
+ * What an entry is keyed on: its repo identity, or its path when it has none.
+ *
+ * One function so the parser, `findByKey`, and `upsert` cannot disagree about
+ * what "the same ghostrail" means, which is exactly the kind of drift that let
+ * two checkouts become two ghostrails in the first place.
+ */
+export function entryKey(entry: Ghostrail): string {
+  return entry.repo ?? entry.path;
+}
+
 /** The entry at `path`, or undefined. Exact string equality; callers resolve first. */
 export function findByPath(entries: readonly Ghostrail[], path: string): Ghostrail | undefined {
   return entries.find((entry) => entry.path === path);
 }
 
+/** The entry for a repo identity (or a path, for an entry that has none). */
+export function findByKey(entries: readonly Ghostrail[], key: string): Ghostrail | undefined {
+  return entries.find((entry) => entryKey(entry) === key);
+}
+
 /**
- * Add `entry`, or replace the one at the same path.
+ * Add `entry`, or replace the one with the same identity.
+ *
+ * Keyed on the repo, so `init` in a second checkout of a known repo updates
+ * that ghostrail (adopting the new checkout as its `path`) instead of adding a
+ * second one. An entry with no identity still matches on path, so a
+ * pre-identity registry keeps working.
  *
  * A replacement keeps its position so a diff of the file shows a changed block
  * rather than a move; a new entry appends. Neither argument is mutated.
  */
 export function upsert(entries: readonly Ghostrail[], entry: Ghostrail): Ghostrail[] {
-  const index = entries.findIndex((existing) => existing.path === entry.path);
+  const key = entryKey(entry);
+  const index = entries.findIndex((existing) => entryKey(existing) === key);
   if (index === -1) return [...entries, entry];
   const next = [...entries];
   next[index] = entry;

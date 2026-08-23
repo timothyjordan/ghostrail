@@ -269,12 +269,19 @@ const searchPathArb = fc
   )
   .map((parts) => parts.join(":"));
 
+const repoArb = fc.constantFrom(
+  "github.com/acme/widgets",
+  "gitlab.com/group/sub/repo",
+  "local:/home/user/repos/example",
+);
+
 const unitSpecArb: fc.Arbitrary<UnitSpec> = fc.record({
   name: fc.string({
     unit: fc.constantFrom(...`${SEG_CHARS} `.split("")),
     minLength: 1,
     maxLength: 20,
   }),
+  repo: repoArb,
   path: absDir,
   exec: absExec,
   interval: fc

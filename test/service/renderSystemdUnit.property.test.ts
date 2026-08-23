@@ -75,8 +75,16 @@ const searchPathArb = fc.constantFrom(
   "/srv/%h/bin",
 );
 
+const repoArb = fc.constantFrom(
+  "github.com/acme/widgets",
+  "github.com/acme/other",
+  "gitlab.com/group/sub/repo",
+  "local:/home/user/repos/example",
+);
+
 const specArb: fc.Arbitrary<UnitSpec> = fc.record({
   name: nameArb,
+  repo: repoArb,
   path: pathArb,
   exec: execArb,
   interval: intervalArb,
@@ -139,6 +147,7 @@ describe("renderSystemdUnit property: WorkingDirectory is verbatim and unquoted"
         (path, exec, interval, stopTimeoutSec, name) => {
           const spec: UnitSpec = {
             name,
+            repo: "github.com/acme/widgets",
             path,
             exec,
             interval,
@@ -165,6 +174,7 @@ describe("renderSystemdUnit property: ExecStart quotes only the exec path", () =
         (path, exec, interval, stopTimeoutSec, name) => {
           const spec: UnitSpec = {
             name,
+            repo: "github.com/acme/widgets",
             path,
             exec,
             interval,
@@ -191,6 +201,7 @@ describe("renderSystemdUnit property: stopTimeoutSec passes through untouched", 
         (stopTimeoutSec, path, exec, interval, name) => {
           const spec: UnitSpec = {
             name,
+            repo: "github.com/acme/widgets",
             path,
             exec,
             interval,

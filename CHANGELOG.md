@@ -4,6 +4,41 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A repo checked out twice became two ghostrails.** Running `ghostrail init`
+  in a second clone of a repo that already had one produced a second registry
+  entry, a second service unit, and a second watcher polling the same tracker
+  query against the same GitHub repo. The two raced each other for the same
+  items, and every lost race cost a full agent run.
+
+  A ghostrail is now keyed on its repo rather than on the directory it was set
+  up from. Every spelling of one remote collapses to one identity, so the ssh
+  and https forms, with or without `.git` or a default port, and in any letter
+  case, are the same repo:
+
+  ```
+  git@github.com:owner/repo.git   ->  github.com/owner/repo
+  https://github.com/Owner/Repo   ->  github.com/owner/repo
+  ```
+
+  `init` in a second checkout now says the repo already has a ghostrail and
+  points it at the newer checkout. One repo gets one unit, from any checkout,
+  and a unit left behind under an older name is retired rather than left
+  enabled beside its replacement.
+
+  A repo with no usable remote keeps its path as its identity, marked `local:`
+  so it is visibly path-keyed rather than silently so.
+
+  A registry written before this loads unchanged and keeps its existing unit
+  name. Nothing is rewritten until something else causes a write.
+
+  This does not yet move the run store, lock, or watermarks out of the checkout,
+  so two clones are one ghostrail in the registry and still two on disk. That is
+  the next phase.
+
 ## [0.14.0] - 2026-08-22
 
 ### Added
