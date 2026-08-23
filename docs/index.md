@@ -99,6 +99,15 @@ row belongs to: the dashboard resolves that per ghostrail from the registry, so
 one dashboard can show CI for several repos, and a ghostrail whose repo `gh`
 cannot resolve reports unknown status without affecting the others.
 
+## Running the tests
+
+`pnpm test:unit` runs the unit and property suites. `pnpm test:e2e` runs the
+Playwright specs, which drive the dashboard page in a real browser against a
+fixture that serves fixed data: no `gh`, no GitHub credentials, and no
+registered ghostrails needed. The fixture builds the package before it starts,
+so the specs always run against current source. First run on a new machine
+needs `pnpm exec playwright install chromium`.
+
 ## Viewing the board from another machine
 
 `ghostrail board` binds `127.0.0.1`, so it is reachable only from the host. To

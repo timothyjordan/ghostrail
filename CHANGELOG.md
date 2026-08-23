@@ -8,6 +8,22 @@ All notable changes to ghostrail are documented here. The format follows
 
 ### Added
 
+- **Browser tests for the dashboard page.** The board and the dashboard both
+  ship as one inline HTML string with all their behavior in a single script
+  block, so nothing about them was importable and neither had ever been driven
+  in a browser. Playwright now does, covering what a DOM stub cannot reach:
+  real click handling, the twirl opening and closing, several rows expanded at
+  once across ghostrails, CI status moving from running to concluded on the
+  page's own poll with no reload, expanded rows surviving that poll, run text
+  rendering as text, and a session finishing with no uncaught error and no
+  failed request.
+
+  The specs run against a fixture that boots the real dashboard over fixed
+  data and stubs only the registry, the run stores, and the PR lookup, so
+  `pnpm test:e2e` needs no `gh`, no GitHub credentials, and no ghostrails
+  registered. The server is built before it boots, so a spec cannot pass
+  against a stale `dist`.
+
 - **Run detail on the cross-ghostrail dashboard.** TJ-1565 asked for this on the
   individual boards *and* the all-ghostrails board, and only the boards got it,
   so the surface `ghostrail start` actually leaves running still showed each run

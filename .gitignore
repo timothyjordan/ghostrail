@@ -20,3 +20,8 @@ coverage/
 .DS_Store
 # macOS AppleDouble sidecars (._foo next to foo)
 ._*
+
+# Playwright browser-test output (reports, traces, screenshots)
+test-results/
+playwright-report/
+blob-report/
