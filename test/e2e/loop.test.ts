@@ -22,7 +22,7 @@ function config(): GhostrailConfig {
     factory: { name: "e2e", baseBranch: "main" },
     source: { kind: "linear", team: "TJ", eligible: { labels: [] } },
     agent: { kind: "claude-code", prompt: "prompts/fix-bug.md", allowedTools: [] },
-    backend: { kind: "local-worktree" },
+    backend: { kind: "local-worktree", managedCheckout: false },
     // A real gate that passes only because the agent created the file.
     gate: { commands: ["test -f NEWFILE.txt"] },
     guardrails: {

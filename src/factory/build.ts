@@ -33,6 +33,15 @@ export interface BuildContext {
   /** Absolute path to the checkout the factory operates on. */
   repoPath: string;
   /**
+   * Where worktrees are made from, when that is not the operator's checkout.
+   *
+   * Separate from `repoPath` because they answer different questions.
+   * `repoPath` is where a human's clone is, and is what `gh` runs in; this is
+   * ghostrail's own bare clone, which has no working tree and would be a poor
+   * place to run anything that expects one.
+   */
+  workRepoPath?: string;
+  /**
    * Where this repo's state lives, outside the checkout and keyed by the repo's
    * identity. Runs, events, artifacts, and respond watermarks all land here, so
    * two clones of one repo share one history instead of splitting it.
@@ -123,7 +132,7 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
     commitType: config.output.commitType,
   });
   return {
-    repoPath: ctx.repoPath,
+    repoPath: ctx.workRepoPath ?? ctx.repoPath,
     source: buildSource(config, ctx),
     backend,
     agent: new ClaudeCodeAgent(ctx.claudeProfileDir),
@@ -159,7 +168,7 @@ export function buildTriageDeps(config: GhostrailConfig, ctx: BuildContext): Tri
     maxItems: config.guardrails.maxItemsPerRun,
   });
   return {
-    repoPath: ctx.repoPath,
+    repoPath: ctx.workRepoPath ?? ctx.repoPath,
     source,
     backend: buildBackend(config),
     agent: new ClaudeCodeAgent(ctx.claudeProfileDir),
@@ -178,7 +187,7 @@ export function buildRespondDeps(
   const backend = buildBackend(config);
   const host = new GhHost(ctx.ghRunner ?? repoGhRunner(ctx.repoPath), ctx.repoSlug);
   const deps: RespondDeps = {
-    repoPath: ctx.repoPath,
+    repoPath: ctx.workRepoPath ?? ctx.repoPath,
     host,
     backend,
     agent: new ClaudeCodeAgent(ctx.claudeProfileDir),

@@ -10,7 +10,7 @@ function makeConfig(): GhostrailConfig {
     factory: { name: "f", baseBranch: "main" },
     source: { kind: "linear", team: "TJ", eligible: { labels: [] } },
     agent: { kind: "claude-code", prompt: "p.md", allowedTools: [] },
-    backend: { kind: "container" },
+    backend: { kind: "container", managedCheckout: false },
     gate: { commands: ["pnpm test"] },
     guardrails: {
       maxItemsPerRun: 3,

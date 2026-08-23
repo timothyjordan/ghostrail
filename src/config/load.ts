@@ -12,6 +12,7 @@ import {
   DEFAULT_BRANCH_PREFIX,
   DEFAULT_COMMIT_TYPE,
   DEFAULT_GUARDRAILS,
+  DEFAULT_MANAGED_CHECKOUT,
   type EligibleFilter,
   type FactoryConfig,
   type GateConfig,
@@ -213,10 +214,12 @@ function validateAgent(ctx: Ctx, root: Record<string, unknown>): AgentConfig {
 
 function validateBackend(ctx: Ctx, root: Record<string, unknown>): BackendConfig {
   const table = root.backend;
-  if (table === undefined) return { kind: DEFAULT_BACKEND_KIND };
+  if (table === undefined) {
+    return { kind: DEFAULT_BACKEND_KIND, managedCheckout: DEFAULT_MANAGED_CHECKOUT };
+  }
   if (!isTable(table)) {
     ctx.add("backend", "must be a table");
-    return { kind: DEFAULT_BACKEND_KIND };
+    return { kind: DEFAULT_BACKEND_KIND, managedCheckout: DEFAULT_MANAGED_CHECKOUT };
   }
   let kind: BackendKind = DEFAULT_BACKEND_KIND;
   const kindRaw = table.kind;
@@ -227,8 +230,14 @@ function validateBackend(ctx: Ctx, root: Record<string, unknown>): BackendConfig
       ctx.add("backend.kind", `must be one of ${BACKEND_KINDS.join(", ")}`);
     }
   }
+  const managedCheckout = ctx.optionalBool(
+    table,
+    "managed_checkout",
+    "backend",
+    DEFAULT_MANAGED_CHECKOUT,
+  );
   const image = ctx.optionalString(table, "image", "backend");
-  return image === undefined ? { kind } : { kind, image };
+  return image === undefined ? { kind, managedCheckout } : { kind, image, managedCheckout };
 }
 
 function validateGate(ctx: Ctx, root: Record<string, unknown>): GateConfig {

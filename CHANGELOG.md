@@ -8,6 +8,24 @@ All notable changes to ghostrail are documented here. The format follows
 
 ### Fixed
 
+- **Deleting your checkout broke its ghostrail**, and your own git work shared
+  an object store with every run in flight. `local-worktree` made its worktrees
+  from your clone, so its unit stayed enabled pointing at a directory that was
+  gone, and a `git gc` or a branch cleanup reached into a live run's workspace.
+
+  It now makes them from a bare clone ghostrail keeps in the repo's state
+  directory, fetched before each run so a run branches from a current base.
+  Bare on purpose: nothing is ever checked out there, which is also what lets
+  the base ref move after a fetch while worktrees are live.
+
+  Falls back rather than failing, every time. A repo with no remote has nothing
+  to clone and keeps using its checkout; a clone that cannot be made or fetched
+  leaves the old behavior in place and says why. Neither is worth refusing to
+  run over.
+
+  `[backend].managed_checkout = false` keeps the old behavior for anyone who
+  would rather not spend the disk. Backends that already clone per run ignore it.
+
 - **Two checkouts of one repo shared a ghostrail but not its state.** Phase 1
   made them one entry in the registry; they were still two on disk, because the
   run store, lock, pause flag, and respond watermarks all lived in a `.factory`

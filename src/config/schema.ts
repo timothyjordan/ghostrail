@@ -69,6 +69,16 @@ export interface BackendConfig {
   kind: BackendKind;
   /** Container image, for backends that use one. */
   image?: string;
+  /**
+   * Whether `local-worktree` makes its worktrees from a clone ghostrail owns,
+   * under this repo's state directory, rather than from your checkout.
+   *
+   * Defaults to true. Borrowing your checkout means deleting it breaks the
+   * ghostrail, and your own `git gc` or branch cleanup reaches into a run's
+   * workspace through the shared object store. Set false to keep the old
+   * behavior, which costs no extra disk. Ignored by backends that already clone.
+   */
+  managedCheckout: boolean;
 }
 
 export interface GateConfig {
@@ -160,3 +170,9 @@ export const DEFAULT_GUARDRAILS: Guardrails = {
 
 export const DEFAULT_BASE_BRANCH = "main";
 export const DEFAULT_BACKEND_KIND: BackendKind = "local-worktree";
+
+/**
+ * Whether local-worktree owns its clone. On by default: borrowing the
+ * operator's checkout is what made deleting it break the ghostrail.
+ */
+export const DEFAULT_MANAGED_CHECKOUT = true;

@@ -14,7 +14,7 @@ function makeConfig(overrides: Partial<GhostrailConfig> = {}): GhostrailConfig {
       prompt: "prompts/resolve-issue.md",
       allowedTools: ["Read", "Edit", "Bash"],
     },
-    backend: { kind: "local-worktree" },
+    backend: { kind: "local-worktree", managedCheckout: false },
     gate: { commands: [] },
     guardrails: {
       maxItemsPerRun: 3,
