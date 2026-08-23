@@ -377,7 +377,7 @@ describe("writeManifest / readManifest", () => {
         ),
         async (extras) => {
           await withTempDir(async (dir) => {
-            const known = { template: "code-local", version: "1.2.3", files: { "a.md": "abc" } };
+            const known = { template: "code", version: "1.2.3", files: { "a.md": "abc" } };
             await writeFile(
               join(dir, MANIFEST_FILE),
               JSON.stringify({ ...extras, ...known }),

@@ -12,13 +12,13 @@ of your CI, and opens a pull request. It never merges.
 
 ```bash
 npm i -g ghostrail
-ghostrail init code-local     # or: content-loop
+ghostrail init code     # or: content
 ghostrail run                      # one tick: claim, isolate, run, gate, open PRs
 ghostrail board                    # watch runs at http://127.0.0.1:5050/
 ```
 
 `init` records what it scaffolded in `ghostrail.template.json`. Commit it, and a
-later `ghostrail init code-local --diff` can tell a file you edited apart from
+later `ghostrail init code --diff` can tell a file you edited apart from
 one the template changed, then print the diff command for anything worth a look.
 
 ## How it works

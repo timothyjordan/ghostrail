@@ -78,8 +78,8 @@ State plainly what you changed and what still needs a human (tracker IDs, tokens
 Scaffold the factory into this repo, then hand off to **customize**.
 
 1. Choose the template from the repo's nature, and say why:
-   - `code-local` — a code repo (gated by CI, opens PRs).
-   - `content-loop` — a writing/content repo (no code gate, draft PRs).
+   - `code` — a code repo (gated by CI, opens PRs).
+   - `content` — a writing/content repo (no code gate, draft PRs).
 2. Run `<GR> init <template>`. It is non-clobbering: existing files are kept
    unless `--force`. Report what was written vs kept.
 3. Tell the user the two things the scaffold can't know (repo-specific prompt

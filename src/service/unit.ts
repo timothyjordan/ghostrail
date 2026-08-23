@@ -42,8 +42,8 @@ function slug(name: string): string {
  *
  * The hash is not decoration. `name` is display-only and duplicates are
  * entirely legal: two repos scaffolded from the same template are both called
- * `code-local`. Keying the unit on the name alone would give them one unit
- * between them, so starting the second would silently hijack the first.
+ * `code`. Keying the unit on the name alone would give them one unit between
+ * them, so starting the second would silently hijack the first.
  *
  * What it hashes is the ghostrail's identity, which is its repo. Hashing the
  * checkout path instead gave every clone of one repo its own unit, so two

@@ -1,11 +1,11 @@
-# code-local
+# code
 
 A code factory that runs on your own hardware with zero infrastructure. It drains
 eligible tracker issues, fixes each in an isolated git worktree, gates the result
 against your CI, and opens a pull request. It never merges.
 
 ## Setup
-1. `ghostrail init code-local` in your repo (or copy this folder in).
+1. `ghostrail init code` in your repo (or copy this folder in).
 2. Edit `ghostrail.toml`: set `source.team` to your Linear team key and the
    `eligible` filter, and set `gate.commands` to your CI steps.
 3. Export `LINEAR_API_KEY` (a Linear personal API key) and make sure `gh` is

@@ -19,7 +19,7 @@ and `research` with one config-driven CLI. The mapping is direct.
 
 ## Steps per repo
 
-1. Run `ghostrail init code-local` (code repos) or `ghostrail init content-loop`
+1. Run `ghostrail init code` (code repos) or `ghostrail init content`
    (content repos) in the repo. This scaffolds `ghostrail.toml` and the full
    prompt set (`prompts/resolve-issue.md`, `respond.md`, `triage.md`) without
    clobbering anything that already exists (use `--force` to overwrite). Then

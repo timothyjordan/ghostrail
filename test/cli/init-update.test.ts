@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cmdInit } from "../../src/cli/commands.js";
 import { MANIFEST_FILE } from "../../src/init/template.js";
 
-const TEMPLATE_DIR = fileURLToPath(new URL("../../templates/code-local/", import.meta.url));
+const TEMPLATE_DIR = fileURLToPath(new URL("../../templates/code/", import.meta.url));
 
 function capture() {
   const out: string[] = [];
@@ -95,7 +95,7 @@ describe("init --update: sees a prompt the repo relocated", () => {
     await writeRelocatedRepo();
     const cap = capture();
 
-    const code = await cmdInit(["code-local", "--repo", repo, "--update"], cap.streams);
+    const code = await cmdInit(["code", "--repo", repo, "--update"], cap.streams);
 
     expect(code).toBe(0);
     // The repo's actual path, not the template's `prompts/resolve-issue.md`.
@@ -107,7 +107,7 @@ describe("init --update: sees a prompt the repo relocated", () => {
     await writeRelocatedRepo();
     const cap = capture();
 
-    await cmdInit(["code-local", "--repo", repo, "--update"], cap.streams);
+    await cmdInit(["code", "--repo", repo, "--update"], cap.streams);
 
     const template = await readFile(join(TEMPLATE_DIR, "prompts", "resolve-issue.md"), "utf8");
     // Only assert on a placeholder the shipped template actually uses, so this
@@ -126,7 +126,7 @@ describe("init --update: writes nothing it cannot prove is untouched", () => {
     const prompt = join(repo, "factory", "prompts", "resolve.md");
     const contentBefore = await readFile(prompt, "utf8");
 
-    await cmdInit(["code-local", "--repo", repo, "--update"], capture().streams);
+    await cmdInit(["code", "--repo", repo, "--update"], capture().streams);
 
     expect(await tree(repo)).toEqual(before);
     expect(await readFile(prompt, "utf8")).toBe(contentBefore);
@@ -139,7 +139,7 @@ describe("init --update: writes nothing it cannot prove is untouched", () => {
     await writeRelocatedRepo();
     const cap = capture();
 
-    await cmdInit(["code-local", "--repo", repo, "--update"], cap.streams);
+    await cmdInit(["code", "--repo", repo, "--update"], cap.streams);
 
     // The repo enables no respond/triage stage and has no `prompts/` dir; the
     // command must say so rather than quietly creating files.
@@ -152,9 +152,9 @@ describe("init --update: writes nothing it cannot prove is untouched", () => {
     const first = capture();
     const second = capture();
 
-    await cmdInit(["code-local", "--repo", repo, "--update"], first.streams);
+    await cmdInit(["code", "--repo", repo, "--update"], first.streams);
     const afterFirst = await tree(repo);
-    await cmdInit(["code-local", "--repo", repo, "--update"], second.streams);
+    await cmdInit(["code", "--repo", repo, "--update"], second.streams);
 
     expect(await tree(repo)).toEqual(afterFirst);
     // Registering is a one-time side effect, so the second run says less: it
@@ -174,7 +174,7 @@ describe("init --update: takes a file the repo never edited", () => {
   it("overwrites a file still matching its recorded baseline, and rerecords it", async () => {
     // Scaffold normally so real baselines exist, then move the template's
     // content out from under one file by editing the manifest's view of it.
-    await cmdInit(["code-local", "--repo", repo], capture().streams);
+    await cmdInit(["code", "--repo", repo], capture().streams);
     const rel = "prompts/resolve-issue.md";
     const scaffolded = await readFile(join(repo, rel), "utf8");
 
@@ -191,7 +191,7 @@ describe("init --update: takes a file the repo never edited", () => {
     await writeFile(join(repo, MANIFEST_FILE), JSON.stringify(manifest, null, 2), "utf8");
 
     const cap = capture();
-    await cmdInit(["code-local", "--repo", repo, "--update"], cap.streams);
+    await cmdInit(["code", "--repo", repo, "--update"], cap.streams);
 
     expect(await readFile(join(repo, rel), "utf8")).toBe(scaffolded);
     expect(cap.text()).toContain("took the template's version");
@@ -200,8 +200,8 @@ describe("init --update: takes a file the repo never edited", () => {
 
 describe("init --update: flag handling", () => {
   it.each([
-    ["--force", ["code-local", "--repo", "R", "--update", "--force"]],
-    ["--diff", ["code-local", "--repo", "R", "--update", "--diff"]],
+    ["--force", ["code", "--repo", "R", "--update", "--force"]],
+    ["--diff", ["code", "--repo", "R", "--update", "--diff"]],
   ])("refuses to be combined with %s", async (_label, argv) => {
     const cap = capture();
 
@@ -218,8 +218,8 @@ describe("init --update: flag handling", () => {
     await writeRelocatedRepo();
     const cap = capture();
 
-    await cmdInit(["code-local", "--repo", repo, "--update"], cap.streams);
+    await cmdInit(["code", "--repo", repo, "--update"], cap.streams);
 
-    expect(cap.text()).toContain("comparing against code-local @");
+    expect(cap.text()).toContain("comparing against code @");
   });
 });

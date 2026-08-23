@@ -31,7 +31,7 @@ For a single scaffolded file, three content hashes matter:
 export const MANIFEST_FILE = "ghostrail.template.json";
 
 export interface TemplateManifest {
-  template: string;               // template name, e.g. "code-local"
+  template: string;               // template name, e.g. "code"
   version: string;                // ghostrail version that last wrote an entry
   files: Record<string, string>;  // repo-relative path -> sha256 hex
 }

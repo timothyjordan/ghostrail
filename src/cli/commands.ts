@@ -1118,7 +1118,7 @@ export async function cmdStatus(
 }
 
 /** The quickstart templates bundled with the package. */
-export const TEMPLATES = ["code-local", "content-loop"] as const;
+export const TEMPLATES = ["code", "content"] as const;
 
 function templatesDir(): string {
   return fileURLToPath(new URL("../../templates", import.meta.url));

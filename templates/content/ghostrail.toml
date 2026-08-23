@@ -1,4 +1,4 @@
-# content-loop: the tjwrite/research shape. The agent writes a draft file, there
+# content: the tjwrite/research shape. The agent writes a draft file, there
 # is no code gate, and the PR opens as a draft. Shared writing artifacts (voice,
 # formats) come from your global store.
 
