@@ -192,6 +192,18 @@ export const COMMANDS: readonly CommandHelp[] = [
     options: [],
   },
   {
+    name: "doctor",
+    summary: "Probe a setup and name the fix, rather than just inspect it",
+    detail:
+      "Checks config, prompt paths, the gate, the backend, the Claude profile, and credentials, then reports one line per check (pass/warn/fail) and an ordered list of what to fix first. Unlike a presence check, it actually runs `claude -p` in the configured backend and a cheap Linear query, since a credential being set is not the same as it working. Exits non-zero on any failing check, so it can gate CI.",
+    usage: "ghostrail doctor [options]",
+    options: [
+      ...REPO_FLAGS,
+      "      --json            Machine-readable output",
+      "      --quick           Skip the probes that cost money or take real time",
+    ],
+  },
+  {
     name: "ls",
     summary: "List the ghostrails this account knows about",
     detail:

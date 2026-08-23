@@ -14,11 +14,19 @@ import {
   portCandidates,
 } from "../board/port.js";
 import { createBoardServer, isLoopback, normalizeToken } from "../board/server.js";
-import { buildProposal, writeProfile } from "../claude-profile/index.js";
+import { DEFAULT_CLAUDE_PINS, buildProposal, writeProfile } from "../claude-profile/index.js";
 import { parseDuration } from "../config/duration.js";
 import { parseConfig, parseMergedConfig } from "../config/load.js";
+import type { ConfigError } from "../config/result.js";
 import type { GhostrailConfig } from "../config/schema.js";
 import { type DashboardDeps, createDashboardServer, defaultStateDir } from "../dashboard/index.js";
+import {
+  type DoctorDeps,
+  hasFailure,
+  renderDoctorJson,
+  renderDoctorText,
+  runDoctor,
+} from "../doctor/index.js";
 import {
   buildLoopDeps,
   buildRespondDeps,
@@ -2138,7 +2146,7 @@ export async function cmdClaudeSetup(
     home: env.HOME ?? homedir(),
     profile: join(globalDir, "claude"),
     write: false,
-    pins: ["testbotpro"],
+    pins: [...DEFAULT_CLAUDE_PINS],
   });
 
   const proposal = await buildProposal(flags.home, flags.profile, flags.pins);
@@ -2353,4 +2361,82 @@ async function openSecretsInEditor(
   const code = await launch(editor, path);
   if (code !== 0) streams.err(`editor exited ${code}; the file is written. ${fill}`);
   return 0;
+}
+
+interface DoctorFlags extends CommandFlags {
+  json: boolean;
+  quick: boolean;
+}
+
+/** Parse `doctor` flags: the shared `-c/-C` pair, plus `--json` and `--quick`. */
+function parseDoctorFlags(argv: readonly string[], defaults: DoctorFlags): DoctorFlags {
+  const base = parseCommandFlags(argv, defaults);
+  return {
+    ...base,
+    json: defaults.json || argv.includes("--json"),
+    quick: defaults.quick || argv.includes("--quick"),
+  };
+}
+
+/**
+ * Load `ghostrail.toml` merged with the global settings as a {@link Result},
+ * rather than printing and returning undefined like {@link loadConfig} — unlike
+ * every other command, `doctor` has useful things to say even when config is
+ * broken (credentials, the Claude profile, run history), so it never aborts.
+ */
+async function loadDoctorConfig(
+  configPath: string,
+  env: CommandEnv,
+): Promise<{ ok: true; value: GhostrailConfig } | { ok: false; errors: ConfigError[] }> {
+  let repoToml: string;
+  try {
+    repoToml = await readFile(configPath, "utf8");
+  } catch {
+    return { ok: false, errors: [{ path: "", message: `cannot read config file: ${configPath}` }] };
+  }
+  const globalToml = await globalStoreFor(env).readSettings();
+  return parseMergedConfig(repoToml, globalToml);
+}
+
+/**
+ * `ghostrail doctor`: probe a setup rather than merely inspect it, and name the
+ * fix for whatever is broken. See specs/doctor-command.spec.md.
+ */
+export async function cmdDoctor(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  deps: DoctorDeps = {},
+): Promise<number> {
+  const flags = parseDoctorFlags(argv, {
+    config: "ghostrail.toml",
+    repo: ".",
+    json: false,
+    quick: false,
+  });
+
+  const secrets = await applySecrets(flags, env);
+  const configPath = isAbsolute(flags.config) ? flags.config : join(flags.repo, flags.config);
+  const config = await loadDoctorConfig(configPath, env);
+
+  const claudeProfileDir = await resolveClaudeProfile(env);
+  const state = await stateDirFor(flags.repo, config.ok ? config.value : undefined, env);
+  const historyRows = await new FileStore(state.dir).listRuns();
+
+  const report = await runDoctor(
+    {
+      repoPath: flags.repo,
+      config,
+      env,
+      quick: flags.quick,
+      claudeProfileDir,
+      claudeSourceHome: env.HOME ?? homedir(),
+      historyRows,
+    },
+    deps,
+  );
+
+  const rendered = flags.json ? renderDoctorJson(report) : renderDoctorText(report);
+  streams.out(redactSecrets(rendered, secrets));
+  return hasFailure(report) ? 1 : 0;
 }

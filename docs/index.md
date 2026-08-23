@@ -51,7 +51,12 @@ so you can work from inside them instead of the shell.
 - `/ghostrail customize` — reads the repo (stack, CI workflow, test conventions)
   and proposes concrete edits to the scaffolded prompts and `[gate].commands`, so
   the generic scaffold becomes a factory that fits this codebase.
-- `/ghostrail doctor` — config parses, prompts exist, credentials set, image built.
+- `/ghostrail doctor` runs `ghostrail doctor`, which probes a setup rather than
+  just inspecting it: a real `claude -p` call against the configured backend, a
+  cheap Linear query, and checks on config, prompts, the gate, and the image.
+  One line per check (pass/warn/fail), an ordered fix-first list, and a
+  non-zero exit on any failure. Add `--quick` to skip the paid/slow probes, or
+  `--json` for machine-readable output.
 - `/ghostrail init`, `status`, `run`, `respond`, `triage`.
 
 The installer is idempotent: it shows a checklist of what it would change, then

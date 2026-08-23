@@ -9,4 +9,10 @@ export {
   splitSections,
   type Verdict,
 } from "./classify.js";
-export { buildProposal, type SetupProposal, type SkillReport, writeProfile } from "./setup.js";
+export {
+  buildProposal,
+  DEFAULT_CLAUDE_PINS,
+  type SetupProposal,
+  type SkillReport,
+  writeProfile,
+} from "./setup.js";

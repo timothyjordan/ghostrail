@@ -5,6 +5,7 @@ import {
   cmdBoard,
   cmdClaudeSetup,
   cmdDashboard,
+  cmdDoctor,
   cmdImage,
   cmdInit,
   cmdInstall,
@@ -88,6 +89,7 @@ export async function run(
   if (first === "status") return cmdStatus(rest, streams);
   if (first === "claude-setup") return cmdClaudeSetup(rest, streams);
   if (first === "secrets-setup") return cmdSecretsSetup(rest, streams);
+  if (first === "doctor") return cmdDoctor(rest, streams);
 
   const parsed = parseArgs(argv);
   switch (parsed.command) {
