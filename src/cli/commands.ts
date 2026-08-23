@@ -26,7 +26,12 @@ import {
   repoGhRunner,
   resolveRepoSlug,
 } from "../factory/build.js";
-import { describeMigration, migrateLegacyStore, stateDirFor } from "../factory/state.js";
+import {
+  describeMigration,
+  migrateLegacyStore,
+  resolveWorkRepo,
+  stateDirFor,
+} from "../factory/state.js";
 import { type Ghostrail, entryKey, findByKey, findByPath, upsert } from "../global/registry.js";
 import { canonicalRepoId, localRepoId } from "../global/repo-id.js";
 import { GlobalStore, resolveGlobalDir } from "../global/store.js";
@@ -243,12 +248,15 @@ async function prepareLoop(
   const claudeProfileDir = await resolveClaudeProfile(env);
   const repoSlug = await resolveRepoSlug(config, flags.repo);
   const state = await prepareState(flags.repo, config, env, streams);
+  const work = await resolveWorkRepo({ repoPath: flags.repo, stateDir: state.dir, config, env });
+  if (work.note !== undefined) streams.err(`${work.note}\n`);
   // One lock per repo, not per checkout. This is the line that stops two clones
   // of one repo running overlapping ticks: while the store lived inside each
   // checkout they took different locks and nothing serialized them.
   const lock = new FileLock(join(state.dir, "lock"), config.guardrails.claimTtlMs);
   const deps = buildLoopDeps(config, {
     repoPath: flags.repo,
+    ...(work.path === undefined ? {} : { workRepoPath: work.path }),
     stateDir: state.dir,
     linearApiKey,
     lock,
@@ -375,9 +383,17 @@ export async function cmdTriage(
 
   const claudeProfileDir = await resolveClaudeProfile(env);
   const triageState = await prepareState(flags.repo, config, env, streams);
+  const triageWork = await resolveWorkRepo({
+    repoPath: flags.repo,
+    stateDir: triageState.dir,
+    config,
+    env,
+  });
+  if (triageWork.note !== undefined) streams.err(`${triageWork.note}\n`);
   const lock = new FileLock(join(triageState.dir, "lock"), config.guardrails.claimTtlMs);
   const deps = buildTriageDeps(config, {
     repoPath: flags.repo,
+    ...(triageWork.path === undefined ? {} : { workRepoPath: triageWork.path }),
     stateDir: triageState.dir,
     linearApiKey,
     lock,
@@ -415,8 +431,16 @@ export async function cmdRespond(
   // Respond's watermarks live with the rest of the repo's state, so a pass run
   // from one checkout does not answer comments another checkout already handled.
   const respondState = await prepareState(flags.repo, config, env, streams);
+  const respondWork = await resolveWorkRepo({
+    repoPath: flags.repo,
+    stateDir: respondState.dir,
+    config,
+    env,
+  });
+  if (respondWork.note !== undefined) streams.err(`${respondWork.note}\n`);
   const { deps, config: respondConfig } = buildRespondDeps(config, {
     repoPath: flags.repo,
+    ...(respondWork.path === undefined ? {} : { workRepoPath: respondWork.path }),
     stateDir: respondState.dir,
     linearApiKey,
     lock: { acquire: async () => true, release: async () => {} },

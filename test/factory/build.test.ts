@@ -17,7 +17,7 @@ function makeConfig(overrides: Partial<GhostrailConfig> = {}): GhostrailConfig {
     factory: { name: "f", baseBranch: "main" },
     source: { kind: "linear", team: "TJ", eligible: { labels: ["factory"] } },
     agent: { kind: "claude-code", prompt: "prompts/fix.md", allowedTools: ["Read"] },
-    backend: { kind: "local-worktree" },
+    backend: { kind: "local-worktree", managedCheckout: false },
     gate: { commands: [] },
     guardrails: {
       maxItemsPerRun: 3,
@@ -51,15 +51,15 @@ const ctx: BuildContext = {
 describe("buildBackend", () => {
   it("builds the backend named by the config", () => {
     expect(buildBackend(makeConfig())).toBeInstanceOf(LocalWorktreeBackend);
-    expect(buildBackend(makeConfig({ backend: { kind: "container" } }))).toBeInstanceOf(
-      ContainerBackend,
-    );
+    expect(
+      buildBackend(makeConfig({ backend: { kind: "container", managedCheckout: false } })),
+    ).toBeInstanceOf(ContainerBackend);
   });
 
   it("throws for a backend not available in Phase 0", () => {
-    expect(() => buildBackend(makeConfig({ backend: { kind: "firecracker" } }))).toThrow(
-      /firecracker/,
-    );
+    expect(() =>
+      buildBackend(makeConfig({ backend: { kind: "firecracker", managedCheckout: false } })),
+    ).toThrow(/firecracker/);
   });
 });
 

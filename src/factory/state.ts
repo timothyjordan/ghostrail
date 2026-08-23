@@ -7,6 +7,7 @@ import type { GhostrailConfig } from "../config/schema.js";
 import { canonicalRepoId, localRepoId } from "../global/repo-id.js";
 import { repoStateDir } from "../global/state-dir.js";
 import type { GlobalEnv } from "../global/store.js";
+import { type CheckoutResult, ensureManagedCheckout } from "./checkout.js";
 
 /** The store directory a pre-TJ-1585 ghostrail kept inside its checkout. */
 export const LEGACY_STORE_DIR = ".factory";
@@ -117,4 +118,61 @@ export function describeMigration(outcome: MigrationOutcome): string | undefined
     case "failed":
       return `could not carry ${outcome.from} over to ${outcome.to} (${outcome.error}); the original is untouched`;
   }
+}
+
+/**
+ * The clone URL for this repo: `[factory].source` when set, else the checkout's
+ * own origin. Undefined for a repo with no remote, which cannot be cloned and
+ * must keep using the checkout it lives in.
+ */
+export async function cloneSourceFor(
+  repoPath: string,
+  config?: GhostrailConfig,
+): Promise<string | undefined> {
+  const source = config?.factory.source;
+  if (source !== undefined && source.length > 0) return source;
+  const origin = await spawnCollect(["git", "-C", repoPath, "remote", "get-url", "origin"]);
+  if (origin.exitCode !== 0) return undefined;
+  const url = origin.stdout.trim();
+  return url.length === 0 ? undefined : url;
+}
+
+/**
+ * Where worktrees should be made from: ghostrail's own clone when it can have
+ * one, else the operator's checkout.
+ *
+ * Falls back rather than failing, in every case. A repo with no remote has
+ * nothing to clone; a clone that cannot be made or fetched leaves the old
+ * borrow-your-checkout behavior in place. Neither is worth refusing to run
+ * over, and both are worth saying out loud.
+ */
+export async function resolveWorkRepo(options: {
+  repoPath: string;
+  stateDir: string;
+  config: GhostrailConfig;
+  env?: NodeJS.ProcessEnv;
+}): Promise<{ path?: string; note?: string }> {
+  const { repoPath, stateDir, config } = options;
+  if (!config.backend.managedCheckout) return {};
+  // A backend that clones per run has no use for one kept between runs.
+  if (config.backend.kind !== "local-worktree") return {};
+
+  const source = await cloneSourceFor(repoPath, config);
+  if (source === undefined) {
+    return { note: `${repoPath} has no remote, so runs use this checkout directly` };
+  }
+
+  const result: CheckoutResult = await ensureManagedCheckout({
+    stateDir,
+    source,
+    baseBranch: config.factory.baseBranch,
+    ...(options.env === undefined ? {} : { env: options.env }),
+  });
+  if (result.kind === "unavailable") {
+    return { note: `using ${repoPath} for worktrees: ${result.reason}` };
+  }
+  return {
+    path: result.path,
+    ...(result.fetched ? {} : { note: `could not fetch ${source}; runs branch from a stale base` }),
+  };
 }

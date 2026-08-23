@@ -23,7 +23,7 @@ function makeConfig(concurrency: number, maxItemsPerRun: number): GhostrailConfi
     factory: { name: "f", baseBranch: "main" },
     source: { kind: "linear", team: "TJ", eligible: { labels: [] } },
     agent: { kind: "claude-code", prompt: "p.md", allowedTools: [] },
-    backend: { kind: "local-worktree" },
+    backend: { kind: "local-worktree", managedCheckout: false },
     gate: { commands: [] },
     guardrails: {
       maxItemsPerRun,

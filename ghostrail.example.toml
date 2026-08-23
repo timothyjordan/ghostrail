@@ -20,6 +20,12 @@ allowed_tools = ["Read", "Edit", "Write", "Bash", "Grep", "Glob"]
 
 [backend]                      # isolation; default: local-worktree (zero infra)
 kind = "local-worktree"        # local-worktree | container | firecracker | e2b | remote
+managed_checkout = true        # local-worktree only: make worktrees from a bare
+                               # clone ghostrail keeps in its state dir, not from
+                               # your checkout. Costs one clone per repo; in
+                               # exchange, deleting your checkout does not break
+                               # the ghostrail and your own git work cannot reach
+                               # into a run. Set false to borrow your checkout.
 # image = "node:22"            # for the container backend
 
 [gate]                         # the oracle, mirrors CI; omit for a content factory
