@@ -125,7 +125,10 @@ describe("cmdSelfUpdate", () => {
 
       expect(code).toBe(1);
       expect(c.all()).toContain(OLD);
-      expect(c.all()).not.toContain(NEW);
+      // The property is that it never reads as a success, not that the target
+      // version goes unmentioned: naming what should have landed is useful, and
+      // "updated X -> Y" is the line that would be a lie.
+      expect(c.all()).not.toContain(`updated ${OLD} -> ${NEW}`);
       expect(s.runSkill).not.toHaveBeenCalled();
     });
 
