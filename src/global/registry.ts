@@ -170,6 +170,62 @@ export function findByKey(entries: readonly Ghostrail[], key: string): Ghostrail
 }
 
 /**
+ * The entry for this repo, whether or not it knows its own identity yet.
+ *
+ * By identity first, then by path. The path fallback exists for one case: an
+ * entry written before identities did, which can never match a lookup by
+ * identity because its key *is* its path. Without it, registering a repo that
+ * is already registered appends a second entry, and two entries for one repo
+ * each get a service unit, which is the failure this whole change removes,
+ * arriving by way of the upgrade rather than a second clone.
+ *
+ * The order matters and is not interchangeable. Two checkouts of one repo must
+ * resolve to the identity match; falling to the path first would give each
+ * checkout its own answer again.
+ */
+export function findForRepo(
+  entries: readonly Ghostrail[],
+  repoId: string,
+  path: string,
+): Ghostrail | undefined {
+  return (
+    findByKey(entries, repoId) ??
+    entries.find((entry) => entry.repo === undefined && entry.path === path)
+  );
+}
+
+/**
+ * {@link findForRepo}, extended to recognise a legacy entry registered at a
+ * *different* checkout of the same repo.
+ *
+ * The pure version can only match a legacy entry by its path, so registering
+ * from a second checkout while the registry is still legacy would miss it and
+ * append: one repo, two entries, two units, which is the whole failure again.
+ * Deciding whether some other directory is the same repo means asking git what
+ * its origin is, so the resolver is injected rather than imported and this
+ * stays testable without a filesystem.
+ *
+ * Only legacy entries are resolved. One with an identity already answered for
+ * itself, and re-deriving it would turn a registry read into a subprocess per
+ * ghostrail. A path that no longer exists resolves to its own `local:` identity
+ * and simply does not match, so a deleted checkout cannot produce a false hit.
+ */
+export async function findForRepoResolving(
+  entries: readonly Ghostrail[],
+  repoId: string,
+  path: string,
+  resolveRepoId: (path: string) => Promise<string>,
+): Promise<Ghostrail | undefined> {
+  const direct = findForRepo(entries, repoId, path);
+  if (direct !== undefined) return direct;
+  for (const entry of entries) {
+    if (entry.repo !== undefined) continue;
+    if ((await resolveRepoId(entry.path)) === repoId) return entry;
+  }
+  return undefined;
+}
+
+/**
  * Add `entry`, or replace the one with the same identity.
  *
  * Keyed on the repo, so `init` in a second checkout of a known repo updates
@@ -181,8 +237,28 @@ export function findByKey(entries: readonly Ghostrail[], key: string): Ghostrail
  * rather than a move; a new entry appends. Neither argument is mutated.
  */
 export function upsert(entries: readonly Ghostrail[], entry: Ghostrail): Ghostrail[] {
-  const key = entryKey(entry);
-  const index = entries.findIndex((existing) => entryKey(existing) === key);
+  return replaceEntry(entries, entryKey(entry), entry);
+}
+
+/**
+ * Replace the entry keyed `previousKey` with `entry`, or append when there is
+ * none.
+ *
+ * Needed because adopting a legacy entry *changes its key*: it was keyed on its
+ * path, and gaining a repo identity re-keys it. `upsert` looks up by the new
+ * entry's own key, finds nothing, and appends, leaving one repo with two
+ * entries and therefore two service units. The caller already knows which entry
+ * it means, so it says so.
+ *
+ * A replacement keeps its position, so a diff of the file shows a changed block
+ * rather than a move. Neither argument is mutated.
+ */
+export function replaceEntry(
+  entries: readonly Ghostrail[],
+  previousKey: string,
+  entry: Ghostrail,
+): Ghostrail[] {
+  const index = entries.findIndex((existing) => entryKey(existing) === previousKey);
   if (index === -1) return [...entries, entry];
   const next = [...entries];
   next[index] = entry;

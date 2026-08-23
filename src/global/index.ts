@@ -4,8 +4,11 @@ export {
   entryKey,
   findByKey,
   findByPath,
+  findForRepo,
+  findForRepoResolving,
   parseRegistry,
   renderRegistry,
+  replaceEntry,
   upsert,
 } from "./registry.js";
 export { canonicalRepoId, isLocalRepoId, localRepoId, repoKey } from "./repo-id.js";

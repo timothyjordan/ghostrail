@@ -4,6 +4,26 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`init --update` duplicated a ghostrail registered before 0.15.0.** Looking a
+  repo up by its identity can never match an entry that has none, so
+  registration appended instead of adopting: one repo, two entries, two service
+  units. The bug 0.15.0 removed, arriving by way of the upgrade rather than a
+  second clone.
+
+  Registration now falls back to matching by path, and for a legacy entry at
+  another checkout of the same repo it resolves that checkout's origin, so the
+  match holds wherever you run `init` from. A hit is upgraded in place, keeping
+  its name, its date, and its `watch` flag: re-registering must never switch a
+  ghostrail back on that you deliberately turned off.
+
+  `init --update` is now the migration rather than the one command to avoid.
+  Nothing else needed it: the state move and the managed clone key off an
+  identity computed at run time and never read the registry.
+
 ## [0.15.0] - 2026-08-23
 
 ### Changed
