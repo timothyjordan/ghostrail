@@ -1,3 +1,4 @@
+import { readFile as readHostFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, Guardrails } from "../config/schema.js";
@@ -83,8 +84,18 @@ export class ClaudeCodeAgent implements Agent {
    * it as Claude's config home (via `HOME`/`CLAUDE_CONFIG_DIR`) and its
    * settings.json, so factory runs get the pinned skills/CLAUDE.md and never the
    * user's interactive config.
+   * @param promptSourceDir Host directory to read the prompt file from, instead
+   * of the provisioned workspace. Set only when the config actually in use was
+   * found outside the repo (a greenroom directory): none of the backends carry
+   * untracked host files into a fresh worktree/clone, so a prompt that is never
+   * committed to the repo has to be read from the host directly. Left undefined
+   * for the default case, which reads the prompt from the workspace exactly as
+   * before.
    */
-  constructor(private readonly profileDir?: string) {}
+  constructor(
+    private readonly profileDir?: string,
+    private readonly promptSourceDir?: string,
+  ) {}
 
   async run(context: AgentContext): Promise<AgentOutcome> {
     const { backend, workspace, item, agent, guardrails } = context;
@@ -96,9 +107,13 @@ export class ClaudeCodeAgent implements Agent {
     // backend that stages a profile must report where it put it.
     const profileDir = workspace.profilePath ?? this.profileDir;
 
-    const template = await readFile(backend, workspace, agent.prompt);
+    const template = await this.readPrompt(backend, workspace, agent.prompt);
     if (template === undefined) {
-      return { status: "failed", error: `could not read prompt file: ${agent.prompt}` };
+      const from =
+        this.promptSourceDir === undefined
+          ? agent.prompt
+          : join(this.promptSourceDir, agent.prompt);
+      return { status: "failed", error: `could not read prompt file: ${from}` };
     }
 
     const args = buildClaudeArgs({
@@ -156,6 +171,29 @@ export class ClaudeCodeAgent implements Agent {
     // same event as an agent that deliberately wrote {"status":"noop"}. Carry
     // what the agent said so the two can be told apart after the fact.
     return { ...spend, status: "noop", reason: describeSilentRun(run.stdout, run.stderr) };
+  }
+
+  /**
+   * Read the prompt template. From the host, under `promptSourceDir`, when one
+   * is set (a greenroom directory); otherwise from the provisioned workspace,
+   * exactly as ever. Never falls back from one to the other: a greenroom
+   * directory that cannot supply the prompt is a configuration error, not a
+   * reason to go looking for it somewhere the run's own branch might disagree
+   * with.
+   */
+  private async readPrompt(
+    backend: Backend,
+    workspace: Workspace,
+    promptPath: string,
+  ): Promise<string | undefined> {
+    if (this.promptSourceDir === undefined) {
+      return readFile(backend, workspace, promptPath);
+    }
+    try {
+      return await readHostFile(join(this.promptSourceDir, promptPath), "utf8");
+    } catch {
+      return undefined;
+    }
   }
 }
 

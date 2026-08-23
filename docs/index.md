@@ -203,6 +203,30 @@ ghostrail secrets-setup --write    # create or top up, then edit
 Values never appear in output: the command reports key names only, and run logs
 redact secret values.
 
+## Keeping config and prompts out of the repo (greenroom)
+
+`ghostrail.toml` and `prompts/` normally live in the repo they configure, which
+is a leak for a public repo: the prompts describe how the factory works, and
+the config can name a tracker team or project. `--greenroom` scaffolds them
+into a directory outside the repo instead:
+
+```bash
+ghostrail init code --greenroom             # a per-repo directory you manage
+ghostrail init code --greenroom ~/my-greenroom-repo   # or one of your own choosing
+```
+
+It writes a small pointer file, `.ghostrail-config`, at the repo root, and
+`run`/`watch`/`respond`/`triage`/`start` all follow it automatically — no
+`--config` flag needed. Keep `.ghostrail-config` out of version control; it is
+host-specific, the same as `.ghostrail.env`. Ghostrail does not create or push
+a git repository at the greenroom directory itself; manage that however you
+manage any other private repo.
+
+Running `ghostrail init code --greenroom` again on a repo already set up the
+plain way converts it in place: the repo's own `ghostrail.toml` and `prompts/`
+are removed once their content is safely scaffolded into the greenroom
+directory.
+
 ## Global artifacts
 
 Shared references (writing guidelines, formats, strategy) live once in your
