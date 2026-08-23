@@ -145,4 +145,6 @@ global store (`~/.config/ghostrail/artifacts/`) and are staged into every run,
 so the same voice and rules apply across all your factory instances. List them
 with `ghostrail artifacts`.
 
-See [`SPEC.md`](../SPEC.md) for the full config surface.
+See the [configuration reference](../README.md#configuration-reference) in the
+README for every `ghostrail.toml` key, its accepted values, and its default;
+[`SPEC.md`](../SPEC.md) has the design rationale.
