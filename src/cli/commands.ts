@@ -20,13 +20,13 @@ import { parseConfig, parseMergedConfig } from "../config/load.js";
 import type { GhostrailConfig } from "../config/schema.js";
 import { type DashboardDeps, createDashboardServer } from "../dashboard/index.js";
 import {
-  STORE_DIR,
   buildLoopDeps,
   buildRespondDeps,
   buildTriageDeps,
   repoGhRunner,
   resolveRepoSlug,
 } from "../factory/build.js";
+import { describeMigration, migrateLegacyStore, stateDirFor } from "../factory/state.js";
 import { type Ghostrail, entryKey, findByKey, findByPath, upsert } from "../global/registry.js";
 import { canonicalRepoId, localRepoId } from "../global/repo-id.js";
 import { GlobalStore, resolveGlobalDir } from "../global/store.js";
@@ -215,6 +215,8 @@ interface LoopSetup {
   config: GhostrailConfig;
   deps: LoopDeps;
   secrets: string[];
+  /** This repo's state directory, so `watch` reads its pause flag from it. */
+  stateDir: string;
 }
 
 /**
@@ -240,9 +242,14 @@ async function prepareLoop(
 
   const claudeProfileDir = await resolveClaudeProfile(env);
   const repoSlug = await resolveRepoSlug(config, flags.repo);
-  const lock = new FileLock(join(flags.repo, ".factory", "lock"), config.guardrails.claimTtlMs);
+  const state = await prepareState(flags.repo, config, env, streams);
+  // One lock per repo, not per checkout. This is the line that stops two clones
+  // of one repo running overlapping ticks: while the store lived inside each
+  // checkout they took different locks and nothing serialized them.
+  const lock = new FileLock(join(state.dir, "lock"), config.guardrails.claimTtlMs);
   const deps = buildLoopDeps(config, {
     repoPath: flags.repo,
+    stateDir: state.dir,
     linearApiKey,
     lock,
     globalStore,
@@ -250,7 +257,7 @@ async function prepareLoop(
     ...(repoSlug === undefined ? {} : { repoSlug }),
     logger: makeLogger(streams, secrets),
   });
-  return { config, deps, secrets };
+  return { config, deps, secrets, stateDir: state.dir };
 }
 
 /** `ghostrail run`: drain eligible work once. */
@@ -323,7 +330,7 @@ export async function cmdWatch(
   process.once("SIGTERM", onSignal);
   streams.err(`watching every ${watch.intervalLabel}; press Ctrl-C to stop\n`);
   try {
-    const controlDir = join(flags.repo, STORE_DIR);
+    const controlDir = setup.stateDir;
     const ticks = await watchLoop({
       intervalMs: watch.intervalMs,
       signal: controller.signal,
@@ -367,9 +374,11 @@ export async function cmdTriage(
   }
 
   const claudeProfileDir = await resolveClaudeProfile(env);
-  const lock = new FileLock(join(flags.repo, ".factory", "lock"), config.guardrails.claimTtlMs);
+  const triageState = await prepareState(flags.repo, config, env, streams);
+  const lock = new FileLock(join(triageState.dir, "lock"), config.guardrails.claimTtlMs);
   const deps = buildTriageDeps(config, {
     repoPath: flags.repo,
+    stateDir: triageState.dir,
     linearApiKey,
     lock,
     globalStore,
@@ -403,8 +412,12 @@ export async function cmdRespond(
 
   const claudeProfileDir = await resolveClaudeProfile(env);
   const repoSlug = await resolveRepoSlug(config, flags.repo);
+  // Respond's watermarks live with the rest of the repo's state, so a pass run
+  // from one checkout does not answer comments another checkout already handled.
+  const respondState = await prepareState(flags.repo, config, env, streams);
   const { deps, config: respondConfig } = buildRespondDeps(config, {
     repoPath: flags.repo,
+    stateDir: respondState.dir,
     linearApiKey,
     lock: { acquire: async () => true, release: async () => {} },
     selfLogins,
@@ -500,7 +513,10 @@ export async function cmdBoard(
     );
   }
 
-  const store = new FileStore(join(flags.repo, STORE_DIR));
+  // The config, not just the checkout's origin: a factory with `[factory].source`
+  // is keyed on that, so reading the origin alone would point the board at a
+  // different repo's history than the one the runs are written to.
+  const store = new FileStore((await stateDirFor(flags.repo, await configAt(flags.repo), env)).dir);
   const gitHost = new GhHost(repoGhRunner(flags.repo), await resolveBoardRepoSlug(flags.repo));
   let server: ReturnType<typeof createBoardServer>;
   try {
@@ -1280,6 +1296,41 @@ async function resolveRepoId(path: string): Promise<string> {
   const origin = await spawnCollect(["git", "-C", path, "remote", "get-url", "origin"]);
   const canonical = origin.exitCode === 0 ? canonicalRepoId(origin.stdout) : undefined;
   return canonical ?? localRepoId(path);
+}
+
+/**
+ * Resolve where this repo's state lives, carrying over a `.factory` from inside
+ * the checkout if one is still there.
+ *
+ * Migration runs here rather than at install time because this is the first
+ * moment a command knows which repo it is working on. It never fails the
+ * command: a copy that could not happen is reported and the original is left
+ * untouched, which is strictly better than refusing to run.
+ */
+/**
+ * A repo's parsed config, or undefined when it has none or it does not parse.
+ *
+ * Best-effort on purpose: a command that only reads state (the board) should
+ * still work against a repo whose config is mid-edit, falling back to keying on
+ * the checkout's origin.
+ */
+async function configAt(repo: string): Promise<GhostrailConfig | undefined> {
+  const raw = await readIfPresent(join(repo, "ghostrail.toml"));
+  if (raw === undefined) return undefined;
+  const parsed = parseConfig(raw);
+  return parsed.ok ? parsed.value : undefined;
+}
+
+async function prepareState(
+  repo: string,
+  config: GhostrailConfig,
+  env: CommandEnv,
+  streams: CommandStreams,
+): Promise<{ dir: string; repoId: string }> {
+  const state = await stateDirFor(repo, config, env);
+  const note = describeMigration(await migrateLegacyStore(state.legacy, state.dir));
+  if (note !== undefined) streams.err(`${note}\n`);
+  return { dir: state.dir, repoId: state.repoId };
 }
 
 async function registerGhostrail(

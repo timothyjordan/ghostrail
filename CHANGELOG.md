@@ -8,6 +8,26 @@ All notable changes to ghostrail are documented here. The format follows
 
 ### Fixed
 
+- **Two checkouts of one repo shared a ghostrail but not its state.** Phase 1
+  made them one entry in the registry; they were still two on disk, because the
+  run store, lock, pause flag, and respond watermarks all lived in a `.factory`
+  inside each checkout.
+
+  So the tick lock was per-directory and serialized nothing, `max_cost_usd_per_run`
+  gave every clone its own ceiling, history split across whichever checkout ran
+  it, and deleting a clone destroyed that half of the record.
+
+  State now lives in `$XDG_STATE_HOME/ghostrail/repos/<repo>/`, keyed by the
+  repo's identity. One lock per repo is what actually stops two clones running
+  overlapping ticks. `GHOSTRAIL_HOME` still wins, as it does for the config dir.
+
+  An existing `.factory` is carried over the first time a command runs against
+  that repo. It is **copied, never moved**, and the original is left where you
+  can see it: a move that half succeeds loses a history that exists nowhere
+  else, and a stale directory costs one line of output. Two checkouts that each
+  have one are reported rather than merged, because deciding which history is
+  the real one is not a call to make on someone's behalf.
+
 - **A repo checked out twice became two ghostrails.** Running `ghostrail init`
   in a second clone of a repo that already had one produced a second registry
   entry, a second service unit, and a second watcher polling the same tracker

@@ -8,7 +8,7 @@ export interface ControlState {
 
 const CONTROL_FILE = "control.json";
 
-/** The control file's path inside a store directory (e.g. `<repo>/.factory`). */
+/** The control file's path inside a store directory (this repo's state dir). */
 export function controlPath(dir: string): string {
   return join(dir, CONTROL_FILE);
 }

@@ -5,6 +5,8 @@ import { type Ghostrail, REGISTRY_FILE, parseRegistry, renderRegistry } from "./
 export interface GlobalEnv {
   GHOSTRAIL_HOME?: string;
   XDG_CONFIG_HOME?: string;
+  /** Where run state goes. Config and state are different XDG directories. */
+  XDG_STATE_HOME?: string;
 }
 
 /**

@@ -36,7 +36,14 @@ function makeConfig(overrides: Partial<GhostrailConfig> = {}): GhostrailConfig {
   };
 }
 
-const ctx: BuildContext = { repoPath: "/repo", linearApiKey: "linear-key-123456", lock };
+const ctx: BuildContext = {
+  repoPath: "/repo",
+  // Outside the checkout, as it is in production: state is keyed by the
+  // repo, not by the directory a command happened to run in.
+  stateDir: "/state/repos/example",
+  linearApiKey: "linear-key-123456",
+  lock,
+};
 
 describe("buildRespondDeps prompt selection", () => {
   it("uses the respond section's own prompt while keeping agent kind + allowedTools", () => {

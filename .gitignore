@@ -3,7 +3,9 @@ dist/
 coverage/
 *.log
 
-# Local factory state (Appendix C): rows, events, artifacts, sqlite index
+# Legacy in-checkout factory state. Nothing writes here since TJ-1585 (state
+# lives in the XDG state dir, keyed by repo), but a checkout from before that
+# still has one until its owner deletes it, so keep it out of commits.
 .factory/
 
 # testbotpro generation work dir (ephemeral; committed specs/tests live in test/)
