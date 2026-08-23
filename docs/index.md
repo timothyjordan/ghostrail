@@ -39,6 +39,10 @@ built-in alternative to cron. `ghostrail triage` is a separate stage that
 decomposes large issues into ordered sub-issues (the agent writes a plan;
 ghostrail creates the sub-issues), enabled by a `[triage]` config section.
 
+For exactly what a tick does end to end, and how the `[guardrails]` levers
+interact (including combinations that quietly do nothing), see
+[how a tick works](ticks.md).
+
 ## Driving it from your coding agent
 
 `ghostrail skill` installs a `/ghostrail` agent skill into the coding agents you

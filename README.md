@@ -26,6 +26,11 @@ ghostrail respond                  # fold new human PR comments back into branch
 ghostrail board                    # watch runs at http://127.0.0.1:5050/
 ```
 
+`ghostrail run` does one tick and exits; `ghostrail watch --interval <dur>` and
+`ghostrail start --interval <dur>` run ticks on a loop. For exactly what a
+tick does end to end, and how the `[guardrails]` levers interact (including
+combinations that quietly do nothing), see [how a tick works](docs/ticks.md).
+
 ## Credentials
 
 Ghostrail reads its credentials from two dotenv-style files before every `run`,
