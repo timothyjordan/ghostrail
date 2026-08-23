@@ -26,7 +26,11 @@ one the template changed, then print the diff command for anything worth a look.
 A tick discovers eligible tracker items and, for each (up to a guardrail), claims
 it, provisions an isolated workspace, runs the agent, gates a successful change,
 and routes the outcome to a PR (done), back to a human (blocked/noop), or a
-reset (failed). Items run one at a time by default; set `[guardrails].concurrency`
+reset (failed). A repeatedly failing item is retried on a widening backoff
+rather than every tick, and after `[guardrails].max_failures` (or
+`max_transient_failures`, counted separately for provisioning errors and
+timeouts) it stops being claimed at all and is handed to a human instead.
+Items run one at a time by default; set `[guardrails].concurrency`
 to process several per tick. Above 1, `local-worktree` runs share your tool
 caches and the machine, while a container backend gives each run its own
 filesystem; `run` and `start` say which applies to your config. A separate `ghostrail respond` folds new human

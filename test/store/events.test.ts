@@ -259,6 +259,25 @@ describe("applyEvent", () => {
     });
     expect(second.summary).toBe("second");
   });
+
+  it("sets failureKind from outcome only when present", () => {
+    const withKind = applyEvent(emptyRow("r"), {
+      type: "outcome",
+      runId: "r",
+      ts: 1,
+      state: "failed",
+      failureKind: "transient",
+    });
+    expect(withKind.failureKind).toBe("transient");
+
+    const withoutKind = applyEvent(emptyRow("r"), {
+      type: "outcome",
+      runId: "r",
+      ts: 1,
+      state: "failed",
+    });
+    expect(withoutKind.failureKind).toBeUndefined();
+  });
 });
 
 describe("foldRun", () => {

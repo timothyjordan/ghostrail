@@ -1,4 +1,13 @@
 /**
+ * How a "failed" outcome should be weighed when deciding whether to retry: a
+ * `persistent` failure (a red gate, or the agent reporting one) means the
+ * agent's own work was wrong and a retry is likely to repeat it; a `transient`
+ * one (a provisioning error, a timeout) may just be flakiness and is worth a
+ * cheaper allowance. See `loop/retry.ts`.
+ */
+export type FailureKind = "transient" | "persistent";
+
+/**
  * The append-only event is the source of truth (research Appendix C). A run row
  * is a fold over its events, so a crashed mid-stage run still leaves a trail and
  * the row is always rebuildable. `ts` is an epoch-millis timestamp stamped by
@@ -33,6 +42,8 @@ export type RunEvent =
       state: string;
       error?: string;
       summary?: string;
+      /** Set only when `state` is "failed"; see {@link FailureKind}. */
+      failureKind?: FailureKind;
     };
 
 /** A sink the loop emits run events to. A no-op sink means "don't record". */
@@ -74,6 +85,8 @@ export interface RunRow {
   error?: string;
   /** The completion comment: blocked questions, a noop's reason, or a done run's summary. */
   summary?: string;
+  /** Set only when `state` is "failed"; see {@link FailureKind}. */
+  failureKind?: FailureKind;
   artifacts: ArtifactRef[];
   /** Epoch millis of the first and last events seen. */
   startedAt?: number;
@@ -132,6 +145,7 @@ export function applyEvent(row: RunRow, event: RunEvent): RunRow {
       next.state = event.state;
       if (event.error !== undefined) next.error = event.error;
       if (event.summary !== undefined) next.summary = event.summary;
+      if (event.failureKind !== undefined) next.failureKind = event.failureKind;
       break;
   }
   return next;

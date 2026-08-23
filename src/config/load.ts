@@ -13,6 +13,10 @@ import {
   DEFAULT_COMMIT_TYPE,
   DEFAULT_GUARDRAILS,
   DEFAULT_MANAGED_CHECKOUT,
+  DEFAULT_MAX_FAILURES,
+  DEFAULT_MAX_TRANSIENT_FAILURES,
+  DEFAULT_RETRY_BACKOFF_CAP_MS,
+  DEFAULT_RETRY_BACKOFF_MS,
   type EligibleFilter,
   type FactoryConfig,
   type GateConfig,
@@ -284,6 +288,20 @@ function validateGuardrails(ctx: Ctx, root: Record<string, unknown>): Guardrails
       "concurrency",
       "guardrails",
       DEFAULT_GUARDRAILS.concurrency,
+    ),
+    maxFailures: ctx.positiveNumber(table, "max_failures", "guardrails", DEFAULT_MAX_FAILURES),
+    maxTransientFailures: ctx.positiveNumber(
+      table,
+      "max_transient_failures",
+      "guardrails",
+      DEFAULT_MAX_TRANSIENT_FAILURES,
+    ),
+    retryBackoffMs: ctx.durationMs(table, "retry_backoff", "guardrails", DEFAULT_RETRY_BACKOFF_MS),
+    retryBackoffCapMs: ctx.durationMs(
+      table,
+      "retry_backoff_cap",
+      "guardrails",
+      DEFAULT_RETRY_BACKOFF_CAP_MS,
     ),
   };
 }

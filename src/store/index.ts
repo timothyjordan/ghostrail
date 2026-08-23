@@ -3,6 +3,7 @@ export {
   type ArtifactRef,
   emptyRow,
   type EventSink,
+  type FailureKind,
   foldRun,
   type GateStepRow,
   ROW_SCHEMA_VERSION,

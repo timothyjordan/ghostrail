@@ -55,6 +55,19 @@ concurrency = 1                # items worked at once per tick; 1 is sequential.
                                # caches and this machine; container gives each
                                # run its own filesystem. `run` and `start` say
                                # which applies to your config.
+max_failures = 3               # a red gate, or the agent itself reporting
+                               # failure, this many times in a row: stop
+                               # claiming the item and hand it to a human.
+max_transient_failures = 5     # same, but for failures that look like
+                               # flakiness (a provisioning error, a timeout) —
+                               # counted separately so a flake cannot spend
+                               # down the allowance a real dead end needs.
+retry_backoff = "10m"          # after a failure, wait at least this long
+                               # before retrying, doubling each consecutive
+                               # failure up to retry_backoff_cap. The tick
+                               # interval is a floor under this: discovery
+                               # only runs once per tick.
+retry_backoff_cap = "4h"
 
 [output]
 open_pr = true
