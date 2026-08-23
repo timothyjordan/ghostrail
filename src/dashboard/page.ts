@@ -6,6 +6,8 @@
  * box beside an inactive unit means "will start", not "running". Showing them
  * as one thing would be a lie the operator acts on.
  */
+import { STABILITY_NOTICE } from "../version.js";
+
 export const DASHBOARD_PAGE_HTML = `<!doctype html>
 <meta charset="utf-8">
 <title>ghostrails</title>
@@ -24,10 +26,12 @@ export const DASHBOARD_PAGE_HTML = `<!doctype html>
   .none { opacity: .55; font-size: .9em; margin: .6rem 0 0; }
   label { display: inline-flex; align-items: center; gap: .4rem; cursor: pointer; }
   .err { color: #b00; }
+  footer.notice { margin-top: 2rem; opacity: .55; font-size: .85em; }
 </style>
 <h1>ghostrails</h1>
 <p class="sub">The checkbox is what <code>ghostrail start</code> should bring up. The pill beside it is what is running right now.</p>
 <div id="list">loading…</div>
+<footer class="notice">${STABILITY_NOTICE}</footer>
 <script>
 const tok = new URLSearchParams(location.search).get("token");
 const api = (p) => p + (tok ? (p.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(tok) : "");

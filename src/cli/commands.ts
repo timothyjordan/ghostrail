@@ -108,7 +108,7 @@ import {
 import { FileStore } from "../store/file-store.js";
 import { triageTick } from "../triage/engine.js";
 import type { Scope } from "../vendor/skilltend/paths.js";
-import { VERSION } from "../version.js";
+import { STABILITY_NOTICE, VERSION } from "../version.js";
 import { type Asker, askOnTerminal, parseInstallOffers } from "./prompt.js";
 
 export interface CommandStreams {
@@ -1678,6 +1678,7 @@ export async function cmdInit(
   await registerGhostrail(repo, env, streams);
   streams.out("next: `ghostrail skill` installs the /ghostrail skill for your coding agent,\n");
   streams.out("      then run `/ghostrail customize` there to tailor the prompts to this repo\n");
+  streams.out(`${STABILITY_NOTICE}\n`);
   return 0;
 }
 
@@ -1822,6 +1823,7 @@ export async function cmdInstall(
   cwd = process.cwd(),
   deps: InstallDeps = {},
 ): Promise<number> {
+  streams.out(`${STABILITY_NOTICE}\n`);
   streams.out(`installing ghostrail@${VERSION} globally...\n`);
   const code = await npmInstallGlobal(VERSION);
   if (code !== 0) {

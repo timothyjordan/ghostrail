@@ -1,3 +1,5 @@
+import { STABILITY_NOTICE } from "../version.js";
+
 /** The self-contained board page: polls the read API and renders runs + stats. */
 export const PAGE_HTML = `<!doctype html>
 <html lang="en">
@@ -30,6 +32,7 @@ export const PAGE_HTML = `<!doctype html>
   .subtable td { padding: .15rem .5rem .15rem 0; border-bottom: none; }
   .detail-cell ul { margin: .25rem 0 0; padding-left: 1.2rem; }
   .toggle { font-size: .8rem; font-weight: normal; margin-left: .75rem; }
+  footer.notice { margin-top: 1.5rem; opacity: .6; font-size: .85em; }
 </style>
 </head>
 <body>
@@ -233,5 +236,6 @@ async function refresh() {
 refresh();
 setInterval(refresh, 5000);
 </script>
+<footer class="notice">${STABILITY_NOTICE}</footer>
 </body>
 </html>`;
