@@ -1677,9 +1677,30 @@ export async function cmdInit(
   }
   streams.out("\n");
   await registerGhostrail(repo, env, streams);
-  streams.out("next: `ghostrail skill` installs the /ghostrail skill for your coding agent,\n");
-  streams.out("      then run `/ghostrail customize` there to tailor the prompts to this repo\n");
+  streams.out(await initNextStepsHint(env, cwd));
   return 0;
+}
+
+/**
+ * The `next:` hint at the end of a plain `ghostrail init`. Skips telling the
+ * user to run `ghostrail skill` when it is already installed and current, so
+ * a repeat `init` does not repeat advice already followed. Detection reuses
+ * the same plan `ghostrail skill --check` reports on; any failure there is
+ * best-effort only and falls back to the original two-line hint rather than
+ * failing `init`, which already succeeded at scaffolding.
+ */
+async function initNextStepsHint(env: CommandEnv, cwd: string): Promise<string> {
+  const customizeOnly =
+    "next: run `/ghostrail customize` in your coding agent to tailor the prompts to this repo\n";
+  const installAndCustomize =
+    "next: `ghostrail skill` installs the /ghostrail skill for your coding agent,\n" +
+    "      then run `/ghostrail customize` there to tailor the prompts to this repo\n";
+  try {
+    const plan = await planSkillInstall(pathCtx(env, cwd), { scope: "global" });
+    return plan.upToDate ? customizeOnly : installAndCustomize;
+  } catch {
+    return installAndCustomize;
+  }
 }
 
 interface SkillFlags {
