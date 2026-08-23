@@ -41,6 +41,20 @@ export interface LoopDeps {
 
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
 
+/**
+ * Say plainly when a tick is running with an uncapped guardrail. "unlimited"
+ * never surfaces in a validation error, so the only place it is visible is
+ * here, and it has to be, so an uncapped run is never a silent surprise.
+ */
+function logUncappedGuardrails(logger: Logger, guardrails: GhostrailConfig["guardrails"]): void {
+  const uncapped: string[] = [];
+  if (guardrails.budgetUsdPerItem === "unlimited") uncapped.push("budget_usd_per_item");
+  if (guardrails.maxCostUsdPerRun === "unlimited") uncapped.push("max_cost_usd_per_run");
+  if (uncapped.length > 0) {
+    logger.warn(`uncapped guardrail(s): ${uncapped.join(", ")}, no spending limit enforced`);
+  }
+}
+
 /** Emit an event to the sink if present; recording never breaks a run. */
 async function emitEvent(sink: EventSink | undefined, event: RunEvent): Promise<void> {
   if (sink === undefined) return;
@@ -121,6 +135,7 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
     logger.info(
       `discovered ${eligible.length} eligible item(s), taking ${items.length} (concurrency ${concurrency})`,
     );
+    logUncappedGuardrails(logger, config.guardrails);
 
     // One budget for the whole tick, shared by every worker. Safe to share
     // because JS runs them on one thread: a charge cannot interleave with a
