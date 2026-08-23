@@ -160,6 +160,23 @@ later phase introduces.
   path-keyed exactly as it is today; nothing is rewritten until something else
   causes a write. The registry is advertised as hand-editable, so refusing to
   read yesterday's file would be the worst possible reading of that promise.
+- **And it still upgrades.** Loading a legacy entry is only half of backward
+  compatibility; the other half is that registering the same repo again finds
+  it. Looking an entry up by repo identity can never match one that has no
+  identity, so registration falls back to matching by path, and a hit is
+  upgraded in place by adding `repo` rather than appended alongside.
+
+  Order is part of the contract: **identity first, path second.** Two checkouts
+  of one repo must resolve to the identity match, not to whichever path is
+  looked at first.
+
+  An upgrade keeps the entry's `name`, `added`, and `watch`. `watch` especially:
+  re-registering must never switch a ghostrail back on that the operator
+  deliberately turned off.
+
+  Getting this wrong is not a cosmetic duplicate. Two entries for one repo each
+  get a service unit, and two units for one repo is the bug this whole change
+  exists to remove, arriving by way of the upgrade instead of a second clone.
 - Two entries claiming one identity stay a parse failure, for the same reason
   two claiming one path already are: it is a contradiction, not a preference.
 

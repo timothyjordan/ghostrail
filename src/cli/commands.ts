@@ -32,7 +32,14 @@ import {
   resolveWorkRepo,
   stateDirFor,
 } from "../factory/state.js";
-import { type Ghostrail, entryKey, findByKey, findByPath, upsert } from "../global/registry.js";
+import {
+  type Ghostrail,
+  entryKey,
+  findByPath,
+  findForRepoResolving,
+  replaceEntry,
+  upsert,
+} from "../global/registry.js";
 import { canonicalRepoId, localRepoId } from "../global/repo-id.js";
 import { GlobalStore, resolveGlobalDir } from "../global/store.js";
 import {
@@ -1383,17 +1390,27 @@ async function registerGhostrail(
       return;
     }
     const repoId = await resolveRepoId(path);
-    const existing = findByKey(entries, repoId);
+    const existing = await findForRepoResolving(entries, repoId, path, resolveRepoId);
     if (existing !== undefined) {
-      // A second checkout of a repo that already has a ghostrail. Adopt this
-      // checkout as the hint and say so, rather than adding a second ghostrail
-      // that would poll the same tracker query and race the first for its work.
-      if (existing.path === path) return;
-      await store.writeRegistry(upsert(entries, { ...existing, repo: repoId, path }));
-      streams.out(
-        `this repo already has the ghostrail "${existing.name}"; pointed it at this checkout\n` +
-          `  was: ${existing.path}\n  now: ${path}\n`,
-      );
+      // Everything the entry already carries survives, `watch` above all:
+      // re-registering must never switch a ghostrail back on that the operator
+      // deliberately turned off.
+      const adopted: Ghostrail = { ...existing, repo: repoId, path };
+      if (existing.repo === repoId && existing.path === path) return;
+      // By the entry's *old* key: adopting an identity re-keys it, so an
+      // ordinary upsert would append beside it rather than replace it.
+      await store.writeRegistry(replaceEntry(entries, entryKey(existing), adopted));
+      if (existing.repo === undefined) {
+        // Registered before repo identities existed. Adopting it here is the
+        // migration; appending instead would give one repo two entries and two
+        // service units, which is the failure this all exists to remove.
+        streams.out(`adopted the existing ghostrail "${existing.name}" for ${repoId}\n`);
+      } else {
+        streams.out(
+          `this repo already has the ghostrail "${existing.name}"; pointed it at this checkout\n` +
+            `  was: ${existing.path}\n  now: ${path}\n`,
+        );
+      }
       return;
     }
     const entry: Ghostrail = {
