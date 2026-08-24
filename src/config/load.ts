@@ -14,6 +14,8 @@ import {
   DEFAULT_COMMIT_TYPE,
   DEFAULT_GUARDRAILS,
   DEFAULT_MANAGED_CHECKOUT,
+  DEFAULT_RESPOND_EVERY_MS,
+  DEFAULT_TRIAGE_EVERY_MS,
   type EligibleFilter,
   type FactoryConfig,
   type GateConfig,
@@ -378,6 +380,21 @@ export function validateConfigObject(root: Record<string, unknown>): Result<Ghos
   return ctx.errors.length > 0 ? err(ctx.errors) : ok(config);
 }
 
+/**
+ * A stage's `every`: how often `watch` runs it. A duration string, or the
+ * literal `"off"` to leave the stage out of the watch loop entirely (the
+ * command still works by hand). Undefined means off.
+ */
+function validateEvery(
+  ctx: Ctx,
+  table: Record<string, unknown>,
+  path: string,
+  fallbackMs: number,
+): number | undefined {
+  if (table.every === "off") return undefined;
+  return ctx.durationMs(table, "every", path, fallbackMs);
+}
+
 /** Validate the optional `[respond]` block; undefined when absent. */
 function validateRespond(
   ctx: Ctx,
@@ -391,7 +408,8 @@ function validateRespond(
   }
   const prompt = ctx.requiredString(table, "prompt", "respond") ?? "";
   const ignoreAuthors = ctx.stringArray(table, "ignore_authors", "respond") ?? [];
-  return { prompt, ignoreAuthors };
+  const everyMs = validateEvery(ctx, table, "respond", DEFAULT_RESPOND_EVERY_MS);
+  return everyMs === undefined ? { prompt, ignoreAuthors } : { prompt, ignoreAuthors, everyMs };
 }
 
 /** Validate the optional `[triage]` block; undefined when absent. */
@@ -404,7 +422,8 @@ function validateTriage(ctx: Ctx, root: Record<string, unknown>): TriageConfig |
   }
   const prompt = ctx.requiredString(table, "prompt", "triage") ?? "";
   const eligible = validateEligible(ctx, table);
-  return { prompt, eligible };
+  const everyMs = validateEvery(ctx, table, "triage", DEFAULT_TRIAGE_EVERY_MS);
+  return everyMs === undefined ? { prompt, eligible } : { prompt, eligible, everyMs };
 }
 
 /**

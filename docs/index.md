@@ -32,7 +32,7 @@ asking for input never requires an interactive session. Items run one at a
 time by default; set `[guardrails].concurrency`
 to process several per tick. Above 1, `local-worktree` runs share your tool
 caches and the machine, while a container backend gives each run its own
-filesystem; `run` and `start` say which applies to your config. A separate `ghostrail respond` folds new human
+filesystem; `run` and `start` say which applies to your config. `ghostrail watch` runs the fix queue on its `--interval` and, when their sections are configured, the respond and triage passes on theirs (`[respond].every`, default 5m; `[triage].every`, default 30m; either can be `"off"`). One pass at a time per tick, since they share the global lock. `ghostrail start` installs a service that runs `watch`, so it covers all three. `ghostrail respond` folds new human
 comments, from the PR and from its tracker issue, back into the branch. A
 comment containing the phrase "resolve conflicts and merge" is the one
 exception to the human merge gate: it tells `respond` to resolve that PR's

@@ -28,6 +28,7 @@ import {
   runDoctor,
 } from "../doctor/index.js";
 import {
+  type BuildContext,
   buildLoopDeps,
   buildRespondDeps,
   buildTriageDeps,
@@ -79,6 +80,12 @@ import { fileControl } from "../loop/control.js";
 import { readControl } from "../loop/control.js";
 import { type LoopDeps, runTick } from "../loop/engine.js";
 import type { Logger } from "../loop/ports.js";
+import {
+  type PassIntervals,
+  type PassLastRun,
+  type PassName,
+  duePasses,
+} from "../loop/schedule.js";
 import { watchLoop } from "../loop/watch.js";
 import { GhHost, parseRepoSlug } from "../publish/gh.js";
 import { resolveIgnoredAuthors } from "../respond/authors.js";
@@ -242,6 +249,12 @@ interface LoopSetup {
   secrets: string[];
   /** This repo's state directory, so `watch` reads its pause flag from it. */
   stateDir: string;
+  /**
+   * The context the loop deps were built from, so `watch` can assemble the
+   * respond and triage passes from the same state dir, lock, and credentials
+   * instead of redoing the setup (TJ-1664).
+   */
+  ctx: BuildContext;
 }
 
 /**
@@ -276,18 +289,24 @@ async function prepareLoop(
   // of one repo running overlapping ticks: while the store lived inside each
   // checkout they took different locks and nothing serialized them.
   const lock = new FileLock(join(state.dir, "lock"), config.guardrails.claimTtlMs);
-  const deps = buildLoopDeps(config, {
+  const ctx: BuildContext = {
     repoPath: flags.repo,
     ...(work.path === undefined ? {} : { workRepoPath: work.path }),
     stateDir: state.dir,
     linearApiKey,
     lock,
     globalStore,
+    selfLogins: resolveIgnoredAuthors({
+      sourceKind: config.source.kind,
+      ...(config.respond === undefined ? {} : { configured: config.respond.ignoreAuthors }),
+      ...(env.GHOSTRAIL_SELF_LOGINS === undefined ? {} : { env: env.GHOSTRAIL_SELF_LOGINS }),
+    }),
     ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
     ...(repoSlug === undefined ? {} : { repoSlug }),
     logger: makeLogger(streams, secrets),
-  });
-  return { config, deps, secrets, stateDir: state.dir };
+  };
+  const deps = buildLoopDeps(config, ctx);
+  return { config, deps, secrets, stateDir: state.dir, ctx };
 }
 
 /** `ghostrail run`: drain eligible work once. */
@@ -339,6 +358,60 @@ export function parseWatchFlags(argv: readonly string[]): WatchFlags | undefined
 }
 
 /** `ghostrail watch`: run ticks on an interval until interrupted (no cron needed). */
+/** One pass `watch` can run, returning whatever its tick returns. */
+type PassRunner = () => Promise<unknown>;
+
+/**
+ * The passes this config can run under `watch`: the fix queue always, plus
+ * respond and triage when their sections are present. A section that fails to
+ * assemble (a triage source that isn't wired up yet, say) is reported once and
+ * left out, rather than throwing on every tick.
+ */
+function schedulablePasses(
+  setup: LoopSetup,
+  streams: CommandStreams,
+): Partial<Record<PassName, PassRunner>> {
+  const passes: Partial<Record<PassName, PassRunner>> = {
+    fix: () => runTick(setup.deps, setup.config),
+  };
+  if (setup.config.respond !== undefined) {
+    const { deps, config: respondConfig } = buildRespondDeps(setup.config, setup.ctx);
+    passes.respond = () => respondTick(deps, respondConfig);
+  }
+  if (setup.config.triage !== undefined) {
+    try {
+      const deps = buildTriageDeps(setup.config, setup.ctx);
+      passes.triage = () => triageTick(deps, setup.config);
+    } catch (error) {
+      streams.err(
+        `not watching triage: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    }
+  }
+  return passes;
+}
+
+/** The intervals for the passes that are actually wired up. */
+function intervalsOf(
+  config: GhostrailConfig,
+  passes: Partial<Record<PassName, PassRunner>>,
+): PassIntervals {
+  const intervals: PassIntervals = {};
+  if (passes.respond !== undefined && config.respond?.everyMs !== undefined) {
+    intervals.respond = config.respond.everyMs;
+  }
+  if (passes.triage !== undefined && config.triage?.everyMs !== undefined) {
+    intervals.triage = config.triage.everyMs;
+  }
+  return intervals;
+}
+
+/** The ", plus respond every 5m" tail of the watch banner. */
+function describeSchedule(passes: Partial<Record<PassName, PassRunner>>): string {
+  const extra = (["respond", "triage"] as const).filter((pass) => passes[pass] !== undefined);
+  return extra.length === 0 ? "" : `, plus ${extra.join(" and ")}`;
+}
+
 export async function cmdWatch(
   argv: readonly string[],
   streams: CommandStreams,
@@ -358,18 +431,47 @@ export async function cmdWatch(
   const onSignal = (): void => controller.abort();
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
-  streams.err(`watching every ${watch.intervalLabel}; press Ctrl-C to stop\n`);
+  const logger = makeLogger(streams, setup.secrets);
+  const passes = schedulablePasses(setup, streams);
+  streams.err(
+    `watching every ${watch.intervalLabel}${describeSchedule(passes)}; press Ctrl-C to stop\n`,
+  );
   try {
     const controlDir = setup.stateDir;
+    // In memory, for the life of this process: a restart re-runs every pass
+    // once, which is what someone restarting a daemon expects to happen.
+    const lastRunAt: PassLastRun = {};
     const ticks = await watchLoop({
       intervalMs: watch.intervalMs,
       signal: controller.signal,
-      logger: makeLogger(streams, setup.secrets),
+      logger,
       isEnabled: async () => (await readControl(controlDir)).enabled,
       ...(watch.maxTicks === undefined ? {} : { maxTicks: watch.maxTicks }),
       tick: async () => {
-        const result = await runTick(setup.deps, setup.config);
-        streams.out(`${redactSecrets(JSON.stringify(result, null, 2), setup.secrets)}\n`);
+        const due = duePasses({
+          now: Date.now(),
+          intervals: intervalsOf(setup.config, passes),
+          lastRunAt,
+        });
+        for (const pass of due) {
+          const run = passes[pass];
+          if (run === undefined) continue;
+          try {
+            const result = await run();
+            streams.out(
+              `${pass}: ${redactSecrets(JSON.stringify(result, null, 2), setup.secrets)}\n`,
+            );
+          } catch (error) {
+            // One broken pass must not disable the other two, and must not
+            // kill the loop. It still stamps lastRunAt below: a pass that
+            // fails fast would otherwise retry on every base tick, which for
+            // an agent-backed pass means spending money in a loop.
+            logger.warn(
+              `${pass} pass failed: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+          if (pass !== "fix") lastRunAt[pass] = Date.now();
+        }
       },
     });
     streams.err(`stopped after ${ticks} tick(s)\n`);
@@ -1127,7 +1229,7 @@ export async function cmdStart(
   }
 
   streams.out(
-    "\n`watch` ticks the fix queue only; `respond` and `triage` still need their own schedule\n",
+    "\n`watch` ticks the fix queue every interval, plus respond and triage on their own (`[respond].every`, `[triage].every`)\n",
   );
   return failed ? 1 : 0;
 }

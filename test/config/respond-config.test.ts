@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseConfig } from "../../src/config/index.js";
+import { DEFAULT_RESPOND_EVERY_MS, parseConfig } from "../../src/config/index.js";
 
 /**
  * A valid baseline config with NO `[respond]` block. Mirrors the shape of
@@ -62,7 +62,11 @@ describe("the optional [respond] config table", () => {
     const result = parseConfig(withRespond("prompts/respond.md"));
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.value.respond).toEqual({ prompt: "prompts/respond.md", ignoreAuthors: [] });
+    expect(result.value.respond).toEqual({
+      prompt: "prompts/respond.md",
+      ignoreAuthors: [],
+      everyMs: DEFAULT_RESPOND_EVERY_MS,
+    });
     expect(result.value.respond?.prompt).toBe("prompts/respond.md");
   });
 

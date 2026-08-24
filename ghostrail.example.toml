@@ -72,3 +72,6 @@ ignore_authors = ["linear"]    # comment authors respond never acts on. Respond
                                # because the Linear integration's linkback
                                # comment is the issue description, not feedback.
                                # GHOSTRAIL_SELF_LOGINS adds to this list too.
+every = "5m"                   # how often `watch` runs the respond pass.
+                               # "off" leaves it out of the watch loop while
+                               # keeping `ghostrail respond` usable by hand.

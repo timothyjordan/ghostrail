@@ -104,7 +104,7 @@ export const COMMANDS: readonly CommandHelp[] = [
     name: "watch",
     summary: "Run ticks on an interval until interrupted (no cron needed)",
     detail:
-      "Runs the same tick as `run` on a loop until interrupted, the built-in alternative to cron. It ticks the fix queue only: respond and triage still need their own schedule. A throwing tick is logged rather than fatal.",
+      'Runs the same tick as `run` on a loop until interrupted, the built-in alternative to cron. It also runs respond and triage when their config sections are present, each on its own interval (`[respond].every`, default 5m; `[triage].every`, default 30m; either can be `"off"`). A throwing pass is logged rather than fatal, and never stops the others.',
     usage: "ghostrail watch [options]",
     options: [
       ...REPO_FLAGS,
@@ -158,7 +158,7 @@ export const COMMANDS: readonly CommandHelp[] = [
     name: "start",
     summary: "Start ghostrails as user services, choosing which ones",
     detail:
-      "Offers each registered ghostrail, pre-answered from its watch flag, records your answers back to the registry, then installs and starts a user service for each one you chose and stops the ones you did not. The watch flag is the single record of what should be running, shared with `stop`, `status`, and the dashboard. Note that `watch` ticks the fix queue only: `respond` and `triage` still need their own schedule.",
+      "Offers each registered ghostrail, pre-answered from its watch flag, records your answers back to the registry, then installs and starts a user service for each one you chose and stops the ones you did not. The watch flag is the single record of what should be running, shared with `stop`, `status`, and the dashboard. The service runs `watch`, which ticks the fix queue every interval and runs respond and triage on their own (`[respond].every`, `[triage].every`).",
     usage: "ghostrail start [options]",
     options: [
       "  -a, --all             Start every registered ghostrail",

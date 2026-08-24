@@ -167,6 +167,7 @@ Enables `ghostrail respond`. Omit the whole section to leave it disabled.
 | --- | --- | --- | --- | --- |
 | `prompt` | string | path to a prompt file, relative to the config | none | yes, if `[respond]` is present |
 | `ignore_authors` | array of strings | comment authors respond never acts on | `[]` | no |
+| `every` | string | duration, or `"off"` | `"5m"` | no |
 
 Respond skips a comment when it carries ghostrail's hidden marker (so it never
 answers itself) or when its author is on the ignore list. The list it actually
@@ -192,6 +193,14 @@ Required by `ghostrail triage`; without it, that command has nothing to run.
 | --- | --- | --- | --- | --- |
 | `prompt` | string | path to a prompt file, relative to the config | none | yes, if `[triage]` is present |
 | `eligible` | inline table | same shape as [`[source.eligible]`](#sourceeligible) | `{ labels: [] }` | no |
+| `every` | string | duration, or `"off"` | `"30m"` | no |
+
+`every` is how often `ghostrail watch` runs the pass. `watch` ticks the fix
+queue on its own `--interval` and runs respond and triage on theirs, in one
+loop, one pass at a time (they share the global lock, so running them at once
+would just make them skip each other). Set `every = "off"` to leave a pass out
+of the watch loop while keeping the command usable by hand. A section that is
+absent entirely is never scheduled.
 
 ### A complete example
 
@@ -243,10 +252,12 @@ artifacts = ["style-guide"]     # optional: shared references staged into every 
 [respond]                       # optional: enables `ghostrail respond`
 prompt = "prompts/respond.md"
 ignore_authors = ["linear"]     # comment authors respond never acts on
+every = "5m"                    # how often `watch` runs it; "off" to exclude it
 
 [triage]                        # optional: required by `ghostrail triage`
 prompt = "prompts/triage.md"
 eligible = { state = "Todo", label = "triage", assignee = "unassigned" }
+every = "30m"                   # how often `watch` runs it; "off" to exclude it
 ```
 
 ## Credentials
