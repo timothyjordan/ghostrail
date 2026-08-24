@@ -17,7 +17,7 @@ export interface GhostrailView extends Ghostrail {
   /** Live unit state, e.g. `active`. `unknown` when no manager could be asked. */
   state: string;
   /** Most recent runs from this repo's state, newest first. */
-  runs: { runId: string; itemId?: string; state?: string; title?: string }[];
+  runs: { runId: string; itemId?: string; state?: string; title?: string; url?: string }[];
 }
 
 /** Everything the server needs, injected so it can be driven without a machine. */
@@ -90,6 +90,7 @@ export async function collectViews(
           ...(row.itemId === undefined ? {} : { itemId: row.itemId }),
           ...(row.state === undefined ? {} : { state: row.state }),
           ...(row.title === undefined ? {} : { title: row.title }),
+          ...(row.url === undefined ? {} : { url: row.url }),
         }));
       } catch {
         runs = [];

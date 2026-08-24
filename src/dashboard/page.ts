@@ -43,9 +43,14 @@ function render(ghostrails) {
     const el = document.createElement("div");
     el.className = "gr";
     const runs = g.runs.length
-      ? '<ul class="runs">' + g.runs.map((r) =>
-          "<li>" + esc(r.itemId || r.runId) + " — " + esc(r.state || "?") +
-          (r.title ? " — " + esc(r.title) : "") + "</li>").join("") + "</ul>"
+      ? '<ul class="runs">' + g.runs.map((r) => {
+          const label = esc(r.itemId || r.runId);
+          const item = r.url
+            ? '<a href="' + esc(r.url) + '" target="_blank" rel="noopener noreferrer">' + label + "</a>"
+            : label;
+          return "<li>" + item + " — " + esc(r.state || "?") +
+            (r.title ? " — " + esc(r.title) : "") + "</li>";
+        }).join("") + "</ul>"
       : '<p class="none">' + (g.health === "ok" ? "no runs yet" : esc(g.health)) + "</p>";
     el.innerHTML =
       '<div class="top">' +

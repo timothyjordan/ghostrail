@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { writeWorkspaceFile } from "../backend/fs.js";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, Guardrails } from "../config/schema.js";
@@ -10,6 +11,7 @@ import {
   type PrComment,
   gitStageAllArgs,
 } from "../publish/githost.js";
+import { type EventSink, emitEvent } from "../store/events.js";
 import { latestTimestamp, selectNewComments } from "./select.js";
 import type { WatermarkStore } from "./store.js";
 
@@ -30,6 +32,8 @@ export interface RespondDeps {
   /** Host path to the composed Claude profile, staged into the workspace. */
   claudeProfileDir?: string;
   logger?: Logger;
+  /** Optional run-event sink (the store). Omit to record nothing. */
+  events?: EventSink;
 }
 
 /** Match the issue id a branch was built for: `<prefix>/<team-number>[-slug]`. */
@@ -177,8 +181,31 @@ async function respondToPr(
     return { prNumber: pr.number, state: "noop" };
   }
 
+  const runId = randomUUID();
+  const item: WorkItem = {
+    id: `PR-${pr.number}`,
+    title: `respond to PR #${pr.number}`,
+    url: pr.url,
+  };
+
   let workspace: Workspace | undefined;
   try {
+    await emitEvent(deps.events, {
+      type: "claimed",
+      runId,
+      ts: Date.now(),
+      itemId: item.id,
+      title: item.title,
+      url: item.url,
+    });
+    await emitEvent(deps.events, {
+      type: "pr_opened",
+      runId,
+      ts: Date.now(),
+      prNumber: pr.number,
+      prUrl: pr.url,
+    });
+
     workspace = await deps.backend.provision({
       repoPath: deps.repoPath,
       baseBranch: pr.headBranch,
@@ -188,11 +215,6 @@ async function respondToPr(
     });
     await writeWorkspaceFile(deps.backend, workspace, FEEDBACK_PATH, renderFeedback(fresh));
 
-    const item: WorkItem = {
-      id: `PR-${pr.number}`,
-      title: `respond to PR #${pr.number}`,
-      url: pr.url,
-    };
     const outcome = await deps.agent.run({
       backend: deps.backend,
       workspace,
@@ -201,6 +223,18 @@ async function respondToPr(
       guardrails: config.guardrails,
     });
     const result = await routeRespond(deps, pr, workspace, outcome, logger);
+    await emitEvent(deps.events, {
+      type: "outcome",
+      runId,
+      ts: Date.now(),
+      state: result.state,
+      ...(result.state === "failed" && result.summary !== undefined
+        ? { error: result.summary }
+        : {}),
+      ...(result.state !== "failed" && result.summary !== undefined
+        ? { summary: result.summary }
+        : {}),
+    });
 
     const mark = latestTimestamp(fresh);
     if (mark !== undefined) await deps.watermarks.set(pr.number, mark);
@@ -208,6 +242,13 @@ async function respondToPr(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn(`respond #${pr.number}: errored: ${message}`);
+    await emitEvent(deps.events, {
+      type: "outcome",
+      runId,
+      ts: Date.now(),
+      state: "failed",
+      error: message,
+    });
     return { prNumber: pr.number, state: "failed", summary: message };
   } finally {
     if (workspace !== undefined) {

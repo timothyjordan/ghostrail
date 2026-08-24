@@ -14,6 +14,7 @@ import {
   type RespondDeps,
   respondTick,
 } from "../../src/respond/index.js";
+import type { RunEvent } from "../../src/store/index.js";
 
 const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false };
 
@@ -169,5 +170,111 @@ describe("respondTick", () => {
     );
     expect(results[0]?.state).toBe("noop");
     expect(posted[0]?.body).toContain("No changes were needed");
+  });
+});
+
+describe("respondTick event emission", () => {
+  it("emits nothing to the store when there are no fresh comments", async () => {
+    const own: PrComment = {
+      author: "ghostrail-bot",
+      body: `hi ${GHOSTRAIL_MARKER}`,
+      createdAt: "2026-01-01T00:00:00Z",
+    };
+    const { host } = fakeHost([own], [PR]);
+    const { backend } = fakeBackend();
+    const events: RunEvent[] = [];
+    await respondTick(
+      {
+        ...deps(host, backend, { status: "noop" }),
+        events: { emit: vi.fn(async (e) => void events.push(e)) },
+      },
+      config,
+    );
+    expect(events).toEqual([]);
+  });
+
+  it("emits claimed, pr_opened, and a responded outcome for a successful pass", async () => {
+    const { host } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
+    const { backend } = fakeBackend();
+    const agent = {
+      run: vi.fn(async () => ({ status: "done" as const, summary: "done tweaking" })),
+    };
+    const events: RunEvent[] = [];
+    await respondTick(
+      {
+        repoPath: "/repo",
+        host,
+        backend,
+        agent,
+        watermarks: new MemoryWatermarkStore(),
+        events: { emit: vi.fn(async (e) => void events.push(e)) },
+      },
+      config,
+    );
+
+    expect(events.map((e) => e.type)).toEqual(["claimed", "pr_opened", "outcome"]);
+    expect(events[0]).toMatchObject({ itemId: "PR-7", title: "respond to PR #7", url: PR.url });
+    expect(events[1]).toMatchObject({ prNumber: 7, prUrl: PR.url });
+    expect(events[2]).toMatchObject({ state: "responded", summary: "done tweaking" });
+    // Every event shares one runId, so the store folds them into a single row.
+    const runIds = new Set(events.map((e) => e.runId));
+    expect(runIds.size).toBe(1);
+  });
+
+  it("puts a blocked result's questions on the outcome event as summary, not error", async () => {
+    const { host } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
+    const { backend } = fakeBackend();
+    const events: RunEvent[] = [];
+    await respondTick(
+      {
+        ...deps(host, backend, { status: "blocked", questions: "which one?" }),
+        events: { emit: vi.fn(async (e) => void events.push(e)) },
+      },
+      config,
+    );
+    const outcome = events.find((e) => e.type === "outcome");
+    expect(outcome).toMatchObject({ state: "blocked", summary: "which one?" });
+    expect(outcome && "error" in outcome ? outcome.error : undefined).toBeUndefined();
+  });
+
+  it("emits a failed outcome event with the error message when provisioning throws", async () => {
+    const { host } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
+    const backend: Backend = {
+      kind: "fake",
+      provision: vi.fn(async () => {
+        throw new Error("no space left on device");
+      }),
+      exec: vi.fn(async () => ok),
+      stream: vi.fn(async () => ok),
+      teardown: vi.fn(async () => {}),
+    };
+    const agent = { run: vi.fn(async () => ({ status: "done" as const, summary: "x" })) };
+    const events: RunEvent[] = [];
+    const results = await respondTick(
+      {
+        repoPath: "/repo",
+        host,
+        backend,
+        agent,
+        watermarks: new MemoryWatermarkStore(),
+        events: { emit: vi.fn(async (e) => void events.push(e)) },
+      },
+      config,
+    );
+
+    expect(results[0]).toMatchObject({ state: "failed", summary: "no space left on device" });
+    expect(events.map((e) => e.type)).toEqual(["claimed", "pr_opened", "outcome"]);
+    expect(events[2]).toMatchObject({ state: "failed", error: "no space left on device" });
+  });
+
+  it("records nothing when RespondDeps has no events sink", async () => {
+    const { host } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
+    const { backend } = fakeBackend();
+    // No `events` field at all; respondTick must not throw reaching for it.
+    const results = await respondTick(
+      deps(host, backend, { status: "done", summary: "x" }),
+      config,
+    );
+    expect(results[0]?.state).toBe("responded");
   });
 });

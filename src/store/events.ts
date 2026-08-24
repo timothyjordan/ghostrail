@@ -5,7 +5,16 @@
  * the emitter.
  */
 export type RunEvent =
-  | { type: "claimed"; runId: string; ts: number; itemId: string; title?: string; kind?: string }
+  | {
+      type: "claimed";
+      runId: string;
+      ts: number;
+      itemId: string;
+      title?: string;
+      kind?: string;
+      /** The tracker item's URL (or, for a respond pass, the PR it responded to). */
+      url?: string;
+    }
   | { type: "provisioned"; runId: string; ts: number; backend: string; branch: string }
   | {
       type: "agent_finished";
@@ -40,6 +49,23 @@ export interface EventSink {
   emit(event: RunEvent): Promise<void>;
 }
 
+/**
+ * Emit an event to a sink if one is present, swallowing whatever it throws.
+ *
+ * Shared by every caller that emits run events (the fix loop, the respond
+ * pass) so recording a run's history is never allowed to be the reason the
+ * run itself fails: a store that is briefly unwritable should cost a row, not
+ * a result.
+ */
+export async function emitEvent(sink: EventSink | undefined, event: RunEvent): Promise<void> {
+  if (sink === undefined) return;
+  try {
+    await sink.emit(event);
+  } catch {
+    // recording is best-effort
+  }
+}
+
 export interface GateStepRow {
   name: string;
   exitCode: number;
@@ -61,6 +87,8 @@ export interface RunRow {
   itemId?: string;
   title?: string;
   kind?: string;
+  /** The tracker item's URL (or, for a respond pass, the PR it responded to). */
+  url?: string;
   backend?: string;
   branch?: string;
   /** Final outcome state (done/blocked/failed/noop/skipped), once known. */
@@ -108,6 +136,7 @@ export function applyEvent(row: RunRow, event: RunEvent): RunRow {
       next.itemId = event.itemId;
       if (event.title !== undefined) next.title = event.title;
       if (event.kind !== undefined) next.kind = event.kind;
+      if (event.url !== undefined) next.url = event.url;
       break;
     case "provisioned":
       next.backend = event.backend;

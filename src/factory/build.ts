@@ -194,6 +194,7 @@ export function buildRespondDeps(
     watermarks: new FileWatermarkStore(join(ctx.stateDir, "watermarks.json")),
     // Fold in tracker (Linear) comments too, not just PR comments.
     source: buildSource(config, ctx),
+    events: new FileStore(ctx.stateDir),
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
   };

@@ -3,7 +3,7 @@ import type { Backend, Workspace } from "../backend/types.js";
 import type { GhostrailConfig } from "../config/schema.js";
 import { stageArtifacts } from "../global/stage.js";
 import type { GlobalStore } from "../global/store.js";
-import type { EventSink, RunEvent } from "../store/events.js";
+import { type EventSink, emitEvent } from "../store/events.js";
 import { branchName } from "./branch.js";
 import { type RunBudget, createRunBudget } from "./budget.js";
 import { mapWithConcurrency } from "./concurrency.js";
@@ -40,16 +40,6 @@ export interface LoopDeps {
 }
 
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
-
-/** Emit an event to the sink if present; recording never breaks a run. */
-async function emitEvent(sink: EventSink | undefined, event: RunEvent): Promise<void> {
-  if (sink === undefined) return;
-  try {
-    await sink.emit(event);
-  } catch {
-    // recording is best-effort
-  }
-}
 
 /** Emit the gate steps, PR, and outcome captured in a finished item's result. */
 async function recordResult(
@@ -181,6 +171,7 @@ async function runItem(
       ts: Date.now(),
       itemId: item.id,
       title: item.title,
+      ...(item.url === undefined ? {} : { url: item.url }),
     });
 
     const source = config.factory.source;
