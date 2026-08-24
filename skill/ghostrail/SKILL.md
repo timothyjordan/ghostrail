@@ -5,7 +5,7 @@ user-invocable: true
 argument-hint: "[customize | init | update | doctor | status | run | respond | triage]"
 license: Apache-2.0
 metadata:
-  version: 0.5.0
+  version: 0.7.0
 allowed-tools:
   - Read
   - Write
@@ -66,9 +66,24 @@ this tailors them to *this* repo. Never guess: read before proposing.
    - `[gate].commands` — mirroring CI exactly.
    - `[source]` — the team/project/label/assignee filters, if you can tell what
      they should be. Ask rather than invent tracker identifiers.
-4. **Do not touch** `[output].auto_merge` (it must stay `false`) or invent
+4. **Managed regions are structural. Never edit inside one.** A scaffolded
+   prompt marks the parts ghostrail owns:
+
+   ```markdown
+   <!-- ghostrail:managed id="result-contract" -->
+   ...ghostrail's text...
+   <!-- /ghostrail:managed -->
+   ```
+
+   Rewrite anything *outside* those markers freely: that is the whole point of
+   customize. Inside one, change nothing, and never move, rename, reorder, or
+   delete a marker. Those regions are how `<GR> init --update` carries a later
+   template fix into this repo without touching your wording; editing one turns
+   a silent merge into a conflict you have to port by hand forever after. If a
+   managed region genuinely blocks this repo, say so rather than editing it.
+5. **Do not touch** `[output].auto_merge` (it must stay `false`) or invent
    credentials.
-5. **Never run `<GR> run`, `<GR> triage`, or `<GR> respond` to check your edits.**
+6. **Never run `<GR> run`, `<GR> triage`, or `<GR> respond` to check your edits.**
    Those act on real tracker items, per the confirm-first rule under **run ·
    respond · triage** below, and that rule has no "just checking" exception:
    zero eligible items still means the command executed for real. If you want
@@ -112,18 +127,69 @@ Carry a template improvement into a repo that has customized its prompts. Run:
 <GR> init <template> --update
 ```
 
-It writes only files this repo never edited (proved by the baseline in
-`ghostrail.template.json`), and it never touches a customized file. For those it
-prints **signals**: what the template gained that the repo's copy lacks.
+It does as much as it can prove, in three steps.
+
+**Files this repo never edited** (proved by the baseline in
+`ghostrail.template.json`) are taken whole.
+
+**Managed regions inside a customized file are merged in place.** A region the
+repo never edited is rewritten from the template, and a region the template
+added is inserted. The file's editable text is never touched, and the file's own
+baseline is deliberately not re-recorded, so the customization stays protected.
+
+**Everything left over is reported**, as before: the placeholders and result
+fields the template gained that the repo's copy still lacks.
 
 ```
   ghostrail/prompts/resolve-issue.md
-    customized, and the template gained:
-      placeholder   {{description}}
-      result field  "testPlan"
+    customized:
+      updated         result-contract
+      inserted        prior-discussion
+      edited locally  item  (left alone; port it by hand)
+      placeholder     {{description}}
 ```
 
-Placing those is your job, and it is not a text merge. A customized prompt can
+The first two lines already happened; you do not need to do anything about them
+beyond telling the user. The rest is your job, and it is not a text merge.
+
+`edited locally` means someone edited inside a region ghostrail owns, so it was
+left alone rather than overwritten. Port the template's version of that region
+into the repo's copy by hand, keeping any local change that was deliberate. It
+keeps being reported until the region matches the template exactly.
+
+`unplaceable` means the template added a region and this file shares no managed
+region to anchor it against.
+
+`adopting regions: N/M` means the file has markers but no recorded baselines
+yet, so nothing could be merged. See **adopting regions** below.
+
+### Adopting regions in a repo that predates them
+
+A prompt scaffolded before regions existed has no markers, so `--update` says
+nothing about them and behaves exactly as it always did. Getting such a repo
+onto regions is a one-time guided pass, and it is incremental: you do not have
+to finish it in one go.
+
+1. **Add the markers**, around the text in the repo's copy that already
+   corresponds to each region. Read the template's copy to see the region ids
+   and what each one covers, then wrap the repo's own equivalent text. Do not
+   reword anything while doing this; you are only marking boundaries.
+2. **Bring each managed region to the template's current text.** This is the
+   same hand port the signal report has always asked for, done once. Keep the
+   repo's wording *outside* the markers; inside them, the template's text wins,
+   because that is what ghostrail is taking ownership of.
+3. **Re-run `<GR> init <template> --update`.** Every region that now matches the
+   template is recorded, and the report says how many. Regions you have not
+   ported yet are simply reported again.
+
+The useful part is that step 3 does not need step 2 to be complete. As soon as
+*one* region matches, that file has baselines, so a region the template added
+gets inserted automatically on the next run and only the regions you actually
+still differ on keep asking for attention. Repeat until the file reports
+`customized, nothing to take`.
+
+Never do this by taking the template's whole file. That throws away the
+customization, which is the thing the whole design exists to protect. A customized prompt can
 be a near-total rewrite that still needs the same one-line addition, so port the
 **intent**, not the template's wording:
 
@@ -138,6 +204,10 @@ be a near-total rewrite that still needs the same one-line addition, so port the
    deliberate. Your diff should be as small as the signal count implies.
 5. Re-run `<GR> init <template> --update` and confirm it now reports
    `customized, nothing to take`.
+
+Never place a signal by editing inside a managed region, and never delete a
+marker to make a report go away. The markers are what make the next update a
+merge instead of another hand port.
 
 Verify a placeholder actually renders before anyone spends a run on it:
 

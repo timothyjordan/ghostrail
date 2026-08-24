@@ -27,13 +27,14 @@ export const COMMANDS: readonly CommandHelp[] = [
     name: "init",
     summary: "Scaffold a repo from a template (code, content)",
     detail:
-      "Writes ghostrail.toml and the prompts into a repo, skipping anything that already exists. Pick code for a code repo gated by CI, or content for a writing repo with no code gate. Afterwards, run /ghostrail customize in your coding agent to tailor the prompts and gate commands to the codebase. Later, when a ghostrail release improves a template, `--update` carries what it can into your repo and names what your customized prompts still need.",
+      "Writes ghostrail.toml and the prompts into a repo, skipping anything that already exists. Pick code for a code repo gated by CI, or content for a writing repo with no code gate. Afterwards, run /ghostrail customize in your coding agent to tailor the prompts and gate commands to the codebase. Later, when a ghostrail release improves a template, `--update` carries what it can into your repo: files you never edited, plus the managed regions inside prompts you did edit, leaving your own wording alone. Whatever it cannot merge, it names.",
     usage: "ghostrail init <template> [options]",
     options: [
       "  -C, --repo <path>     Repo to scaffold into (default: cwd)",
       "      --diff            Report how your files differ from the template",
-      "      --update          Take template changes you never edited, and name",
-      "                        what your customized prompts are missing",
+      "      --update          Take template changes you never edited, merge the",
+      "                        managed regions of prompts you did, and name the",
+      "                        rest",
       "      --force           Overwrite existing files (destroys your edits)",
     ],
   },

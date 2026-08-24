@@ -64,6 +64,7 @@ import {
   missingSignals,
   repoPathFor,
 } from "../init/drift.js";
+import { mergeRegions, parseRegions, regionHashes } from "../init/regions.js";
 import {
   type FileStatus,
   classify,
@@ -1502,11 +1503,19 @@ async function promptPathsAt(configPath: string): Promise<PromptPaths | undefine
  * `ghostrail init <template> --update`: take the template changes this repo
  * never edited, and name what a customized file is missing.
  *
- * Two jobs split by whether the answer is mechanical. A file still matching its
- * recorded baseline was never touched, so a changed template can overwrite it.
- * A file the repo edited is never written; instead the placeholders and result
- * fields the template gained are named, because that is what every hand port has
- * actually consisted of, and the skill places them in the repo's own wording.
+ * Three jobs, ordered by how much can be proved.
+ *
+ * A file still matching its recorded baseline was never touched, so a changed
+ * template can overwrite it whole.
+ *
+ * A file the repo edited is never overwritten, but the managed regions inside
+ * it can be rewritten in place (TJ-1539): ghostrail owns those outright, so
+ * their current text is irrelevant to producing the new text. A region the repo
+ * edited is left alone and reported, never silently discarded.
+ *
+ * Whatever is left is named, not written: the placeholders and result fields
+ * the template gained, which is what every hand port consisted of before
+ * regions existed, and the skill places them in the repo's own wording.
  */
 async function applyTemplateUpdate(
   template: string,
@@ -1525,8 +1534,11 @@ async function applyTemplateUpdate(
   streams.out(`comparing against ${template} @ ${VERSION}\n\n`);
 
   const written: Record<string, string> = {};
+  const writtenRegions: Record<string, Record<string, string>> = {};
   let pending = 0;
   let took = 0;
+  let mergedRegions = 0;
+  let mergedFiles = 0;
 
   for (const rel of rels) {
     const key = manifestKey(rel);
@@ -1567,31 +1579,92 @@ async function applyTemplateUpdate(
       continue;
     }
 
-    // Customized, or no baseline to prove otherwise. Never written.
-    const signals = missingSignals(current ?? "", templateContent);
-    if (isClean(signals)) {
-      streams.out(`  ${repoRel}\n    customized, nothing to take\n`);
-      continue;
+    // Customized, or no baseline to prove otherwise. The file as a whole is
+    // never written, but the regions ghostrail owns inside it can be (TJ-1539).
+    let text = current ?? "";
+    const lines: string[] = [];
+    const recordedRegions = manifest?.regions?.[key];
+    const merged = mergeRegions(text, templateContent, recordedRegions);
+
+    if ("error" in merged) {
+      // Malformed markers on either side. Write nothing and fall back to the
+      // signal report, which is always available and always safe.
+      lines.push(`      markers unusable: ${merged.error}`);
+    } else if (recordedRegions === undefined && merged.conflicted.length > 0) {
+      // Every region is unprovable for the same one reason, so say it once
+      // rather than per region. Report progress, not just the problem: a
+      // region already matching the template IS recorded by this run, so the
+      // count climbs as regions are ported and the advice cannot loop.
+      //
+      // Pointing at a bare `init` here would loop forever: it keeps a
+      // customized file rather than overwriting it, so it never records a
+      // baseline for the one file that needs one.
+      const adopted = Object.keys(merged.hashes).length;
+      const total = adopted + merged.conflicted.length;
+      lines.push(`      adopting regions: ${adopted}/${total} match the template and are recorded`);
+      lines.push("      bring the rest to the template's text and re-run; each one that matches");
+      lines.push("      is recorded, and merges on its own from then on");
+      pending++;
+      if (adopted > 0) writtenRegions[key] = merged.hashes;
+    } else {
+      for (const id of merged.updated) lines.push(`      updated         ${id}`);
+      for (const id of merged.inserted) lines.push(`      inserted        ${id}`);
+      for (const id of merged.conflicted) {
+        lines.push(`      edited locally  ${id}  (left alone; port it by hand)`);
+        pending++;
+      }
+      for (const id of merged.unplaceable) {
+        lines.push(`      unplaceable     ${id}  (no shared region to anchor to)`);
+        pending++;
+      }
+      if (merged.updated.length + merged.inserted.length > 0) {
+        text = merged.text;
+        await writeFile(join(repo, repoRel), text, "utf8");
+        mergedRegions += merged.updated.length + merged.inserted.length;
+        mergedFiles++;
+        // Region baselines only. Recording the merged file's whole-file hash
+        // would make `classify` call it `upstream-changed` on the next run,
+        // and that branch overwrites the file, destroying the customization
+        // this path exists to protect.
+        writtenRegions[key] = merged.hashes;
+      } else if (Object.keys(merged.hashes).length > 0) {
+        writtenRegions[key] = merged.hashes;
+      }
     }
-    streams.out(`  ${repoRel}\n    customized, and the template gained:\n`);
+
+    // Whatever the regions did or could not do, the editable remainder can
+    // still be missing a signal. Read it off the merged text so a placeholder
+    // just delivered by a region is not reported as still missing.
+    const signals = missingSignals(text, templateContent);
     for (const name of signals.placeholders) {
-      streams.out(`      placeholder   {{${name}}}\n`);
+      lines.push(`      placeholder     {{${name}}}`);
       pending++;
     }
     for (const name of signals.fields) {
-      streams.out(`      result field  "${name}"\n`);
+      lines.push(`      result field    "${name}"`);
       pending++;
     }
+
+    if (lines.length === 0) {
+      streams.out(`  ${repoRel}\n    customized, nothing to take\n`);
+      continue;
+    }
+    streams.out(`  ${repoRel}\n    customized:\n${lines.join("\n")}\n`);
   }
 
-  if (Object.keys(written).length > 0) {
-    await writeManifest(repo, mergeManifest(manifest, template, VERSION, written));
+  if (Object.keys(written).length > 0 || Object.keys(writtenRegions).length > 0) {
+    await writeManifest(repo, mergeManifest(manifest, template, VERSION, written, writtenRegions));
   }
 
   await registerGhostrail(repo, env, streams);
 
   streams.out("\n");
   if (took > 0) streams.out(`took ${took} file(s) you had not edited\n`);
+  if (mergedRegions > 0) {
+    streams.out(
+      `merged ${mergedRegions} managed region(s) into ${mergedFiles} customized file(s)\n`,
+    );
+  }
   if (pending === 0) {
     streams.out("nothing needs placing by hand\n");
     return 0;
@@ -1684,6 +1757,21 @@ export async function cmdInit(
   // current content would later read as "never edited", which is worse than
   // admitting the baseline is unknown.
   const baselines: Record<string, string> = {};
+  const regionBaselines: Record<string, Record<string, string>> = {};
+
+  /**
+   * Record the per-region baselines for a file whose content provably IS the
+   * template's. Without this a repo would customize its editable text, hit the
+   * region path on the next `--update`, find nothing recorded, and be told
+   * every untouched region is a local edit. The merge would then almost never
+   * fire, which is the entire feature.
+   */
+  const recordRegions = (key: string, content: string): void => {
+    const parsed = parseRegions(content);
+    if (!parsed.ok || parsed.regions.length === 0) return;
+    regionBaselines[key] = regionHashes(parsed.regions);
+  };
+
   try {
     const existing = await readManifest(repo);
     for (const rel of await scaffoldFiles(srcDir)) {
@@ -1702,6 +1790,7 @@ export async function cmdInit(
           const current = await readIfPresent(to);
           if (current !== undefined && hashContent(current) === templateHash) {
             baselines[key] = templateHash;
+            recordRegions(key, content);
           }
         }
         continue;
@@ -1710,8 +1799,12 @@ export async function cmdInit(
       await writeFile(to, content, "utf8");
       written.push(rel);
       baselines[key] = templateHash;
+      recordRegions(key, content);
     }
-    await writeManifest(repo, mergeManifest(existing, template, VERSION, baselines));
+    await writeManifest(
+      repo,
+      mergeManifest(existing, template, VERSION, baselines, regionBaselines),
+    );
   } catch (error) {
     streams.err(`init failed: ${error instanceof Error ? error.message : String(error)}\n`);
     return 1;
