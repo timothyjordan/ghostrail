@@ -88,6 +88,13 @@ export function hasAllLabels(labels: string[], required: string[]): boolean {
   return required.every((name) => labels.includes(name));
 }
 
+/**
+ * The relation type that means "the issue on the other side blocks this one".
+ * `ELIGIBLE_ISSUES_QUERY` cannot ask the server for only these (the connection
+ * takes no filter), so the selection is narrowed here instead.
+ */
+const BLOCKS_RELATION_TYPE = "blocks";
+
 function parseBlockerRefs(raw: unknown, required: string[]): BlockerRef[] {
   if (!isRecord(raw)) return [];
   const nodes = raw.nodes;
@@ -95,6 +102,10 @@ function parseBlockerRefs(raw: unknown, required: string[]): BlockerRef[] {
   const out: BlockerRef[] = [];
   for (const node of nodes) {
     if (!isRecord(node) || !isRecord(node.issue)) continue;
+    // Strict on purpose: only a relation that says it is a `blocks` relation
+    // blocks anything. A node with no type is not assumed to be one, because
+    // guessing wrong here stalls an item behind a merely `related` issue.
+    if (node.type !== BLOCKS_RELATION_TYPE) continue;
     const issue = node.issue;
     const { identifier } = issue;
     if (typeof identifier !== "string") continue;

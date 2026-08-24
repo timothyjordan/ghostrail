@@ -39,6 +39,7 @@
     "test:unit": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
+    "schema:linear": "node scripts/linear-schema-snapshot.mjs",
     "prepublishOnly": "pnpm lint && pnpm typecheck && pnpm test:unit && pnpm build"
   },
   "devDependencies": {
@@ -46,6 +47,7 @@
     "@playwright/test": "^1.62.1",
     "@types/node": "^22.10.2",
     "fast-check": "^4.9.0",
+    "graphql": "^17.0.2",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
   },

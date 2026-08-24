@@ -4,6 +4,47 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **The eligible-issues query was invalid GraphQL, so every Linear tick failed.**
+  `ELIGIBLE_ISSUES_QUERY` asked `Issue.inverseRelations` for a `filter`
+  argument. Linear's schema gives that connection paging arguments and no
+  filter, so the document failed validation and the whole tick returned
+  `Linear HTTP 400` before it ever looked at the queue. No Linear-backed factory
+  picked up an issue on 0.16.0 or 0.17.0 (TJ-1660).
+
+  The connection is now fetched unfiltered, each relation node carries its
+  `type`, and the `blocks` ones are selected from the response. Strictly: a node
+  that does not say it is a `blocks` relation is not treated as one, so a
+  `related` or `duplicate` issue cannot stall an item.
+
+  Two things let this ship. Every Linear test fakes the requester, so a document
+  was only ever checked against a payload written to match it, which is
+  circular. And a failed request threw away the server's explanation. Both are
+  fixed below.
+
+- **Linear HTTP errors now say what went wrong.** A non-ok response threw
+  `Linear HTTP <status>` and discarded the body, where Linear had put the actual
+  reason (for a validation failure, the exact field and argument at fault).
+  Watching a factory fail every five minutes told an operator a number and
+  nothing else. The status and the body (truncated) are both in the message now
+  (TJ-1661).
+
+### Added
+
+- **Every Linear document is checked against Linear's real schema.**
+  `scripts/linear-schema-snapshot.mjs` introspects the live API, validates every
+  document in `LINEAR_DOCUMENTS`, and writes the slice it uses to
+  `test/fixtures/linear-schema.graphql`. The suite validates against that
+  snapshot offline, so a query Linear would reject fails in `pnpm test:unit`
+  instead of in production. Regenerate it when you add or change a document:
+
+  ```
+  pnpm build && LINEAR_API_KEY=... pnpm schema:linear
+  ```
+
 ## [0.17.0] - 2026-08-24
 
 ### Added

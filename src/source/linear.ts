@@ -19,6 +19,47 @@ export type LinearRequester = (
 
 export const LINEAR_ENDPOINT = "https://api.linear.app/graphql";
 
+/** How much of a failed response body to keep in the thrown error message. */
+const ERROR_BODY_LIMIT = 500;
+
+/**
+ * The human-readable half of a GraphQL `errors` array: the `message` of each
+ * entry, joined.
+ *
+ * Linear wraps the sentence an operator needs in `locations` and `extensions`
+ * and escapes its inner quotes, so the raw body reads as noise and the part
+ * that names the broken field is what the truncation drops. Returns undefined
+ * when `raw` is not a GraphQL error array, so a caller can fall back to the
+ * body as sent.
+ */
+function graphqlErrorMessages(raw: unknown): string | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const messages: string[] = [];
+  for (const entry of raw) {
+    if (entry === null || typeof entry !== "object") continue;
+    const message = (entry as { message?: unknown }).message;
+    if (typeof message === "string" && message.length > 0) messages.push(message);
+  }
+  return messages.length > 0 ? messages.join("; ") : undefined;
+}
+
+/** The most legible account of a failed response body that the body supports. */
+function describeErrorBody(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return "";
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return trimmed.slice(0, ERROR_BODY_LIMIT);
+  }
+  const messages =
+    parsed !== null && typeof parsed === "object"
+      ? graphqlErrorMessages((parsed as { errors?: unknown }).errors)
+      : undefined;
+  return (messages ?? trimmed).slice(0, ERROR_BODY_LIMIT);
+}
+
 /**
  * A default requester over `fetch`, authenticating with a Linear personal API
  * key (sent verbatim in the Authorization header, per Linear's API).
@@ -35,11 +76,25 @@ export function createFetchRequester(
       body: JSON.stringify({ query, variables }),
     });
     if (!response.ok) {
-      throw new Error(`Linear HTTP ${response.status}`);
+      // Linear puts the reason in the body: a validation failure names the
+      // exact field and argument at fault. Dropping it leaves an operator with
+      // a bare status repeated every tick and nothing to act on (TJ-1661).
+      // A body that cannot be read is not itself the error, so the status is
+      // still reported either way.
+      const detail = await response.text().catch(() => "");
+      const described = describeErrorBody(detail);
+      throw new Error(
+        `Linear HTTP ${response.status}${described.length > 0 ? `: ${described}` : ""}`,
+      );
     }
     const body = (await response.json()) as { data?: unknown; errors?: unknown };
-    if (body.errors !== undefined) {
-      throw new Error(`Linear GraphQL error: ${JSON.stringify(body.errors)}`);
+    // An empty `errors` array is not an error. The GraphQL spec says the entry
+    // should be absent when nothing was raised, but a server that sends `[]`
+    // anyway describes a success, and failing on it would throw an error whose
+    // whole content is `[]`.
+    const failed = graphqlErrorMessages(body.errors);
+    if (failed !== undefined) {
+      throw new Error(`Linear GraphQL error: ${failed}`);
     }
     return (body.data ?? {}) as Record<string, unknown>;
   };
@@ -60,21 +115,29 @@ interface IssueNode {
 }
 
 /**
- * `inverseRelations(type: blocks)` on an issue is the incoming side of a
- * `blocks` relation: the issues that block it (see `IssueRelationCreate`
+ * `inverseRelations` on an issue is the incoming side of its relations: for a
+ * `blocks` relation, the issues that block it (see `IssueRelationCreate`
  * below, which always creates the relation from the blocker's side). Fetched
  * on both roots and children so `resolveEpicDependencies` can gate readiness
  * on them (TJ-1638); a query whose fake payload omits these fields (every
  * existing test) parses to no children and no blockers, which is exactly the
  * pre-TJ-1638 behavior.
+ *
+ * The connection is unfiltered because Linear's `Issue.inverseRelations` takes
+ * no `filter` argument, only paging. Asking for one is not a narrower query,
+ * it is a query the server rejects at validation: it made every tick fail with
+ * `Linear HTTP 400` for two releases (TJ-1660). So each node carries its
+ * `type` and `parseBlockerRefs` keeps the `blocks` ones, which is also what
+ * stops a `related` or `duplicate` relation from being read as a blocker.
  */
 export const ELIGIBLE_ISSUES_QUERY = `
 query EligibleIssues($filter: IssueFilter!, $first: Int!) {
   issues(filter: $filter, first: $first, orderBy: updatedAt) {
     nodes {
       id identifier title url description
-      inverseRelations(filter: { type: { eq: blocks } }) {
+      inverseRelations(first: 50) {
         nodes {
+          type
           issue {
             id identifier
             state { type }
@@ -88,8 +151,9 @@ query EligibleIssues($filter: IssueFilter!, $first: Int!) {
           id identifier title url description
           state { name type }
           assignee { id email }
-          inverseRelations(filter: { type: { eq: blocks } }) {
+          inverseRelations(first: 50) {
             nodes {
+              type
               issue {
                 id identifier
                 state { type }
@@ -262,6 +326,29 @@ query IssueHistory($id: String!) {
     }
   }
 }`;
+
+/**
+ * Every GraphQL document this module sends, by operation name.
+ *
+ * Exported so one test can check all of them against Linear's schema instead
+ * of each one being trusted because it looks right. A document that only ever
+ * meets a fake requester is never told it is invalid: `ELIGIBLE_ISSUES_QUERY`
+ * asked `inverseRelations` for an argument it does not have, every test passed,
+ * and every real tick failed for two releases (TJ-1660).
+ *
+ * Add a document here when you add one, or it ships unchecked.
+ */
+export const LINEAR_DOCUMENTS: Readonly<Record<string, string>> = {
+  EligibleIssues: ELIGIBLE_ISSUES_QUERY,
+  Bootstrap: BOOTSTRAP_QUERY,
+  IssueCreate: ISSUE_CREATE,
+  IssueChildren: ISSUE_CHILDREN_QUERY,
+  IssueRelationCreate: ISSUE_RELATION_CREATE,
+  IssueUpdate: ISSUE_UPDATE,
+  CommentCreate: COMMENT_CREATE,
+  IssueComments: ISSUE_COMMENTS_QUERY,
+  IssueHistory: ISSUE_HISTORY_QUERY,
+};
 
 /** One assignment-relevant issue-history entry. */
 export interface HistoryEntry {
