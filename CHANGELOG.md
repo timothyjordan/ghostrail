@@ -4,6 +4,29 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Browser tests for the board page.** TJ-1642 put Playwright in the repo and
+  covered the dashboard; the per-repo board, which is where the twirl-down
+  detail actually shipped, still had none. It also carries behavior the
+  dashboard does not have at all: a stats strip, a run/pause checkbox that is
+  the board's one write route, and per-run detail fetched lazily when a row is
+  expanded rather than rendered from the listing.
+
+  Twenty-three specs now cover it, including the stats strip's real numbers, a
+  run with no recorded state showing as in progress, the artifact link actually
+  returning the artifact's bytes, and the checkbox leaving its value alone when
+  the board cannot change the flag. That last one runs against a second fixture
+  board built without a control, which is a documented configuration rather
+  than a contrivance: a board that cannot reach the flag reports the ghostrail
+  as running and refuses to change it.
+
+  Both fixtures now boot from one process. Two `webServer` entries start
+  concurrently and only one can own the build, so the other would race `tsc`
+  and import a half-written `dist`.
+
 ## [0.16.0] - 2026-08-24
 
 ### Added

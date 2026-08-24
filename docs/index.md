@@ -102,8 +102,8 @@ cannot resolve reports unknown status without affecting the others.
 ## Running the tests
 
 `pnpm test:unit` runs the unit and property suites. `pnpm test:e2e` runs the
-Playwright specs, which drive the dashboard page in a real browser against a
-fixture that serves fixed data: no `gh`, no GitHub credentials, and no
+Playwright specs, which drive the board and dashboard pages in a real browser
+against fixtures that serve fixed data: no `gh`, no GitHub credentials, and no
 registered ghostrails needed. The fixture builds the package before it starts,
 so the specs always run against current source. First run on a new machine
 needs `pnpm exec playwright install chromium`.
