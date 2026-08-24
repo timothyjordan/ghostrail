@@ -4,7 +4,7 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.17.1] - 2026-08-24
 
 ### Fixed
 
@@ -29,8 +29,20 @@ All notable changes to ghostrail are documented here. The format follows
   `Linear HTTP <status>` and discarded the body, where Linear had put the actual
   reason (for a validation failure, the exact field and argument at fault).
   Watching a factory fail every five minutes told an operator a number and
-  nothing else. The status and the body (truncated) are both in the message now
-  (TJ-1661).
+  nothing else. The status and the server's explanation are both in the message
+  now, truncated so an HTML error page cannot flood a log that repeats every
+  tick (TJ-1661).
+
+  When the body is a GraphQL error envelope, the `message` fields are lifted out
+  of it. Linear escapes the inner quotes of the sentence that names the broken
+  field and wraps it in `locations` and `extensions`, so pasting the body in raw
+  put the useful part behind noise and inside the truncation.
+
+- **An empty `errors` array on a 200 is no longer an error.** The guard tested
+  for the key's presence, so a response carrying `errors: []` threw an error
+  whose entire content was `[]`. The GraphQL spec says the entry should be
+  absent when nothing was raised, but a server that sends an empty array is
+  describing a success.
 
 ### Added
 
