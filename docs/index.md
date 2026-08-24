@@ -80,7 +80,7 @@ name. `ghostrail install` does the CLI and the skill in one step, and
   Which one to use, and what each actually isolates: [choosing a backend](backends.md).
 - **Gate** — the oracle: your CI commands, run in the workspace.
 
-## The board's run detail
+## Run detail
 
 Every row on the board's summary table twirls open into the run's full detail:
 the gate step results, the error or comment text ghostrail posted back to the
@@ -90,6 +90,23 @@ each linked back to GitHub — through `gh`, refreshed on the same interval as
 the rest of the page. `gh` needs to be installed and authenticated for that
 part; without it, or without an `origin` remote `gh` can resolve, everything
 else on the board still works, and PR status just reports as unknown.
+
+The cross-ghostrail dashboard (`ghostrail dashboard`, and what `ghostrail
+start` brings up) shows the same detail for every ghostrail at once. Each
+ghostrail gets the same summary table, each row twirls open the same way, and
+runs with a PR get the same live GitHub state. The difference is which repo a
+row belongs to: the dashboard resolves that per ghostrail from the registry, so
+one dashboard can show CI for several repos, and a ghostrail whose repo `gh`
+cannot resolve reports unknown status without affecting the others.
+
+## Running the tests
+
+`pnpm test:unit` runs the unit and property suites. `pnpm test:e2e` runs the
+Playwright specs, which drive the dashboard page in a real browser against a
+fixture that serves fixed data: no `gh`, no GitHub credentials, and no
+registered ghostrails needed. The fixture builds the package before it starts,
+so the specs always run against current source. First run on a new machine
+needs `pnpm exec playwright install chromium`.
 
 ## Viewing the board from another machine
 
