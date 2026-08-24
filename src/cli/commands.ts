@@ -50,6 +50,7 @@ import {
 } from "../global/registry.js";
 import { canonicalRepoId, localRepoId } from "../global/repo-id.js";
 import { GlobalStore, resolveGlobalDir } from "../global/store.js";
+import { isTempPath } from "../global/tempdir.js";
 import {
   DEFAULT_FACTORY_IMAGE,
   dockerBuildArgs,
@@ -1428,10 +1429,21 @@ async function registerGhostrail(
   repo: string,
   env: CommandEnv,
   streams: CommandStreams,
+  forceRegister = false,
 ): Promise<void> {
   const store = globalStoreFor(env);
   const path = resolve(repo);
   try {
+    if (!forceRegister && (await isTempPath(path, env))) {
+      // `watch` defaults to true and, for a repo with no remote, `path` is the
+      // identity: registering here would switch on a service unit pointed at a
+      // directory that is going to vanish. Scaffolding still happened; only the
+      // registry write is skipped, and said plainly rather than silently.
+      streams.out(
+        `not registered: ${path} looks like a temp directory\n  run \`ghostrail init <template> --register\` to register it anyway\n`,
+      );
+      return;
+    }
     const entries = await store.readRegistry();
     if (entries === undefined) {
       streams.err(
@@ -1523,6 +1535,7 @@ async function applyTemplateUpdate(
   repo: string,
   streams: CommandStreams,
   env: CommandEnv,
+  register: boolean,
 ): Promise<number> {
   const manifest = await readManifest(repo);
   const rels = await scaffoldFiles(srcDir);
@@ -1656,7 +1669,7 @@ async function applyTemplateUpdate(
     await writeManifest(repo, mergeManifest(manifest, template, VERSION, written, writtenRegions));
   }
 
-  await registerGhostrail(repo, env, streams);
+  await registerGhostrail(repo, env, streams, register);
 
   streams.out("\n");
   if (took > 0) streams.out(`took ${took} file(s) you had not edited\n`);
@@ -1676,12 +1689,15 @@ async function applyTemplateUpdate(
 }
 
 /**
- * `ghostrail init <template> [--repo <path>] [--force|--diff|--update]`: scaffold
- * `ghostrail.toml` and `prompts/` from a quickstart template. Safe for a fresh OR
- * an existing repo: existing files are left untouched (skipped) unless `--force`
- * is given. `--diff` reports drift instead of writing anything, and `--update`
- * takes the template changes this repo never edited while naming what a
- * customized file is missing.
+ * `ghostrail init <template> [--repo <path>] [--force|--diff|--update] [--register]`:
+ * scaffold `ghostrail.toml` and `prompts/` from a quickstart template. Safe for a
+ * fresh OR an existing repo: existing files are left untouched (skipped) unless
+ * `--force` is given. `--diff` reports drift instead of writing anything, and
+ * `--update` takes the template changes this repo never edited while naming what
+ * a customized file is missing.
+ *
+ * Registration is skipped, not just the write, when the target looks like a
+ * temp directory (TJ-1654); `--register` registers it anyway.
  */
 export async function cmdInit(
   argv: readonly string[],
@@ -1694,6 +1710,7 @@ export async function cmdInit(
   let force = false;
   let diff = false;
   let update = false;
+  let register = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = argv[i + 1];
@@ -1706,6 +1723,8 @@ export async function cmdInit(
       diff = true;
     } else if (arg === "--update") {
       update = true;
+    } else if (arg === "--register") {
+      register = true;
     } else if (arg !== undefined && !arg.startsWith("-")) {
       template ??= arg;
     }
@@ -1713,7 +1732,7 @@ export async function cmdInit(
 
   if (template === undefined || !(TEMPLATES as readonly string[]).includes(template)) {
     streams.err(
-      `usage: ghostrail init <template> [--repo <path>] [--force|--diff|--update]\ntemplates: ${TEMPLATES.join(", ")}\n`,
+      `usage: ghostrail init <template> [--repo <path>] [--force|--diff|--update] [--register]\ntemplates: ${TEMPLATES.join(", ")}\n`,
     );
     return 1;
   }
@@ -1731,7 +1750,7 @@ export async function cmdInit(
   const srcDir = join(templatesDir(), template);
   if (update) {
     try {
-      return await applyTemplateUpdate(template, srcDir, repo, streams, env);
+      return await applyTemplateUpdate(template, srcDir, repo, streams, env, register);
     } catch (error) {
       streams.err(
         `init --update failed: ${error instanceof Error ? error.message : String(error)}\n`,
@@ -1817,7 +1836,7 @@ export async function cmdInit(
     );
   }
   streams.out("\n");
-  await registerGhostrail(repo, env, streams);
+  await registerGhostrail(repo, env, streams, register);
   streams.out(await initNextStepsHint(env, cwd));
   return 0;
 }
