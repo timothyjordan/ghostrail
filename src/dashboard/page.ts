@@ -136,7 +136,8 @@ function detailHtml(path, r) {
   if (r.prNumber !== undefined) parts.push(prStatusHtml(prStatus.get(rowKey(path, r.runId))));
   parts.push(
     "<div class=muted>started " + esc(fmtWhen(r.startedAt)) +
-    ", finished " + esc(fmtWhen(r.finishedAt)) + "</div>",
+    (r.finishedAt ? ", finished " + esc(fmtWhen(r.finishedAt)) : ", still running") +
+    "</div>",
   );
   return parts.join("");
 }
