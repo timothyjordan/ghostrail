@@ -227,6 +227,38 @@ plain way converts it in place: the repo's own `ghostrail.toml` and `prompts/`
 are removed once their content is safely scaffolded into the greenroom
 directory.
 
+### Using this with Greenroom
+
+The name comes from [Greenroom](https://github.com/jesserobbins/greenroom) by
+Jesse Robbins, a skill that keeps private design docs, drafts, and review notes
+in a private repo sitting beside the public one. Greenroom lays a project out as
+two sibling repos under a plain parent folder:
+
+```
+~/src/myproject/
+├── myproject-public/     # the repo ghostrail runs in
+└── myproject-private/    # the green room
+```
+
+If you already work that way, point `--greenroom` at a directory inside the
+private repo, and the factory's config and prompts land in source control you
+already have:
+
+```bash
+cd ~/src/myproject/myproject-public
+ghostrail init code --greenroom ../myproject-private/ghostrail
+```
+
+`init` records that as an absolute path in `.ghostrail-config`. To make the
+pointer work on any machine that uses the same layout, edit it to the
+repo-relative form (`../myproject-private/ghostrail`): a pointer that is not
+absolute resolves against the repo, so `..` reaches its sibling.
+
+The two tools do not overlap and neither needs the other installed. Greenroom
+manages the private repo and the writing that goes in it. Ghostrail only reads a
+`ghostrail.toml` and a `prompts/` directory from wherever you point it, and does
+not care what else lives there.
+
 ## Global artifacts
 
 Shared references (writing guidelines, formats, strategy) live once in your
