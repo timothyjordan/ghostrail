@@ -19,7 +19,12 @@ import { parseDuration } from "../config/duration.js";
 import { parseConfig, parseMergedConfig } from "../config/load.js";
 import type { ConfigError } from "../config/result.js";
 import type { GhostrailConfig } from "../config/schema.js";
-import { type DashboardDeps, createDashboardServer, defaultStateDir } from "../dashboard/index.js";
+import {
+  type DashboardDeps,
+  MERGE_TRIGGER_COMMENT,
+  createDashboardServer,
+  defaultStateDir,
+} from "../dashboard/index.js";
 import {
   type DoctorDeps,
   hasFailure,
@@ -662,6 +667,16 @@ function dashboardDeps(env: CommandEnv, manager: ServiceManager): DashboardDeps 
     // whole dashboard, with PR status reported as unavailable.
     prStatus: async (entry, prNumber) =>
       new GhHost(repoGhRunner(entry.path), await slugFor(entry)).getPrStatus(prNumber),
+    // Posts the same trigger comment a human typing "resolve conflicts and
+    // merge" by hand would; the next respond pass does the actual work (see
+    // specs/dashboard-review-mode.spec.md). A machine with no `gh` and no
+    // credentials still serves the whole dashboard; the route just answers
+    // 503 rather than failing to start.
+    mergeTrigger: async (entry, prNumber) =>
+      new GhHost(repoGhRunner(entry.path), await slugFor(entry)).postComment(
+        prNumber,
+        MERGE_TRIGGER_COMMENT,
+      ),
     readRegistry: () => store.readRegistry(),
     writeRegistry: (entries) => store.writeRegistry(entries),
     health: ghostrailHealth,

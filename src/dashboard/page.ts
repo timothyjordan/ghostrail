@@ -48,6 +48,10 @@ export const DASHBOARD_PAGE_HTML = `<!doctype html>
   .detail-cell ul { margin: .25rem 0 0; padding-left: 1.2rem; }
   .subtable { border-collapse: collapse; margin-top: .25rem; }
   .subtable td { padding: .15rem .5rem .15rem 0; border-bottom: none; }
+  .review { margin-left: auto; font-size: .85em; }
+  .merge-row { display: flex; align-items: center; gap: .5rem; }
+  .merge-btn { font: inherit; }
+  .merge-status { font-size: .85em; opacity: .8; }
 </style>
 <h1>ghostrails</h1>
 <p class="sub">The checkbox is what <code>ghostrail start</code> should bring up. The pill beside it is what is running right now.</p>
@@ -125,6 +129,13 @@ function prStatusHtml(status) {
   return parts.join("");
 }
 
+function mergeButtonHtml(path, r) {
+  if (r.prNumber === undefined) return "";
+  return "<div class='merge-row'><button class='merge-btn' type='button' data-path='" + esc(path) +
+    "' data-run='" + esc(r.runId) + "'>resolve conflicts and merge</button>" +
+    "<span class='merge-status'></span></div>";
+}
+
 function detailHtml(path, r) {
   const parts = [];
   parts.push(
@@ -147,6 +158,7 @@ function detailHtml(path, r) {
       "<div><b>PR</b> <a href='" + esc(r.prUrl) + "'" + NEWTAB + ">" + esc(r.prUrl) + "</a></div>",
     );
   }
+  parts.push(mergeButtonHtml(path, r));
   parts.push(artifactsHtml(path, r.artifacts));
   if (r.prNumber !== undefined) parts.push(prStatusHtml(prStatus.get(rowKey(path, r.runId))));
   parts.push(
@@ -200,6 +212,7 @@ function render(ghostrails) {
     "<span class='name'>" + esc(g.name) + "</span>" +
     "<span class='pill'>" + esc(g.state) + "</span>" +
     "<span class='path'>" + esc(g.path) + "</span>" +
+    "<a class='review' href='" + esc(api("review?path=" + enc(g.path))) + "'>review</a>" +
     "</div>" + runsHtml(g, gi) + "</div>"
   ).join("");
 }
@@ -237,11 +250,34 @@ function toggle(path, runId, buttonId) {
   if (expanded.has(k)) refreshPrStatus();
 }
 
+async function postMerge(path, runId, button) {
+  const status = button.parentElement.querySelector(".merge-status");
+  button.disabled = true;
+  if (status) status.textContent = "posting…";
+  try {
+    const res = await fetch(
+      api("/api/merge?path=" + enc(path) + "&run=" + enc(runId)),
+      { method: "POST" },
+    );
+    const data = await res.json();
+    if (!res.ok || data.posted !== true) throw new Error(data.error || res.statusText);
+    if (status) status.textContent = "posted — the next respond pass will pick it up";
+  } catch (err) {
+    if (status) status.textContent = "failed: " + err.message;
+    button.disabled = false;
+  }
+}
+
 const list = document.getElementById("list");
 
 list.addEventListener("click", (e) => {
-  const btn = e.target.closest(".twirl");
-  if (btn) toggle(btn.dataset.path, btn.dataset.run, btn.id);
+  const twirlBtn = e.target.closest(".twirl");
+  if (twirlBtn) {
+    toggle(twirlBtn.dataset.path, twirlBtn.dataset.run, twirlBtn.id);
+    return;
+  }
+  const mergeBtn = e.target.closest(".merge-btn");
+  if (mergeBtn) postMerge(mergeBtn.dataset.path, mergeBtn.dataset.run, mergeBtn);
 });
 
 list.addEventListener("change", async (e) => {

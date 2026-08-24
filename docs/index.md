@@ -116,6 +116,21 @@ row belongs to: the dashboard resolves that per ghostrail from the registry, so
 one dashboard can show CI for several repos, and a ghostrail whose repo `gh`
 cannot resolve reports unknown status without affecting the others.
 
+A run's detail panel, wherever it appears, also carries a "resolve conflicts
+and merge" button for a run that opened a PR. Clicking it posts the same
+trigger comment a human typing that phrase would, so the next `ghostrail
+respond` (or `watch`) tick does the actual conflict resolution and merge; the
+button itself never merges anything.
+
+## Review mode
+
+Each ghostrail's header line on the dashboard has a "review" link, which opens
+one ghostrail's runs one at a time (`/review?path=<ghostrail path>`) with Prev
+and Next to step through its whole history, not just the five most recent runs
+the summary table shows. It is scoped to the one ghostrail it was opened from;
+there is no cross-ghostrail review feed. Each run's full detail, including the
+merge button, is the same information the twirl-down panel shows.
+
 ## Running the tests
 
 `pnpm test:unit` runs the unit and property suites. `pnpm test:e2e` runs the

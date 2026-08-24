@@ -123,6 +123,27 @@ describe("the dashboard page", () => {
     expect(html).toContain("https://github.com/o/r/pull/7");
   });
 
+  it("links each ghostrail's header line to review mode scoped to that ghostrail", () => {
+    page.ctx.render([ghostrail([row()])]);
+    const html = page.html();
+    expect(html).toContain("<a class='review' href='review?path=%2Frepos%2Fdemo'>review</a>");
+  });
+
+  it("shows a resolve-conflicts-and-merge button in the detail panel when the run has a PR", () => {
+    page.ctx.render([ghostrail([row()])]);
+    page.ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
+    const html = page.html();
+    expect(html).toContain("class='merge-btn'");
+    expect(html).toContain("resolve conflicts and merge");
+    expect(html).toContain("data-run='abcdef1234567890'");
+  });
+
+  it("shows no merge button when the run never opened a PR", () => {
+    page.ctx.render([ghostrail([row({ prNumber: undefined, prUrl: undefined })])]);
+    page.ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
+    expect(page.html()).not.toContain("merge-btn");
+  });
+
   it("links an artifact at the ghostrail it belongs to", () => {
     page.ctx.render([ghostrail([row()])]);
     page.ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
