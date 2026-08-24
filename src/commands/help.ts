@@ -36,6 +36,9 @@ export const COMMANDS: readonly CommandHelp[] = [
       "                        managed regions of prompts you did, and name the",
       "                        rest",
       "      --force           Overwrite existing files (destroys your edits)",
+      "      --repoint         Move an already-registered ghostrail's entry to",
+      "                        this checkout (default: report the mismatch and",
+      "                        leave the registry alone)",
     ],
   },
   {
