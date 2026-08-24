@@ -113,7 +113,8 @@ function detailBodyHtml(row) {
   parts.push(artifactsHtml(row.artifacts));
   parts.push(
     "<div class=muted>started " + esc(fmtWhen(row.startedAt)) +
-    ", finished " + esc(fmtWhen(row.finishedAt)) + "</div>",
+    (row.finishedAt ? ", finished " + esc(fmtWhen(row.finishedAt)) : ", still running") +
+    "</div>",
   );
   return parts.join("");
 }

@@ -293,6 +293,14 @@ test("the in-progress run's panel shows what it has recorded so far", async ({ p
   await expect(panel).toContainText("gr/tj-104");
 });
 
+test("the in-progress run's panel says it is still running, not a dangling 'finished' (TJ-1650)", async ({
+  page,
+}) => {
+  const panel = await expand(page, RUNS.going.title);
+  await expect(panel).toContainText(/still running/i);
+  await expect(panel).not.toContainText(/,\s*finished\b/i);
+});
+
 test("a merged PR shows as merged, with its CI check", async ({ page }) => {
   const panel = await expand(page, RUNS.merged.title);
 

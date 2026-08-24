@@ -181,6 +181,22 @@ describe("the dashboard page", () => {
     expect(page.html()).toContain("PR status unknown: gh: command not found");
   });
 
+  it("says when a finished run finished", () => {
+    page.ctx.render([ghostrail([row()])]);
+    page.ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
+    const html = page.html();
+    expect(html).toContain(", finished ");
+    expect(html).not.toContain(", still running");
+  });
+
+  it("says a run with no finish time is still running, not a dangling 'finished' (TJ-1650)", () => {
+    page.ctx.render([ghostrail([row({ finishedAt: undefined })])]);
+    page.ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
+    const html = page.html();
+    expect(html).toContain(", still running");
+    expect(html).not.toContain(", finished");
+  });
+
   it("collapses an expanded row again", () => {
     page.ctx.render([ghostrail([row()])]);
     page.ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");

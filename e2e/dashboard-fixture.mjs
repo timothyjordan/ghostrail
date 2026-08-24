@@ -89,6 +89,14 @@ const RUNS = {
       backend: "container",
       summary: "The branch already carried this change.",
     }),
+    row({
+      runId: "aaaaaaaa-0000-0000-0000-000000000005",
+      itemId: "TJ-104",
+      title: "Still going",
+      backend: "container",
+      branch: "gr/tj-104",
+      finishedAt: undefined,
+    }),
   ],
   "/repos/beta": [
     row({
