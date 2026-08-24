@@ -5,7 +5,7 @@ user-invocable: true
 argument-hint: "[customize | init | update | doctor | status | run | respond | triage]"
 license: Apache-2.0
 metadata:
-  version: 0.6.0
+  version: 0.7.0
 allowed-tools:
   - Read
   - Write
@@ -158,9 +158,38 @@ into the repo's copy by hand, keeping any local change that was deliberate. It
 keeps being reported until the region matches the template exactly.
 
 `unplaceable` means the template added a region and this file shares no managed
-region to anchor it against, which usually means the file predates markers
-entirely. Adopting them means taking the template's copy of the file, or adding
-the markers by hand around the text that already corresponds to each region. A customized prompt can
+region to anchor it against.
+
+`adopting regions: N/M` means the file has markers but no recorded baselines
+yet, so nothing could be merged. See **adopting regions** below.
+
+### Adopting regions in a repo that predates them
+
+A prompt scaffolded before regions existed has no markers, so `--update` says
+nothing about them and behaves exactly as it always did. Getting such a repo
+onto regions is a one-time guided pass, and it is incremental: you do not have
+to finish it in one go.
+
+1. **Add the markers**, around the text in the repo's copy that already
+   corresponds to each region. Read the template's copy to see the region ids
+   and what each one covers, then wrap the repo's own equivalent text. Do not
+   reword anything while doing this; you are only marking boundaries.
+2. **Bring each managed region to the template's current text.** This is the
+   same hand port the signal report has always asked for, done once. Keep the
+   repo's wording *outside* the markers; inside them, the template's text wins,
+   because that is what ghostrail is taking ownership of.
+3. **Re-run `<GR> init <template> --update`.** Every region that now matches the
+   template is recorded, and the report says how many. Regions you have not
+   ported yet are simply reported again.
+
+The useful part is that step 3 does not need step 2 to be complete. As soon as
+*one* region matches, that file has baselines, so a region the template added
+gets inserted automatically on the next run and only the regions you actually
+still differ on keep asking for attention. Repeat until the file reports
+`customized, nothing to take`.
+
+Never do this by taking the template's whole file. That throws away the
+customization, which is the thing the whole design exists to protect. A customized prompt can
 be a near-total rewrite that still needs the same one-line addition, so port the
 **intent**, not the template's wording:
 

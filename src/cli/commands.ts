@@ -1591,14 +1591,21 @@ async function applyTemplateUpdate(
       // signal report, which is always available and always safe.
       lines.push(`      markers unusable: ${merged.error}`);
     } else if (recordedRegions === undefined && merged.conflicted.length > 0) {
-      // Every region is unprovable for the same one reason. Say it once, with
-      // the fix, instead of repeating it per region.
-      lines.push(
-        `      ${merged.conflicted.length} managed region(s), but no recorded baselines for this file`,
-      );
-      lines.push(`      run \`ghostrail init ${template}\` once to adopt them, then re-run`);
+      // Every region is unprovable for the same one reason, so say it once
+      // rather than per region. Report progress, not just the problem: a
+      // region already matching the template IS recorded by this run, so the
+      // count climbs as regions are ported and the advice cannot loop.
+      //
+      // Pointing at a bare `init` here would loop forever: it keeps a
+      // customized file rather than overwriting it, so it never records a
+      // baseline for the one file that needs one.
+      const adopted = Object.keys(merged.hashes).length;
+      const total = adopted + merged.conflicted.length;
+      lines.push(`      adopting regions: ${adopted}/${total} match the template and are recorded`);
+      lines.push("      bring the rest to the template's text and re-run; each one that matches");
+      lines.push("      is recorded, and merges on its own from then on");
       pending++;
-      if (Object.keys(merged.hashes).length > 0) writtenRegions[key] = merged.hashes;
+      if (adopted > 0) writtenRegions[key] = merged.hashes;
     } else {
       for (const id of merged.updated) lines.push(`      updated         ${id}`);
       for (const id of merged.inserted) lines.push(`      inserted        ${id}`);
