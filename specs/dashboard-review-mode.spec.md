@@ -30,6 +30,11 @@ dashboard, find the PR or the tracker issue, and type the sentence by hand.
 - The review mode it opens is scoped to that one ghostrail: it is reached from
   a specific ghostrail's row and never mixes runs from more than one ghostrail
   into a single sequence. It does not exist as a cross-ghostrail feed.
+- The review link keeps the tab it is clicked in. It is the one link the
+  dashboard renders that does not leave the dashboard, so TJ-1653's
+  new-tab rule (which exists so following a link off the dashboard does not
+  lose the dashboard) does not apply to it: review mode carries its own link
+  back, and opening it in a second tab would strand the first one.
 
 ### The review page (`src/dashboard/review-page.ts`, served by `src/dashboard/server.ts`)
 
@@ -52,6 +57,13 @@ dashboard, find the PR or the tracker issue, and type the sentence by hand.
   the completion comment, the PR link, every artifact as a link to
   `/api/artifact`), plus, when the run has a `prNumber`, the same live PR
   state and CI checks the twirl-down panel fetches from `/api/pr-status`.
+- Because it is the same panel, it follows the same two rules the twirl-down
+  panel follows:
+  - Every link it renders points off the dashboard, so every one of them
+    carries `target="_blank" rel="noopener noreferrer"`, and the run's item id
+    and title link to the run's `url` when it has one (TJ-1653).
+  - A run with no `finishedAt` reads "still running" rather than "finished"
+    with nothing after it (TJ-1650).
 - Prev and Next controls step one position through the fetched run list
   (newest-first order), disabled at the ends (Prev on the newest run, Next on
   the oldest). Stepping does not re-fetch the run list; it re-renders from

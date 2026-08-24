@@ -18,6 +18,7 @@ const ALPHA_MERGED = "Ship the merged one"; // TJ-100, PR 53, merged
 const ALPHA_WAITING = "Waiting on CI"; // TJ-101, PR 101
 const ALPHA_FAILED = "The one that failed"; // TJ-102, no PR
 const ALPHA_NOOP = "Nothing to do"; // TJ-103, no PR
+const ALPHA_RUNNING = "Still going"; // TJ-104, no PR, still in progress
 const GAMMA_RUN = "Needs a rebase"; // TJ-300, PR 900, gamma's trigger always fails
 
 /** A ghostrail's block on the main dashboard page, found by its name. */
@@ -51,7 +52,7 @@ test("each ghostrail's header line links to review mode scoped to that ghostrail
 test("opens the newest run by default, with Prev disabled and Next enabled", async ({ page }) => {
   await page.goto("/review?path=%2Frepos%2Falpha");
   await expect(heading(page)).toHaveText(ALPHA_MERGED);
-  await expect(position(page)).toHaveText("run 1 of 4");
+  await expect(position(page)).toHaveText("run 1 of 5");
   await expect(prevBtn(page)).toBeDisabled();
   await expect(nextBtn(page)).toBeEnabled();
 });
@@ -63,30 +64,54 @@ test("Prev/Next step one run at a time through the ghostrail's whole history, an
 
   await nextBtn(page).click();
   await expect(heading(page)).toHaveText(ALPHA_WAITING);
-  await expect(position(page)).toHaveText("run 2 of 4");
+  await expect(position(page)).toHaveText("run 2 of 5");
   await expect(page).toHaveURL(/[?&]run=aaaaaaaa-0000-0000-0000-000000000002/);
 
   await nextBtn(page).click();
   await expect(heading(page)).toHaveText(ALPHA_FAILED);
-  await expect(position(page)).toHaveText("run 3 of 4");
+  await expect(position(page)).toHaveText("run 3 of 5");
 
   await nextBtn(page).click();
   await expect(heading(page)).toHaveText(ALPHA_NOOP);
-  await expect(position(page)).toHaveText("run 4 of 4");
+  await expect(position(page)).toHaveText("run 4 of 5");
+
+  await nextBtn(page).click();
+  await expect(heading(page)).toHaveText(ALPHA_RUNNING);
+  await expect(position(page)).toHaveText("run 5 of 5");
   await expect(nextBtn(page)).toBeDisabled();
 
   await prevBtn(page).click();
   await prevBtn(page).click();
   await prevBtn(page).click();
+  await prevBtn(page).click();
   await expect(heading(page)).toHaveText(ALPHA_MERGED);
-  await expect(position(page)).toHaveText("run 1 of 4");
+  await expect(position(page)).toHaveText("run 1 of 5");
   await expect(prevBtn(page)).toBeDisabled();
 });
 
 test("a ?run= query opens that specific run rather than the newest", async ({ page }) => {
   await page.goto("/review?path=%2Frepos%2Falpha&run=aaaaaaaa-0000-0000-0000-000000000003");
   await expect(heading(page)).toHaveText(ALPHA_FAILED);
-  await expect(position(page)).toHaveText("run 3 of 4");
+  await expect(position(page)).toHaveText("run 3 of 5");
+});
+
+test("a run still going says so, rather than a dangling 'finished' (TJ-1650)", async ({ page }) => {
+  await page.goto("/review?path=%2Frepos%2Falpha&run=aaaaaaaa-0000-0000-0000-000000000005");
+  await expect(heading(page)).toHaveText(ALPHA_RUNNING);
+  await expect(page.locator("#body")).toContainText("still running");
+  await expect(page.locator("#body")).not.toContainText(", finished");
+});
+
+test("the links the panel renders open in a new tab (TJ-1653)", async ({ page }) => {
+  await page.goto("/review?path=%2Frepos%2Falpha");
+  await expect(heading(page)).toHaveText(ALPHA_MERGED);
+  const links = page.locator("#body a");
+  const count = await links.count();
+  expect(count).toBeGreaterThan(0);
+  for (let i = 0; i < count; i++) {
+    await expect(links.nth(i)).toHaveAttribute("target", "_blank");
+    await expect(links.nth(i)).toHaveAttribute("rel", "noopener noreferrer");
+  }
 });
 
 test("review mode is scoped to one ghostrail: beta shows only beta's run", async ({ page }) => {
@@ -95,7 +120,7 @@ test("review mode is scoped to one ghostrail: beta shows only beta's run", async
   await expect(position(page)).toHaveText("run 1 of 1");
   await expect(prevBtn(page)).toBeDisabled();
   await expect(nextBtn(page)).toBeDisabled();
-  for (const title of [ALPHA_MERGED, ALPHA_WAITING, ALPHA_FAILED, ALPHA_NOOP]) {
+  for (const title of [ALPHA_MERGED, ALPHA_WAITING, ALPHA_FAILED, ALPHA_NOOP, ALPHA_RUNNING]) {
     await expect(page.getByText(title)).toHaveCount(0);
   }
 });

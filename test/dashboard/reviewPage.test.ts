@@ -81,6 +81,10 @@ function loadPage(
   return { ctx: ctx as PageContext & vm.Context, elements, fetchCalls };
 }
 
+const NEW_TAB = " target='_blank' rel='noopener noreferrer'";
+const ISSUE_URL = "https://linear.app/x/issue/TJ-9";
+const STARTED = Date.parse("2026-08-20T10:00:00Z");
+
 function row(partial: Partial<RunRow> = {}): RunRow {
   return {
     schemaVersion: 1,
@@ -172,6 +176,77 @@ describe("the review page", () => {
     await ctx.load();
 
     expect(elements.body?.innerHTML).not.toContain("merge-btn");
+  });
+
+  it("links the title and the item to the run's url (TJ-1653)", async () => {
+    const { ctx, elements } = loadPage("?path=%2Frepos%2Fdemo", {
+      name: "demo",
+      runs: [row({ runId: "run-1", itemId: "TJ-9", title: "Fix the thing", url: ISSUE_URL })],
+    });
+    await ctx.load();
+
+    const html = elements.body?.innerHTML ?? "";
+    expect(html).toContain(`<a href='${ISSUE_URL}'${NEW_TAB}>Fix the thing</a>`);
+    expect(html).toContain(`<a href='${ISSUE_URL}'${NEW_TAB}>TJ-9</a>`);
+  });
+
+  it("leaves the item as plain text when the run has no url", async () => {
+    const { ctx, elements } = loadPage("?path=%2Frepos%2Fdemo", {
+      name: "demo",
+      runs: [row({ runId: "run-1", itemId: "TJ-9", title: "Fix the thing", url: undefined })],
+    });
+    await ctx.load();
+
+    const html = elements.body?.innerHTML ?? "";
+    expect(html).toContain("Fix the thing");
+    expect(html).not.toContain("<a href=");
+  });
+
+  it("opens every link it renders in a new tab (TJ-1653)", async () => {
+    const { ctx, elements } = loadPage("?path=%2Frepos%2Fdemo", {
+      name: "demo",
+      runs: [
+        row({
+          runId: "run-1",
+          url: ISSUE_URL,
+          prNumber: 7,
+          prUrl: "https://github.com/o/r/pull/7",
+          artifacts: [{ name: "transcript.txt", hash: "a".repeat(64) }],
+        }),
+      ],
+    });
+    await ctx.load();
+
+    const anchors = (elements.body?.innerHTML ?? "").match(/<a [^>]*>/g) ?? [];
+    expect(anchors.length).toBeGreaterThan(0);
+    for (const a of anchors) {
+      expect(a).toContain("target='_blank'");
+      expect(a).toContain("rel='noopener noreferrer'");
+    }
+  });
+
+  it("says when a finished run finished", async () => {
+    const { ctx, elements } = loadPage("?path=%2Frepos%2Fdemo", {
+      name: "demo",
+      runs: [row({ runId: "run-1", startedAt: STARTED, finishedAt: STARTED + 60_000 })],
+    });
+    await ctx.load();
+
+    const html = elements.body?.innerHTML ?? "";
+    expect(html).toContain(", finished ");
+    expect(html).not.toContain(", still running");
+  });
+
+  it("says a run with no finish time is still running, not a dangling 'finished' (TJ-1650)", async () => {
+    const { ctx, elements } = loadPage("?path=%2Frepos%2Fdemo", {
+      name: "demo",
+      runs: [row({ runId: "run-1", startedAt: STARTED, finishedAt: undefined })],
+    });
+    await ctx.load();
+
+    const html = elements.body?.innerHTML ?? "";
+    expect(html).toContain(", still running");
+    expect(html).not.toContain(", finished");
   });
 
   it("escapes run text rather than rendering it as markup", async () => {

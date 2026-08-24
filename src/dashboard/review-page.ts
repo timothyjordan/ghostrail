@@ -57,6 +57,14 @@ const api = (p) => p + (tok ? (p.includes("?") ? "&" : "?") + "token=" + encodeU
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] || c));
 const enc = encodeURIComponent;
+// Every link this page renders leaves it, so it opens in a new tab, with the
+// \`rel\` that stops the opened page reaching back through \`window.opener\`. Same
+// rule, same reason, as the dashboard page (TJ-1653).
+const NEWTAB = " target='_blank' rel='noopener noreferrer'";
+// The item's label, linked to whatever the run's \`url\` points at when the row
+// carries one.
+const itemLink = (r, label) =>
+  r.url ? "<a href='" + esc(r.url) + "'" + NEWTAB + ">" + esc(label) + "</a>" : esc(label);
 
 let runs = [];
 let index = 0;
@@ -81,7 +89,7 @@ function artifactsHtml(artifacts) {
   if (!artifacts || artifacts.length === 0) return "";
   const items = artifacts.map((a) => {
     const href = api("/api/artifact?path=" + enc(ghostrailPath) + "&hash=" + enc(a.hash));
-    return "<li><a href='" + esc(href) + "'>" + esc(a.name) + "</a></li>";
+    return "<li><a href='" + esc(href) + "'" + NEWTAB + ">" + esc(a.name) + "</a></li>";
   }).join("");
   return "<div><b>Artifacts</b><ul>" + items + "</ul></div>";
 }
@@ -89,7 +97,9 @@ function artifactsHtml(artifacts) {
 function checkLineHtml(c) {
   const label = c.conclusion || c.status;
   const cls = c.conclusion === "success" ? "done" : c.conclusion ? "failed" : "muted";
-  const label2 = c.url ? "<a href='" + esc(c.url) + "'>" + esc(c.name) + "</a>" : esc(c.name);
+  const label2 = c.url
+    ? "<a href='" + esc(c.url) + "'" + NEWTAB + ">" + esc(c.name) + "</a>"
+    : esc(c.name);
   return "<li>" + label2 + ": <span class='" + cls + "'>" + esc(label) + "</span></li>";
 }
 
@@ -119,8 +129,13 @@ function mergeButtonHtml(r) {
 
 function detailHtml(r) {
   const parts = [];
-  parts.push("<div class=title>" + esc(r.title || r.itemId || "(untitled run)") + "</div>");
-  parts.push("<div><b>Item</b> " + esc(r.itemId || "") + (r.kind ? " (" + esc(r.kind) + ")" : "") + "</div>");
+  parts.push(
+    "<div class=title>" + itemLink(r, r.title || r.itemId || "(untitled run)") + "</div>",
+  );
+  parts.push(
+    "<div><b>Item</b> " + itemLink(r, r.itemId || "") +
+    (r.kind ? " (" + esc(r.kind) + ")" : "") + "</div>",
+  );
   const state = esc(r.state || ${JSON.stringify(IN_PROGRESS_STATE)});
   parts.push("<div><b>State</b> <span class='state " + state + "'>" + state + "</span></div>");
   if (r.branch) parts.push("<div><b>Branch</b> " + esc(r.branch) + "</div>");
@@ -135,14 +150,17 @@ function detailHtml(r) {
   if (r.error) parts.push("<div><b>Error</b><pre class=failed>" + esc(r.error) + "</pre></div>");
   if (r.summary) parts.push("<div><b>Comment</b><pre>" + esc(r.summary) + "</pre></div>");
   if (r.prUrl) {
-    parts.push("<div><b>PR</b> <a href='" + esc(r.prUrl) + "'>" + esc(r.prUrl) + "</a></div>");
+    parts.push(
+      "<div><b>PR</b> <a href='" + esc(r.prUrl) + "'" + NEWTAB + ">" + esc(r.prUrl) + "</a></div>",
+    );
   }
   parts.push(mergeButtonHtml(r));
   parts.push(artifactsHtml(r.artifacts));
   if (r.prNumber !== undefined) parts.push(prStatusHtml(prStatus.get(r.runId)));
   parts.push(
     "<div class=muted>started " + esc(fmtWhen(r.startedAt)) +
-    ", finished " + esc(fmtWhen(r.finishedAt)) + "</div>",
+    (r.finishedAt ? ", finished " + esc(fmtWhen(r.finishedAt)) : ", still running") +
+    "</div>",
   );
   return parts.join("");
 }
