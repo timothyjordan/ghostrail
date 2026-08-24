@@ -619,10 +619,49 @@ export async function cmdBoard(
 /** The cross-ghostrail dashboard's default port, one above the board's. */
 export const DEFAULT_DASHBOARD_PORT = 5051;
 
+/**
+ * The `owner/repo` slug for a registered ghostrail, for `gh --repo`.
+ *
+ * The registry's `repo` is the ghostrail's identity and is already canonical
+ * (`host/owner/name`), so it answers this without running anything. Two entries
+ * cannot: `local:<path>` has no remote by definition, and an entry written
+ * before repo identities existed has no `repo` at all. Both fall back to the
+ * checkout's origin, which is what `board` does with its one repo.
+ *
+ * Undefined is not a failure. It leaves `gh` to infer the repo from the
+ * checkout, exactly as an unscoped invocation always has.
+ */
+async function dashboardRepoSlug(entry: Ghostrail): Promise<string | undefined> {
+  const repo = entry.repo;
+  if (repo !== undefined && !repo.startsWith("local:")) {
+    const parts = repo.split("/");
+    if (parts.length === 3) return `${parts[1]}/${parts[2]}`;
+  }
+  return resolveBoardRepoSlug(entry.path);
+}
+
 /** Build the dashboard server's dependencies from the real environment. */
 function dashboardDeps(env: CommandEnv, manager: ServiceManager): DashboardDeps {
   const store = globalStoreFor(env);
+  // A ghostrail's slug does not change while the dashboard runs, and resolving
+  // it can cost a `git` call. The page refetches PR status for every expanded
+  // row every 10s, so without this that cost recurs for as long as a row is
+  // open. Keyed on the identity, so two clones of one repo share the answer.
+  const slugs = new Map<string, Promise<string | undefined>>();
+  const slugFor = (entry: Ghostrail): Promise<string | undefined> => {
+    const key = entryKey(entry);
+    const known = slugs.get(key);
+    if (known !== undefined) return known;
+    const resolving = dashboardRepoSlug(entry);
+    slugs.set(key, resolving);
+    return resolving;
+  };
   return {
+    // Constructing this runs nothing; only a request that needs it spends a
+    // subprocess. A machine with no `gh` and no credentials still serves the
+    // whole dashboard, with PR status reported as unavailable.
+    prStatus: async (entry, prNumber) =>
+      new GhHost(repoGhRunner(entry.path), await slugFor(entry)).getPrStatus(prNumber),
     readRegistry: () => store.readRegistry(),
     writeRegistry: (entries) => store.writeRegistry(entries),
     health: ghostrailHealth,

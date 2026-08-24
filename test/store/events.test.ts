@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { applyEvent, emptyRow, foldRun } from "../../src/store/index.js";
+import {
+  IN_PROGRESS_STATE,
+  applyEvent,
+  displayState,
+  emptyRow,
+  foldRun,
+} from "../../src/store/index.js";
 import type { RunEvent, RunRow } from "../../src/store/index.js";
 
 describe("emptyRow", () => {
@@ -258,6 +264,19 @@ describe("applyEvent", () => {
       summary: "second",
     });
     expect(second.summary).toBe("second");
+  });
+});
+
+describe("displayState", () => {
+  it("returns the in-progress fallback for an undefined state", () => {
+    expect(displayState(undefined)).toBe(IN_PROGRESS_STATE);
+    expect(displayState(undefined)).toBe("in-progress");
+  });
+
+  it("returns a terminal state unchanged", () => {
+    for (const state of ["done", "blocked", "failed", "noop", "skipped"]) {
+      expect(displayState(state)).toBe(state);
+    }
   });
 });
 

@@ -4,6 +4,61 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.0] - 2026-08-24
+
+### Added
+
+- **Browser tests for the dashboard page.** The board and the dashboard both
+  ship as one inline HTML string with all their behavior in a single script
+  block, so nothing about them was importable and neither had ever been driven
+  in a browser. Playwright now does, covering what a DOM stub cannot reach:
+  real click handling, the twirl opening and closing, several rows expanded at
+  once across ghostrails, CI status moving from running to concluded on the
+  page's own poll with no reload, expanded rows surviving that poll, run text
+  rendering as text, and a session finishing with no uncaught error and no
+  failed request.
+
+  The specs run against a fixture that boots the real dashboard over fixed
+  data and stubs only the registry, the run stores, and the PR lookup, so
+  `pnpm test:e2e` needs no `gh`, no GitHub credentials, and no ghostrails
+  registered. The server is built before it boots, so a spec cannot pass
+  against a stale `dist`.
+
+- **Run detail on the cross-ghostrail dashboard.** TJ-1565 asked for this on the
+  individual boards *and* the all-ghostrails board, and only the boards got it,
+  so the surface `ghostrail start` actually leaves running still showed each run
+  as one line of a bullet list.
+
+  Every ghostrail now gets the same summary table the board has, and every row
+  twirls open into the same detail: item and branch, backend, cost and tokens,
+  each gate step with its result and duration, the error text, the completion
+  comment ghostrail posted back to the tracker, the PR, and the artifacts. Runs
+  that opened a PR also carry its live GitHub state, so you can see CI queued,
+  running, or concluded, and the merge time once it lands. It refreshes on the
+  page's existing 10s poll, so a check reaching a conclusion appears without a
+  reload, and everything with a link is a link.
+
+  The dashboard spans repos, so it resolves each ghostrail's repo separately
+  from the registry: one dashboard shows CI for several repos, and a ghostrail
+  whose repo `gh` cannot resolve reports unknown status without affecting any
+  other row. A machine with no `gh` and no credentials serves the whole
+  dashboard exactly as before, with PR status reported as unavailable.
+
+### Security
+
+- **The board's artifact route could read any file the server could open.**
+  `GET /api/artifacts/:hash` passed its path segment to the store, which joins
+  it onto the artifacts directory, and nothing checked that it was a hash.
+  Percent-encoding hid it: `..%2F..%2F..%2Fetc%2Fpasswd` stays one path segment
+  until it is decoded, one line before the join, so a request could walk out of
+  the state directory and the route returned the bytes.
+
+  Loopback and the token blunted this but neither is a fix, since the board can
+  be bound non-loopback on purpose and there is no token in the way on loopback
+  at all. An artifact hash is a sha256 digest and only ever that, so anything
+  else is now refused before it reaches a store, which also covers the
+  dashboard's new artifact route.
+
 ## [0.15.2] - 2026-08-23
 
 ### Fixed

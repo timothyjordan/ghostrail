@@ -1,4 +1,5 @@
 import type { IncomingHttpHeaders } from "node:http";
+import { isArtifactHash } from "../store/port.js";
 
 /**
  * Pure routing and request vetting for the cross-ghostrail dashboard. Split
@@ -10,6 +11,8 @@ export type DashboardRoute =
   | { kind: "page" }
   | { kind: "ghostrails" }
   | { kind: "watch" }
+  | { kind: "prStatus" }
+  | { kind: "artifact" }
   | { kind: "notfound" };
 
 /** Map a request pathname to a route. Total; never throws. */
@@ -22,7 +25,51 @@ export function parseDashboardRoute(pathname: string): DashboardRoute {
   if (parts[0] !== "api" || parts.length !== 2) return { kind: "notfound" };
   if (parts[1] === "ghostrails") return { kind: "ghostrails" };
   if (parts[1] === "watch") return { kind: "watch" };
+  // Which ghostrail and which run are query parameters, not path segments, so
+  // these stay two-segment routes like the others. See `parseDetailQuery`.
+  if (parts[1] === "pr-status") return { kind: "prStatus" };
+  if (parts[1] === "artifact") return { kind: "artifact" };
   return { kind: "notfound" };
+}
+
+/**
+ * The ghostrail a detail request is about, plus the run or artifact within it.
+ *
+ * The selector is `path`, matching the `watch` route and the deps map, and it
+ * travels as a query parameter because a ghostrail's identity does not survive
+ * a path segment: a repo identity holds slashes (`github.com/owner/name`) and
+ * so does the absolute path an entry falls back to. Percent-encoding one into a
+ * segment is exactly the shape that produced TJ-1641.
+ *
+ * Undefined for anything missing or empty, which the routes answer with 400.
+ * Note that `URLSearchParams.get` returns the FIRST value for a repeated key,
+ * so a duplicated `path` cannot smuggle a second one past a caller that checked
+ * the first.
+ */
+export function parseDetailQuery(
+  params: URLSearchParams,
+  key: "run" | "hash",
+): { path: string; value: string } | undefined {
+  const path = params.get("path");
+  const value = params.get(key);
+  if (path === null || path.length === 0) return undefined;
+  if (value === null || value.length === 0) return undefined;
+  return { path, value };
+}
+
+/**
+ * The artifact hash a request names, or undefined when it is not one.
+ *
+ * Separate from "was a hash supplied at all" because the two answers differ: a
+ * missing parameter is the caller's mistake and earns a 400, while a
+ * well-formed request for a hash that could never exist is simply a 404. The
+ * check itself is TJ-1641's, applied here so no non-digest ever reaches a store
+ * that would join it onto a directory.
+ */
+export function parseArtifactHash(params: URLSearchParams): string | undefined {
+  const hash = params.get("hash");
+  if (hash === null || !isArtifactHash(hash)) return undefined;
+  return hash;
 }
 
 /**
