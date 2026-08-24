@@ -64,6 +64,7 @@ import {
   missingSignals,
   repoPathFor,
 } from "../init/drift.js";
+import { mergeRegions } from "../init/regions.js";
 import {
   type FileStatus,
   classify,
@@ -1463,11 +1464,19 @@ async function promptPathsAt(configPath: string): Promise<PromptPaths | undefine
  * `ghostrail init <template> --update`: take the template changes this repo
  * never edited, and name what a customized file is missing.
  *
- * Two jobs split by whether the answer is mechanical. A file still matching its
- * recorded baseline was never touched, so a changed template can overwrite it.
- * A file the repo edited is never written; instead the placeholders and result
- * fields the template gained are named, because that is what every hand port has
- * actually consisted of, and the skill places them in the repo's own wording.
+ * Three jobs, ordered by how much can be proved.
+ *
+ * A file still matching its recorded baseline was never touched, so a changed
+ * template can overwrite it whole.
+ *
+ * A file the repo edited is never overwritten, but the managed regions inside
+ * it can be rewritten in place (TJ-1539): ghostrail owns those outright, so
+ * their current text is irrelevant to producing the new text. A region the repo
+ * edited is left alone and reported, never silently discarded.
+ *
+ * Whatever is left is named, not written: the placeholders and result fields
+ * the template gained, which is what every hand port consisted of before
+ * regions existed, and the skill places them in the repo's own wording.
  */
 async function applyTemplateUpdate(
   template: string,
@@ -1486,8 +1495,11 @@ async function applyTemplateUpdate(
   streams.out(`comparing against ${template} @ ${VERSION}\n\n`);
 
   const written: Record<string, string> = {};
+  const writtenRegions: Record<string, Record<string, string>> = {};
   let pending = 0;
   let took = 0;
+  let mergedRegions = 0;
+  let mergedFiles = 0;
 
   for (const rel of rels) {
     const key = manifestKey(rel);
@@ -1528,31 +1540,75 @@ async function applyTemplateUpdate(
       continue;
     }
 
-    // Customized, or no baseline to prove otherwise. Never written.
-    const signals = missingSignals(current ?? "", templateContent);
-    if (isClean(signals)) {
-      streams.out(`  ${repoRel}\n    customized, nothing to take\n`);
-      continue;
+    // Customized, or no baseline to prove otherwise. The file as a whole is
+    // never written, but the regions ghostrail owns inside it can be (TJ-1539).
+    let text = current ?? "";
+    const lines: string[] = [];
+    const merged = mergeRegions(text, templateContent, manifest?.regions?.[key]);
+
+    if ("error" in merged) {
+      // Malformed markers on either side. Write nothing and fall back to the
+      // signal report, which is always available and always safe.
+      lines.push(`      markers unusable: ${merged.error}`);
+    } else {
+      for (const id of merged.updated) lines.push(`      updated         ${id}`);
+      for (const id of merged.inserted) lines.push(`      inserted        ${id}`);
+      for (const id of merged.conflicted) {
+        lines.push(`      edited locally  ${id}  (left alone; port it by hand)`);
+        pending++;
+      }
+      for (const id of merged.unplaceable) {
+        lines.push(`      unplaceable     ${id}  (no shared region to anchor to)`);
+        pending++;
+      }
+      if (merged.updated.length + merged.inserted.length > 0) {
+        text = merged.text;
+        await writeFile(join(repo, repoRel), text, "utf8");
+        mergedRegions += merged.updated.length + merged.inserted.length;
+        mergedFiles++;
+        // Region baselines only. Recording the merged file's whole-file hash
+        // would make `classify` call it `upstream-changed` on the next run,
+        // and that branch overwrites the file, destroying the customization
+        // this path exists to protect.
+        writtenRegions[key] = merged.hashes;
+      } else if (Object.keys(merged.hashes).length > 0) {
+        writtenRegions[key] = merged.hashes;
+      }
     }
-    streams.out(`  ${repoRel}\n    customized, and the template gained:\n`);
+
+    // Whatever the regions did or could not do, the editable remainder can
+    // still be missing a signal. Read it off the merged text so a placeholder
+    // just delivered by a region is not reported as still missing.
+    const signals = missingSignals(text, templateContent);
     for (const name of signals.placeholders) {
-      streams.out(`      placeholder   {{${name}}}\n`);
+      lines.push(`      placeholder     {{${name}}}`);
       pending++;
     }
     for (const name of signals.fields) {
-      streams.out(`      result field  "${name}"\n`);
+      lines.push(`      result field    "${name}"`);
       pending++;
     }
+
+    if (lines.length === 0) {
+      streams.out(`  ${repoRel}\n    customized, nothing to take\n`);
+      continue;
+    }
+    streams.out(`  ${repoRel}\n    customized:\n${lines.join("\n")}\n`);
   }
 
-  if (Object.keys(written).length > 0) {
-    await writeManifest(repo, mergeManifest(manifest, template, VERSION, written));
+  if (Object.keys(written).length > 0 || Object.keys(writtenRegions).length > 0) {
+    await writeManifest(repo, mergeManifest(manifest, template, VERSION, written, writtenRegions));
   }
 
   await registerGhostrail(repo, env, streams);
 
   streams.out("\n");
   if (took > 0) streams.out(`took ${took} file(s) you had not edited\n`);
+  if (mergedRegions > 0) {
+    streams.out(
+      `merged ${mergedRegions} managed region(s) into ${mergedFiles} customized file(s)\n`,
+    );
+  }
   if (pending === 0) {
     streams.out("nothing needs placing by hand\n");
     return 0;
