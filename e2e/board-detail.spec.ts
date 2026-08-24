@@ -180,6 +180,19 @@ test("a run whose PR merged shows merged in the summary table, not done (TJ-1653
   await expect(await cell(page, RUNS.waiting.title, "State")).toHaveText(/^done$/i);
 });
 
+test("the item links to the tracker issue when the run has one (TJ-1653)", async ({ page }) => {
+  const link = (await cell(page, RUNS.merged.title, "Item")).getByRole("link");
+  await expect(link, "the item is a link").toHaveCount(1);
+  await expect(link).toHaveAttribute("href", /linear\.app\/.*TJ-100/);
+  await expect(link).toHaveText(RUNS.merged.title);
+
+  // A run with no url stays plain text, not an empty link.
+  await expect(
+    (await cell(page, RUNS.failed.title, "Item")).getByRole("link"),
+    "a run with no url gets no item link",
+  ).toHaveCount(0);
+});
+
 test("every link the board renders opens in a new tab (TJ-1653)", async ({ page }) => {
   await expand(page, RUNS.merged.title);
   const anchors = page.locator("a[href]");
