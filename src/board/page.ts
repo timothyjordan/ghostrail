@@ -19,6 +19,12 @@ export const PAGE_HTML = `<!doctype html>
   .state { font-weight: 600; }
   .done { color: #2a9d3a; } .failed { color: #d33; } .blocked { color: #d90; }
   .noop, .skipped { opacity: .6; } .muted { opacity: .6; }
+  .ci-failed { color: #d33; }
+  .fix-ci {
+    font: inherit; font-size: .8em; margin-left: .4rem; padding: .05rem .4rem;
+    border-radius: 4px; border: 1px solid currentColor; background: none; cursor: pointer;
+  }
+  .fix-ci:disabled { cursor: default; opacity: .6; }
   a { color: inherit; }
   .twirl {
     background: none; border: none; cursor: pointer; font: inherit; padding: 0 .3rem;
@@ -46,9 +52,44 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => (
 const expanded = new Set();
 const detailHtml = new Map();
 const prStatusCache = new Map();
+const queuedCi = new Set();
 
 function fmtWhen(ts) {
   return ts ? new Date(ts).toLocaleString() : "";
+}
+
+// Same rule as publish/githost.ts's hasFailingCheck: at least one check has
+// concluded and did not succeed. Restated here because this inline script
+// cannot import that module.
+function ciFailed(status) {
+  return !!(
+    status && status.available && status.state === "open" &&
+    (status.checks || []).some((c) => c.conclusion && c.conclusion !== "success")
+  );
+}
+
+// A "done" row with a still-open PR shows "ci-failed" once its live status
+// confirms a failing check; every other row keeps its stored/fallback state.
+function deriveState(r) {
+  if (r.state === "done" && r.prNumber !== undefined && ciFailed(prStatusCache.get(r.runId))) {
+    return "ci-failed";
+  }
+  return r.state || ${JSON.stringify(IN_PROGRESS_STATE)};
+}
+
+async function queueCiFix(runId, btn) {
+  if (queuedCi.has(runId)) return;
+  btn.disabled = true;
+  try {
+    const res = await fetch("api/runs/" + encodeURIComponent(runId) + "/queue-ci-fix", {
+      method: "POST",
+    });
+    if (!res.ok) throw new Error("queue failed");
+    queuedCi.add(runId);
+    btn.textContent = "queued";
+  } catch {
+    btn.disabled = false;
+  }
 }
 
 function gateStepsHtml(gate) {
@@ -173,12 +214,18 @@ function rowHtml(r) {
   const gate = (r.gate || []).map((s) => (s.exitCode === 0 ? "✓" : "✗")).join("");
   const pr = r.prUrl ? '<a href="' + esc(r.prUrl) + '">#' + esc(r.prNumber) + "</a>" : "";
   const when = fmtWhen(r.startedAt);
-  const state = esc(r.state || ${JSON.stringify(IN_PROGRESS_STATE)});
+  const state = deriveState(r);
+  const stateLabel = state === "ci-failed" ? "CI failed" : state;
+  const fixCi = state === "ci-failed"
+    ? "<button class='fix-ci' data-run-id='" + esc(r.runId) + "'" +
+      (queuedCi.has(r.runId) ? " disabled" : "") + ">" +
+      (queuedCi.has(r.runId) ? "queued" : "fix CI") + "</button>"
+    : "";
   const main = "<tr class=run-row>" +
     "<td><button class='twirl" + (isOpen ? " open" : "") + "' data-run-id='" + esc(r.runId) + "'>▶</button></td>" +
     "<td class=muted>" + esc(r.runId.slice(0, 8)) + "</td>" +
     "<td>" + esc(r.title || r.itemId || "") + "</td>" +
-    "<td class='state " + state + "'>" + state + "</td>" +
+    "<td class='state " + esc(state) + "'>" + esc(stateLabel) + fixCi + "</td>" +
     "<td>" + esc(r.backend || "") + "</td>" +
     "<td>" + gate + "</td>" +
     "<td>" + pr + "</td>" +
@@ -191,8 +238,13 @@ function rowHtml(r) {
 }
 
 document.getElementById("rows").addEventListener("click", (e) => {
-  const btn = e.target.closest(".twirl");
-  if (btn) toggle(btn.dataset.runId);
+  const twirl = e.target.closest(".twirl");
+  if (twirl) {
+    toggle(twirl.dataset.runId);
+    return;
+  }
+  const fixCi = e.target.closest(".fix-ci");
+  if (fixCi) queueCiFix(fixCi.dataset.runId, fixCi);
 });
 
 const runningBox = document.getElementById("running");
@@ -231,6 +283,14 @@ async function refresh() {
   ].map(([k, v]) => '<div class="stat"><b>' + esc(v) + "</b>" + esc(k) + "</div>").join("");
   document.getElementById("rows").innerHTML = runs.map(rowHtml).join("");
   for (const runId of expanded) loadDetail(runId);
+  // A collapsed "done" row with an open PR still needs its live status polled,
+  // so "CI failed" can show up without expanding anything; an expanded one
+  // already gets this via loadDetail above.
+  for (const r of runs) {
+    if (r.state === "done" && r.prNumber !== undefined && !expanded.has(r.runId)) {
+      loadPrStatus(r.runId);
+    }
+  }
 }
 refresh();
 setInterval(refresh, 5000);

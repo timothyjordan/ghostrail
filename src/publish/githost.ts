@@ -100,6 +100,20 @@ export interface PrStatus {
   checks: CheckRun[];
 }
 
+/**
+ * True when at least one check has concluded and did not succeed.
+ *
+ * The one shared definition of "CI failed": a check still queued or in
+ * progress (no `conclusion` yet) never counts on its own. The board and
+ * dashboard pages restate this as a one-line inline check (they cannot import
+ * a server module into their inline `<script>`), but every other caller —
+ * including the respond pass deciding whether a queued fix request still needs
+ * an attempt — uses this.
+ */
+export function hasFailingCheck(checks: readonly CheckRun[]): boolean {
+  return checks.some((check) => check.conclusion !== undefined && check.conclusion !== "success");
+}
+
 /** A code-hosting provider (GitHub today), abstracted so the flows are testable. */
 export interface GitHost {
   openPr(spec: PrSpec): Promise<PrRef>;

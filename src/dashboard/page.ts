@@ -37,6 +37,12 @@ export const DASHBOARD_PAGE_HTML = `<!doctype html>
   .state { font-weight: 600; }
   .done { color: #2a9d3a; } .failed { color: #d33; } .blocked { color: #d90; }
   .noop, .skipped { opacity: .6; } .muted { opacity: .6; }
+  .ci-failed { color: #d33; }
+  .fix-ci {
+    font: inherit; font-size: .8em; margin-left: .4rem; padding: .05rem .4rem;
+    border-radius: 4px; border: 1px solid currentColor; background: none; cursor: pointer;
+  }
+  .fix-ci:disabled { cursor: default; opacity: .6; }
   .twirl {
     background: none; border: none; cursor: pointer; font: inherit; padding: 0 .3rem;
     color: inherit; display: inline-block; transition: transform .15s ease;
@@ -64,11 +70,47 @@ const enc = encodeURIComponent;
 // which is stable across renders; DOM ids are positional and are not.
 const expanded = new Set();
 const prStatus = new Map();
+const queuedCi = new Set();
 const rowKey = (path, runId) => JSON.stringify([path, runId]);
 let latest = [];
 
 function fmtWhen(ts) {
   return ts ? new Date(ts).toLocaleString() : "";
+}
+
+// Same rule as publish/githost.ts's hasFailingCheck: at least one check has
+// concluded and did not succeed. Restated here because this inline script
+// cannot import that module.
+function ciFailed(status) {
+  return !!(
+    status && status.available && status.state === "open" &&
+    (status.checks || []).some((c) => c.conclusion && c.conclusion !== "success")
+  );
+}
+
+// A "done" row with a still-open PR shows "ci-failed" once its live status
+// confirms a failing check; every other row keeps its stored/fallback state.
+function deriveState(path, r) {
+  if (r.state === "done" && r.prNumber !== undefined && ciFailed(prStatus.get(rowKey(path, r.runId)))) {
+    return "ci-failed";
+  }
+  return r.state || ${JSON.stringify(IN_PROGRESS_STATE)};
+}
+
+async function queueCiFix(path, runId, btn) {
+  const k = rowKey(path, runId);
+  if (queuedCi.has(k)) return;
+  btn.disabled = true;
+  try {
+    const res = await fetch(api("/api/queue-ci-fix?path=" + enc(path) + "&run=" + enc(runId)), {
+      method: "POST",
+    });
+    if (!res.ok) throw new Error("queue failed");
+    queuedCi.add(k);
+    render(latest);
+  } catch {
+    btn.disabled = false;
+  }
 }
 
 function gateStepsHtml(gate) {
@@ -149,14 +191,20 @@ function runsHtml(g, gi) {
     const open = expanded.has(rowKey(g.path, r.runId));
     const gate = (r.gate || []).map((s) => (s.exitCode === 0 ? "✓" : "✗")).join("");
     const pr = r.prUrl ? "<a href='" + esc(r.prUrl) + "'>#" + esc(r.prNumber) + "</a>" : "";
-    const state = esc(r.state || ${JSON.stringify(IN_PROGRESS_STATE)});
+    const state = deriveState(g.path, r);
+    const stateLabel = state === "ci-failed" ? "CI failed" : state;
+    const queued = queuedCi.has(rowKey(g.path, r.runId));
+    const fixCi = state === "ci-failed"
+      ? "<button class='fix-ci' data-path='" + esc(g.path) + "' data-run='" + esc(r.runId) + "'" +
+        (queued ? " disabled" : "") + ">" + (queued ? "queued" : "fix CI") + "</button>"
+      : "";
     const main = "<tr>" +
       "<td><button class='twirl" + (open ? " open" : "") + "' id='t-" + gi + "-" + ri + "'" +
       " aria-expanded='" + open + "' data-path='" + esc(g.path) + "' data-run='" + esc(r.runId) + "'" +
       " title='show detail'>▶</button></td>" +
       "<td class=muted>" + esc(r.runId.slice(0, 8)) + "</td>" +
       "<td>" + esc(r.title || r.itemId || "") + "</td>" +
-      "<td class='state " + state + "'>" + state + "</td>" +
+      "<td class='state " + esc(state) + "'>" + esc(stateLabel) + fixCi + "</td>" +
       "<td>" + esc(r.backend || "") + "</td>" +
       "<td>" + gate + "</td>" +
       "<td>" + pr + "</td>" +
@@ -186,13 +234,18 @@ function render(ghostrails) {
   ).join("");
 }
 
-/** Fetch PR status for every expanded run that has a PR, then repaint. */
+/**
+ * Fetch PR status for every expanded run with a PR, plus every collapsed
+ * "done" run with a PR (so "CI failed" can show up in the summary row without
+ * expanding anything), then repaint.
+ */
 async function refreshPrStatus() {
   const wanted = [];
   for (const g of latest) {
     for (const r of g.runs) {
       const k = rowKey(g.path, r.runId);
-      if (r.prNumber !== undefined && expanded.has(k)) wanted.push([k, g.path, r.runId]);
+      if (r.prNumber === undefined) continue;
+      if (expanded.has(k) || r.state === "done") wanted.push([k, g.path, r.runId]);
     }
   }
   if (!wanted.length) return;
@@ -222,8 +275,13 @@ function toggle(path, runId, buttonId) {
 const list = document.getElementById("list");
 
 list.addEventListener("click", (e) => {
-  const btn = e.target.closest(".twirl");
-  if (btn) toggle(btn.dataset.path, btn.dataset.run, btn.id);
+  const twirl = e.target.closest(".twirl");
+  if (twirl) {
+    toggle(twirl.dataset.path, twirl.dataset.run, twirl.id);
+    return;
+  }
+  const fixCi = e.target.closest(".fix-ci");
+  if (fixCi) queueCiFix(fixCi.dataset.path, fixCi.dataset.run, fixCi);
 });
 
 list.addEventListener("change", async (e) => {

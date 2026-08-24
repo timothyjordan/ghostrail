@@ -11,6 +11,7 @@ import type { LoopDeps } from "../loop/engine.js";
 import type { Lock, Logger, Source } from "../loop/ports.js";
 import { GhHost, type GhRunner, parseRepoSlug } from "../publish/gh.js";
 import { GitHubPublisher } from "../publish/github-publisher.js";
+import { FileCiFixQueueStore } from "../respond/ci-fix-queue.js";
 import type { RespondConfig, RespondDeps } from "../respond/respond.js";
 import { FileWatermarkStore } from "../respond/store.js";
 import { DEFAULT_FORWARD_ENV } from "../secrets/known.js";
@@ -192,6 +193,7 @@ export function buildRespondDeps(
     backend,
     agent: new ClaudeCodeAgent(ctx.claudeProfileDir),
     watermarks: new FileWatermarkStore(join(ctx.stateDir, "watermarks.json")),
+    ciFixQueue: new FileCiFixQueueStore(join(ctx.stateDir, "ci-fix-queue.json")),
     baseBranch: config.factory.baseBranch,
     // Fold in tracker (Linear) comments too, not just PR comments.
     source: buildSource(config, ctx),

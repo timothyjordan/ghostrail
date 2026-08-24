@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { WorkItem } from "../../src/loop/index.js";
 import {
+  type CheckRun,
   GHOSTRAIL_MARKER,
   commitMessage,
   ghMergePrArgs,
   ghOpenPrArgs,
+  hasFailingCheck,
   parseCommentList,
   parseOpenPrList,
   parsePrStatus,
@@ -15,6 +17,39 @@ import {
 describe("GHOSTRAIL_MARKER", () => {
   it("is the ghostrail HTML comment marker", () => {
     expect(GHOSTRAIL_MARKER).toBe("<!-- ghostrail -->");
+  });
+});
+
+describe("hasFailingCheck", () => {
+  const check = (partial: Partial<CheckRun>): CheckRun => ({
+    name: "build",
+    status: "completed",
+    ...partial,
+  });
+
+  it("is false for an empty check list", () => {
+    expect(hasFailingCheck([])).toBe(false);
+  });
+
+  it("is false when every check succeeded", () => {
+    expect(
+      hasFailingCheck([check({ conclusion: "success" }), check({ conclusion: "success" })]),
+    ).toBe(false);
+  });
+
+  it("is true when at least one check concluded with anything but success", () => {
+    expect(
+      hasFailingCheck([check({ conclusion: "success" }), check({ conclusion: "failure" })]),
+    ).toBe(true);
+  });
+
+  it("is false for a check still queued or in progress (no conclusion yet)", () => {
+    expect(hasFailingCheck([check({ status: "in_progress" })])).toBe(false);
+  });
+
+  it("is true for a cancelled or timed-out check, not just an outright failure", () => {
+    expect(hasFailingCheck([check({ conclusion: "cancelled" })])).toBe(true);
+    expect(hasFailingCheck([check({ conclusion: "timed_out" })])).toBe(true);
   });
 });
 
