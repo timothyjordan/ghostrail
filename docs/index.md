@@ -98,6 +98,16 @@ the rest of the page. `gh` needs to be installed and authenticated for that
 part; without it, or without an `origin` remote `gh` can resolve, everything
 else on the board still works, and PR status just reports as unknown.
 
+The summary table itself reflects that live PR state too: once a run's PR is
+merged or closed, its State cell says so (`merged`, not `done`) instead of only
+showing the run's own terminal state. The Item cell links to wherever the run's
+item points — the tracker issue for a fix-loop run, the PR for a respond pass —
+and every link the board renders, there and in the detail panel, opens in a new
+tab. A `ghostrail respond` pass now shows up on the board too, as its own row
+(titled "respond to PR #N"), moving from in-progress to `responded`, `blocked`,
+`noop`, or `failed` as it completes — distinct from the fix loop's own states,
+so the two are never confused for one another.
+
 The cross-ghostrail dashboard (`ghostrail dashboard`, and what `ghostrail
 start` brings up) shows the same detail for every ghostrail at once. Each
 ghostrail gets the same summary table, each row twirls open the same way, and

@@ -3,7 +3,7 @@ import type { Backend, Workspace } from "../backend/types.js";
 import type { GhostrailConfig } from "../config/schema.js";
 import { stageArtifacts } from "../global/stage.js";
 import type { GlobalStore } from "../global/store.js";
-import type { EventSink, RunEvent } from "../store/events.js";
+import { type EventSink, emitEvent } from "../store/events.js";
 import { branchName } from "./branch.js";
 import { type RunBudget, createRunBudget } from "./budget.js";
 import { writeCommentThread } from "./comments.js";
@@ -53,16 +53,6 @@ function logUncappedGuardrails(logger: Logger, guardrails: GhostrailConfig["guar
   if (guardrails.maxCostUsdPerRun === "unlimited") uncapped.push("max_cost_usd_per_run");
   if (uncapped.length > 0) {
     logger.warn(`uncapped guardrail(s): ${uncapped.join(", ")}, no spending limit enforced`);
-  }
-}
-
-/** Emit an event to the sink if present; recording never breaks a run. */
-async function emitEvent(sink: EventSink | undefined, event: RunEvent): Promise<void> {
-  if (sink === undefined) return;
-  try {
-    await sink.emit(event);
-  } catch {
-    // recording is best-effort
   }
 }
 
@@ -197,6 +187,7 @@ async function runItem(
       ts: Date.now(),
       itemId: item.id,
       title: item.title,
+      ...(item.url === undefined ? {} : { url: item.url }),
     });
 
     const source = config.factory.source;

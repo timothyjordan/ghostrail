@@ -2,6 +2,7 @@ export {
   applyEvent,
   type ArtifactRef,
   displayState,
+  emitEvent,
   emptyRow,
   type EventSink,
   foldRun,

@@ -44,6 +44,9 @@ function loadPage(): { ctx: PageContext & vm.Context; html: () => string } {
 }
 
 const HASH = "a".repeat(64);
+// What every link the dashboard renders carries, so it opens in a new tab
+// without handing the opened page a `window.opener` back to this one.
+const NEW_TAB = " target='_blank' rel='noopener noreferrer'";
 
 function row(partial: Partial<RunRow> = {}): RunRow {
   return {
@@ -125,8 +128,33 @@ describe("the dashboard page", () => {
     page.ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
     // `&` is escaped for the attribute, as it must be in HTML.
     expect(page.html()).toContain(
-      `<a href='/api/artifact?path=%2Frepos%2Fdemo&amp;hash=${HASH}'>transcript.txt</a>`,
+      `<a href='/api/artifact?path=%2Frepos%2Fdemo&amp;hash=${HASH}'${NEW_TAB}>transcript.txt</a>`,
     );
+  });
+
+  it("links the item to the run's url, in the summary row and the detail (TJ-1653)", () => {
+    page.ctx.render([ghostrail([row({ url: "https://linear.app/x/issue/TJ-9" })])]);
+    page.ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
+    const html = page.html();
+    expect(html).toContain(`<a href='https://linear.app/x/issue/TJ-9'${NEW_TAB}>Fix the thing</a>`);
+    expect(html).toContain(`<a href='https://linear.app/x/issue/TJ-9'${NEW_TAB}>TJ-9</a>`);
+  });
+
+  it("leaves the item as plain text when the run has no url", () => {
+    page.ctx.render([ghostrail([row({ url: undefined })])]);
+    const html = page.html();
+    expect(html).toContain("<td>Fix the thing</td>");
+  });
+
+  it("opens every link it renders in a new tab (TJ-1653)", () => {
+    page.ctx.render([ghostrail([row({ url: "https://linear.app/x/issue/TJ-9" })])]);
+    page.ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
+    const anchors = page.html().match(/<a [^>]*>/g) ?? [];
+    expect(anchors.length).toBeGreaterThan(0);
+    for (const a of anchors) {
+      expect(a).toContain("target='_blank'");
+      expect(a).toContain("rel='noopener noreferrer'");
+    }
   });
 
   it("escapes run text rather than rendering it as markup", () => {
@@ -163,7 +191,7 @@ describe("the dashboard page", () => {
 
     expect(html).toContain("detail-cell");
     expect(html).toContain("merged");
-    expect(html).toContain("<a href='https://ci/1'>build</a>");
+    expect(html).toContain(`<a href='https://ci/1'${NEW_TAB}>build</a>`);
     expect(html).toContain("success");
     // A check with no conclusion yet reports its status instead.
     expect(html).toContain("in_progress");

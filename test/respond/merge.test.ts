@@ -16,6 +16,7 @@ import {
   renderConflictInstruction,
   respondTick,
 } from "../../src/respond/index.js";
+import type { RunEvent } from "../../src/store/index.js";
 
 const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false };
 
@@ -104,6 +105,17 @@ function deps(
     baseBranch: "main",
   };
   return { deps: d, agent };
+}
+
+/** `deps`, plus the run events the pass emitted, in order. */
+function depsWithEvents(
+  host: GitHost,
+  backend: Backend,
+  agentOutcome: AgentOutcome,
+): { deps: RespondDeps; events: RunEvent[] } {
+  const events: RunEvent[] = [];
+  const { deps: d } = deps(host, backend, agentOutcome);
+  return { deps: { ...d, events: { emit: async (e) => void events.push(e) } }, events };
 }
 
 describe("parseUnmergedPaths", () => {
@@ -337,5 +349,88 @@ describe("respondTick: resolve conflicts and merge", () => {
     await respondTick(d, highConcurrencyConfig);
 
     expect(maxInFlight).toBe(1);
+  });
+});
+
+/**
+ * The merge pass writes to the run store like every other respond pass, so an
+ * operator can see it on the board and the dashboard while it runs and once it
+ * lands (TJ-1653). Claims come from `specs/dashboard-updates.spec.md`'s
+ * "the respond pass writes to the run store" section, applied to the pass main
+ * added after that spec was written.
+ */
+describe("respondTick: the merge pass writes to the run store", () => {
+  it("emits claimed, pr_opened, and a responded outcome for a merge that lands", async () => {
+    const { host } = fakeHost([trigger()], [PR]);
+    const { backend } = fakeBackend();
+    const { deps: d, events } = depsWithEvents(host, backend, { status: "done", summary: "x" });
+
+    const results = await respondTick(d, config);
+
+    expect(results[0]).toMatchObject({ state: "responded" });
+    expect(events.map((e) => e.type)).toEqual(["claimed", "pr_opened", "outcome"]);
+    expect(events[0]).toMatchObject({
+      itemId: "PR-7-merge",
+      title: "resolve conflicts with main for PR #7",
+      url: PR.url,
+    });
+    expect(events[1]).toMatchObject({ prNumber: 7, prUrl: PR.url });
+    expect(events[2]).toMatchObject({ state: "responded" });
+    // One runId across all three, so the store folds them into one row.
+    expect(new Set(events.map((e) => e.runId)).size).toBe(1);
+  });
+
+  it("gives the merge pass its own itemId, distinct from the comment pass on the same PR", async () => {
+    const { host } = fakeHost([trigger()], [PR]);
+    const { backend } = fakeBackend();
+    const { deps: d, events } = depsWithEvents(host, backend, { status: "done", summary: "x" });
+
+    await respondTick(d, config);
+
+    const claimed = events.find((e) => e.type === "claimed");
+    expect(claimed && "itemId" in claimed ? claimed.itemId : undefined).not.toBe("PR-7");
+  });
+
+  it("puts a failed merge's reason on the outcome event as error, not summary", async () => {
+    const { host } = fakeHost([trigger()], [PR], { mergeError: "checks are still running" });
+    const { backend } = fakeBackend();
+    const { deps: d, events } = depsWithEvents(host, backend, { status: "done", summary: "x" });
+
+    await respondTick(d, config);
+
+    const outcome = events.find((e) => e.type === "outcome");
+    expect(outcome).toMatchObject({ state: "failed", error: "checks are still running" });
+    expect(outcome && "summary" in outcome ? outcome.summary : undefined).toBeUndefined();
+  });
+
+  it("emits a failed outcome when provisioning throws", async () => {
+    const { host } = fakeHost([trigger()], [PR]);
+    const backend: Backend = {
+      kind: "fake",
+      provision: vi.fn(async () => {
+        throw new Error("no space left on device");
+      }),
+      exec: vi.fn(async () => ok),
+      stream: vi.fn(async () => ok),
+      teardown: vi.fn(async () => {}),
+    };
+    const { deps: d, events } = depsWithEvents(host, backend, { status: "done", summary: "x" });
+
+    const results = await respondTick(d, config);
+
+    expect(results[0]).toMatchObject({ state: "failed", summary: "no space left on device" });
+    expect(events.map((e) => e.type)).toEqual(["claimed", "pr_opened", "outcome"]);
+    expect(events[2]).toMatchObject({ state: "failed", error: "no space left on device" });
+  });
+
+  it("records nothing, and still merges, when no events sink is wired in", async () => {
+    const { host, merged } = fakeHost([trigger()], [PR]);
+    const { backend } = fakeBackend();
+    const { deps: d } = deps(host, backend, { status: "done", summary: "x" });
+
+    const results = await respondTick(d, config);
+
+    expect(results[0]).toMatchObject({ state: "responded" });
+    expect(merged).toEqual([7]);
   });
 });

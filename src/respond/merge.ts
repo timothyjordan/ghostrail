@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { writeWorkspaceFile } from "../backend/fs.js";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentOutcome, Logger, WorkItem } from "../loop/ports.js";
 import type { OpenPr, PrComment } from "../publish/githost.js";
+import { emitEvent } from "../store/events.js";
 import {
   FEEDBACK_PATH,
   type RespondConfig,
@@ -142,8 +144,29 @@ async function resolveConflictsAndMerge(
   fresh: readonly PrComment[],
   logger: Logger,
 ): Promise<RespondResult> {
+  // This is a respond pass like any other: it provisions a workspace and runs
+  // an agent, so it gets a row on the board and the dashboard while it runs and
+  // once it lands (TJ-1653). Its own `itemId` keeps it distinct from the
+  // comment-answering pass on the same PR.
+  const runId = randomUUID();
   let workspace: Workspace | undefined;
   try {
+    await emitEvent(deps.events, {
+      type: "claimed",
+      runId,
+      ts: Date.now(),
+      itemId: `PR-${pr.number}-merge`,
+      title: `resolve conflicts with ${deps.baseBranch} for PR #${pr.number}`,
+      url: pr.url,
+    });
+    await emitEvent(deps.events, {
+      type: "pr_opened",
+      runId,
+      ts: Date.now(),
+      prNumber: pr.number,
+      prUrl: pr.url,
+    });
+
     workspace = await deps.backend.provision({
       repoPath: deps.repoPath,
       baseBranch: pr.headBranch,
@@ -153,6 +176,18 @@ async function resolveConflictsAndMerge(
     });
 
     const result = await runMerge(deps, config, pr, workspace, logger);
+    await emitEvent(deps.events, {
+      type: "outcome",
+      runId,
+      ts: Date.now(),
+      state: result.state,
+      ...(result.state === "failed" && result.summary !== undefined
+        ? { error: result.summary }
+        : {}),
+      ...(result.state !== "failed" && result.summary !== undefined
+        ? { summary: result.summary }
+        : {}),
+    });
 
     const mark = latestTimestamp(fresh);
     if (mark !== undefined) await deps.watermarks.set(pr.number, mark);
@@ -160,6 +195,13 @@ async function resolveConflictsAndMerge(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn(`merge #${pr.number}: errored: ${message}`);
+    await emitEvent(deps.events, {
+      type: "outcome",
+      runId,
+      ts: Date.now(),
+      state: "failed",
+      error: message,
+    });
     return { prNumber: pr.number, state: "failed", summary: message };
   } finally {
     if (workspace !== undefined) {

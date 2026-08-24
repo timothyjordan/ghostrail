@@ -195,6 +195,7 @@ export function buildRespondDeps(
     baseBranch: config.factory.baseBranch,
     // Fold in tracker (Linear) comments too, not just PR comments.
     source: buildSource(config, ctx),
+    events: new FileStore(ctx.stateDir),
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
   };

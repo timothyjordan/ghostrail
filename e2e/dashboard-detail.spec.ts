@@ -347,6 +347,38 @@ test("a merged PR shows as merged, with a line per CI check", async ({ page }) =
   await expect(panel(page, ALPHA_WAITING)).not.toContainText(/merged/i);
 });
 
+test("the item links to the tracker issue when the run has one (TJ-1653)", async ({ page }) => {
+  await page.goto("/");
+  const table = summaryTable(page, ALPHA_MERGED);
+  const itemColumn = await columnIndex(table, /item/i);
+
+  const link = cell(runRow(page, ALPHA_MERGED), itemColumn).getByRole("link");
+  await expect(link, "the item is a link").toHaveCount(1);
+  await expect(link).toHaveAttribute("href", /linear\.app\/.*TJ-100/);
+
+  // A run with no url stays plain text, not an empty link.
+  await expect(
+    cell(runRow(page, ALPHA_FAILED), itemColumn).getByRole("link"),
+    "a run with no url gets no item link",
+  ).toHaveCount(0);
+});
+
+test("every link the dashboard renders opens in a new tab (TJ-1653)", async ({ page }) => {
+  await page.goto("/");
+  await expand(page, ALPHA_MERGED);
+  const anchors = page.locator("a[href]");
+  const count = await anchors.count();
+  expect(count, "the dashboard renders at least one link").toBeGreaterThan(0);
+  for (let i = 0; i < count; i++) {
+    const a = anchors.nth(i);
+    await expect(a, `link ${i} opens in a new tab`).toHaveAttribute("target", "_blank");
+    await expect(a, `link ${i} does not hand over window.opener`).toHaveAttribute(
+      "rel",
+      /noopener/,
+    );
+  }
+});
+
 test("the PR, each CI check, and each artifact are real links with an href", async ({ page }) => {
   await page.goto("/");
   await expand(page, ALPHA_MERGED);

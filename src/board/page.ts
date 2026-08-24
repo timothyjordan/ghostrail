@@ -17,8 +17,8 @@ export const PAGE_HTML = `<!doctype html>
   table { border-collapse: collapse; width: 100%; }
   th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #8883; }
   .state { font-weight: 600; }
-  .done { color: #2a9d3a; } .failed { color: #d33; } .blocked { color: #d90; }
-  .noop, .skipped { opacity: .6; } .muted { opacity: .6; }
+  .done, .merged, .responded { color: #2a9d3a; } .failed { color: #d33; } .blocked { color: #d90; }
+  .noop, .skipped, .closed { opacity: .6; } .muted { opacity: .6; }
   a { color: inherit; }
   .twirl {
     background: none; border: none; cursor: pointer; font: inherit; padding: 0 .3rem;
@@ -43,6 +43,11 @@ export const PAGE_HTML = `<!doctype html>
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => (
   { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]
 ));
+// Every link on the board opens in a new tab. rel="noopener noreferrer" always
+// rides along with target="_blank": without it the opened page's script can
+// reach back into window.opener and repoint this tab.
+const NEW_TAB = 'target="_blank" rel="noopener noreferrer"';
+const link = (href, label) => '<a href="' + esc(href) + '" ' + NEW_TAB + '>' + label + "</a>";
 const expanded = new Set();
 const detailHtml = new Map();
 const prStatusCache = new Map();
@@ -64,7 +69,7 @@ function gateStepsHtml(gate) {
 function artifactsHtml(artifacts) {
   if (!artifacts || artifacts.length === 0) return "";
   const items = artifacts.map((a) =>
-    '<li><a href="api/artifacts/' + esc(a.hash) + '">' + esc(a.name) + "</a></li>"
+    "<li>" + link("api/artifacts/" + a.hash, esc(a.name)) + "</li>"
   ).join("");
   return "<div><b>Artifacts</b><ul>" + items + "</ul></div>";
 }
@@ -72,7 +77,7 @@ function artifactsHtml(artifacts) {
 function checkLineHtml(c) {
   const label = c.conclusion || c.status;
   const cls = c.conclusion === "success" ? "done" : c.conclusion ? "failed" : "muted";
-  const name = c.url ? '<a href="' + esc(c.url) + '">' + esc(c.name) + "</a>" : esc(c.name);
+  const name = c.url ? link(c.url, esc(c.name)) : esc(c.name);
   return "<li>" + name + ": <span class='" + cls + "'>" + esc(label) + "</span></li>";
 }
 
@@ -96,7 +101,9 @@ function prStatusHtml(status) {
 
 function detailBodyHtml(row) {
   const parts = [];
-  parts.push("<div><b>Item</b> " + esc(row.itemId || "") + (row.kind ? " (" + esc(row.kind) + ")" : "") + "</div>");
+  const itemLabel = esc(row.itemId || "");
+  const item = row.url ? link(row.url, itemLabel) : itemLabel;
+  parts.push("<div><b>Item</b> " + item + (row.kind ? " (" + esc(row.kind) + ")" : "") + "</div>");
   if (row.branch) parts.push("<div><b>Branch</b> " + esc(row.branch) + "</div>");
   if (row.costUsd !== undefined) {
     parts.push("<div><b>Cost</b> $" + esc(Number(row.costUsd).toFixed(4)) + "</div>");
@@ -108,7 +115,7 @@ function detailBodyHtml(row) {
   if (row.error) parts.push("<div><b>Error</b><pre class=failed>" + esc(row.error) + "</pre></div>");
   if (row.summary) parts.push("<div><b>Comment</b><pre>" + esc(row.summary) + "</pre></div>");
   if (row.prUrl) {
-    parts.push('<div><b>PR</b> <a href="' + esc(row.prUrl) + '">' + esc(row.prUrl) + "</a></div>");
+    parts.push("<div><b>PR</b> " + link(row.prUrl, esc(row.prUrl)) + "</div>");
   }
   parts.push(artifactsHtml(row.artifacts));
   parts.push(
@@ -150,6 +157,21 @@ async function loadPrStatus(runId) {
   if (el) el.innerHTML = prStatusHtml(status);
 }
 
+// "merged" and "closed" are terminal: a PR does not come back from either, so
+// once cached there is nothing to gain from asking again on every refresh.
+function isTerminalPrStatus(status) {
+  return Boolean(status && status.available && status.state !== "open");
+}
+
+// What the summary table's State cell shows: the live PR status once it
+// resolves to something other than "open" (e.g. "merged" instead of "done"),
+// falling back to the run's own state exactly like before.
+function mainLineState(r) {
+  const status = prStatusCache.get(r.runId);
+  if (isTerminalPrStatus(status)) return status.state;
+  return r.state || ${JSON.stringify(IN_PROGRESS_STATE)};
+}
+
 function paintDetail(runId) {
   const cell = document.getElementById("detail-" + runId);
   if (cell) cell.innerHTML = detailHtml.get(runId) || "<div class=muted>loading…</div>";
@@ -172,13 +194,15 @@ function toggle(runId) {
 function rowHtml(r) {
   const isOpen = expanded.has(r.runId);
   const gate = (r.gate || []).map((s) => (s.exitCode === 0 ? "✓" : "✗")).join("");
-  const pr = r.prUrl ? '<a href="' + esc(r.prUrl) + '">#' + esc(r.prNumber) + "</a>" : "";
+  const pr = r.prUrl ? link(r.prUrl, "#" + esc(r.prNumber)) : "";
   const when = fmtWhen(r.startedAt);
-  const state = esc(r.state || ${JSON.stringify(IN_PROGRESS_STATE)});
+  const itemLabel = esc(r.title || r.itemId || "");
+  const item = r.url ? link(r.url, itemLabel) : itemLabel;
+  const state = esc(mainLineState(r));
   const main = "<tr class=run-row>" +
     "<td><button class='twirl" + (isOpen ? " open" : "") + "' data-run-id='" + esc(r.runId) + "'>▶</button></td>" +
     "<td class=muted>" + esc(r.runId.slice(0, 8)) + "</td>" +
-    "<td>" + esc(r.title || r.itemId || "") + "</td>" +
+    "<td>" + item + "</td>" +
     "<td class='state " + state + "'>" + state + "</td>" +
     "<td>" + esc(r.backend || "") + "</td>" +
     "<td>" + gate + "</td>" +
@@ -224,6 +248,15 @@ async function refresh() {
     fetch("api/stats").then((r) => r.json()),
     fetch("api/control").then((r) => r.json()),
   ]);
+  // So the summary table's State cell can show a live "merged"/"closed"
+  // without the row being expanded. Skips rows already known terminal, so
+  // this does not grow into "poll every PR this repo has ever had" as run
+  // history accumulates.
+  await Promise.all(
+    runs
+      .filter((r) => r.prNumber !== undefined && !isTerminalPrStatus(prStatusCache.get(r.runId)))
+      .map((r) => loadPrStatus(r.runId)),
+  );
   if (!toggling) runningBox.checked = control.enabled;
   document.getElementById("stats").innerHTML = [
     ["runs", stats.total],
