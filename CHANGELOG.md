@@ -4,6 +4,65 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.0] - 2026-08-24
+
+### Added
+
+- **A `respond` pass is visible while it runs.** `ghostrail respond` never wrote
+  to the run store at all, so answering review comments left no trace on either
+  `ghostrail board` or the cross-ghostrail dashboard: not while it ran, not once
+  it finished. A factory could be busy for twenty minutes on a PR and look idle
+  the whole time (TJ-1653).
+
+  It now emits the same `claimed`/`pr_opened`/`outcome` events the fix loop
+  does, so a respond pass gets its own row on both surfaces. The states are
+  deliberately its own (`responded`, `blocked`, `noop`, `failed`) rather than
+  the fix loop's `done`, so the two read differently at a glance. The
+  conflict-resolving merge pass emits them too, under its own
+  `PR-<n>-merge` item id: it provisions a workspace and runs an agent exactly
+  like the comment-answering pass, and it is the longest pass the factory runs,
+  so leaving it out would have left the biggest gap open.
+
+  No event is recorded for the common no-op poll. Most PRs on most ticks have no
+  fresh comments, and claiming a row for each would flood the store with runs
+  that never provisioned anything. Recording stays best-effort throughout: a
+  store that is briefly unwritable costs a row, not a result.
+
+- **Tracker ids on the board and the dashboard are links.** `RunEvent`'s
+  `claimed` variant and `RunRow` gained a `url`, set from the work item in the
+  fix loop and from the PR in a respond pass, and both pages render the Item
+  cell and the detail panel's Item line as a link when the row carries one. It
+  is generic over what the URL points at: a fix-loop row links to the tracker
+  issue, a respond row to the PR. A run with no URL stays plain text.
+
+- **The board's summary table shows live PR state.** A run whose PR has merged
+  said `done`, which is the run's own outcome and not what an operator scanning
+  the table wants to know. Once the PR resolves to `merged` or `closed` the
+  State cell says that instead, without the row being expanded. The detail
+  panel's "PR state" line is unchanged.
+
+  The board polls PR status for every visible row with a PR on its existing 5s
+  cycle, not only expanded ones. Rows already known `merged` or `closed` are
+  skipped: those are terminal, and re-fetching them forever would turn each
+  refresh's cost into "however many PRs this repo has ever had." The dashboard's
+  summary table deliberately keeps showing the run's own state; it has no
+  `GitHost` wired in per registered repo.
+
+### Fixed
+
+- **Every link the board and dashboard render opens in a new tab.** Clicking a
+  PR, a CI check, an artifact, or a tracker id navigated the board away from
+  itself, and getting back meant the browser's back button. All of them now
+  carry `target="_blank"`, with `rel="noopener noreferrer"` alongside every one:
+  a `target="_blank"` link without it lets the opened page's script reach
+  `window.opener` and repoint the ghostrail's own tab (TJ-1653).
+
+- **A running run's detail panel ended with a dangling "finished".** The panel
+  appended `finished ` and then the run's finish time, which for a run still in
+  flight is nothing at all, so the line trailed off mid-sentence on exactly the
+  runs an operator is most likely watching. A run with no finish time now says
+  "still running" (TJ-1650).
+
 ## [0.17.1] - 2026-08-24
 
 ### Fixed
