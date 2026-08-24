@@ -62,3 +62,13 @@ concurrency = 1                # items worked at once per tick; 1 is sequential.
 [output]
 open_pr = true
 auto_merge = false             # hard default; a human owns every merge
+
+[respond]                      # optional: enables `ghostrail respond`
+prompt = "prompts/respond.md"
+ignore_authors = ["linear"]    # comment authors respond never acts on. Respond
+                               # already skips its own marked comments; this is
+                               # for the other bots. A linear source ignores
+                               # `linear` by default even with this key absent,
+                               # because the Linear integration's linkback
+                               # comment is the issue description, not feedback.
+                               # GHOSTRAIL_SELF_LOGINS adds to this list too.

@@ -166,6 +166,23 @@ Enables `ghostrail respond`. Omit the whole section to leave it disabled.
 | Key | Type | Values | Default | Required |
 | --- | --- | --- | --- | --- |
 | `prompt` | string | path to a prompt file, relative to the config | none | yes, if `[respond]` is present |
+| `ignore_authors` | array of strings | comment authors respond never acts on | `[]` | no |
+
+Respond skips a comment when it carries ghostrail's hidden marker (so it never
+answers itself) or when its author is on the ignore list. The list it actually
+uses is the union of three things:
+
+1. Built-in defaults for the source kind. A `linear` source ignores `linear`,
+   because the Linear GitHub integration posts a linkback comment on every
+   factory PR whose body is the issue's own description. Left unfiltered, that
+   reads as fresh human feedback and the agent is handed the issue description
+   as a review, once per open PR.
+2. `ignore_authors` here.
+3. The `GHOSTRAIL_SELF_LOGINS` environment variable, comma-separated.
+
+Matching is case-insensitive. The union only ever adds, so nothing can
+un-ignore a built-in default. `ghostrail doctor` warns when open factory PRs
+carry comments from an author that is neither you nor ghostrail.
 
 ### `[triage]` (optional)
 
@@ -225,6 +242,7 @@ artifacts = ["style-guide"]     # optional: shared references staged into every 
 
 [respond]                       # optional: enables `ghostrail respond`
 prompt = "prompts/respond.md"
+ignore_authors = ["linear"]     # comment authors respond never acts on
 
 [triage]                        # optional: required by `ghostrail triage`
 prompt = "prompts/triage.md"

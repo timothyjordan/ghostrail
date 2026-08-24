@@ -390,7 +390,8 @@ function validateRespond(
     return undefined;
   }
   const prompt = ctx.requiredString(table, "prompt", "respond") ?? "";
-  return { prompt };
+  const ignoreAuthors = ctx.stringArray(table, "ignore_authors", "respond") ?? [];
+  return { prompt, ignoreAuthors };
 }
 
 /** Validate the optional `[triage]` block; undefined when absent. */

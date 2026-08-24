@@ -81,6 +81,7 @@ import { type LoopDeps, runTick } from "../loop/engine.js";
 import type { Logger } from "../loop/ports.js";
 import { watchLoop } from "../loop/watch.js";
 import { GhHost, parseRepoSlug } from "../publish/gh.js";
+import { resolveIgnoredAuthors } from "../respond/authors.js";
 import { respondTick } from "../respond/respond.js";
 import {
   GLOBAL_SECRETS_FILE,
@@ -442,10 +443,14 @@ export async function cmdRespond(
   const { config } = loaded;
 
   const linearApiKey = env.LINEAR_API_KEY ?? "";
-  const selfLogins = (env.GHOSTRAIL_SELF_LOGINS ?? "")
-    .split(",")
-    .map((login) => login.trim())
-    .filter((login) => login.length > 0);
+  // The union of the source kind's built-in bots, `[respond].ignore_authors`,
+  // and the environment variable. Without the built-ins, a Linear factory's
+  // linkback comment reads as human feedback on every open PR (TJ-1667).
+  const selfLogins = resolveIgnoredAuthors({
+    sourceKind: config.source.kind,
+    ...(config.respond === undefined ? {} : { configured: config.respond.ignoreAuthors }),
+    ...(env.GHOSTRAIL_SELF_LOGINS === undefined ? {} : { env: env.GHOSTRAIL_SELF_LOGINS }),
+  });
 
   const claudeProfileDir = await resolveClaudeProfile(env);
   const repoSlug = await resolveRepoSlug(config, flags.repo);

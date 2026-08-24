@@ -90,6 +90,12 @@ export interface GateConfig {
 export interface RespondConfigSection {
   /** Prompt file for the respond agent (reads `.ghostrail/feedback.md`). */
   prompt: string;
+  /**
+   * Comment authors the respond pass ignores, on top of the source kind's
+   * built-in defaults and `GHOSTRAIL_SELF_LOGINS`. Bot logins, not
+   * credentials, so they live in the config rather than the secrets file.
+   */
+  ignoreAuthors: string[];
 }
 
 /** Optional triage stage: decompose large issues into ordered sub-issues. */

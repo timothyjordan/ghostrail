@@ -41,3 +41,6 @@ auto_merge = false
 
 [respond]                      # fold PR + tracker feedback back into the draft
 prompt = "prompts/respond.md"
+# Comment authors respond ignores. The Linear integration posts a linkback
+# comment on every PR, and without this it reads as human feedback.
+ignore_authors = ["linear"]

@@ -42,6 +42,9 @@ auto_merge = false             # a human owns every merge
 
 [respond]                      # `ghostrail respond` folds PR + tracker comments back in
 prompt = "prompts/respond.md"
+# Comment authors respond ignores. The Linear integration posts a linkback
+# comment on every PR, and without this it reads as human feedback.
+ignore_authors = ["linear"]
 
 [triage]                       # `ghostrail triage` splits large issues into sub-issues
 prompt = "prompts/triage.md"
