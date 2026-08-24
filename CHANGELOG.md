@@ -4,9 +4,73 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.17.0] - 2026-08-24
 
 ### Added
+
+- **"Resolve conflicts and merge" as a comment command.** Concurrency (TJ-1588)
+  makes it ordinary for several factory PRs to be open against one base branch,
+  each branched before the others landed, so the moment one merges the rest are
+  behind and GitHub calls them conflicting. Nothing resolved that: a human
+  pulled each branch, merged by hand, and pushed.
+
+  `auto_merge` is not the answer and stays `false`. It is a standing, repo-wide
+  switch, where what was missing is a per-PR instruction issued by a human at
+  the moment they decide: leave a comment containing "resolve conflicts and
+  merge" and the respond pass does exactly that for that one PR.
+
+  It is a plain case-insensitive substring, not an `@mention` or a slash
+  command, so it reads the same in a GitHub PR comment and a Linear comment.
+  Ghostrail posts through a personal or app token rather than a mentionable bot
+  identity, and its comments arrive from either source, so a literal phrase is
+  the only trigger that works in both. The usual watermark and self-author
+  filtering decides whether the comment is new, so an old or already-answered
+  command does not re-fire.
+
+- **Managed and editable regions in prompts.** A prompt was one blob with one
+  hash, so a single reworded sentence forfeited every later template
+  improvement to that file, forever. `init --update` could only name what a
+  customized prompt was missing and leave a human to place it.
+
+  Templates now mark the text ghostrail owns:
+
+  ```markdown
+  <!-- ghostrail:managed id="result-contract" -->
+  ```
+
+  Each region is hashed independently, so `--update` rewrites the ones the repo
+  never touched and leaves every editable byte alone. That is a real merge, and
+  it needs no baseline content: ghostrail owns the region outright, so what it
+  currently says is irrelevant to producing what it should say.
+
+  A region the repo did edit is left alone and reported, never overwritten, and
+  deliberately not re-recorded, so it keeps being reported rather than looking
+  like a baseline the next run would silently clobber. A region the template
+  adds is inserted, anchored on the regions the repo still shares with the
+  template, which is how a section added upstream reaches a repo that rewrote
+  the prose around it.
+
+  The markers are HTML comments so they cannot read as instructions to the
+  agent consuming the prompt. The split is drawn at contract versus voice: the
+  placeholder block, the `.ghostrail/comments.md` section, the `result.json`
+  shapes and the sentence defining `type` are managed; the role framing, the
+  "what to do" steps, and the guidance on how to write `summary` and `testPlan`
+  stay editable.
+
+  A prompt with no markers behaves exactly as before, with no new output and no
+  writes. Adopting regions is an opt-in guided pass documented in the skill,
+  and it converges incrementally: once one region matches, the file has
+  baselines, and a section the template added is placed on the next run.
+
+### Changed
+
+- **The template now explains which conventional-commit type to pick.** The
+  `type` sentence in the code template's result contract carried no guidance;
+  ghostrail's own copy had grown the hint locally. Since that sentence is
+  managed text, keeping it local would have meant reporting that region as
+  edited forever, so it moved upstream instead. Repos on regions receive it on
+  their next `--update`.
+
 
 - **Browser tests for the board page.** TJ-1642 put Playwright in the repo and
   covered the dashboard; the per-repo board, which is where the twirl-down
