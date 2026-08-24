@@ -4,7 +4,7 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.15.2] - 2026-08-23
+## [0.16.0] - 2026-08-24
 
 ### Added
 
@@ -58,6 +58,8 @@ All notable changes to ghostrail are documented here. The format follows
   at all. An artifact hash is a sha256 digest and only ever that, so anything
   else is now refused before it reaches a store, which also covers the
   dashboard's new artifact route.
+
+## [0.15.2] - 2026-08-23
 
 ### Fixed
 
