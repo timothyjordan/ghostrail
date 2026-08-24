@@ -24,6 +24,9 @@ importers:
       fast-check:
         specifier: ^4.9.0
         version: 4.9.0
+      graphql:
+        specifier: ^17.0.2
+        version: 17.0.2
       typescript:
         specifier: ^5.7.2
         version: 5.9.3
@@ -455,6 +458,10 @@ packages:
     resolution: {integrity: sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==}
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
+
+  graphql@17.0.2:
+    resolution: {integrity: sha512-FRWbddMxfkjiB7z+aQDWIR+E34xo9I8c9mtK2RPv8PmMzKRvrdsreHL/Ui/TmwHJfhHChEtsFPyMHKI+xuarQQ==}
+    engines: {node: ^22.0.0 || ^24.0.0 || ^25.0.0 || >=26.0.0}
 
   loupe@3.2.1:
     resolution: {integrity: sha512-CdzqowRJCeLU72bHvWqwRBBlLcMEtIvGrlvef74kMnV2AolS9Y8xUv1I0U/MNAWMhBlKIoyuEgoJ0t/bbwHbLQ==}
@@ -910,6 +917,8 @@ snapshots:
 
   fsevents@2.3.3:
     optional: true
+
+  graphql@17.0.2: {}
 
   loupe@3.2.1: {}
 

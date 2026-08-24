@@ -20,8 +20,11 @@ function blockerNode(opts: {
   stateType?: string;
   labels?: string[];
   parentLabels?: string[];
+  /** Defaults to `blocks`, the only relation type that blocks anything. */
+  type?: string;
 }): Record<string, unknown> {
   return {
+    type: opts.type ?? "blocks",
     issue: {
       identifier: opts.identifier,
       state: opts.stateType === undefined ? undefined : { type: opts.stateType },
