@@ -64,7 +64,7 @@ import {
   missingSignals,
   repoPathFor,
 } from "../init/drift.js";
-import { mergeRegions } from "../init/regions.js";
+import { mergeRegions, parseRegions, regionHashes } from "../init/regions.js";
 import {
   type FileStatus,
   classify,
@@ -1701,6 +1701,21 @@ export async function cmdInit(
   // current content would later read as "never edited", which is worse than
   // admitting the baseline is unknown.
   const baselines: Record<string, string> = {};
+  const regionBaselines: Record<string, Record<string, string>> = {};
+
+  /**
+   * Record the per-region baselines for a file whose content provably IS the
+   * template's. Without this a repo would customize its editable text, hit the
+   * region path on the next `--update`, find nothing recorded, and be told
+   * every untouched region is a local edit. The merge would then almost never
+   * fire, which is the entire feature.
+   */
+  const recordRegions = (key: string, content: string): void => {
+    const parsed = parseRegions(content);
+    if (!parsed.ok || parsed.regions.length === 0) return;
+    regionBaselines[key] = regionHashes(parsed.regions);
+  };
+
   try {
     const existing = await readManifest(repo);
     for (const rel of await scaffoldFiles(srcDir)) {
@@ -1719,6 +1734,7 @@ export async function cmdInit(
           const current = await readIfPresent(to);
           if (current !== undefined && hashContent(current) === templateHash) {
             baselines[key] = templateHash;
+            recordRegions(key, content);
           }
         }
         continue;
@@ -1727,8 +1743,12 @@ export async function cmdInit(
       await writeFile(to, content, "utf8");
       written.push(rel);
       baselines[key] = templateHash;
+      recordRegions(key, content);
     }
-    await writeManifest(repo, mergeManifest(existing, template, VERSION, baselines));
+    await writeManifest(
+      repo,
+      mergeManifest(existing, template, VERSION, baselines, regionBaselines),
+    );
   } catch (error) {
     streams.err(`init failed: ${error instanceof Error ? error.message : String(error)}\n`);
     return 1;

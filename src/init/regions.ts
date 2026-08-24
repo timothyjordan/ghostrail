@@ -196,6 +196,22 @@ export function mergeRegions(
   const byId = new Map(currentParse.regions.map((region) => [region.id, region]));
   const templateOrder = templateParse.regions.map((region) => region.id);
 
+  if (currentParse.regions.length === 0) {
+    // A file scaffolded before regions existed. There is nothing to anchor an
+    // insertion to, and nothing here is evidence of anything, so this is not a
+    // finding: it is the migration case. Reporting every template region as
+    // unplaceable would put three lines of noise on every prompt of every repo
+    // that exists today. Say nothing and let the signal report do its job.
+    return {
+      text: current,
+      updated: [],
+      inserted: [],
+      conflicted: [],
+      unplaceable: [],
+      hashes: {},
+    };
+  }
+
   const merge: RegionMerge = {
     text: current,
     updated: [],

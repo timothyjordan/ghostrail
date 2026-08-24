@@ -84,6 +84,13 @@ receives every `result-contract` update. Putting it inside `result-contract`
 would mean one tweaked adjective forfeits the JSON shape updates, which are the
 highest-frequency change of the four above.
 
+`triage.md` keeps one known gap: its `result.json` shapes live inside the
+numbered steps of `## What to do`, which is editable, so only its
+`triage-schema` section is managed. Marking a fragment inside a numbered list
+would break the list, and restructuring the prompt is a larger change than
+marking one up. The `done`/`blocked` shapes it uses there have not changed since
+the prompt was written.
+
 One consequence for the templates themselves: the `summary` bullet currently
 mixes a publisher constraint ("do not add headings; the factory supplies its
 own", which is coupled to `github-publisher`) with style advice. The constraint
@@ -130,8 +137,15 @@ region order:
    immediately after its closing marker.
 2. If none precede it in the repo's copy, walk the ones that follow, nearest
    first, and insert immediately before the first match's opening marker.
-3. If the repo's copy shares no managed region with the template, there is no
-   anchor. Report it as unplaceable and write nothing.
+3. If the repo's copy has managed regions but none the template also has, there
+   is no anchor. Report it as unplaceable and write nothing.
+
+A file with **no** managed regions at all is not that case. It is the migration
+case: a prompt scaffolded before regions existed. Nothing is reported for it and
+nothing is written, and it falls through to the signal report exactly as it does
+today. Reporting every template region as unplaceable would put a few lines of
+noise on every prompt of every repo that exists, which is the opposite of what
+this is for.
 
 Inserted text is the template's full block, markers included, separated from its
 neighbours by one blank line.
@@ -184,8 +198,9 @@ counts as pending, because it still needs a human, and continues to point at
 ## Migration
 
 Repos scaffolded before this change have no markers, so `parseRegions` finds no
-regions and every file falls through to the signal report unchanged. Nothing
-breaks and nothing silently changes behavior.
+regions, `mergeRegions` reports nothing and writes nothing, and every file falls
+through to the signal report unchanged. Nothing breaks, nothing silently changes
+behavior, and no new output appears on a repo that has not adopted regions.
 
 Adopting regions means taking the template's copy of a file, which is what plain
 `init` and `--force` already do, or a guided pass by the skill. The skill's
