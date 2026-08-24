@@ -4,6 +4,258 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.17.1] - 2026-08-24
+
+### Fixed
+
+- **The eligible-issues query was invalid GraphQL, so every Linear tick failed.**
+  `ELIGIBLE_ISSUES_QUERY` asked `Issue.inverseRelations` for a `filter`
+  argument. Linear's schema gives that connection paging arguments and no
+  filter, so the document failed validation and the whole tick returned
+  `Linear HTTP 400` before it ever looked at the queue. No Linear-backed factory
+  picked up an issue on 0.16.0 or 0.17.0 (TJ-1660).
+
+  The connection is now fetched unfiltered, each relation node carries its
+  `type`, and the `blocks` ones are selected from the response. Strictly: a node
+  that does not say it is a `blocks` relation is not treated as one, so a
+  `related` or `duplicate` issue cannot stall an item.
+
+  Two things let this ship. Every Linear test fakes the requester, so a document
+  was only ever checked against a payload written to match it, which is
+  circular. And a failed request threw away the server's explanation. Both are
+  fixed below.
+
+- **Linear HTTP errors now say what went wrong.** A non-ok response threw
+  `Linear HTTP <status>` and discarded the body, where Linear had put the actual
+  reason (for a validation failure, the exact field and argument at fault).
+  Watching a factory fail every five minutes told an operator a number and
+  nothing else. The status and the server's explanation are both in the message
+  now, truncated so an HTML error page cannot flood a log that repeats every
+  tick (TJ-1661).
+
+  When the body is a GraphQL error envelope, the `message` fields are lifted out
+  of it. Linear escapes the inner quotes of the sentence that names the broken
+  field and wraps it in `locations` and `extensions`, so pasting the body in raw
+  put the useful part behind noise and inside the truncation.
+
+- **An empty `errors` array on a 200 is no longer an error.** The guard tested
+  for the key's presence, so a response carrying `errors: []` threw an error
+  whose entire content was `[]`. The GraphQL spec says the entry should be
+  absent when nothing was raised, but a server that sends an empty array is
+  describing a success.
+
+### Added
+
+- **Every Linear document is checked against Linear's real schema.**
+  `scripts/linear-schema-snapshot.mjs` introspects the live API, validates every
+  document in `LINEAR_DOCUMENTS`, and writes the slice it uses to
+  `test/fixtures/linear-schema.graphql`. The suite validates against that
+  snapshot offline, so a query Linear would reject fails in `pnpm test:unit`
+  instead of in production. Regenerate it when you add or change a document:
+
+  ```
+  pnpm build && LINEAR_API_KEY=... pnpm schema:linear
+  ```
+
+## [0.17.0] - 2026-08-24
+
+### Added
+
+- **"Resolve conflicts and merge" as a comment command.** Concurrency (TJ-1588)
+  makes it ordinary for several factory PRs to be open against one base branch,
+  each branched before the others landed, so the moment one merges the rest are
+  behind and GitHub calls them conflicting. Nothing resolved that: a human
+  pulled each branch, merged by hand, and pushed.
+
+  `auto_merge` is not the answer and stays `false`. It is a standing, repo-wide
+  switch, where what was missing is a per-PR instruction issued by a human at
+  the moment they decide: leave a comment containing "resolve conflicts and
+  merge" and the respond pass does exactly that for that one PR.
+
+  It is a plain case-insensitive substring, not an `@mention` or a slash
+  command, so it reads the same in a GitHub PR comment and a Linear comment.
+  Ghostrail posts through a personal or app token rather than a mentionable bot
+  identity, and its comments arrive from either source, so a literal phrase is
+  the only trigger that works in both. The usual watermark and self-author
+  filtering decides whether the comment is new, so an old or already-answered
+  command does not re-fire.
+
+- **Managed and editable regions in prompts.** A prompt was one blob with one
+  hash, so a single reworded sentence forfeited every later template
+  improvement to that file, forever. `init --update` could only name what a
+  customized prompt was missing and leave a human to place it.
+
+  Templates now mark the text ghostrail owns:
+
+  ```markdown
+  <!-- ghostrail:managed id="result-contract" -->
+  ```
+
+  Each region is hashed independently, so `--update` rewrites the ones the repo
+  never touched and leaves every editable byte alone. That is a real merge, and
+  it needs no baseline content: ghostrail owns the region outright, so what it
+  currently says is irrelevant to producing what it should say.
+
+  A region the repo did edit is left alone and reported, never overwritten, and
+  deliberately not re-recorded, so it keeps being reported rather than looking
+  like a baseline the next run would silently clobber. A region the template
+  adds is inserted, anchored on the regions the repo still shares with the
+  template, which is how a section added upstream reaches a repo that rewrote
+  the prose around it.
+
+  The markers are HTML comments so they cannot read as instructions to the
+  agent consuming the prompt. The split is drawn at contract versus voice: the
+  placeholder block, the `.ghostrail/comments.md` section, the `result.json`
+  shapes and the sentence defining `type` are managed; the role framing, the
+  "what to do" steps, and the guidance on how to write `summary` and `testPlan`
+  stay editable.
+
+  A prompt with no markers behaves exactly as before, with no new output and no
+  writes. Adopting regions is an opt-in guided pass documented in the skill,
+  and it converges incrementally: once one region matches, the file has
+  baselines, and a section the template added is placed on the next run.
+
+### Changed
+
+- **The template now explains which conventional-commit type to pick.** The
+  `type` sentence in the code template's result contract carried no guidance;
+  ghostrail's own copy had grown the hint locally. Since that sentence is
+  managed text, keeping it local would have meant reporting that region as
+  edited forever, so it moved upstream instead. Repos on regions receive it on
+  their next `--update`.
+
+
+- **Browser tests for the board page.** TJ-1642 put Playwright in the repo and
+  covered the dashboard; the per-repo board, which is where the twirl-down
+  detail actually shipped, still had none. It also carries behavior the
+  dashboard does not have at all: a stats strip, a run/pause checkbox that is
+  the board's one write route, and per-run detail fetched lazily when a row is
+  expanded rather than rendered from the listing.
+
+  Twenty-three specs now cover it, including the stats strip's real numbers, a
+  run with no recorded state showing as in progress, the artifact link actually
+  returning the artifact's bytes, and the checkbox leaving its value alone when
+  the board cannot change the flag. That last one runs against a second fixture
+  board built without a control, which is a documented configuration rather
+  than a contrivance: a board that cannot reach the flag reports the ghostrail
+  as running and refuses to change it.
+
+  Both fixtures now boot from one process. Two `webServer` entries start
+  concurrently and only one can own the build, so the other would race `tsc`
+  and import a half-written `dist`.
+
+## [0.16.0] - 2026-08-24
+
+### Added
+
+- **Browser tests for the dashboard page.** The board and the dashboard both
+  ship as one inline HTML string with all their behavior in a single script
+  block, so nothing about them was importable and neither had ever been driven
+  in a browser. Playwright now does, covering what a DOM stub cannot reach:
+  real click handling, the twirl opening and closing, several rows expanded at
+  once across ghostrails, CI status moving from running to concluded on the
+  page's own poll with no reload, expanded rows surviving that poll, run text
+  rendering as text, and a session finishing with no uncaught error and no
+  failed request.
+
+  The specs run against a fixture that boots the real dashboard over fixed
+  data and stubs only the registry, the run stores, and the PR lookup, so
+  `pnpm test:e2e` needs no `gh`, no GitHub credentials, and no ghostrails
+  registered. The server is built before it boots, so a spec cannot pass
+  against a stale `dist`.
+
+- **Run detail on the cross-ghostrail dashboard.** TJ-1565 asked for this on the
+  individual boards *and* the all-ghostrails board, and only the boards got it,
+  so the surface `ghostrail start` actually leaves running still showed each run
+  as one line of a bullet list.
+
+  Every ghostrail now gets the same summary table the board has, and every row
+  twirls open into the same detail: item and branch, backend, cost and tokens,
+  each gate step with its result and duration, the error text, the completion
+  comment ghostrail posted back to the tracker, the PR, and the artifacts. Runs
+  that opened a PR also carry its live GitHub state, so you can see CI queued,
+  running, or concluded, and the merge time once it lands. It refreshes on the
+  page's existing 10s poll, so a check reaching a conclusion appears without a
+  reload, and everything with a link is a link.
+
+  The dashboard spans repos, so it resolves each ghostrail's repo separately
+  from the registry: one dashboard shows CI for several repos, and a ghostrail
+  whose repo `gh` cannot resolve reports unknown status without affecting any
+  other row. A machine with no `gh` and no credentials serves the whole
+  dashboard exactly as before, with PR status reported as unavailable.
+
+### Security
+
+- **The board's artifact route could read any file the server could open.**
+  `GET /api/artifacts/:hash` passed its path segment to the store, which joins
+  it onto the artifacts directory, and nothing checked that it was a hash.
+  Percent-encoding hid it: `..%2F..%2F..%2Fetc%2Fpasswd` stays one path segment
+  until it is decoded, one line before the join, so a request could walk out of
+  the state directory and the route returned the bytes.
+
+  Loopback and the token blunted this but neither is a fix, since the board can
+  be bound non-loopback on purpose and there is no token in the way on loopback
+  at all. An artifact hash is a sha256 digest and only ever that, so anything
+  else is now refused before it reaches a store, which also covers the
+  dashboard's new artifact route.
+
+## [0.15.2] - 2026-08-23
+
+### Fixed
+
+- **`init` stops telling you to install a skill you already have.** The
+  `next:` hint after a plain `ghostrail init` recommended `ghostrail skill`
+  unconditionally, so a repeat `init` repeated advice already followed. It now
+  checks, reusing what `ghostrail skill --check` reports on, and falls back to
+  the original two-line hint if that check cannot run (TJ-1471, #94).
+
+- **The `/ghostrail` skill no longer risks starting a run during `customize`**
+  (TJ-1503, #92). Documentation only.
+
+- **The dashboard showed no runs for a ghostrail registered before 0.15.0.** The
+  runs existed; it was reading an empty directory.
+
+  A run resolves its state directory from the repo, at run time, from
+  `[factory].source` or the checkout's origin. The dashboard derived it from the
+  registry instead, and an entry written before repo identities has no `repo`,
+  so it fell back to the path and keyed a directory nothing ever writes to. Two
+  callers, two answers, one of them empty.
+
+  Both now ask the same resolver, with the registry's identity used only as a
+  fast path when it is already there. A repo with no remote still resolves, to
+  the directory a run would pick for it.
+
+  This is the failure the whole one-ghostrail-per-repo change existed to remove,
+  reappearing inside the fix for it: two places disagreeing about what
+  identifies a ghostrail. The test that would have caught it now exists, and it
+  asserts the thing that actually matters, that the two callers agree, rather
+  than that the function works.
+
+- **`self-update` blamed a split install for a stale npm cache.** It resolved
+  0.15.1, installed 0.15.0, saw the version had not changed, and reported the
+  one cause it knew about, printing two install paths that *agreed* directly
+  above a line saying they might not. That sent an operator looking for a second
+  node install that did not exist.
+
+  Nothing was misinstalled. `npm view` reads the registry while `npm install`
+  may resolve the moving `latest` tag from a cached packument, so for a few
+  minutes after a release the two disagree and npm reinstalls the version
+  already present, exiting 0.
+
+  `self-update` now installs the exact version it resolved rather than the tag,
+  which closes that window: a stale cache produces a real npm error instead of a
+  silent no-op. And when the version still does not change, the explanation
+  follows the evidence. Two paths under one install prefix means the
+  split-install answer is disproved, so it says what was expected against what
+  landed and gives the exact-version command that gets through. Two paths under
+  different prefixes still get the original message, now stated rather than
+  hedged.
+
+  The prefix comparison is the part worth knowing: npm's global root and its bin
+  directory are siblings, `<prefix>/lib/node_modules` against
+  `<prefix>/bin/ghostrail`, so a check for the binary living *under* the root
+  would call every healthy install a split one.
+
 ## [0.15.1] - 2026-08-23
 
 ### Fixed

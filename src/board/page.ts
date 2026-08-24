@@ -1,3 +1,5 @@
+import { IN_PROGRESS_STATE } from "../store/events.js";
+
 /** The self-contained board page: polls the read API and renders runs + stats. */
 export const PAGE_HTML = `<!doctype html>
 <html lang="en">
@@ -118,7 +120,8 @@ function detailBodyHtml(row) {
   parts.push(artifactsHtml(row.artifacts));
   parts.push(
     "<div class=muted>started " + esc(fmtWhen(row.startedAt)) +
-    ", finished " + esc(fmtWhen(row.finishedAt)) + "</div>",
+    (row.finishedAt ? ", finished " + esc(fmtWhen(row.finishedAt)) : ", still running") +
+    "</div>",
   );
   return parts.join("");
 }
@@ -166,7 +169,7 @@ function isTerminalPrStatus(status) {
 function mainLineState(r) {
   const status = prStatusCache.get(r.runId);
   if (isTerminalPrStatus(status)) return status.state;
-  return r.state || "in-progress";
+  return r.state || ${JSON.stringify(IN_PROGRESS_STATE)};
 }
 
 function paintDetail(runId) {

@@ -48,6 +48,15 @@ Two things stood in the way:
   - A thrown error while provisioning or running the agent also emits an
     `outcome` event with `state: "failed"` and `error` set to the caught
     message, the same way `runItem` in `src/loop/engine.ts` does.
+- The conflict-resolving merge pass (`resolveConflictsAndMerge` in
+  `src/respond/merge.ts`, added by TJ-1645 after this spec was first written)
+  emits the same three events on the same terms. It provisions a workspace and
+  runs an agent exactly like the comment-answering pass, so leaving it out
+  would leave the longest respond pass the factory runs invisible, which is
+  the thing this issue exists to fix. Its `claimed` event uses `itemId`
+  `PR-<number>-merge` and title `resolve conflicts with <base> for PR #<n>`,
+  matching the `WorkItem` that pass already builds, so a merge pass and a
+  comment pass on the same PR are two rows, not one.
 - **No event is emitted when there are no fresh comments.** That is the common
   no-op poll (most PRs, most ticks), and recording a row for it would flood the
   store with claims that never provisioned anything. This mirrors why the fix
@@ -110,11 +119,14 @@ Two things stood in the way:
   - A row with no `prNumber`, or whose PR status is still `"open"` or unknown,
     is polled every refresh, matching how the detail panel already behaves.
 
-Note on coverage: `src/board/page.ts` and `src/dashboard/page.ts` are inline
-client-side scripts with no existing test harness — none of their current
-rendering logic (`prStatusHtml`, `checkLineHtml`, `rowHtml`, and so on) is unit
-tested today. The changes to them here follow that precedent; what is testable
-without a browser (the event/store plumbing above) is.
+Note on coverage: when this spec was first written, `src/board/page.ts` and
+`src/dashboard/page.ts` were inline client-side scripts with no test harness.
+TJ-1640 and TJ-1646 since added one for each (a `vm` harness over the
+dashboard's script in `test/dashboard/page.test.ts`, and Playwright specs
+driving both pages in `e2e/`), so the rendering claims above are covered
+there rather than left untested: the item link and the new-tab attribute on
+the dashboard in the `vm` tests, and the merged-not-done State cell and the
+new-tab attribute on the board in `e2e/board-detail.spec.ts`.
 
 ## Unaffected
 
@@ -123,9 +135,11 @@ without a browser (the event/store plumbing above) is.
   (`/api/artifacts/:hash`): unchanged.
 - `ghostrail triage`: it still writes nothing to the run store. Only the fix
   loop and, after this change, the respond pass do.
-- The cross-ghostrail dashboard gains no PR-status polling of its own: it has
-  no `GitHost` wired in per registered repo, and adding one is a materially
-  larger change than this issue asks for. Once a respond pass is wired into
-  the store, the dashboard's existing per-ghostrail run list already shows it
-  (title, state, and now a link), the same way it already shows fix-loop runs.
+- The cross-ghostrail dashboard's own summary table and detail panel, and its
+  per-ghostrail PR status: unchanged by this issue. TJ-1640 gave the dashboard
+  both, so the earlier version of this spec saying it "gains no PR-status
+  polling of its own" is superseded; this issue only adds the item link and
+  the new-tab attribute to what TJ-1640 renders. The dashboard's summary State
+  cell is deliberately left showing the run's own state: only the board polls
+  PR status for unexpanded rows.
 - Token authentication on both servers: unchanged.

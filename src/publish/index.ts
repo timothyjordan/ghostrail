@@ -1,6 +1,7 @@
 export {
   GhHost,
   type GhRunner,
+  ghMergePrArgs,
   ghOpenPrArgs,
   parseCommentList,
   parseOpenPrList,

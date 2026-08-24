@@ -1,7 +1,7 @@
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
 import type { RunControl } from "../loop/control.js";
 import type { PrStatus } from "../publish/githost.js";
-import type { RunFilter, RunStore } from "../store/port.js";
+import { type RunFilter, type RunStore, isArtifactHash } from "../store/port.js";
 import { PAGE_HTML } from "./page.js";
 import { computeStats } from "./stats.js";
 
@@ -33,7 +33,12 @@ export function parseRoute(pathname: string): Route {
   if (parts[1] === "stats" && parts.length === 2) return { kind: "stats" };
   if (parts[1] === "control" && parts.length === 2) return { kind: "control" };
   if (parts[1] === "artifacts" && parts.length === 3) {
-    return { kind: "artifact", hash: decodeURIComponent(parts[2] ?? "") };
+    // Decoding is what makes this dangerous: `..%2F..%2Fetc%2Fpasswd` is one
+    // path segment until this call turns it back into slashes. A hash that is
+    // not a sha256 digest names nothing the store holds, so it is a 404 here
+    // rather than a path handed downward and hoped about.
+    const hash = decodeURIComponent(parts[2] ?? "");
+    return isArtifactHash(hash) ? { kind: "artifact", hash } : { kind: "notfound" };
   }
   return { kind: "notfound" };
 }

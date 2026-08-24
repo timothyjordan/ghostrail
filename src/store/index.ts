@@ -1,11 +1,13 @@
 export {
   applyEvent,
   type ArtifactRef,
+  displayState,
   emitEvent,
   emptyRow,
   type EventSink,
   foldRun,
   type GateStepRow,
+  IN_PROGRESS_STATE,
   ROW_SCHEMA_VERSION,
   type RunEvent,
   type RunRow,

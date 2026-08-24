@@ -63,4 +63,10 @@ describe("buildRespondDeps prompt selection", () => {
 
     expect(result.config.agent.prompt).toBe(config.agent.prompt);
   });
+
+  it("threads [factory].base_branch into the deps, for the merge-and-resolve flow", () => {
+    const config = makeConfig();
+    const result = buildRespondDeps(config, ctx);
+    expect(result.deps.baseBranch).toBe("main");
+  });
 });

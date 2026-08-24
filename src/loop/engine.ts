@@ -6,6 +6,7 @@ import type { GlobalStore } from "../global/store.js";
 import { type EventSink, emitEvent } from "../store/events.js";
 import { branchName } from "./branch.js";
 import { type RunBudget, createRunBudget } from "./budget.js";
+import { writeCommentThread } from "./comments.js";
 import { mapWithConcurrency } from "./concurrency.js";
 import type {
   Agent,
@@ -40,6 +41,20 @@ export interface LoopDeps {
 }
 
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
+
+/**
+ * Say plainly when a tick is running with an uncapped guardrail. "unlimited"
+ * never surfaces in a validation error, so the only place it is visible is
+ * here, and it has to be, so an uncapped run is never a silent surprise.
+ */
+function logUncappedGuardrails(logger: Logger, guardrails: GhostrailConfig["guardrails"]): void {
+  const uncapped: string[] = [];
+  if (guardrails.budgetUsdPerItem === "unlimited") uncapped.push("budget_usd_per_item");
+  if (guardrails.maxCostUsdPerRun === "unlimited") uncapped.push("max_cost_usd_per_run");
+  if (uncapped.length > 0) {
+    logger.warn(`uncapped guardrail(s): ${uncapped.join(", ")}, no spending limit enforced`);
+  }
+}
 
 /** Emit the gate steps, PR, and outcome captured in a finished item's result. */
 async function recordResult(
@@ -111,6 +126,7 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
     logger.info(
       `discovered ${eligible.length} eligible item(s), taking ${items.length} (concurrency ${concurrency})`,
     );
+    logUncappedGuardrails(logger, config.guardrails);
 
     // One budget for the whole tick, shared by every worker. Safe to share
     // because JS runs them on one thread: a charge cannot interleave with a
@@ -194,6 +210,8 @@ async function runItem(
     if (deps.globalStore !== undefined && config.artifacts.length > 0) {
       await stageArtifacts(deps.backend, workspace, deps.globalStore, config.artifacts, logger);
     }
+
+    await writeCommentThread(deps.source, deps.backend, workspace, item, logger);
 
     const outcome = await deps.agent.run({
       backend: deps.backend,

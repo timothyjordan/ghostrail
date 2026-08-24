@@ -192,6 +192,7 @@ export function buildRespondDeps(
     backend,
     agent: new ClaudeCodeAgent(ctx.claudeProfileDir),
     watermarks: new FileWatermarkStore(join(ctx.stateDir, "watermarks.json")),
+    baseBranch: config.factory.baseBranch,
     // Fold in tracker (Linear) comments too, not just PR comments.
     source: buildSource(config, ctx),
     events: new FileStore(ctx.stateDir),

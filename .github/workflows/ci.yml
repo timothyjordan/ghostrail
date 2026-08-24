@@ -37,3 +37,11 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+      # Chromium only: the specs drive one engine, and pulling three would cost
+      # minutes a run for no extra coverage of the page under test.
+      - name: Install Playwright browser
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Browser tests
+        run: pnpm test:e2e

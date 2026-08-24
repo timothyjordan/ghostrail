@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { PrComment } from "../../src/publish/index.js";
-import { latestTimestamp, renderFeedback, selectNewComments } from "../../src/respond/index.js";
+import {
+  isMergeCommand,
+  latestTimestamp,
+  renderFeedback,
+  selectNewComments,
+} from "../../src/respond/index.js";
 
 const comment = (overrides: Partial<PrComment> = {}): PrComment => ({
   author: "someone",
@@ -103,6 +108,26 @@ describe("selectNewComments", () => {
       marker: "<!-- ghostrail -->",
     });
     expect(result).toEqual([c1, c2]);
+  });
+});
+
+describe("isMergeCommand", () => {
+  it("matches the literal phrase, case-insensitively", () => {
+    expect(isMergeCommand("resolve conflicts and merge")).toBe(true);
+    expect(isMergeCommand("Resolve Conflicts And Merge")).toBe(true);
+    expect(isMergeCommand("RESOLVE CONFLICTS AND MERGE")).toBe(true);
+  });
+
+  it("matches as a substring anywhere in a longer comment", () => {
+    expect(isMergeCommand("Looks good, resolve conflicts and merge please")).toBe(true);
+    expect(isMergeCommand("resolve conflicts and merge\n\nthanks!")).toBe(true);
+  });
+
+  it("does not match unrelated feedback, including partial phrasing", () => {
+    expect(isMergeCommand("please fix the conflicts")).toBe(false);
+    expect(isMergeCommand("merge this when you get a chance")).toBe(false);
+    expect(isMergeCommand("resolve the issue and merge later")).toBe(false);
+    expect(isMergeCommand("")).toBe(false);
   });
 });
 

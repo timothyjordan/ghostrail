@@ -3,6 +3,7 @@ import type { AgentConfig, GhostrailConfig } from "../config/schema.js";
 import { stageArtifacts } from "../global/stage.js";
 import type { GlobalStore } from "../global/store.js";
 import { branchName } from "../loop/branch.js";
+import { writeCommentThread } from "../loop/comments.js";
 import { mapWithConcurrency } from "../loop/concurrency.js";
 import type { Agent, Lock, Logger, TriageSource, WorkItem } from "../loop/ports.js";
 import { type TriageResult, applyTriagePlan } from "./apply.js";
@@ -114,6 +115,8 @@ async function triageItem(
     if (deps.globalStore !== undefined && config.artifacts.length > 0) {
       await stageArtifacts(deps.backend, workspace, deps.globalStore, config.artifacts, logger);
     }
+
+    await writeCommentThread(deps.source, deps.backend, workspace, item, logger);
 
     const agentConfig: AgentConfig = {
       kind: config.agent.kind,

@@ -26,11 +26,21 @@ one the template changed, then print the diff command for anything worth a look.
 A tick discovers eligible tracker items and, for each (up to a guardrail), claims
 it, provisions an isolated workspace, runs the agent, gates a successful change,
 and routes the outcome to a PR (done), back to a human (blocked/noop), or a
-reset (failed). Items run one at a time by default; set `[guardrails].concurrency`
+reset (failed). A blocked item's question, and any reply left on the issue, are
+handed to the agent the next time a human reassigns it to the factory, so
+asking for input never requires an interactive session. Items run one at a
+time by default; set `[guardrails].concurrency`
 to process several per tick. Above 1, `local-worktree` runs share your tool
 caches and the machine, while a container backend gives each run its own
 filesystem; `run` and `start` say which applies to your config. A separate `ghostrail respond` folds new human
-comments, from the PR and from its tracker issue, back into the branch.
+comments, from the PR and from its tracker issue, back into the branch. A
+comment containing the phrase "resolve conflicts and merge" is the one
+exception to the human merge gate: it tells `respond` to resolve that PR's
+conflicts with the base branch and merge it, scoped to the PR a human named at
+the moment they asked. Several such comments across different PRs are
+pipelined one at a time, however high `[guardrails].concurrency` is set, so
+two of them never race the same base branch. `[output].auto_merge` is
+unrelated and stays off by default.
 Everything runs under a single global lock.
 
 `ghostrail run` does one tick and exits (pair it with cron for scheduling), while
@@ -38,6 +48,10 @@ Everything runs under a single global lock.
 built-in alternative to cron. `ghostrail triage` is a separate stage that
 decomposes large issues into ordered sub-issues (the agent writes a plan;
 ghostrail creates the sub-issues), enabled by a `[triage]` config section.
+
+For exactly what a tick does end to end, and how the `[guardrails]` levers
+interact (including combinations that quietly do nothing), see
+[how a tick works](ticks.md).
 
 ## Driving it from your coding agent
 
@@ -48,7 +62,12 @@ so you can work from inside them instead of the shell.
 - `/ghostrail customize` — reads the repo (stack, CI workflow, test conventions)
   and proposes concrete edits to the scaffolded prompts and `[gate].commands`, so
   the generic scaffold becomes a factory that fits this codebase.
-- `/ghostrail doctor` — config parses, prompts exist, credentials set, image built.
+- `/ghostrail doctor` runs `ghostrail doctor`, which probes a setup rather than
+  just inspecting it: a real `claude -p` call against the configured backend, a
+  cheap Linear query, and checks on config, prompts, the gate, and the image.
+  One line per check (pass/warn/fail), an ordered fix-first list, and a
+  non-zero exit on any failure. Add `--quick` to skip the paid/slow probes, or
+  `--json` for machine-readable output.
 - `/ghostrail init`, `status`, `run`, `respond`, `triage`.
 
 The installer is idempotent: it shows a checklist of what it would change, then
@@ -68,7 +87,7 @@ name. `ghostrail install` does the CLI and the skill in one step, and
   Which one to use, and what each actually isolates: [choosing a backend](backends.md).
 - **Gate** — the oracle: your CI commands, run in the workspace.
 
-## The board's run detail
+## Run detail
 
 Every row on the board's summary table twirls open into the run's full detail:
 the gate step results, the error or comment text ghostrail posted back to the
@@ -88,6 +107,23 @@ tab. A `ghostrail respond` pass now shows up on the board too, as its own row
 (titled "respond to PR #N"), moving from in-progress to `responded`, `blocked`,
 `noop`, or `failed` as it completes — distinct from the fix loop's own states,
 so the two are never confused for one another.
+
+The cross-ghostrail dashboard (`ghostrail dashboard`, and what `ghostrail
+start` brings up) shows the same detail for every ghostrail at once. Each
+ghostrail gets the same summary table, each row twirls open the same way, and
+runs with a PR get the same live GitHub state. The difference is which repo a
+row belongs to: the dashboard resolves that per ghostrail from the registry, so
+one dashboard can show CI for several repos, and a ghostrail whose repo `gh`
+cannot resolve reports unknown status without affecting the others.
+
+## Running the tests
+
+`pnpm test:unit` runs the unit and property suites. `pnpm test:e2e` runs the
+Playwright specs, which drive the board and dashboard pages in a real browser
+against fixtures that serve fixed data: no `gh`, no GitHub credentials, and no
+registered ghostrails needed. The fixture builds the package before it starts,
+so the specs always run against current source. First run on a new machine
+needs `pnpm exec playwright install chromium`.
 
 ## Viewing the board from another machine
 
@@ -155,4 +191,6 @@ global store (`~/.config/ghostrail/artifacts/`) and are staged into every run,
 so the same voice and rules apply across all your factory instances. List them
 with `ghostrail artifacts`.
 
-See [`SPEC.md`](../SPEC.md) for the full config surface.
+See the [configuration reference](../README.md#configuration-reference) in the
+README for every `ghostrail.toml` key, its accepted values, and its default;
+[`SPEC.md`](../SPEC.md) has the design rationale.

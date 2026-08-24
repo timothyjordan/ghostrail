@@ -14,11 +14,19 @@ import {
   portCandidates,
 } from "../board/port.js";
 import { createBoardServer, isLoopback, normalizeToken } from "../board/server.js";
-import { buildProposal, writeProfile } from "../claude-profile/index.js";
+import { DEFAULT_CLAUDE_PINS, buildProposal, writeProfile } from "../claude-profile/index.js";
 import { parseDuration } from "../config/duration.js";
 import { parseConfig, parseMergedConfig } from "../config/load.js";
+import type { ConfigError } from "../config/result.js";
 import type { GhostrailConfig } from "../config/schema.js";
-import { type DashboardDeps, createDashboardServer } from "../dashboard/index.js";
+import { type DashboardDeps, createDashboardServer, defaultStateDir } from "../dashboard/index.js";
+import {
+  type DoctorDeps,
+  hasFailure,
+  renderDoctorJson,
+  renderDoctorText,
+  runDoctor,
+} from "../doctor/index.js";
 import {
   buildLoopDeps,
   buildRespondDeps,
@@ -56,6 +64,7 @@ import {
   missingSignals,
   repoPathFor,
 } from "../init/drift.js";
+import { mergeRegions, parseRegions, regionHashes } from "../init/regions.js";
 import {
   type FileStatus,
   classify,
@@ -110,6 +119,7 @@ import { triageTick } from "../triage/engine.js";
 import type { Scope } from "../vendor/skilltend/paths.js";
 import { VERSION } from "../version.js";
 import { type Asker, askOnTerminal, parseInstallOffers } from "./prompt.js";
+import { describeStalledUpdate } from "./update-diagnosis.js";
 
 export interface CommandStreams {
   out: (text: string) => void;
@@ -609,13 +619,53 @@ export async function cmdBoard(
 /** The cross-ghostrail dashboard's default port, one above the board's. */
 export const DEFAULT_DASHBOARD_PORT = 5051;
 
+/**
+ * The `owner/repo` slug for a registered ghostrail, for `gh --repo`.
+ *
+ * The registry's `repo` is the ghostrail's identity and is already canonical
+ * (`host/owner/name`), so it answers this without running anything. Two entries
+ * cannot: `local:<path>` has no remote by definition, and an entry written
+ * before repo identities existed has no `repo` at all. Both fall back to the
+ * checkout's origin, which is what `board` does with its one repo.
+ *
+ * Undefined is not a failure. It leaves `gh` to infer the repo from the
+ * checkout, exactly as an unscoped invocation always has.
+ */
+async function dashboardRepoSlug(entry: Ghostrail): Promise<string | undefined> {
+  const repo = entry.repo;
+  if (repo !== undefined && !repo.startsWith("local:")) {
+    const parts = repo.split("/");
+    if (parts.length === 3) return `${parts[1]}/${parts[2]}`;
+  }
+  return resolveBoardRepoSlug(entry.path);
+}
+
 /** Build the dashboard server's dependencies from the real environment. */
 function dashboardDeps(env: CommandEnv, manager: ServiceManager): DashboardDeps {
   const store = globalStoreFor(env);
+  // A ghostrail's slug does not change while the dashboard runs, and resolving
+  // it can cost a `git` call. The page refetches PR status for every expanded
+  // row every 10s, so without this that cost recurs for as long as a row is
+  // open. Keyed on the identity, so two clones of one repo share the answer.
+  const slugs = new Map<string, Promise<string | undefined>>();
+  const slugFor = (entry: Ghostrail): Promise<string | undefined> => {
+    const key = entryKey(entry);
+    const known = slugs.get(key);
+    if (known !== undefined) return known;
+    const resolving = dashboardRepoSlug(entry);
+    slugs.set(key, resolving);
+    return resolving;
+  };
   return {
+    // Constructing this runs nothing; only a request that needs it spends a
+    // subprocess. A machine with no `gh` and no credentials still serves the
+    // whole dashboard, with PR status reported as unavailable.
+    prStatus: async (entry, prNumber) =>
+      new GhHost(repoGhRunner(entry.path), await slugFor(entry)).getPrStatus(prNumber),
     readRegistry: () => store.readRegistry(),
     writeRegistry: (entries) => store.writeRegistry(entries),
     health: ghostrailHealth,
+    stateDir: defaultStateDir,
     states: async (entries) => {
       if ((await manager.kind()) !== "systemd") return new Map();
       const units = entries.map((e) => unitName(e.name, entryKey(e)));
@@ -1453,11 +1503,19 @@ async function promptPathsAt(configPath: string): Promise<PromptPaths | undefine
  * `ghostrail init <template> --update`: take the template changes this repo
  * never edited, and name what a customized file is missing.
  *
- * Two jobs split by whether the answer is mechanical. A file still matching its
- * recorded baseline was never touched, so a changed template can overwrite it.
- * A file the repo edited is never written; instead the placeholders and result
- * fields the template gained are named, because that is what every hand port has
- * actually consisted of, and the skill places them in the repo's own wording.
+ * Three jobs, ordered by how much can be proved.
+ *
+ * A file still matching its recorded baseline was never touched, so a changed
+ * template can overwrite it whole.
+ *
+ * A file the repo edited is never overwritten, but the managed regions inside
+ * it can be rewritten in place (TJ-1539): ghostrail owns those outright, so
+ * their current text is irrelevant to producing the new text. A region the repo
+ * edited is left alone and reported, never silently discarded.
+ *
+ * Whatever is left is named, not written: the placeholders and result fields
+ * the template gained, which is what every hand port consisted of before
+ * regions existed, and the skill places them in the repo's own wording.
  */
 async function applyTemplateUpdate(
   template: string,
@@ -1476,8 +1534,11 @@ async function applyTemplateUpdate(
   streams.out(`comparing against ${template} @ ${VERSION}\n\n`);
 
   const written: Record<string, string> = {};
+  const writtenRegions: Record<string, Record<string, string>> = {};
   let pending = 0;
   let took = 0;
+  let mergedRegions = 0;
+  let mergedFiles = 0;
 
   for (const rel of rels) {
     const key = manifestKey(rel);
@@ -1518,31 +1579,92 @@ async function applyTemplateUpdate(
       continue;
     }
 
-    // Customized, or no baseline to prove otherwise. Never written.
-    const signals = missingSignals(current ?? "", templateContent);
-    if (isClean(signals)) {
-      streams.out(`  ${repoRel}\n    customized, nothing to take\n`);
-      continue;
+    // Customized, or no baseline to prove otherwise. The file as a whole is
+    // never written, but the regions ghostrail owns inside it can be (TJ-1539).
+    let text = current ?? "";
+    const lines: string[] = [];
+    const recordedRegions = manifest?.regions?.[key];
+    const merged = mergeRegions(text, templateContent, recordedRegions);
+
+    if ("error" in merged) {
+      // Malformed markers on either side. Write nothing and fall back to the
+      // signal report, which is always available and always safe.
+      lines.push(`      markers unusable: ${merged.error}`);
+    } else if (recordedRegions === undefined && merged.conflicted.length > 0) {
+      // Every region is unprovable for the same one reason, so say it once
+      // rather than per region. Report progress, not just the problem: a
+      // region already matching the template IS recorded by this run, so the
+      // count climbs as regions are ported and the advice cannot loop.
+      //
+      // Pointing at a bare `init` here would loop forever: it keeps a
+      // customized file rather than overwriting it, so it never records a
+      // baseline for the one file that needs one.
+      const adopted = Object.keys(merged.hashes).length;
+      const total = adopted + merged.conflicted.length;
+      lines.push(`      adopting regions: ${adopted}/${total} match the template and are recorded`);
+      lines.push("      bring the rest to the template's text and re-run; each one that matches");
+      lines.push("      is recorded, and merges on its own from then on");
+      pending++;
+      if (adopted > 0) writtenRegions[key] = merged.hashes;
+    } else {
+      for (const id of merged.updated) lines.push(`      updated         ${id}`);
+      for (const id of merged.inserted) lines.push(`      inserted        ${id}`);
+      for (const id of merged.conflicted) {
+        lines.push(`      edited locally  ${id}  (left alone; port it by hand)`);
+        pending++;
+      }
+      for (const id of merged.unplaceable) {
+        lines.push(`      unplaceable     ${id}  (no shared region to anchor to)`);
+        pending++;
+      }
+      if (merged.updated.length + merged.inserted.length > 0) {
+        text = merged.text;
+        await writeFile(join(repo, repoRel), text, "utf8");
+        mergedRegions += merged.updated.length + merged.inserted.length;
+        mergedFiles++;
+        // Region baselines only. Recording the merged file's whole-file hash
+        // would make `classify` call it `upstream-changed` on the next run,
+        // and that branch overwrites the file, destroying the customization
+        // this path exists to protect.
+        writtenRegions[key] = merged.hashes;
+      } else if (Object.keys(merged.hashes).length > 0) {
+        writtenRegions[key] = merged.hashes;
+      }
     }
-    streams.out(`  ${repoRel}\n    customized, and the template gained:\n`);
+
+    // Whatever the regions did or could not do, the editable remainder can
+    // still be missing a signal. Read it off the merged text so a placeholder
+    // just delivered by a region is not reported as still missing.
+    const signals = missingSignals(text, templateContent);
     for (const name of signals.placeholders) {
-      streams.out(`      placeholder   {{${name}}}\n`);
+      lines.push(`      placeholder     {{${name}}}`);
       pending++;
     }
     for (const name of signals.fields) {
-      streams.out(`      result field  "${name}"\n`);
+      lines.push(`      result field    "${name}"`);
       pending++;
     }
+
+    if (lines.length === 0) {
+      streams.out(`  ${repoRel}\n    customized, nothing to take\n`);
+      continue;
+    }
+    streams.out(`  ${repoRel}\n    customized:\n${lines.join("\n")}\n`);
   }
 
-  if (Object.keys(written).length > 0) {
-    await writeManifest(repo, mergeManifest(manifest, template, VERSION, written));
+  if (Object.keys(written).length > 0 || Object.keys(writtenRegions).length > 0) {
+    await writeManifest(repo, mergeManifest(manifest, template, VERSION, written, writtenRegions));
   }
 
   await registerGhostrail(repo, env, streams);
 
   streams.out("\n");
   if (took > 0) streams.out(`took ${took} file(s) you had not edited\n`);
+  if (mergedRegions > 0) {
+    streams.out(
+      `merged ${mergedRegions} managed region(s) into ${mergedFiles} customized file(s)\n`,
+    );
+  }
   if (pending === 0) {
     streams.out("nothing needs placing by hand\n");
     return 0;
@@ -1635,6 +1757,21 @@ export async function cmdInit(
   // current content would later read as "never edited", which is worse than
   // admitting the baseline is unknown.
   const baselines: Record<string, string> = {};
+  const regionBaselines: Record<string, Record<string, string>> = {};
+
+  /**
+   * Record the per-region baselines for a file whose content provably IS the
+   * template's. Without this a repo would customize its editable text, hit the
+   * region path on the next `--update`, find nothing recorded, and be told
+   * every untouched region is a local edit. The merge would then almost never
+   * fire, which is the entire feature.
+   */
+  const recordRegions = (key: string, content: string): void => {
+    const parsed = parseRegions(content);
+    if (!parsed.ok || parsed.regions.length === 0) return;
+    regionBaselines[key] = regionHashes(parsed.regions);
+  };
+
   try {
     const existing = await readManifest(repo);
     for (const rel of await scaffoldFiles(srcDir)) {
@@ -1653,6 +1790,7 @@ export async function cmdInit(
           const current = await readIfPresent(to);
           if (current !== undefined && hashContent(current) === templateHash) {
             baselines[key] = templateHash;
+            recordRegions(key, content);
           }
         }
         continue;
@@ -1661,8 +1799,12 @@ export async function cmdInit(
       await writeFile(to, content, "utf8");
       written.push(rel);
       baselines[key] = templateHash;
+      recordRegions(key, content);
     }
-    await writeManifest(repo, mergeManifest(existing, template, VERSION, baselines));
+    await writeManifest(
+      repo,
+      mergeManifest(existing, template, VERSION, baselines, regionBaselines),
+    );
   } catch (error) {
     streams.err(`init failed: ${error instanceof Error ? error.message : String(error)}\n`);
     return 1;
@@ -1676,9 +1818,30 @@ export async function cmdInit(
   }
   streams.out("\n");
   await registerGhostrail(repo, env, streams);
-  streams.out("next: `ghostrail skill` installs the /ghostrail skill for your coding agent,\n");
-  streams.out("      then run `/ghostrail customize` there to tailor the prompts to this repo\n");
+  streams.out(await initNextStepsHint(env, cwd));
   return 0;
+}
+
+/**
+ * The `next:` hint at the end of a plain `ghostrail init`. Skips telling the
+ * user to run `ghostrail skill` when it is already installed and current, so
+ * a repeat `init` does not repeat advice already followed. Detection reuses
+ * the same plan `ghostrail skill --check` reports on; any failure there is
+ * best-effort only and falls back to the original two-line hint rather than
+ * failing `init`, which already succeeded at scaffolding.
+ */
+async function initNextStepsHint(env: CommandEnv, cwd: string): Promise<string> {
+  const customizeOnly =
+    "next: run `/ghostrail customize` in your coding agent to tailor the prompts to this repo\n";
+  const installAndCustomize =
+    "next: `ghostrail skill` installs the /ghostrail skill for your coding agent,\n" +
+    "      then run `/ghostrail customize` there to tailor the prompts to this repo\n";
+  try {
+    const plan = await planSkillInstall(pathCtx(env, cwd), { scope: "global" });
+    return plan.upToDate ? customizeOnly : installAndCustomize;
+  } catch {
+    return installAndCustomize;
+  }
 }
 
 interface SkillFlags {
@@ -1944,18 +2107,21 @@ export async function cmdSelfUpdate(
   // it described.
   streams.out("ghostrail:\n");
 
-  // Resolve `latest` BEFORE installing. This is what makes the "version did not
-  // change" branch below meaningful: with the already-current case ruled out
-  // first, an unchanged version can only mean the install went somewhere PATH
-  // does not resolve. Without this check the two are indistinguishable, and we
-  // used to blame a split install for what was simply nothing to do.
+  // Resolve `latest` BEFORE installing, so "nothing newer existed" is ruled out
+  // before anything else is inferred from an unchanged version.
   const latest = await readLatest();
   if (latest !== undefined && latest === current) {
     streams.out(`  already on the latest version (${current})\n`);
     return finishWithSkill(argv, streams, runSkill);
   }
 
-  const installResult = await install("latest");
+  // The exact version, not the tag. `npm view` reads the registry while
+  // `npm install` may resolve `latest` from a cached packument, so for a few
+  // minutes after a release the two disagree and npm cheerfully reinstalls the
+  // version already present, exits 0, and leaves nothing to distinguish that
+  // from a failed install. Naming the version closes the window: a stale cache
+  // now produces a real npm error instead of a silent no-op.
+  const installResult = await install(latest ?? "latest");
   if (installResult.exitCode !== 0) {
     streams.err(installResult.stderr || installResult.stdout);
     streams.err(`  update failed (npm exited ${installResult.exitCode})\n`);
@@ -1972,15 +2138,18 @@ export async function cmdSelfUpdate(
     return 1;
   }
   if (installed === current) {
-    // We only get here having already ruled out "nothing newer existed", so
-    // blaming a split install is sound — unless we never learned what `latest`
-    // is, in which case say that instead of asserting a newer version exists.
-    if (latest === undefined) {
-      streams.err(`  could not determine the latest version; ghostrail is still ${current}\n`);
-    } else {
-      streams.err(`  still on ${current} after updating; the new version went somewhere else\n`);
+    // Which explanation fits is decided by the machine, not assumed. Ruling out
+    // "nothing newer existed" does not leave a split install as the only
+    // possibility, and asserting it while printing two agreeing paths is what
+    // sent an operator looking for a second node install that did not exist.
+    const locations = await (deps.locations ?? probeInstallLocations)();
+    for (const line of describeStalledUpdate({
+      current,
+      ...(latest === undefined ? {} : { wanted: latest }),
+      locations,
+    })) {
+      streams.err(`  ${line}\n`);
     }
-    await reportInstallLocations(streams, deps);
     return 1;
   }
 
@@ -2049,23 +2218,6 @@ async function installedVersion(): Promise<string | undefined> {
   return version.length === 0 ? undefined : version;
 }
 
-/**
- * Print the two facts that identify a split install: where npm puts global
- * packages, and which `ghostrail` the shell actually runs. When they disagree,
- * that is the whole answer.
- */
-async function reportInstallLocations(
-  streams: CommandStreams,
-  deps: SelfUpdateDeps = {},
-): Promise<void> {
-  const { npmRoot, which } = await (deps.locations ?? probeInstallLocations)();
-  if (npmRoot !== undefined) streams.err(`  npm installs into: ${npmRoot}\n`);
-  if (which !== undefined) streams.err(`  your shell runs:   ${which}\n`);
-  streams.err(
-    "  If those disagree, you have more than one node version and the update landed under a different one.\n",
-  );
-}
-
 /** Ask npm where it installs, and the shell which ghostrail it runs. */
 async function probeInstallLocations(): Promise<{ npmRoot?: string; which?: string }> {
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
@@ -2126,7 +2278,7 @@ export async function cmdClaudeSetup(
     home: env.HOME ?? homedir(),
     profile: join(globalDir, "claude"),
     write: false,
-    pins: ["testbotpro"],
+    pins: [...DEFAULT_CLAUDE_PINS],
   });
 
   const proposal = await buildProposal(flags.home, flags.profile, flags.pins);
@@ -2341,4 +2493,82 @@ async function openSecretsInEditor(
   const code = await launch(editor, path);
   if (code !== 0) streams.err(`editor exited ${code}; the file is written. ${fill}`);
   return 0;
+}
+
+interface DoctorFlags extends CommandFlags {
+  json: boolean;
+  quick: boolean;
+}
+
+/** Parse `doctor` flags: the shared `-c/-C` pair, plus `--json` and `--quick`. */
+function parseDoctorFlags(argv: readonly string[], defaults: DoctorFlags): DoctorFlags {
+  const base = parseCommandFlags(argv, defaults);
+  return {
+    ...base,
+    json: defaults.json || argv.includes("--json"),
+    quick: defaults.quick || argv.includes("--quick"),
+  };
+}
+
+/**
+ * Load `ghostrail.toml` merged with the global settings as a {@link Result},
+ * rather than printing and returning undefined like {@link loadConfig} — unlike
+ * every other command, `doctor` has useful things to say even when config is
+ * broken (credentials, the Claude profile, run history), so it never aborts.
+ */
+async function loadDoctorConfig(
+  configPath: string,
+  env: CommandEnv,
+): Promise<{ ok: true; value: GhostrailConfig } | { ok: false; errors: ConfigError[] }> {
+  let repoToml: string;
+  try {
+    repoToml = await readFile(configPath, "utf8");
+  } catch {
+    return { ok: false, errors: [{ path: "", message: `cannot read config file: ${configPath}` }] };
+  }
+  const globalToml = await globalStoreFor(env).readSettings();
+  return parseMergedConfig(repoToml, globalToml);
+}
+
+/**
+ * `ghostrail doctor`: probe a setup rather than merely inspect it, and name the
+ * fix for whatever is broken. See specs/doctor-command.spec.md.
+ */
+export async function cmdDoctor(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  deps: DoctorDeps = {},
+): Promise<number> {
+  const flags = parseDoctorFlags(argv, {
+    config: "ghostrail.toml",
+    repo: ".",
+    json: false,
+    quick: false,
+  });
+
+  const secrets = await applySecrets(flags, env);
+  const configPath = isAbsolute(flags.config) ? flags.config : join(flags.repo, flags.config);
+  const config = await loadDoctorConfig(configPath, env);
+
+  const claudeProfileDir = await resolveClaudeProfile(env);
+  const state = await stateDirFor(flags.repo, config.ok ? config.value : undefined, env);
+  const historyRows = await new FileStore(state.dir).listRuns();
+
+  const report = await runDoctor(
+    {
+      repoPath: flags.repo,
+      config,
+      env,
+      quick: flags.quick,
+      claudeProfileDir,
+      claudeSourceHome: env.HOME ?? homedir(),
+      historyRows,
+    },
+    deps,
+  );
+
+  const rendered = flags.json ? renderDoctorJson(report) : renderDoctorText(report);
+  streams.out(redactSecrets(rendered, secrets));
+  return hasFailure(report) ? 1 : 0;
 }

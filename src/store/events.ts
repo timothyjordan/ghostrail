@@ -116,6 +116,18 @@ export function emptyRow(runId: string): RunRow {
 }
 
 /**
+ * The word every view uses for a run that has not yet reached a terminal
+ * `outcome` state. One shared constant so the board and the dashboard cannot
+ * spell the same idea two different ways.
+ */
+export const IN_PROGRESS_STATE = "in-progress";
+
+/** The state to show for a run row: its terminal state, or the in-progress fallback. */
+export function displayState(state: string | undefined): string {
+  return state ?? IN_PROGRESS_STATE;
+}
+
+/**
  * Apply one event to a run row, returning the updated row (does not mutate the
  * input). `startedAt` tracks the earliest `ts`, `finishedAt` the latest, and
  * `events` counts applications. Later same-kind fields overwrite earlier ones;

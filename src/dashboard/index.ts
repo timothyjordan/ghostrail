@@ -6,6 +6,7 @@ export {
   type GhostrailView,
   collectViews,
   createDashboardServer,
+  defaultStateDir,
 } from "./server.js";
 export {
   type DashboardRoute,

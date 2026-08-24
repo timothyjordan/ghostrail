@@ -49,6 +49,16 @@ export function ghCreateLabelArgs(label: string): string[] {
   ];
 }
 
+/**
+ * Build `gh pr merge` args: a plain merge commit, the most conservative of
+ * GitHub's three strategies and the one that matches what
+ * `resolveConflictsAndMerge` already did locally (merged the base branch into
+ * the head branch, rather than rewriting either branch's history).
+ */
+export function ghMergePrArgs(prNumber: number): string[] {
+  return ["pr", "merge", String(prNumber), "--merge"];
+}
+
 /** Build `gh pr create` args from a PR spec (one `--label` per label, in order). */
 export function ghOpenPrArgs(spec: PrSpec): string[] {
   const args = [
@@ -265,6 +275,10 @@ export class GhHost implements GitHost {
       "state,mergedAt,url,statusCheckRollup",
     ]);
     return parsePrStatus(result.stdout);
+  }
+
+  async mergePr(prNumber: number): Promise<void> {
+    await this.exec(ghMergePrArgs(prNumber));
   }
 
   private async exec(args: readonly string[]): Promise<{ stdout: string; stderr: string }> {

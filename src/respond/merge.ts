@@ -1,0 +1,301 @@
+import { randomUUID } from "node:crypto";
+import { writeWorkspaceFile } from "../backend/fs.js";
+import type { Backend, Workspace } from "../backend/types.js";
+import type { AgentOutcome, Logger, WorkItem } from "../loop/ports.js";
+import type { OpenPr, PrComment } from "../publish/githost.js";
+import { emitEvent } from "../store/events.js";
+import {
+  FEEDBACK_PATH,
+  type RespondConfig,
+  type RespondDeps,
+  type RespondResult,
+  commitAndPush,
+  markedComment,
+} from "./respond.js";
+import { latestTimestamp } from "./select.js";
+
+/**
+ * Parse `git diff --name-only --diff-filter=U` output into the paths still
+ * carrying unresolved conflict markers, one per line, blank lines dropped.
+ */
+export function parseUnmergedPaths(stdout: string): string[] {
+  return stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+/** The instruction the agent gets in place of human feedback: resolve the merge, nothing else. */
+export function renderConflictInstruction(baseBranch: string, files: readonly string[]): string {
+  const list = files.map((file) => `- ${file}`).join("\n");
+  return [
+    "# Resolve merge conflicts",
+    "",
+    `Merging \`${baseBranch}\` into this branch left conflict markers in:`,
+    "",
+    list,
+    "",
+    "Resolve every conflict so the result is correct and consistent with both",
+    "sides' intent, then stage the resolution. Do not address anything else —",
+    "no other feedback, no unrelated cleanup.",
+  ].join("\n");
+}
+
+type MergeOutcome =
+  | { status: "up-to-date" }
+  | { status: "merged" }
+  | { status: "conflict"; files: readonly string[] };
+
+/**
+ * Fetch `baseBranch` and merge it into the workspace's current branch.
+ * Distinguishes a real conflict (unresolved paths after a failed merge) from
+ * any other merge failure, which is thrown rather than silently treated as a
+ * conflict with nothing to resolve.
+ */
+async function mergeBaseIntoBranch(
+  backend: Backend,
+  workspace: Workspace,
+  baseBranch: string,
+): Promise<MergeOutcome> {
+  const fetch = await backend.exec(workspace, ["git", "fetch", "origin", baseBranch]);
+  if (fetch.exitCode !== 0) {
+    throw new Error(
+      `git fetch origin ${baseBranch} failed: ${fetch.stderr.trim() || fetch.stdout.trim()}`,
+    );
+  }
+
+  const before = await backend.exec(workspace, ["git", "rev-parse", "HEAD"]);
+  const merge = await backend.exec(workspace, [
+    "git",
+    "merge",
+    `origin/${baseBranch}`,
+    "--no-edit",
+  ]);
+  if (merge.exitCode === 0) {
+    const after = await backend.exec(workspace, ["git", "rev-parse", "HEAD"]);
+    return { status: before.stdout.trim() === after.stdout.trim() ? "up-to-date" : "merged" };
+  }
+
+  const unmerged = await backend.exec(workspace, ["git", "diff", "--name-only", "--diff-filter=U"]);
+  const files = parseUnmergedPaths(unmerged.stdout);
+  if (files.length === 0) {
+    throw new Error(
+      `git merge origin/${baseBranch} failed: ${merge.stderr.trim() || merge.stdout.trim()}`,
+    );
+  }
+  return { status: "conflict", files };
+}
+
+/**
+ * Ask the configured agent to resolve the conflicted files left by
+ * {@link mergeBaseIntoBranch}, using the same agent/guardrails the ordinary
+ * respond flow uses for feedback, but with a dedicated instruction in place
+ * of the human's comment.
+ */
+async function resolveWithAgent(
+  deps: RespondDeps,
+  config: RespondConfig,
+  pr: OpenPr,
+  workspace: Workspace,
+  baseBranch: string,
+  files: readonly string[],
+): Promise<AgentOutcome> {
+  await writeWorkspaceFile(
+    deps.backend,
+    workspace,
+    FEEDBACK_PATH,
+    renderConflictInstruction(baseBranch, files),
+  );
+  const item: WorkItem = {
+    id: `PR-${pr.number}-merge`,
+    title: `resolve conflicts with ${baseBranch} for PR #${pr.number}`,
+    url: pr.url,
+  };
+  return deps.agent.run({
+    backend: deps.backend,
+    workspace,
+    item,
+    agent: config.agent,
+    guardrails: config.guardrails,
+  });
+}
+
+/** `resolveConflictsAndMerge`, guaranteed not to throw (see `respondToPrSafely`'s reasoning). */
+export async function resolveConflictsAndMergeSafely(
+  deps: RespondDeps,
+  config: RespondConfig,
+  pr: OpenPr,
+  fresh: readonly PrComment[],
+  logger: Logger,
+): Promise<RespondResult> {
+  try {
+    return await resolveConflictsAndMerge(deps, config, pr, fresh, logger);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn(`merge #${pr.number}: ${message}`);
+    return { prNumber: pr.number, state: "failed", summary: message };
+  }
+}
+
+async function resolveConflictsAndMerge(
+  deps: RespondDeps,
+  config: RespondConfig,
+  pr: OpenPr,
+  fresh: readonly PrComment[],
+  logger: Logger,
+): Promise<RespondResult> {
+  // This is a respond pass like any other: it provisions a workspace and runs
+  // an agent, so it gets a row on the board and the dashboard while it runs and
+  // once it lands (TJ-1653). Its own `itemId` keeps it distinct from the
+  // comment-answering pass on the same PR.
+  const runId = randomUUID();
+  let workspace: Workspace | undefined;
+  try {
+    await emitEvent(deps.events, {
+      type: "claimed",
+      runId,
+      ts: Date.now(),
+      itemId: `PR-${pr.number}-merge`,
+      title: `resolve conflicts with ${deps.baseBranch} for PR #${pr.number}`,
+      url: pr.url,
+    });
+    await emitEvent(deps.events, {
+      type: "pr_opened",
+      runId,
+      ts: Date.now(),
+      prNumber: pr.number,
+      prUrl: pr.url,
+    });
+
+    workspace = await deps.backend.provision({
+      repoPath: deps.repoPath,
+      baseBranch: pr.headBranch,
+      branch: pr.headBranch,
+      mode: "attach",
+      ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
+    });
+
+    const result = await runMerge(deps, config, pr, workspace, logger);
+    await emitEvent(deps.events, {
+      type: "outcome",
+      runId,
+      ts: Date.now(),
+      state: result.state,
+      ...(result.state === "failed" && result.summary !== undefined
+        ? { error: result.summary }
+        : {}),
+      ...(result.state !== "failed" && result.summary !== undefined
+        ? { summary: result.summary }
+        : {}),
+    });
+
+    const mark = latestTimestamp(fresh);
+    if (mark !== undefined) await deps.watermarks.set(pr.number, mark);
+    return result;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn(`merge #${pr.number}: errored: ${message}`);
+    await emitEvent(deps.events, {
+      type: "outcome",
+      runId,
+      ts: Date.now(),
+      state: "failed",
+      error: message,
+    });
+    return { prNumber: pr.number, state: "failed", summary: message };
+  } finally {
+    if (workspace !== undefined) {
+      try {
+        await deps.backend.teardown(workspace);
+      } catch {
+        // best-effort
+      }
+    }
+  }
+}
+
+async function runMerge(
+  deps: RespondDeps,
+  config: RespondConfig,
+  pr: OpenPr,
+  workspace: Workspace,
+  logger: Logger,
+): Promise<RespondResult> {
+  const merge = await mergeBaseIntoBranch(deps.backend, workspace, deps.baseBranch);
+
+  if (merge.status === "conflict") {
+    const outcome = await resolveWithAgent(
+      deps,
+      config,
+      pr,
+      workspace,
+      deps.baseBranch,
+      merge.files,
+    );
+    if (outcome.status !== "done") {
+      return postUnresolved(deps, pr, deps.baseBranch, outcome);
+    }
+    const committed = await commitAndPush(
+      deps.backend,
+      workspace,
+      `merge: resolve conflicts with ${deps.baseBranch}`,
+    );
+    if (!committed) {
+      const body = `Could not resolve the conflicts with \`${deps.baseBranch}\`: the agent made no changes.`;
+      await deps.host.postComment(pr.number, markedComment(body));
+      return { prNumber: pr.number, state: "failed", summary: body };
+    }
+  } else if (merge.status === "merged") {
+    const push = await deps.backend.exec(workspace, ["git", "push", "origin", workspace.branch]);
+    if (push.exitCode !== 0) {
+      throw new Error(`git push failed: ${push.stderr.trim() || push.stdout.trim()}`);
+    }
+  }
+
+  try {
+    await deps.host.mergePr(pr.number);
+  } catch (error) {
+    // The branch itself is already in the state this feature promises (conflicts
+    // resolved and pushed, or already current); only the final `gh pr merge` call
+    // failed, e.g. a required check that has not finished. That real progress
+    // belongs in the comment, not a silent "failed" with nothing to show for it.
+    const message = error instanceof Error ? error.message : String(error);
+    const body =
+      merge.status === "conflict"
+        ? `Resolved conflicts with \`${deps.baseBranch}\` and pushed, but merging the PR failed: ${message}`
+        : `The branch is up to date with \`${deps.baseBranch}\`, but merging the PR failed: ${message}`;
+    await deps.host.postComment(pr.number, markedComment(body));
+    return { prNumber: pr.number, state: "failed", summary: message };
+  }
+
+  const body =
+    merge.status === "conflict"
+      ? `Resolved conflicts with \`${deps.baseBranch}\` and merged.`
+      : `Merged into \`${deps.baseBranch}\`.`;
+  await deps.host.postComment(pr.number, markedComment(body));
+  logger.info(`merge #${pr.number}: merged`);
+  return { prNumber: pr.number, state: "responded", summary: body };
+}
+
+/** Post why conflict resolution stopped short of a merge, for every non-`done` agent outcome. */
+async function postUnresolved(
+  deps: RespondDeps,
+  pr: OpenPr,
+  baseBranch: string,
+  outcome: Exclude<AgentOutcome, { status: "done" }>,
+): Promise<RespondResult> {
+  if (outcome.status === "blocked") {
+    const body = `Could not resolve the conflicts with \`${baseBranch}\` automatically:\n\n${outcome.questions}`;
+    await deps.host.postComment(pr.number, markedComment(body));
+    return { prNumber: pr.number, state: "blocked", summary: outcome.questions };
+  }
+  if (outcome.status === "failed") {
+    const body = `The factory hit an error resolving conflicts with \`${baseBranch}\`: ${outcome.error}`;
+    await deps.host.postComment(pr.number, markedComment(body));
+    return { prNumber: pr.number, state: "failed", summary: outcome.error };
+  }
+  const reason = outcome.reason ?? "the agent made no changes";
+  const body = `Could not resolve the conflicts with \`${baseBranch}\`: ${reason}.`;
+  await deps.host.postComment(pr.number, markedComment(body));
+  return { prNumber: pr.number, state: "failed", summary: reason };
+}
