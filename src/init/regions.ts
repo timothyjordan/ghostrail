@@ -112,7 +112,12 @@ export function parseRegions(text: string): RegionParse {
  * marker line read as an edit to text the repo never touched.
  */
 export function regionHashes(regions: ManagedRegion[]): Record<string, string> {
-  const hashes: Record<string, string> = {};
+  // Null prototype on purpose. Ids are free-form text from a template, and
+  // `hashes["__proto__"] = h` on a plain object silently sets the prototype
+  // instead of recording the hash, losing that region's baseline. It also stops
+  // a lookup for an unrecorded id like `constructor` from returning an
+  // inherited function that reads as a value.
+  const hashes: Record<string, string> = Object.create(null);
   for (const region of regions) hashes[region.id] = hashContent(region.body);
   return hashes;
 }
@@ -218,7 +223,7 @@ export function mergeRegions(
     inserted: [],
     conflicted: [],
     unplaceable: [],
-    hashes: {},
+    hashes: Object.create(null),
   };
   const splices: Splice[] = [];
 
@@ -250,7 +255,12 @@ export function mergeRegions(
       continue;
     }
 
-    if (recorded?.[mine.id] === hashContent(mine.body)) {
+    // Own properties only: `recorded` comes from parsed JSON, so an id like
+    // `constructor` would otherwise find an inherited function and be compared
+    // against a hash string.
+    const baseline =
+      recorded !== undefined && Object.hasOwn(recorded, mine.id) ? recorded[mine.id] : undefined;
+    if (baseline !== undefined && baseline === hashContent(mine.body)) {
       splices.push({ start: mine.start, end: mine.end, text: blockFor(template, wanted) });
       merge.updated.push(mine.id);
       merge.hashes[mine.id] = hashContent(wanted.body);
@@ -264,7 +274,13 @@ export function mergeRegions(
   }
 
   // Right to left, so an earlier splice cannot shift a later one's offsets.
-  splices.sort((a, b) => b.start - a.start);
+  //
+  // Ties matter. Inserting a region *before* an anchor that is itself being
+  // rewritten puts a zero-width splice at the same offset as that rewrite. The
+  // insertion must go second, or it lands inside text the rewrite then replaces
+  // from stale offsets, which corrupts the file rather than merging it. Longer
+  // range first is what orders them correctly.
+  splices.sort((a, b) => b.start - a.start || b.end - a.end);
   for (const splice of splices) {
     merge.text = merge.text.slice(0, splice.start) + splice.text + merge.text.slice(splice.end);
   }

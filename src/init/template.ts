@@ -73,11 +73,21 @@ export function mergeManifest(
   written: Record<string, string>,
   writtenRegions: Record<string, Record<string, string>> = {},
 ): TemplateManifest {
-  const regions: Record<string, Record<string, string>> = { ...(existing?.regions ?? {}) };
+  const regions: Record<string, Record<string, string>> = {};
+  // Copied a level deep, not spread. A shallow copy hands the caller's own
+  // inner objects back inside the result, so a later edit to the returned
+  // manifest reaches into the manifest that was passed in.
+  for (const [key, hashes] of Object.entries(existing?.regions ?? {})) {
+    regions[key] = { ...hashes };
+  }
   for (const [key, hashes] of Object.entries(writtenRegions)) {
     // Per file, not per manifest: a run that merged one prompt must not drop
     // the region baselines recorded for every other file.
     regions[key] = { ...(regions[key] ?? {}), ...hashes };
+  }
+  // A file with no baselines left is not a file with an empty record of them.
+  for (const [key, hashes] of Object.entries(regions)) {
+    if (Object.keys(hashes).length === 0) delete regions[key];
   }
   return {
     template,
