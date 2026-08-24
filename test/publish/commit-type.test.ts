@@ -70,6 +70,7 @@ function makeHost(): { host: GitHost; captured: () => PrSpec | undefined } {
     async getPrStatus() {
       return { state: "open" as const, url: "", checks: [] };
     },
+    async mergePr() {},
   };
   return { host, captured: () => spec };
 }

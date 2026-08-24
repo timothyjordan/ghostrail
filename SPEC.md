@@ -33,9 +33,15 @@ Repo-agnostic versions of what the reference bash factory already does:
    **failed** (comment the reason, reset, discard).
 7. A separate **respond** pass folds human PR and tracker comments back in, using
    hidden markers and per-PR watermarks so it acts only on new comments and never
-   on its own.
+   on its own. One comment phrase, "resolve conflicts and merge", is a
+   per-PR, human-issued exception: respond resolves that PR's conflicts with
+   the base branch and merges it. Requests like this across different PRs are
+   pipelined one at a time regardless of `[guardrails].concurrency`, so two
+   never race the same base branch.
 
-`auto_merge` defaults to false. The human gate is the merge.
+`auto_merge` defaults to false and is unrelated to the exception above: the
+human gate is still the merge, issued per PR by a human's own comment rather
+than a standing config switch.
 
 ## The three adapter seams
 

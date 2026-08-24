@@ -3,6 +3,7 @@ import type { WorkItem } from "../../src/loop/index.js";
 import {
   GHOSTRAIL_MARKER,
   commitMessage,
+  ghMergePrArgs,
   ghOpenPrArgs,
   parseCommentList,
   parseOpenPrList,
@@ -210,6 +211,12 @@ describe("ghOpenPrArgs", () => {
         labels: [],
       }),
     ).toEqual(["pr", "create", "--base", "main", "--head", "fix/x", "--title", "t", "--body", "b"]);
+  });
+});
+
+describe("ghMergePrArgs", () => {
+  it("builds a plain merge-commit invocation for the given PR number", () => {
+    expect(ghMergePrArgs(42)).toEqual(["pr", "merge", "42", "--merge"]);
   });
 });
 
