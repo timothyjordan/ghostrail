@@ -140,6 +140,12 @@ inactive unit means "will start", not "running". Showing them as one thing would
 be a lie the operator acts on. Unit state sits beside the checkbox, not inside
 it.
 
+**The checkbox never shows a click the server has not confirmed.** Per
+`specs/checkbox-toggle-confirmed-only.spec.md` (TJ-1649), toggling the watch
+checkbox reverts the browser's native flip immediately, disables the box, and
+marks it `indeterminate` for the duration of the write; it only shows the new
+value once the write is confirmed, and reverts to the old value on failure.
+
 A ghostrail whose path has gone away, or that has no `.factory` yet, renders as
 itself with its health noted. It is still a ghostrail; it just has nothing to
 report.

@@ -229,16 +229,26 @@ list.addEventListener("click", (e) => {
 list.addEventListener("change", async (e) => {
   const t = e.target;
   if (!t.matches("input[type=checkbox]")) return;
+  const wanted = t.checked;
+  const before = !wanted;
+  // Undo the browser's own flip before anything else runs: nothing is true
+  // until the server confirms it, so the box shows the old value, not the
+  // clicked one, for the whole width of the request.
+  t.checked = before;
+  t.indeterminate = true;
+  t.disabled = true;
   try {
     const res = await fetch(api("/api/watch"), {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ path: t.dataset.path, watch: t.checked }),
+      body: JSON.stringify({ path: t.dataset.path, watch: wanted }),
     });
     if (!res.ok) throw new Error((await res.json()).error || res.statusText);
     render((await res.json()).ghostrails);
   } catch (err) {
-    t.checked = !t.checked;
+    t.indeterminate = false;
+    t.disabled = false;
+    t.checked = before;
     alert("could not update: " + err.message);
   }
 });
