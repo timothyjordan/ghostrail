@@ -426,14 +426,14 @@ export type LinearProbeResult =
   | { kind: "ok" }
   | { kind: "unauthorized" }
   | { kind: "error"; message: string }
-  | { kind: "not-run" };
+  | { kind: "not-run"; reason: string };
 
 export function checkLinearProbe(result: LinearProbeResult): DoctorCheck {
   const id = "probe:linear-auth";
   const label = "probe (linear auth)";
   switch (result.kind) {
     case "not-run":
-      return { id, label, status: "warn", detail: "not run: LINEAR_API_KEY is not usable" };
+      return { id, label, status: "warn", detail: `not run: ${result.reason}` };
     case "skipped":
       return { id, label, status: "warn", detail: "skipped (--quick)" };
     case "ok":

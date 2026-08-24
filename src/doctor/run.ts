@@ -169,12 +169,25 @@ export async function runDoctor(
   const linearKeyUsable = classifyCredential(options.env.LINEAR_API_KEY) === "set";
   let linearProbeResult: LinearProbeResult;
   if (!linearKeyUsable) {
-    linearProbeResult = { kind: "not-run" };
+    linearProbeResult = { kind: "not-run", reason: "LINEAR_API_KEY is not usable" };
+  } else if (!options.config.ok) {
+    // The real query needs the configured team/project/filter (TJ-1662), which
+    // only exist once ghostrail.toml has parsed.
+    linearProbeResult = {
+      kind: "not-run",
+      reason: "ghostrail.toml failed to parse; no team/project/filter to query",
+    };
   } else if (options.quick) {
     linearProbeResult = { kind: "skipped" };
   } else {
-    // Safe: linearKeyUsable is only true when the key is set to a non-empty value.
-    linearProbeResult = await linearProbeFn(options.env.LINEAR_API_KEY as string);
+    const source = options.config.value.source;
+    linearProbeResult = await linearProbeFn({
+      // Safe: linearKeyUsable is only true when the key is set to a non-empty value.
+      apiKey: options.env.LINEAR_API_KEY as string,
+      team: source.team,
+      ...(source.project === undefined ? {} : { project: source.project }),
+      eligible: source.eligible,
+    });
   }
   checks.push(checkLinearProbe(linearProbeResult));
 

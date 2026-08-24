@@ -327,6 +327,15 @@ describe("checkLinearProbe", () => {
     expect(checkLinearProbe({ kind: "ok" }).status).toBe("pass");
   });
 
+  it("warns and explains why, when the probe was not run", () => {
+    const check = checkLinearProbe({
+      kind: "not-run",
+      reason: "ghostrail.toml failed to parse; no team/project/filter to query",
+    });
+    expect(check.status).toBe("warn");
+    expect(check.detail).toContain("ghostrail.toml failed to parse");
+  });
+
   it("fails and names the fix when the key is rejected", () => {
     const check = checkLinearProbe({ kind: "unauthorized" });
     expect(check.status).toBe("fail");
