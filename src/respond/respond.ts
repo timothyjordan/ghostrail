@@ -13,7 +13,8 @@ import {
 } from "../publish/githost.js";
 import { type EventSink, emitEvent } from "../store/events.js";
 import { resolveConflictsAndMergeSafely } from "./merge.js";
-import { type RunLookup, findRunIdForPr } from "./run-row.js";
+import { findExistingRunId } from "./run-id.js";
+import type { RunLookup } from "./run-row.js";
 import { isMergeCommand, latestTimestamp, selectNewComments } from "./select.js";
 import type { WatermarkStore } from "./store.js";
 
@@ -224,26 +225,6 @@ async function listTrackerComments(
       `respond #${pr.number}: could not read tracker comments for ${issueId}: ${message}`,
     );
     return [];
-  }
-}
-
-/**
- * The run id of the row this PR already has, or undefined when there is none
- * (or no store to ask). Best-effort: a store that cannot be read logs and
- * yields undefined, so the pass records a new row rather than failing.
- */
-async function findExistingRunId(
-  deps: RespondDeps,
-  pr: OpenPr,
-  logger: Logger,
-): Promise<string | undefined> {
-  if (deps.runs === undefined) return undefined;
-  try {
-    return findRunIdForPr(await deps.runs.listRuns(), pr.number);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    logger.warn(`respond #${pr.number}: could not read the run store: ${message}`);
-    return undefined;
   }
 }
 

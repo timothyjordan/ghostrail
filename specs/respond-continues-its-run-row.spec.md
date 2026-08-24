@@ -75,6 +75,22 @@ emits exactly one `agent_finished`, and adding to an absent total yields that
 same value. On a continued row it gives what the field should always have
 meant: total spend on this item.
 
+### The conflict-resolving merge pass
+
+The same rule applies to the `resolve conflicts and merge` flow. It provisions
+a workspace and runs an agent exactly like the comment-answering pass, and it
+is the last thing that happens to the item, not a separate item. It continues
+the item's row on the same terms: reuse the existing `runId` and emit only
+`agent_finished` and `outcome`, or mint one and emit the full sequence when the
+PR has no row.
+
+This revises the decision TJ-1653 shipped in 0.18.0, where the merge pass took
+its own `runId` and its own `itemId` (`PR-<n>-merge`) to stay "distinct from
+the comment-answering pass on the same PR". Distinct rows per pass is exactly
+what TJ-1665 exists to undo. The `itemId` is still set when the pass has to
+create a row, so a merge pass on a PR the store has never seen is still
+labelled for what it is.
+
 ## Unaffected
 
 - The fix loop and the triage pass, which each still mint a `runId` per item.
