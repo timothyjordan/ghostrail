@@ -124,6 +124,14 @@ up-to-date. A repo adopted with `--update` and no manifest has no proof any
 region is untouched, and guessing in the direction of writing is the one
 mistake this design must not make.
 
+When a file has **no** recorded region baselines at all, that extends to
+insertion: nothing is written, not even a region the file lacks. An insert is
+still a write, and without a baseline there is no way to tell a section the repo
+never received from one it deliberately removed. Regions that already match the
+template are still hashed, so adopting a baseline once (a bare `init`, or this
+same run recording what it could prove) makes the next run able to merge. The
+report says so once per file rather than once per region.
+
 ## Placement of a new region
 
 A region the template has and the repo lacks is inserted, so a section added

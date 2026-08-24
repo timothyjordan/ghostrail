@@ -142,6 +142,8 @@ interface Splice {
   start: number;
   end: number;
   text: string;
+  /** Position in template order, used only to break offset ties. */
+  order: number;
 }
 
 /**
@@ -231,6 +233,15 @@ export function mergeRegions(
     const mine = byId.get(wanted.id);
 
     if (mine === undefined) {
+      if (recorded === undefined) {
+        // Nothing is recorded for this file, so nothing about it is provable,
+        // including whether the repo removed this section deliberately. An
+        // insert is still a write, and `--update` writes only what it can
+        // prove. Already-current regions below are still hashed, so adopting a
+        // baseline once makes the next run able to merge.
+        merge.conflicted.push(wanted.id);
+        continue;
+      }
       const spot = placementFor(wanted.id, templateOrder, byId);
       if (spot === undefined) {
         merge.unplaceable.push(wanted.id);
@@ -241,6 +252,7 @@ export function mergeRegions(
         start: spot.at,
         end: spot.at,
         text: spot.after ? `\n\n${block}` : `${block}\n\n`,
+        order: splices.length,
       });
       merge.inserted.push(wanted.id);
       merge.hashes[wanted.id] = hashContent(wanted.body);
@@ -261,7 +273,12 @@ export function mergeRegions(
     const baseline =
       recorded !== undefined && Object.hasOwn(recorded, mine.id) ? recorded[mine.id] : undefined;
     if (baseline !== undefined && baseline === hashContent(mine.body)) {
-      splices.push({ start: mine.start, end: mine.end, text: blockFor(template, wanted) });
+      splices.push({
+        start: mine.start,
+        end: mine.end,
+        text: blockFor(template, wanted),
+        order: splices.length,
+      });
       merge.updated.push(mine.id);
       merge.hashes[mine.id] = hashContent(wanted.body);
       continue;
@@ -275,12 +292,19 @@ export function mergeRegions(
 
   // Right to left, so an earlier splice cannot shift a later one's offsets.
   //
-  // Ties matter. Inserting a region *before* an anchor that is itself being
-  // rewritten puts a zero-width splice at the same offset as that rewrite. The
-  // insertion must go second, or it lands inside text the rewrite then replaces
-  // from stale offsets, which corrupts the file rather than merging it. Longer
-  // range first is what orders them correctly.
-  splices.sort((a, b) => b.start - a.start || b.end - a.end);
+  // Ties matter, in two ways.
+  //
+  // Inserting a region *before* an anchor that is itself being rewritten puts a
+  // zero-width splice at the same offset as that rewrite. The insertion must go
+  // second, or it lands inside text the rewrite then replaces from stale
+  // offsets, which corrupts the file rather than merging it. Longer range first
+  // orders those two.
+  //
+  // Two regions missing from the same anchor produce two zero-width splices at
+  // one offset. Applying them in template order would emit them backwards, so
+  // for an exact tie the later region goes first and the earlier one lands in
+  // front of it.
+  splices.sort((a, b) => b.start - a.start || b.end - a.end || b.order - a.order);
   for (const splice of splices) {
     merge.text = merge.text.slice(0, splice.start) + splice.text + merge.text.slice(splice.end);
   }

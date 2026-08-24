@@ -1544,12 +1544,22 @@ async function applyTemplateUpdate(
     // never written, but the regions ghostrail owns inside it can be (TJ-1539).
     let text = current ?? "";
     const lines: string[] = [];
-    const merged = mergeRegions(text, templateContent, manifest?.regions?.[key]);
+    const recordedRegions = manifest?.regions?.[key];
+    const merged = mergeRegions(text, templateContent, recordedRegions);
 
     if ("error" in merged) {
       // Malformed markers on either side. Write nothing and fall back to the
       // signal report, which is always available and always safe.
       lines.push(`      markers unusable: ${merged.error}`);
+    } else if (recordedRegions === undefined && merged.conflicted.length > 0) {
+      // Every region is unprovable for the same one reason. Say it once, with
+      // the fix, instead of repeating it per region.
+      lines.push(
+        `      ${merged.conflicted.length} managed region(s), but no recorded baselines for this file`,
+      );
+      lines.push(`      run \`ghostrail init ${template}\` once to adopt them, then re-run`);
+      pending++;
+      if (Object.keys(merged.hashes).length > 0) writtenRegions[key] = merged.hashes;
     } else {
       for (const id of merged.updated) lines.push(`      updated         ${id}`);
       for (const id of merged.inserted) lines.push(`      inserted        ${id}`);
