@@ -1,0 +1,341 @@
+import { describe, expect, it, vi } from "vitest";
+import type { Backend, ExecResult, ProvisionSpec, Workspace } from "../../src/backend/types.js";
+import type { AgentConfig, Guardrails } from "../../src/config/index.js";
+import type { AgentContext, AgentOutcome } from "../../src/loop/index.js";
+import {
+  GHOSTRAIL_MARKER,
+  type GitHost,
+  type OpenPr,
+  type PrComment,
+} from "../../src/publish/index.js";
+import {
+  MemoryWatermarkStore,
+  type RespondConfig,
+  type RespondDeps,
+  parseUnmergedPaths,
+  renderConflictInstruction,
+  respondTick,
+} from "../../src/respond/index.js";
+
+const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false };
+
+function fail(stdout = "", stderr = ""): ExecResult {
+  return { exitCode: 1, stdout, stderr, durationMs: 1, timedOut: false };
+}
+
+/** A backend whose `exec` dispatches on the git subcommand, so each test only names what it cares about. */
+function fakeBackend(execImpl?: (cmd: readonly string[]) => ExecResult) {
+  const provisions: ProvisionSpec[] = [];
+  const calls: string[][] = [];
+  const exec = vi.fn(async (_ws: Workspace, cmd: readonly string[]): Promise<ExecResult> => {
+    calls.push([...cmd]);
+    return execImpl ? execImpl(cmd) : ok;
+  });
+  const teardown = vi.fn(async () => {});
+  const backend: Backend = {
+    kind: "fake",
+    provision: vi.fn(async (spec: ProvisionSpec): Promise<Workspace> => {
+      provisions.push(spec);
+      return { id: "w", backend: "fake", ref: "/w", branch: spec.branch };
+    }),
+    exec,
+    stream: vi.fn(async () => ok),
+    teardown,
+  };
+  return { backend, provisions, calls, exec, teardown };
+}
+
+function fakeHost(comments: PrComment[], prs: OpenPr[], opts: { mergeError?: string } = {}) {
+  const posted: { prNumber: number; body: string }[] = [];
+  const merged: number[] = [];
+  const host: GitHost = {
+    openPr: vi.fn(async () => ({ number: 0, url: "" })),
+    listOpenPrs: vi.fn(async () => prs),
+    findOpenPrByBranch: vi.fn(async () => undefined),
+    listComments: vi.fn(async () => comments),
+    postComment: vi.fn(async (prNumber: number, body: string) => {
+      posted.push({ prNumber, body });
+    }),
+    getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
+    mergePr: vi.fn(async (prNumber: number) => {
+      if (opts.mergeError !== undefined) throw new Error(opts.mergeError);
+      merged.push(prNumber);
+    }),
+  };
+  return { host, posted, merged };
+}
+
+const PR: OpenPr = { number: 7, url: "http://x/7", headBranch: "fix/x" };
+const agentConfig: AgentConfig = { kind: "claude-code", prompt: "respond.md", allowedTools: [] };
+const guardrails: Guardrails = {
+  maxItemsPerRun: 3,
+  budgetUsdPerItem: 3,
+  timeoutMs: 1000,
+  maxCostUsdPerRun: 5,
+  claimTtlMs: 1000,
+  concurrency: 5,
+};
+
+const config: RespondConfig = {
+  label: "ghostrail",
+  selfLogins: ["ghostrail-bot"],
+  agent: agentConfig,
+  guardrails,
+};
+
+const trigger = (body = "Please resolve conflicts and merge"): PrComment => ({
+  author: "alice",
+  body,
+  createdAt: "2026-02-01T00:00:00Z",
+});
+
+function deps(
+  host: GitHost,
+  backend: Backend,
+  agentOutcome: AgentOutcome,
+): { deps: RespondDeps; agent: { run: ReturnType<typeof vi.fn> } } {
+  const agent = { run: vi.fn(async (_ctx: AgentContext) => agentOutcome) };
+  const d: RespondDeps = {
+    repoPath: "/repo",
+    host,
+    backend,
+    agent,
+    watermarks: new MemoryWatermarkStore(),
+    baseBranch: "main",
+  };
+  return { deps: d, agent };
+}
+
+describe("parseUnmergedPaths", () => {
+  it("splits lines and drops blanks", () => {
+    expect(parseUnmergedPaths("a.ts\nb.ts\n\n")).toEqual(["a.ts", "b.ts"]);
+  });
+
+  it("returns [] for empty output", () => {
+    expect(parseUnmergedPaths("")).toEqual([]);
+    expect(parseUnmergedPaths("\n\n")).toEqual([]);
+  });
+});
+
+describe("renderConflictInstruction", () => {
+  it("names the base branch and lists the conflicted files", () => {
+    const doc = renderConflictInstruction("main", ["src/a.ts", "src/b.ts"]);
+    expect(doc).toContain("`main`");
+    expect(doc).toContain("- src/a.ts");
+    expect(doc).toContain("- src/b.ts");
+  });
+});
+
+describe("respondTick: resolve conflicts and merge", () => {
+  it("merges straight away when the branch is already up to date with base", async () => {
+    const { host, posted, merged } = fakeHost([trigger()], [PR]);
+    const { backend, calls } = fakeBackend((cmd) => {
+      // Same HEAD before and after the merge: nothing to merge.
+      if (cmd[0] === "git" && cmd[1] === "rev-parse") return { ...ok, stdout: "abc123" };
+      return ok;
+    });
+    const { deps: d, agent } = deps(host, backend, { status: "noop" });
+
+    const results = await respondTick(d, config);
+
+    expect(results).toEqual([{ prNumber: 7, state: "responded", summary: "Merged into `main`." }]);
+    expect(agent.run).not.toHaveBeenCalled();
+    expect(merged).toEqual([7]);
+    expect(posted[0]?.body).toContain("Merged into `main`.");
+    expect(posted[0]?.body).toContain(GHOSTRAIL_MARKER);
+    // No push: there was nothing new to push.
+    expect(calls.some((c) => c[0] === "git" && c[1] === "push")).toBe(false);
+  });
+
+  it("pushes a clean merge commit, then merges the PR", async () => {
+    const { host, merged } = fakeHost([trigger()], [PR]);
+    let revParseCalls = 0;
+    const { backend, calls } = fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "rev-parse") {
+        revParseCalls += 1;
+        // HEAD moves: before != after, so a merge commit was created.
+        return { ...ok, stdout: revParseCalls === 1 ? "before" : "after" };
+      }
+      return ok;
+    });
+    const { deps: d } = deps(host, backend, { status: "noop" });
+
+    const results = await respondTick(d, config);
+
+    expect(results[0]?.state).toBe("responded");
+    expect(calls.some((c) => c.join(" ") === "git push origin fix/x")).toBe(true);
+    expect(merged).toEqual([7]);
+  });
+
+  it("resolves a real conflict with the agent, commits, pushes, and merges", async () => {
+    const { host, posted, merged } = fakeHost([trigger()], [PR]);
+    const { backend, calls } = fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
+      if (cmd[0] === "git" && cmd[1] === "diff") return { ...ok, stdout: "src/a.ts\n" };
+      return ok;
+    });
+    const { deps: d, agent } = deps(host, backend, {
+      status: "done",
+      summary: "resolved the conflict",
+    });
+
+    const results = await respondTick(d, config);
+
+    expect(results[0]).toEqual({
+      prNumber: 7,
+      state: "responded",
+      summary: "Resolved conflicts with `main` and merged.",
+    });
+    // The agent was handed a dedicated merge item, not the human's comment text.
+    expect(agent.run).toHaveBeenCalledOnce();
+    const ctx = agent.run.mock.calls[0]?.[0] as AgentContext;
+    expect(ctx.item.id).toBe("PR-7-merge");
+    // Committed with a merge-specific message, then pushed, then merged.
+    expect(calls.some((c) => c.join(" ").startsWith("git commit -m merge:"))).toBe(true);
+    expect(calls.some((c) => c.join(" ") === "git push origin fix/x")).toBe(true);
+    expect(merged).toEqual([7]);
+    expect(posted[0]?.body).toContain("Resolved conflicts with `main` and merged.");
+  });
+
+  it("stops and posts the questions when the agent is blocked on the conflict, without merging", async () => {
+    const { host, posted, merged } = fakeHost([trigger()], [PR]);
+    const { backend, calls } = fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
+      if (cmd[0] === "git" && cmd[1] === "diff") return { ...ok, stdout: "src/a.ts\n" };
+      return ok;
+    });
+    const { deps: d } = deps(host, backend, {
+      status: "blocked",
+      questions: "which side should win on src/a.ts?",
+    });
+
+    const results = await respondTick(d, config);
+
+    expect(results[0]?.state).toBe("blocked");
+    expect(posted[0]?.body).toContain("which side should win on src/a.ts?");
+    expect(merged).toEqual([]);
+    expect(calls.some((c) => c[0] === "git" && c[1] === "commit")).toBe(false);
+    expect(calls.some((c) => c[0] === "git" && c[1] === "push")).toBe(false);
+  });
+
+  it("treats an agent noop on a real conflict as a failure, not a merge", async () => {
+    const { host, posted, merged } = fakeHost([trigger()], [PR]);
+    const { backend } = fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
+      if (cmd[0] === "git" && cmd[1] === "diff") return { ...ok, stdout: "src/a.ts\n" };
+      return ok;
+    });
+    const { deps: d } = deps(host, backend, { status: "noop" });
+
+    const results = await respondTick(d, config);
+
+    expect(results[0]?.state).toBe("failed");
+    expect(merged).toEqual([]);
+    expect(posted[0]?.body).toContain("Could not resolve the conflicts with `main`");
+  });
+
+  it("treats a done outcome that commits nothing as a failure, and never merges", async () => {
+    const { host, posted, merged } = fakeHost([trigger()], [PR]);
+    const { backend } = fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
+      if (cmd[0] === "git" && cmd[1] === "diff") return { ...ok, stdout: "src/a.ts\n" };
+      if (cmd[0] === "git" && cmd[1] === "commit") return fail();
+      return ok;
+    });
+    const { deps: d } = deps(host, backend, { status: "done", summary: "did nothing useful" });
+
+    const results = await respondTick(d, config);
+
+    expect(results[0]?.state).toBe("failed");
+    expect(merged).toEqual([]);
+    expect(posted[0]?.body).toContain("the agent made no changes");
+  });
+
+  it("fails without posting a comment when the merge fails for a reason other than a conflict", async () => {
+    const { host, posted, merged } = fakeHost([trigger()], [PR]);
+    // `git merge` fails, but no unmerged paths afterward: not a real conflict.
+    const { backend } = fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "fatal: not a git repository");
+      return ok;
+    });
+    const { deps: d, agent } = deps(host, backend, { status: "noop" });
+
+    const results = await respondTick(d, config);
+
+    expect(results[0]?.state).toBe("failed");
+    expect(agent.run).not.toHaveBeenCalled();
+    expect(merged).toEqual([]);
+    expect(posted).toHaveLength(0);
+  });
+
+  it("reports resolved-and-pushed-but-not-merged when `gh pr merge` itself fails", async () => {
+    const { host, posted, merged } = fakeHost([trigger()], [PR], {
+      mergeError: "Pull request is not mergeable: required status check has not completed",
+    });
+    const { backend } = fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
+      if (cmd[0] === "git" && cmd[1] === "diff") return { ...ok, stdout: "src/a.ts\n" };
+      return ok;
+    });
+    const { deps: d } = deps(host, backend, { status: "done", summary: "resolved" });
+
+    const results = await respondTick(d, config);
+
+    expect(results[0]?.state).toBe("failed");
+    expect(merged).toEqual([]);
+    // The comment says the conflicts were actually resolved and pushed, not
+    // just "failed" with nothing to show for the work already done.
+    expect(posted[0]?.body).toContain("Resolved conflicts with `main` and pushed");
+    expect(posted[0]?.body).toContain("required status check has not completed");
+  });
+
+  it("routes a PR with an ordinary comment through the normal respond flow, not the merge flow", async () => {
+    const ordinary: PrComment = {
+      author: "alice",
+      body: "please tweak",
+      createdAt: "2026-02-01T00:00:00Z",
+    };
+    const { host, merged } = fakeHost([ordinary], [PR]);
+    const { backend } = fakeBackend();
+    const { deps: d, agent } = deps(host, backend, { status: "done", summary: "tweaked" });
+
+    const results = await respondTick(d, config);
+
+    expect(results[0]?.state).toBe("responded");
+    expect(merged).toEqual([]);
+    const ctx = agent.run.mock.calls[0]?.[0] as AgentContext;
+    expect(ctx.item.id).toBe("PR-7");
+  });
+
+  it("pipelines merge requests one at a time even when concurrency allows more", async () => {
+    const prA: OpenPr = { number: 1, url: "http://x/1", headBranch: "fix/a" };
+    const prB: OpenPr = { number: 2, url: "http://x/2", headBranch: "fix/b" };
+    const { host } = fakeHost([trigger()], [prA, prB]);
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const backend: Backend = {
+      kind: "fake",
+      provision: vi.fn(async (spec: ProvisionSpec): Promise<Workspace> => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return { id: "w", backend: "fake", ref: "/w", branch: spec.branch };
+      }),
+      exec: vi.fn(async (): Promise<ExecResult> => ok),
+      stream: vi.fn(async () => ok),
+      teardown: vi.fn(async () => {
+        inFlight -= 1;
+      }),
+    };
+    const highConcurrencyConfig: RespondConfig = {
+      ...config,
+      guardrails: { ...guardrails, concurrency: 8 },
+    };
+    const { deps: d } = deps(host, backend, { status: "noop" });
+
+    await respondTick(d, highConcurrencyConfig);
+
+    expect(maxInFlight).toBe(1);
+  });
+});

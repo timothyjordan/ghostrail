@@ -30,7 +30,14 @@ reset (failed). Items run one at a time by default; set `[guardrails].concurrenc
 to process several per tick. Above 1, `local-worktree` runs share your tool
 caches and the machine, while a container backend gives each run its own
 filesystem; `run` and `start` say which applies to your config. A separate `ghostrail respond` folds new human
-comments, from the PR and from its tracker issue, back into the branch.
+comments, from the PR and from its tracker issue, back into the branch. A
+comment containing the phrase "resolve conflicts and merge" is the one
+exception to the human merge gate: it tells `respond` to resolve that PR's
+conflicts with the base branch and merge it, scoped to the PR a human named at
+the moment they asked. Several such comments across different PRs are
+pipelined one at a time, however high `[guardrails].concurrency` is set, so
+two of them never race the same base branch. `[output].auto_merge` is
+unrelated and stays off by default.
 Everything runs under a single global lock.
 
 `ghostrail run` does one tick and exits (pair it with cron for scheduling), while

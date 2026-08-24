@@ -48,6 +48,7 @@ function fakeHost(comments: PrComment[], prs: OpenPr[]) {
       posted.push({ prNumber, body });
     }),
     getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
+    mergePr: vi.fn(async () => {}),
   };
   return { host, posted };
 }
@@ -65,7 +66,14 @@ const guardrails: Guardrails = {
 
 function deps(host: GitHost, backend: Backend, agentOutcome: AgentOutcome): RespondDeps {
   const agent = { run: vi.fn(async (_ctx: AgentContext) => agentOutcome) };
-  return { repoPath: "/repo", host, backend, agent, watermarks: new MemoryWatermarkStore() };
+  return {
+    repoPath: "/repo",
+    host,
+    backend,
+    agent,
+    watermarks: new MemoryWatermarkStore(),
+    baseBranch: "main",
+  };
 }
 
 const config: RespondConfig = {
@@ -104,7 +112,7 @@ describe("respondTick", () => {
       run: vi.fn(async () => ({ status: "done" as const, summary: "done tweaking" })),
     };
     const results = await respondTick(
-      { repoPath: "/repo", host, backend, agent, watermarks },
+      { repoPath: "/repo", host, backend, agent, watermarks, baseBranch: "main" },
       config,
     );
     expect(results).toEqual([{ prNumber: 7, state: "responded", summary: "done tweaking" }]);
