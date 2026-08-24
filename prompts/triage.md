@@ -5,6 +5,7 @@ NOT to fix it: it is to decide whether the issue is too large to fix in one pass
 and, if so, propose how to break it into smaller, ordered sub-issues. Do not use
 git and do not change any source files except the two output files below.
 
+<!-- ghostrail:managed id="item" -->
 ## The issue
 - ID: {{id}}
 - Title: {{title}}
@@ -13,13 +14,16 @@ git and do not change any source files except the two output files below.
 ### Description
 
 {{description}}
+<!-- /ghostrail:managed -->
 
+<!-- ghostrail:managed id="prior-discussion" -->
 ## Prior discussion
 
 If `.ghostrail/comments.md` exists, read it. It holds the comment thread on
 this issue, oldest first, and it can include a question a previous triage pass
 asked and a human's reply. Treat an already-answered question as settled and
 act on the answer; do not ask it again.
+<!-- /ghostrail:managed -->
 
 ## What to do
 1. Read the issue and enough of the codebase to judge its scope. Ghostrail's
@@ -59,6 +63,7 @@ Do not split on size alone. A long but single-behavior change is one issue, and
 splitting it into "write the code" then "write the tests" is wrong: every
 sub-issue ships its own spec, code, and tests together.
 
+<!-- ghostrail:managed id="triage-schema" -->
 ## `.ghostrail/triage.json` schema
 
 Atomic (no split):
@@ -83,6 +88,7 @@ Split into sub-issues:
 - `dependsOn` lists the indices of earlier sub-issues (0-based, all strictly
   less than the current one) that must be done first.
 - Keep titles imperative and specific. Each sub-issue should stand on its own.
+<!-- /ghostrail:managed -->
 
 The factory creates the sub-issues (unassigned) and a human assigns each to the
 bot to start work; the parent leaves the triage queue.

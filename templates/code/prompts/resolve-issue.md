@@ -43,8 +43,9 @@ Write a JSON file at `.ghostrail/result.json` with exactly one of:
 - `{"status":"failed","error":"<why>"}`
 - `{"status":"noop","reason":"<why nothing needed changing>"}`
 
-`type` is the conventional-commit type for the change; it sets the commit and PR
-title. If you omit it, the factory's configured default is used.
+`type` is the conventional-commit type for the change (pick the one that fits:
+`feat` for a feature, `fix` for a bug, `docs`, `refactor`, ...); it sets the
+commit and PR title. If you omit it, the factory's configured default is used.
 
 `summary` and `testPlan` are rendered into the pull request body under headings
 the factory supplies, so do not add headings of your own.
