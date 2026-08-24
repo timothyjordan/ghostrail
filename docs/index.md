@@ -40,7 +40,7 @@ conflicts with the base branch and merge it, scoped to the PR a human named at
 the moment they asked. Several such comments across different PRs are
 pipelined one at a time, however high `[guardrails].concurrency` is set, so
 two of them never race the same base branch. `[output].auto_merge` is
-unrelated and stays off by default. Respond ignores its own comments (they
+unrelated and stays off by default. A respond pass continues the run row the item already has, so a PR that has been through several rounds of review reads as one item whose state moved rather than a stack of unrelated runs, with the item's total agent spend on it. Respond ignores its own comments (they
 carry a hidden marker) and any author on `[respond].ignore_authors`, which
 starts with the source kind's own bot: a `linear` source ignores `linear`,
 whose linkback comment on every factory PR is a copy of the issue description

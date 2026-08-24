@@ -13,6 +13,7 @@ import {
 } from "../publish/githost.js";
 import { type EventSink, emitEvent } from "../store/events.js";
 import { resolveConflictsAndMergeSafely } from "./merge.js";
+import { type RunLookup, findRunIdForPr } from "./run-row.js";
 import { isMergeCommand, latestTimestamp, selectNewComments } from "./select.js";
 import type { WatermarkStore } from "./store.js";
 
@@ -41,6 +42,12 @@ export interface RespondDeps {
   logger?: Logger;
   /** Optional run-event sink (the store). Omit to record nothing. */
   events?: EventSink;
+  /**
+   * Optional read side of the same store, used to find the row an item
+   * already has so a respond pass continues it instead of opening a sibling
+   * (TJ-1665). Omitted, every pass starts a row of its own.
+   */
+  runs?: RunLookup;
 }
 
 /** Match the issue id a branch was built for: `<prefix>/<team-number>[-slug]`. */
@@ -220,6 +227,26 @@ async function listTrackerComments(
   }
 }
 
+/**
+ * The run id of the row this PR already has, or undefined when there is none
+ * (or no store to ask). Best-effort: a store that cannot be read logs and
+ * yields undefined, so the pass records a new row rather than failing.
+ */
+async function findExistingRunId(
+  deps: RespondDeps,
+  pr: OpenPr,
+  logger: Logger,
+): Promise<string | undefined> {
+  if (deps.runs === undefined) return undefined;
+  try {
+    return findRunIdForPr(await deps.runs.listRuns(), pr.number);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn(`respond #${pr.number}: could not read the run store: ${message}`);
+    return undefined;
+  }
+}
+
 async function respondToPr(
   deps: RespondDeps,
   config: RespondConfig,
@@ -231,7 +258,10 @@ async function respondToPr(
     return { prNumber: pr.number, state: "noop" };
   }
 
-  const runId = randomUUID();
+  // The row this PR already has, if any: a respond pass is more work on the
+  // item that row is about, not a new item (TJ-1665).
+  const existingRunId = await findExistingRunId(deps, pr, logger);
+  const runId = existingRunId ?? randomUUID();
   const item: WorkItem = {
     id: `PR-${pr.number}`,
     title: `respond to PR #${pr.number}`,
@@ -240,21 +270,26 @@ async function respondToPr(
 
   let workspace: Workspace | undefined;
   try {
-    await emitEvent(deps.events, {
-      type: "claimed",
-      runId,
-      ts: Date.now(),
-      itemId: item.id,
-      title: item.title,
-      url: item.url,
-    });
-    await emitEvent(deps.events, {
-      type: "pr_opened",
-      runId,
-      ts: Date.now(),
-      prNumber: pr.number,
-      prUrl: pr.url,
-    });
+    // Only when there is no row yet. Re-emitting `claimed` onto an existing
+    // one would overwrite the item's real id and title with respond's own,
+    // and `pr_opened` would rewrite fields with the values they already hold.
+    if (existingRunId === undefined) {
+      await emitEvent(deps.events, {
+        type: "claimed",
+        runId,
+        ts: Date.now(),
+        itemId: item.id,
+        title: item.title,
+        url: item.url,
+      });
+      await emitEvent(deps.events, {
+        type: "pr_opened",
+        runId,
+        ts: Date.now(),
+        prNumber: pr.number,
+        prUrl: pr.url,
+      });
+    }
 
     workspace = await deps.backend.provision({
       repoPath: deps.repoPath,
@@ -271,6 +306,17 @@ async function respondToPr(
       item,
       agent: config.agent,
       guardrails: config.guardrails,
+    });
+    // Respond recorded no cost at all until now, so a pass spent money that
+    // never showed up anywhere. On a continued row it adds to the item's
+    // running total (TJ-1665), which is what makes that total mean "what this
+    // item has cost" rather than "what its last agent run cost".
+    await emitEvent(deps.events, {
+      type: "agent_finished",
+      runId,
+      ts: Date.now(),
+      status: outcome.status,
+      ...(outcome.costUsd === undefined ? {} : { costUsd: outcome.costUsd }),
     });
     const result = await routeRespond(deps, pr, workspace, outcome, logger);
     await emitEvent(deps.events, {
