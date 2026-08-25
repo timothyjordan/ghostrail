@@ -35,6 +35,13 @@ export interface RespondDeps {
    * before merging the PR itself.
    */
   baseBranch: string;
+  /**
+   * The configured container image, carried through to every workspace this
+   * pass provisions. Without it the container backend falls back to its own
+   * default (`alpine:3`), which has no git, no node, and no claude, so every
+   * respond pass died on the first command it ran (TJ-1680).
+   */
+  image?: string;
   /** Optional tracker source; when set, the respond pass also folds in new
    * tracker (e.g. Linear) comments on the PR's issue, not just PR comments. */
   source?: Source;
@@ -277,6 +284,7 @@ async function respondToPr(
       baseBranch: pr.headBranch,
       branch: pr.headBranch,
       mode: "attach",
+      ...(deps.image === undefined ? {} : { image: deps.image }),
       ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
     });
     await writeWorkspaceFile(deps.backend, workspace, FEEDBACK_PATH, renderFeedback(fresh));

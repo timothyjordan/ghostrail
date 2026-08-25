@@ -178,6 +178,9 @@ async function resolveConflictsAndMerge(
       baseBranch: pr.headBranch,
       branch: pr.headBranch,
       mode: "attach",
+      // The configured image, not the backend's default: this pass runs git
+      // inside the workspace and the default has none (TJ-1680).
+      ...(deps.image === undefined ? {} : { image: deps.image }),
       ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
     });
 
