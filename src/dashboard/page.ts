@@ -143,7 +143,11 @@ async function queueCiFix(path, runId, btn) {
   }
 }
 
-function fmtCountdown(nextTickAt) {
+// \`tickStartedAt\` wins over any countdown: a tick that outlasts the interval is
+// ordinary for an agent-backed repo, and the countdown has nothing left to say
+// once it hits zero (\`specs/dashboard-log.spec.md\`, TJ-1683).
+function fmtCountdown(nextTickAt, tickStartedAt) {
+  if (tickStartedAt !== undefined) return "ticking now";
   if (nextTickAt === undefined) return "next tick: unknown";
   const ms = nextTickAt - Date.now();
   if (ms <= 0) return "next tick: due now";
@@ -312,12 +316,14 @@ function logSectionHtml(g, gi) {
   const open = logOpen.has(g.path);
   const data = logData.get(g.path);
   const nextTickAt = data ? data.nextTickAt : undefined;
+  const tickStartedAt = data ? data.tickStartedAt : undefined;
   const head = "<div class='log-head'>" +
     "<button class='twirl log-twirl" + (open ? " open" : "") + "' id='lt-" + gi + "'" +
     " aria-expanded='" + open + "' data-path='" + esc(g.path) + "' title='show log'>▶</button>" +
     "<span>log</span>" +
-    "<span class='countdown' data-next='" + esc(nextTickAt === undefined ? "" : nextTickAt) + "'>" +
-    fmtCountdown(nextTickAt) + "</span></div>";
+    "<span class='countdown' data-next='" + esc(nextTickAt === undefined ? "" : nextTickAt) +
+    "' data-ticking='" + esc(tickStartedAt === undefined ? "" : tickStartedAt) + "'>" +
+    fmtCountdown(nextTickAt, tickStartedAt) + "</span></div>";
   if (!open) return "<div class='log-section'>" + head + "</div>";
 
   const lines = data ? data.lines : [];
@@ -518,7 +524,11 @@ setInterval(load, 10000);
 setInterval(() => {
   for (const el of document.querySelectorAll(".countdown")) {
     const raw = el.getAttribute("data-next");
-    el.textContent = fmtCountdown(raw ? Number(raw) : undefined);
+    const ticking = el.getAttribute("data-ticking");
+    el.textContent = fmtCountdown(
+      raw ? Number(raw) : undefined,
+      ticking ? Number(ticking) : undefined,
+    );
   }
 }, 1000);
 </script>

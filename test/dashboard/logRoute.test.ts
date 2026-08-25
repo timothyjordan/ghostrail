@@ -6,14 +6,14 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseDashboardRoute, parseLogLimit } from "../../src/dashboard/routes.js";
 import { createDashboardServer } from "../../src/dashboard/server.js";
-import { writeNextTickAt } from "../../src/loop/next-tick.js";
+import { markTickStarted, writeNextTickAt } from "../../src/loop/next-tick.js";
 import { appendLog } from "../../src/loop/tick-log.js";
 
 /**
  * Oracle: specs/dashboard-log.spec.md.
  *
  * Covers `GET /api/log?path=<path>&limit=<n>`:
- *   - `{ nextTickAt?, lines, total }`, read via the same `deps.stateDir` the
+ *   - `{ nextTickAt?, tickStartedAt?, lines, total }`, read via the same `deps.stateDir` the
  *     other detail routes already resolve.
  *   - `limit` absent/malformed means `0`; a supplied value is clamped to 2000.
  *   - 405 wrong method, 400 missing/empty path, 404 unregistered ghostrail,
@@ -168,6 +168,35 @@ describe("createDashboardServer: GET /api/log", () => {
     expect(body.nextTickAt).toBeUndefined();
     expect(body.total).toBe(0);
     expect(body.lines).toEqual([]);
+  });
+
+  /**
+   * TJ-1683. The route carries the in-flight marker through so the page can
+   * say "ticking now" instead of a countdown that cannot advance.
+   */
+  it("reports tickStartedAt while a tick is running", async () => {
+    await writeNextTickAt(dirOne, 1_800_000_000_000);
+    await markTickStarted(dirOne, 1_800_000_123_000);
+    const dirs = new Map([[entryOne.path, dirOne]]);
+    const h = await start({ entries: [entryOne], dirs });
+    const res = await fetch(`${h.base}/api/log?path=${encodeURIComponent(entryOne.path)}`);
+    const body = await json(res);
+    expect(body.tickStartedAt).toBe(1_800_000_123_000);
+    // The marker never replaces the schedule; both are facts about the loop.
+    expect(body.nextTickAt).toBe(1_800_000_000_000);
+  });
+
+  it("omits tickStartedAt once the tick that set it has finished", async () => {
+    await markTickStarted(dirOne, 1_800_000_123_000);
+    // Ending a tick and clearing the marker are one write, not two.
+    await writeNextTickAt(dirOne, 1_800_000_300_000);
+    const dirs = new Map([[entryOne.path, dirOne]]);
+    const h = await start({ entries: [entryOne], dirs });
+    const res = await fetch(`${h.base}/api/log?path=${encodeURIComponent(entryOne.path)}`);
+    const body = await json(res);
+    expect(body.tickStartedAt).toBeUndefined();
+    expect(Object.hasOwn(body, "tickStartedAt")).toBe(false);
+    expect(body.nextTickAt).toBe(1_800_000_300_000);
   });
 
   it("answers 400 when path is missing", async () => {
