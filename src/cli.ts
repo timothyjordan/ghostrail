@@ -10,6 +10,7 @@ import {
   cmdInit,
   cmdInstall,
   cmdLs,
+  cmdRelease,
   cmdRespond,
   cmdRun,
   cmdSecretsSetup,
@@ -75,6 +76,7 @@ export async function run(
   if (first === "watch") return cmdWatch(rest, streams);
   if (first === "triage") return cmdTriage(rest, streams);
   if (first === "respond") return cmdRespond(rest, streams);
+  if (first === "release") return cmdRelease(rest, streams);
   if (first === "board") return cmdBoard(rest, streams);
   if (first === "init") return cmdInit(rest, streams);
   if (first === "skill") return cmdSkill(rest, streams);

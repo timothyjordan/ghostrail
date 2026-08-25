@@ -49,13 +49,28 @@ describe("duePasses", () => {
     expect(due).toEqual(["fix", "respond"]);
   });
 
-  it("returns passes in PASS_ORDER, so a tick runs fix before respond before triage", () => {
+  it("returns passes in PASS_ORDER, so a tick runs fix before respond before triage before release", () => {
     const due = duePasses({
       now: MINUTE,
-      intervals: { triage: 1, respond: 1 },
+      intervals: { triage: 1, respond: 1, release: true },
       lastRunAt: {},
     });
     expect(due).toEqual([...PASS_ORDER]);
+  });
+
+  it("never schedules release when it is not wired up", () => {
+    expect(duePasses({ now: 10 ** 9, intervals: {}, lastRunAt: {} })).toEqual(["fix"]);
+  });
+
+  it("schedules release on every tick once wired up, with no interval to wait out", () => {
+    expect(duePasses({ now: 0, intervals: { release: true }, lastRunAt: {} })).toEqual([
+      "fix",
+      "release",
+    ]);
+    expect(duePasses({ now: 10 * MINUTE, intervals: { release: true }, lastRunAt: {} })).toEqual([
+      "fix",
+      "release",
+    ]);
   });
 
   it("is stable when a pass ran in the future (a clock that jumped back)", () => {

@@ -104,6 +104,18 @@ export interface RespondConfigSection {
   everyMs?: number;
 }
 
+/**
+ * Optional release stage: what "cut a release" means for this repo. Its
+ * prompt owns every repo-specific step (bump the version, write the
+ * changelog, publish, whatever else), so this section is small on purpose.
+ */
+export interface ReleaseConfig {
+  /** Prompt file for the release agent. Unlike the other prompts, it is
+   * expected to use git itself: committing the version bump and pushing the
+   * tag *is* the release. */
+  prompt: string;
+}
+
 /** Optional triage stage: decompose large issues into ordered sub-issues. */
 export interface TriageConfig {
   /** Prompt file for the triage agent (which writes the decomposition plan). */
@@ -171,6 +183,8 @@ export interface GhostrailConfig {
   respond?: RespondConfigSection;
   /** Optional triage stage config; `ghostrail triage` requires it. */
   triage?: TriageConfig;
+  /** Optional release stage config; `ghostrail release` requires it. */
+  release?: ReleaseConfig;
 }
 
 /** Default agent tool allowlist: read + write files and run shell/search only. */

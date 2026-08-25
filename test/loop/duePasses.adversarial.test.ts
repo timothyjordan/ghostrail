@@ -20,8 +20,9 @@ function input(over: Partial<DuePassesInput> = {}): DuePassesInput {
 }
 
 describe("duePasses: PASS_ORDER contract", () => {
-  it("names the three passes in tick order", () => {
-    expect([...PASS_ORDER]).toEqual(["fix", "respond", "triage"]);
+  it("names the four passes in tick order", () => {
+    // specs/release-pass.spec.md adds "release" after "triage".
+    expect([...PASS_ORDER]).toEqual(["fix", "respond", "triage", "release"]);
   });
 });
 

@@ -52,6 +52,8 @@ export const DASHBOARD_PAGE_HTML = `<!doctype html>
   .merge-row { display: flex; align-items: center; gap: .5rem; }
   .merge-btn { font: inherit; }
   .merge-status { font-size: .85em; opacity: .8; }
+  .release-btn { font: inherit; font-size: .85em; }
+  .release-status { font-size: .85em; opacity: .8; }
 </style>
 <h1>ghostrails</h1>
 <p class="sub">The checkbox is what <code>ghostrail start</code> should bring up. The pill beside it is what is running right now.</p>
@@ -213,6 +215,10 @@ function render(ghostrails) {
     "<span class='pill'>" + esc(g.state) + "</span>" +
     "<span class='path'>" + esc(g.path) + "</span>" +
     "<a class='review' href='" + esc(api("review?path=" + enc(g.path))) + "'>review</a>" +
+    (g.releaseEnabled
+      ? "<button class='release-btn' type='button' data-path='" + esc(g.path) +
+        "'>release</button><span class='release-status'></span>"
+      : "") +
     "</div>" + runsHtml(g, gi) + "</div>"
   ).join("");
 }
@@ -268,6 +274,22 @@ async function postMerge(path, runId, button) {
   }
 }
 
+async function postRelease(path, button) {
+  const status = button.nextElementSibling;
+  button.disabled = true;
+  if (status) status.textContent = "queuing…";
+  try {
+    const res = await fetch(api("/api/release?path=" + enc(path)), { method: "POST" });
+    const data = await res.json();
+    if (!res.ok || data.queued !== true) throw new Error(data.error || res.statusText);
+    if (status) status.textContent = "queued — the next watch tick will cut it";
+  } catch (err) {
+    if (status) status.textContent = "failed: " + err.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
 const list = document.getElementById("list");
 
 list.addEventListener("click", (e) => {
@@ -278,6 +300,8 @@ list.addEventListener("click", (e) => {
   }
   const mergeBtn = e.target.closest(".merge-btn");
   if (mergeBtn) postMerge(mergeBtn.dataset.path, mergeBtn.dataset.run, mergeBtn);
+  const releaseBtn = e.target.closest(".release-btn");
+  if (releaseBtn) postRelease(releaseBtn.dataset.path, releaseBtn);
 });
 
 list.addEventListener("change", async (e) => {

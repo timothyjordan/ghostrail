@@ -11,6 +11,7 @@ import type { LoopDeps } from "../loop/engine.js";
 import type { Lock, Logger, Source } from "../loop/ports.js";
 import { GhHost, type GhRunner, parseRepoSlug } from "../publish/gh.js";
 import { GitHubPublisher } from "../publish/github-publisher.js";
+import type { ReleaseDeps, ReleaseRunConfig } from "../release/release.js";
 import type { RespondConfig, RespondDeps } from "../respond/respond.js";
 import { FileWatermarkStore } from "../respond/store.js";
 import { DEFAULT_FORWARD_ENV } from "../secrets/known.js";
@@ -224,4 +225,29 @@ export function buildRespondDeps(
     guardrails: config.guardrails,
   };
   return { deps, config: respondConfig };
+}
+
+/** Assemble the release dependencies + config for `ghostrail release`. */
+export function buildReleaseDeps(
+  config: GhostrailConfig,
+  ctx: BuildContext,
+): { deps: ReleaseDeps; config: ReleaseRunConfig } {
+  if (config.release === undefined) {
+    throw new Error("release requires a [release] config section");
+  }
+  const deps: ReleaseDeps = {
+    repoPath: ctx.workRepoPath ?? ctx.repoPath,
+    backend: buildBackend(config),
+    agent: new ClaudeCodeAgent(ctx.claudeProfileDir, ctx.promptSourceDir),
+    baseBranch: config.factory.baseBranch,
+    events: new FileStore(ctx.stateDir),
+    stateDir: ctx.stateDir,
+    ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
+    ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
+  };
+  const releaseConfig: ReleaseRunConfig = {
+    agent: { ...config.agent, prompt: config.release.prompt },
+    guardrails: config.guardrails,
+  };
+  return { deps, config: releaseConfig };
 }

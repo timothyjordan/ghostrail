@@ -16,6 +16,7 @@ export type DashboardRoute =
   | { kind: "artifact" }
   | { kind: "runs" }
   | { kind: "merge" }
+  | { kind: "release" }
   | { kind: "notfound" };
 
 /** Map a request pathname to a route. Total; never throws. */
@@ -38,6 +39,7 @@ export function parseDashboardRoute(pathname: string): DashboardRoute {
   if (parts[1] === "artifact") return { kind: "artifact" };
   if (parts[1] === "runs") return { kind: "runs" };
   if (parts[1] === "merge") return { kind: "merge" };
+  if (parts[1] === "release") return { kind: "release" };
   return { kind: "notfound" };
 }
 

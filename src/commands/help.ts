@@ -131,6 +131,14 @@ export const COMMANDS: readonly CommandHelp[] = [
     options: REPO_FLAGS,
   },
   {
+    name: "release",
+    summary: "Cut a release now",
+    detail:
+      "Runs the [release] prompt attached directly to the base branch. What a release concretely does (version bump, changelog, npm publish, an extra artifact, whatever) is entirely the prompt's business; the factory just provisions the workspace and runs it. Requires a [release] section in the config. Never scheduled by watch on a timer — it only ever runs on an explicit request, from this command or the dashboard's release button.",
+    usage: "ghostrail release [options]",
+    options: REPO_FLAGS,
+  },
+  {
     name: "board",
     summary: "Serve the run store as a local dashboard",
     detail:

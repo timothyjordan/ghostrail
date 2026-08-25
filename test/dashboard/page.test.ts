@@ -77,7 +77,7 @@ function row(partial: Partial<RunRow> = {}): RunRow {
   };
 }
 
-function ghostrail(runs: RunRow[]) {
+function ghostrail(runs: RunRow[], over: Record<string, unknown> = {}) {
   return {
     name: "demo",
     path: "/repos/demo",
@@ -85,7 +85,9 @@ function ghostrail(runs: RunRow[]) {
     added: "2026-01-01",
     health: "ok",
     state: "active",
+    releaseEnabled: false,
     runs,
+    ...over,
   };
 }
 
@@ -127,6 +129,19 @@ describe("the dashboard page", () => {
     page.ctx.render([ghostrail([row()])]);
     const html = page.html();
     expect(html).toContain("<a class='review' href='review?path=%2Frepos%2Fdemo'>review</a>");
+  });
+
+  it("shows a release button next to review when releaseEnabled is true", () => {
+    page.ctx.render([ghostrail([row()], { releaseEnabled: true })]);
+    const html = page.html();
+    expect(html).toContain("class='release-btn'");
+    expect(html).toContain("data-path='/repos/demo'");
+    expect(html.indexOf("class='review'")).toBeLessThan(html.indexOf("class='release-btn'"));
+  });
+
+  it("shows no release button when releaseEnabled is false", () => {
+    page.ctx.render([ghostrail([row()], { releaseEnabled: false })]);
+    expect(page.html()).not.toContain("release-btn");
   });
 
   it("shows a resolve-conflicts-and-merge button in the detail panel when the run has a PR", () => {

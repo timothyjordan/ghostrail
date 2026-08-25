@@ -127,6 +127,7 @@ function makeDeps(
       throw new Error("stateDir must not be consulted when store is injected");
     },
     health: async () => "ok",
+    releaseEnabled: async () => false,
     states: async (entries: readonly Entry[]) => new Map(entries.map((e) => [e.path, "active"])),
     store: (entry: Entry) => {
       calls.storePaths.push(entry.path);

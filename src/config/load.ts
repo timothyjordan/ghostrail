@@ -22,6 +22,7 @@ import {
   type GhostrailConfig,
   type Guardrails,
   type OutputConfig,
+  type ReleaseConfig,
   type RespondConfigSection,
   SOURCE_KINDS,
   type SourceConfig,
@@ -377,6 +378,8 @@ export function validateConfigObject(root: Record<string, unknown>): Result<Ghos
   if (respond !== undefined) config.respond = respond;
   const triage = validateTriage(ctx, root);
   if (triage !== undefined) config.triage = triage;
+  const release = validateRelease(ctx, root);
+  if (release !== undefined) config.release = release;
   return ctx.errors.length > 0 ? err(ctx.errors) : ok(config);
 }
 
@@ -424,6 +427,22 @@ function validateTriage(ctx: Ctx, root: Record<string, unknown>): TriageConfig |
   const eligible = validateEligible(ctx, table);
   const everyMs = validateEvery(ctx, table, "triage", DEFAULT_TRIAGE_EVERY_MS);
   return everyMs === undefined ? { prompt, eligible } : { prompt, eligible, everyMs };
+}
+
+/**
+ * Validate the optional `[release]` block; undefined when absent. No
+ * `eligible` (there is no tracker queue behind a release) and no `every` (a
+ * release only ever runs on an explicit request, never on a schedule).
+ */
+function validateRelease(ctx: Ctx, root: Record<string, unknown>): ReleaseConfig | undefined {
+  const table = root.release;
+  if (table === undefined) return undefined;
+  if (!isTable(table)) {
+    ctx.add("release", "must be a table");
+    return undefined;
+  }
+  const prompt = ctx.requiredString(table, "prompt", "release") ?? "";
+  return { prompt };
 }
 
 /**
