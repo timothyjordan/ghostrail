@@ -15,9 +15,26 @@
  * assert that the check is still in progress, because the first spec to look
  * spends the in-progress window for everything after it. Assert against PR 53,
  * whose merged state never moves, for anything else.
+ *
+ * A third ghostrail, gamma, holds one run of its own (PR 900) so the
+ * merge-trigger specs (review mode's and the twirl-down panel's "resolve
+ * conflicts and merge" button) have an isolated PR to fail against, without
+ * touching alpha's or beta's fixed row counts or PR 101's timing state.
+ * gamma's trigger always fails; every other ghostrail's always succeeds.
+ *
+ * `stateDir` resolves to a real temp directory per ghostrail, so `/api/log`
+ * (specs/dashboard-log.spec.md) has somewhere to read from too: alpha's is
+ * seeded with a few log lines and a next-tick timestamp, beta's and gamma's
+ * are left empty (never ticked under `watch`), the same as a freshly
+ * registered ghostrail.
  */
 import { createHash } from "node:crypto";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createDashboardServer } from "../dist/dashboard/server.js";
+import { writeNextTickAt } from "../dist/loop/next-tick.js";
+import { appendLog } from "../dist/loop/tick-log.js";
 
 const PORT = Number(process.env.FIXTURE_PORT ?? 5099);
 
@@ -40,6 +57,9 @@ const RUNS = {
       runId: "aaaaaaaa-0000-0000-0000-000000000001",
       itemId: "TJ-100",
       title: "Ship the merged one",
+      // One row carries the tracker URL, so the item link has something to
+      // point at and the rows without it still show plain text (TJ-1653).
+      url: "https://linear.app/o/issue/TJ-100",
       kind: "issue",
       state: "done",
       backend: "container",
@@ -89,6 +109,14 @@ const RUNS = {
       backend: "container",
       summary: "The branch already carried this change.",
     }),
+    row({
+      runId: "aaaaaaaa-0000-0000-0000-000000000005",
+      itemId: "TJ-104",
+      title: "Still going",
+      backend: "container",
+      branch: "gr/tj-104",
+      finishedAt: undefined,
+    }),
   ],
   "/repos/beta": [
     row({
@@ -98,6 +126,22 @@ const RUNS = {
       state: "blocked",
       backend: "container",
       summary: "Which database should this use?",
+    }),
+  ],
+  // A ghostrail of its own, so the merge-trigger failure path has an isolated
+  // PR to exercise without disturbing alpha's or beta's fixed row counts or
+  // alpha's PR 101, whose CI-timing state the detail specs depend on.
+  "/repos/gamma": [
+    row({
+      runId: "cccccccc-0000-0000-0000-000000000001",
+      itemId: "TJ-300",
+      title: "Needs a rebase",
+      state: "done",
+      backend: "container",
+      branch: "gr/tj-300",
+      prNumber: 900,
+      prUrl: "https://github.com/o/gamma/pull/900",
+      summary: "Opened for review.",
     }),
   ],
 };
@@ -119,6 +163,13 @@ let registry = [
     added: "2026-01-02",
     watch: false,
   },
+  {
+    name: "gamma",
+    repo: "github.com/o/gamma",
+    path: "/repos/gamma",
+    added: "2026-01-03",
+    watch: false,
+  },
 ];
 
 /**
@@ -135,6 +186,21 @@ const SESSION_GAP_MS = 30_000;
 let ciFirstSeenAt = 0;
 let ciLastSeenAt = 0;
 
+// One real temp directory per ghostrail, so /api/log has somewhere to read
+// from. Alpha's is seeded below; beta's and gamma's are left empty, matching
+// a ghostrail that has never ticked under `watch`.
+const stateDirs = new Map(
+  await Promise.all(
+    registry.map(async (e) => [e.path, await mkdtemp(join(tmpdir(), "ghostrail-dashboard-e2e-"))]),
+  ),
+);
+
+const alphaDir = stateDirs.get("/repos/alpha");
+await writeNextTickAt(alphaDir, Date.now() + 90_000);
+await appendLog(alphaDir, "tick started");
+await appendLog(alphaDir, "TJ-100: opened https://github.com/o/alpha/pull/53");
+await appendLog(alphaDir, "TJ-102: gate step 'test' failed: 3 assertions did not hold");
+
 const server = createDashboardServer({
   readRegistry: async () => registry,
   writeRegistry: async (next) => {
@@ -143,6 +209,7 @@ const server = createDashboardServer({
   health: async () => "ok",
   states: async (entries) =>
     new Map(entries.map((e) => [e.path, e.path === "/repos/alpha" ? "active" : "inactive"])),
+  stateDir: async (entry) => stateDirs.get(entry.path),
   store: (entry) => ({
     listRuns: async () => RUNS[entry.path] ?? [],
     getRun: async (runId) => (RUNS[entry.path] ?? []).find((r) => r.runId === runId),
@@ -182,6 +249,14 @@ const server = createDashboardServer({
             },
       ],
     };
+  },
+  // gamma's PR always fails to trigger, so the merge-button specs can cover
+  // both outcomes without any real GitHub access. Every other ghostrail's
+  // trigger succeeds.
+  mergeTrigger: async (entry) => {
+    if (entry.path === "/repos/gamma") {
+      throw new Error("gh: pr comment failed: simulated failure");
+    }
   },
 });
 

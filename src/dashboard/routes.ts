@@ -9,11 +9,15 @@ import { isArtifactHash } from "../store/port.js";
 
 export type DashboardRoute =
   | { kind: "page" }
+  | { kind: "review" }
   | { kind: "ghostrails" }
   | { kind: "watch" }
   | { kind: "prStatus" }
   | { kind: "artifact" }
   | { kind: "queueCiFix" }
+  | { kind: "runs" }
+  | { kind: "merge" }
+  | { kind: "log" }
   | { kind: "notfound" };
 
 /** Map a request pathname to a route. Total; never throws. */
@@ -23,6 +27,10 @@ export function parseDashboardRoute(pathname: string): DashboardRoute {
   // proxy or a hand-built link produces it, and serving the page beats a 404
   // for something that means the root by every reading.
   if (parts.length === 0) return { kind: "page" };
+  // The review page is its own top-level page, not an /api route: it is a
+  // second HTML surface (own script, own polling), the same way the board's
+  // page and the dashboard's page are each their own top-level route.
+  if (parts.length === 1 && parts[0] === "review") return { kind: "review" };
   if (parts[0] !== "api" || parts.length !== 2) return { kind: "notfound" };
   if (parts[1] === "ghostrails") return { kind: "ghostrails" };
   if (parts[1] === "watch") return { kind: "watch" };
@@ -31,7 +39,25 @@ export function parseDashboardRoute(pathname: string): DashboardRoute {
   if (parts[1] === "pr-status") return { kind: "prStatus" };
   if (parts[1] === "artifact") return { kind: "artifact" };
   if (parts[1] === "queue-ci-fix") return { kind: "queueCiFix" };
+  if (parts[1] === "runs") return { kind: "runs" };
+  if (parts[1] === "merge") return { kind: "merge" };
+  if (parts[1] === "log") return { kind: "log" };
   return { kind: "notfound" };
+}
+
+/**
+ * The ghostrail a request names, or undefined when `path` is missing or
+ * empty.
+ *
+ * Shares `parseDetailQuery`'s reasoning for using a query parameter rather
+ * than a path segment (a ghostrail's identity does not survive one), but
+ * `GET /api/runs` needs only `path`, not a second key naming a run or a
+ * hash within it.
+ */
+export function parseGhostrailQuery(params: URLSearchParams): { path: string } | undefined {
+  const path = params.get("path");
+  if (path === null || path.length === 0) return undefined;
+  return { path };
 }
 
 /**
@@ -72,6 +98,25 @@ export function parseArtifactHash(params: URLSearchParams): string | undefined {
   const hash = params.get("hash");
   if (hash === null || !isArtifactHash(hash)) return undefined;
   return hash;
+}
+
+/** The most `/api/log` will ever return in one request, whatever `limit` asks for. */
+export const MAX_LOG_LIMIT = 2000;
+
+/**
+ * The `limit` query param for `/api/log`: how many of the most recent log
+ * lines to return, oldest first. Absent, non-numeric, negative, or
+ * non-integer all mean `0` — the collapsed section's request, which still
+ * wants `nextTickAt` and `total` but no line content. A supplied value is
+ * clamped to {@link MAX_LOG_LIMIT}, so a malformed or hostile value can't
+ * force an unbounded read.
+ */
+export function parseLogLimit(params: URLSearchParams): number {
+  const raw = params.get("limit");
+  if (raw === null) return 0;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) return 0;
+  return Math.min(n, MAX_LOG_LIMIT);
 }
 
 /**

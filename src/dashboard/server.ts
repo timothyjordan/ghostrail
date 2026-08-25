@@ -5,17 +5,23 @@ import { isLoopback, normalizeToken } from "../board/server.js";
 import { resolveStateDir } from "../factory/state.js";
 import type { Ghostrail } from "../global/registry.js";
 import { repoStateDir } from "../global/state-dir.js";
+import { readNextTickAt } from "../loop/next-tick.js";
+import { readLog } from "../loop/tick-log.js";
 import type { PrStatus } from "../publish/githost.js";
 import type { CiFixQueueStore } from "../respond/ci-fix-queue.js";
+import { MERGE_COMMAND_PHRASE } from "../respond/select.js";
 import type { RunRow } from "../store/events.js";
 import { FileStore } from "../store/file-store.js";
 import type { RunStore } from "../store/port.js";
 import { DASHBOARD_PAGE_HTML } from "./page.js";
+import { REVIEW_PAGE_HTML } from "./review-page.js";
 import {
   isCrossOriginWrite,
   parseArtifactHash,
   parseDashboardRoute,
   parseDetailQuery,
+  parseGhostrailQuery,
+  parseLogLimit,
   parseWatchUpdate,
 } from "./routes.js";
 
@@ -85,6 +91,17 @@ export interface DashboardDeps {
    * cannot actually queue.
    */
   ciFixQueue?(entry: Ghostrail): Promise<CiFixQueueStore>;
+  /**
+   * Post the resolve-conflicts-and-merge trigger comment to a PR in one
+   * ghostrail's repo, the way `/api/merge` does for the review page's and the
+   * twirl-down panel's button.
+   *
+   * Takes the entry, not just the PR number, for the same reason `prStatus`
+   * does. Optional for the same reason too: a dashboard on a machine with no
+   * `gh` and no credentials serves everything else unchanged and answers the
+   * route with 503 rather than failing to start.
+   */
+  mergeTrigger?(entry: Ghostrail, prNumber: number): Promise<void>;
 }
 
 export interface DashboardOptions {
@@ -102,6 +119,17 @@ export interface DashboardOptions {
 
 /** How many runs to show per ghostrail. Enough to see recent activity, not a log. */
 const RUNS_PER_GHOSTRAIL = 5;
+
+/**
+ * The comment `/api/merge` posts. It carries `MERGE_COMMAND_PHRASE` (see
+ * `src/respond/select.ts`) as a plain substring, worded the way a human
+ * typing the instruction would word it, and deliberately carries no ghostrail
+ * marker: the next respond pass has to read it as fresh human feedback, not
+ * filter it out as ghostrail's own.
+ */
+export const MERGE_TRIGGER_COMMENT = `${
+  MERGE_COMMAND_PHRASE.charAt(0).toUpperCase() + MERGE_COMMAND_PHRASE.slice(1)
+}, requested from the ghostrail dashboard.`;
 
 /**
  * One ghostrail's store: the dep when it was supplied, otherwise a file store
@@ -200,6 +228,11 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
         return res.end(DASHBOARD_PAGE_HTML);
       }
 
+      if (route.kind === "review") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        return res.end(REVIEW_PAGE_HTML);
+      }
+
       const entries = await deps.readRegistry();
       if (entries === undefined) {
         return sendJson(res, 500, { error: "the ghostrails registry could not be parsed" });
@@ -287,6 +320,76 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
         }
         await (await deps.ciFixQueue(entry)).add(row.prNumber);
         return sendJson(res, 200, { queued: true });
+      }
+
+      if (route.kind === "runs") {
+        if (req.method !== "GET") return sendJson(res, 405, { error: "use GET" });
+        const query = parseGhostrailQuery(url.searchParams);
+        if (query === undefined) {
+          return sendJson(res, 400, { error: "expected ?path=<ghostrail path>" });
+        }
+        const entry = entries.find((e) => e.path === query.path);
+        if (entry === undefined) {
+          return sendJson(res, 404, { error: "no registered ghostrail at that path" });
+        }
+        // Unsliced, unlike /api/ghostrails: the review page pages through a
+        // ghostrail's whole history, not the five-row fleet overview.
+        const runs = await (await storeFor(deps, entry)).listRuns({});
+        return sendJson(res, 200, { name: entry.name, path: entry.path, runs });
+      }
+
+      if (route.kind === "log") {
+        if (req.method !== "GET") return sendJson(res, 405, { error: "use GET" });
+        const query = parseGhostrailQuery(url.searchParams);
+        if (query === undefined) {
+          return sendJson(res, 400, { error: "expected ?path=<ghostrail path>" });
+        }
+        const entry = entries.find((e) => e.path === query.path);
+        if (entry === undefined) {
+          return sendJson(res, 404, { error: "no registered ghostrail at that path" });
+        }
+        const limit = parseLogLimit(url.searchParams);
+        const dir = await deps.stateDir(entry);
+        const [nextTickAt, page] = await Promise.all([readNextTickAt(dir), readLog(dir, limit)]);
+        return sendJson(res, 200, { nextTickAt, ...page });
+      }
+
+      if (route.kind === "merge") {
+        if (req.method !== "POST") return sendJson(res, 405, { error: "use POST" });
+        // Same hygiene as the write route below: a form on any site can POST
+        // here cross-origin, and by inherited board behaviour there is no
+        // token in the way on loopback.
+        if (isCrossOriginWrite(req.headers)) {
+          return sendJson(res, 403, { error: "cross-origin writes are refused" });
+        }
+        const query = parseDetailQuery(url.searchParams, "run");
+        if (query === undefined) {
+          return sendJson(res, 400, { error: "expected ?path=<ghostrail path>&run=<id>" });
+        }
+        const entry = entries.find((e) => e.path === query.path);
+        if (entry === undefined) {
+          return sendJson(res, 404, { error: "no registered ghostrail at that path" });
+        }
+        const row = await (await storeFor(deps, entry)).getRun(query.value);
+        if (row === undefined) return sendJson(res, 404, { error: "not found" });
+        if (row.prNumber === undefined) {
+          return sendJson(res, 404, { error: "no pull request for this run" });
+        }
+        if (deps.mergeTrigger === undefined) {
+          return sendJson(res, 503, { error: "this dashboard cannot post PR comments" });
+        }
+        try {
+          await deps.mergeTrigger(entry, row.prNumber);
+          return sendJson(res, 200, { posted: true });
+        } catch (error) {
+          // Not a 500: this is a real, named failure of the one thing the
+          // route does (a revoked token, `gh` missing, the API down), not an
+          // unexpected server error.
+          return sendJson(res, 502, {
+            posted: false,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
 
       if (route.kind === "watch") {

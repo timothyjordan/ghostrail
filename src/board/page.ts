@@ -17,8 +17,10 @@ export const PAGE_HTML = `<!doctype html>
   table { border-collapse: collapse; width: 100%; }
   th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #8883; }
   .state { font-weight: 600; }
-  .done { color: #2a9d3a; } .failed { color: #d33; } .blocked { color: #d90; }
-  .noop, .skipped { opacity: .6; } .muted { opacity: .6; }
+  .hist-entry { margin: 6px 0 0 0; padding-left: 8px; border-left: 2px solid #ddd; }
+  .row-err { font-size: 12px; color: #b3261e; margin-top: 2px; overflow-wrap: anywhere; }
+  .done, .merged, .responded { color: #2a9d3a; } .failed { color: #d33; } .blocked, .abandoned { color: #d90; }
+  .noop, .skipped, .closed { opacity: .6; } .muted { opacity: .6; }
   .ci-failed { color: #d33; }
   .fix-ci {
     font: inherit; font-size: .8em; margin-left: .4rem; padding: .05rem .4rem;
@@ -49,6 +51,11 @@ export const PAGE_HTML = `<!doctype html>
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => (
   { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]
 ));
+// Every link on the board opens in a new tab. rel="noopener noreferrer" always
+// rides along with target="_blank": without it the opened page's script can
+// reach back into window.opener and repoint this tab.
+const NEW_TAB = 'target="_blank" rel="noopener noreferrer"';
+const link = (href, label) => '<a href="' + esc(href) + '" ' + NEW_TAB + '>' + label + "</a>";
 const expanded = new Set();
 const detailHtml = new Map();
 const prStatusCache = new Map();
@@ -68,10 +75,14 @@ function ciFailed(status) {
   );
 }
 
-// A "done" row with a still-open PR shows "ci-failed" once its live status
-// confirms a failing check; every other row keeps its stored/fallback state.
+// The summary table's State cell: the live PR status once it resolves to
+// something terminal (e.g. "merged" instead of "done"); otherwise a "done"
+// row with a still-open PR shows "ci-failed" once its live status confirms a
+// failing check; every other row keeps its stored/fallback state.
 function deriveState(r) {
-  if (r.state === "done" && r.prNumber !== undefined && ciFailed(prStatusCache.get(r.runId))) {
+  const status = prStatusCache.get(r.runId);
+  if (isTerminalPrStatus(status)) return status.state;
+  if (r.state === "done" && r.prNumber !== undefined && ciFailed(status)) {
     return "ci-failed";
   }
   return r.state || ${JSON.stringify(IN_PROGRESS_STATE)};
@@ -105,7 +116,7 @@ function gateStepsHtml(gate) {
 function artifactsHtml(artifacts) {
   if (!artifacts || artifacts.length === 0) return "";
   const items = artifacts.map((a) =>
-    '<li><a href="api/artifacts/' + esc(a.hash) + '">' + esc(a.name) + "</a></li>"
+    "<li>" + link("api/artifacts/" + a.hash, esc(a.name)) + "</li>"
   ).join("");
   return "<div><b>Artifacts</b><ul>" + items + "</ul></div>";
 }
@@ -113,7 +124,7 @@ function artifactsHtml(artifacts) {
 function checkLineHtml(c) {
   const label = c.conclusion || c.status;
   const cls = c.conclusion === "success" ? "done" : c.conclusion ? "failed" : "muted";
-  const name = c.url ? '<a href="' + esc(c.url) + '">' + esc(c.name) + "</a>" : esc(c.name);
+  const name = c.url ? link(c.url, esc(c.name)) : esc(c.name);
   return "<li>" + name + ": <span class='" + cls + "'>" + esc(label) + "</span></li>";
 }
 
@@ -135,9 +146,32 @@ function prStatusHtml(status) {
   return parts.join("");
 }
 
+/**
+ * What earlier passes said, once a later one has superseded them. The row's own
+ * Error and Comment above are always the latest pass's; this is the record of
+ * the ones before it, so a comment posted on the PR two passes ago is still
+ * readable here (TJ-1676).
+ */
+function outcomeHistoryHtml(row) {
+  const all = row.outcomes || [];
+  if (all.length < 2) return "";
+  const earlier = all.slice(0, -1).reverse();
+  const items = earlier.map((o) => {
+    const said = o.error || o.summary || "";
+    return "<div class=hist-entry>" +
+      "<span class='state " + esc(o.state) + "'>" + esc(o.state) + "</span> " +
+      "<span class=muted>" + esc(fmtWhen(o.ts)) + "</span>" +
+      (said ? "<pre>" + esc(said) + "</pre>" : "") +
+      "</div>";
+  }).join("");
+  return "<div><b>Earlier passes</b>" + items + "</div>";
+}
+
 function detailBodyHtml(row) {
   const parts = [];
-  parts.push("<div><b>Item</b> " + esc(row.itemId || "") + (row.kind ? " (" + esc(row.kind) + ")" : "") + "</div>");
+  const itemLabel = esc(row.itemId || "");
+  const item = row.url ? link(row.url, itemLabel) : itemLabel;
+  parts.push("<div><b>Item</b> " + item + (row.kind ? " (" + esc(row.kind) + ")" : "") + "</div>");
   if (row.branch) parts.push("<div><b>Branch</b> " + esc(row.branch) + "</div>");
   if (row.costUsd !== undefined) {
     parts.push("<div><b>Cost</b> $" + esc(Number(row.costUsd).toFixed(4)) + "</div>");
@@ -148,13 +182,15 @@ function detailBodyHtml(row) {
   parts.push("<div><b>Gate</b>" + gateStepsHtml(row.gate) + "</div>");
   if (row.error) parts.push("<div><b>Error</b><pre class=failed>" + esc(row.error) + "</pre></div>");
   if (row.summary) parts.push("<div><b>Comment</b><pre>" + esc(row.summary) + "</pre></div>");
+  parts.push(outcomeHistoryHtml(row));
   if (row.prUrl) {
-    parts.push('<div><b>PR</b> <a href="' + esc(row.prUrl) + '">' + esc(row.prUrl) + "</a></div>");
+    parts.push("<div><b>PR</b> " + link(row.prUrl, esc(row.prUrl)) + "</div>");
   }
   parts.push(artifactsHtml(row.artifacts));
   parts.push(
     "<div class=muted>started " + esc(fmtWhen(row.startedAt)) +
-    ", finished " + esc(fmtWhen(row.finishedAt)) + "</div>",
+    (row.finishedAt ? ", finished " + esc(fmtWhen(row.finishedAt)) : ", still running") +
+    "</div>",
   );
   return parts.join("");
 }
@@ -190,6 +226,12 @@ async function loadPrStatus(runId) {
   if (el) el.innerHTML = prStatusHtml(status);
 }
 
+// "merged" and "closed" are terminal: a PR does not come back from either, so
+// once cached there is nothing to gain from asking again on every refresh.
+function isTerminalPrStatus(status) {
+  return Boolean(status && status.available && status.state !== "open");
+}
+
 function paintDetail(runId) {
   const cell = document.getElementById("detail-" + runId);
   if (cell) cell.innerHTML = detailHtml.get(runId) || "<div class=muted>loading…</div>";
@@ -209,11 +251,26 @@ function toggle(runId) {
   if (expanded.has(runId)) paintDetail(runId);
 }
 
+/**
+ * A failed row's reason, on the summary line. It used to live only in the
+ * detail panel, so a row read "failed" with nothing to say why and the reason
+ * was one click away on a page nobody thinks to click (TJ-1676). Truncated
+ * here, in full on hover.
+ */
+function errLine(r) {
+  if (!r.error) return "";
+  const oneLine = String(r.error).replace(/\\s+/g, " ").trim();
+  const short = oneLine.length > 120 ? oneLine.slice(0, 119) + "…" : oneLine;
+  return "<div class='row-err' title='" + esc(oneLine) + "'>" + esc(short) + "</div>";
+}
+
 function rowHtml(r) {
   const isOpen = expanded.has(r.runId);
   const gate = (r.gate || []).map((s) => (s.exitCode === 0 ? "✓" : "✗")).join("");
-  const pr = r.prUrl ? '<a href="' + esc(r.prUrl) + '">#' + esc(r.prNumber) + "</a>" : "";
+  const pr = r.prUrl ? link(r.prUrl, "#" + esc(r.prNumber)) : "";
   const when = fmtWhen(r.startedAt);
+  const itemLabel = esc(r.title || r.itemId || "");
+  const item = (r.url ? link(r.url, itemLabel) : itemLabel) + errLine(r);
   const state = deriveState(r);
   const stateLabel = state === "ci-failed" ? "CI failed" : state;
   const fixCi = state === "ci-failed"
@@ -224,7 +281,7 @@ function rowHtml(r) {
   const main = "<tr class=run-row>" +
     "<td><button class='twirl" + (isOpen ? " open" : "") + "' data-run-id='" + esc(r.runId) + "'>▶</button></td>" +
     "<td class=muted>" + esc(r.runId.slice(0, 8)) + "</td>" +
-    "<td>" + esc(r.title || r.itemId || "") + "</td>" +
+    "<td>" + item + "</td>" +
     "<td class='state " + esc(state) + "'>" + esc(stateLabel) + fixCi + "</td>" +
     "<td>" + esc(r.backend || "") + "</td>" +
     "<td>" + gate + "</td>" +
@@ -251,6 +308,12 @@ const runningBox = document.getElementById("running");
 let toggling = false;
 runningBox.addEventListener("change", async () => {
   const wanted = runningBox.checked;
+  const before = !wanted;
+  // Undo the browser's own flip before anything else runs: nothing is true
+  // until the server confirms it, so the box shows the old value, not the
+  // clicked one, for the whole width of the request.
+  runningBox.checked = before;
+  runningBox.indeterminate = true;
   toggling = true;
   runningBox.disabled = true;
   try {
@@ -263,8 +326,9 @@ runningBox.addEventListener("change", async () => {
     const state = await res.json();
     runningBox.checked = state.enabled;
   } catch {
-    runningBox.checked = !wanted;
+    runningBox.checked = before;
   } finally {
+    runningBox.indeterminate = false;
     runningBox.disabled = false;
     toggling = false;
   }
@@ -275,6 +339,15 @@ async function refresh() {
     fetch("api/stats").then((r) => r.json()),
     fetch("api/control").then((r) => r.json()),
   ]);
+  // So the summary table's State cell can show a live "merged"/"closed"
+  // without the row being expanded. Skips rows already known terminal, so
+  // this does not grow into "poll every PR this repo has ever had" as run
+  // history accumulates.
+  await Promise.all(
+    runs
+      .filter((r) => r.prNumber !== undefined && !isTerminalPrStatus(prStatusCache.get(r.runId)))
+      .map((r) => loadPrStatus(r.runId)),
+  );
   if (!toggling) runningBox.checked = control.enabled;
   document.getElementById("stats").innerHTML = [
     ["runs", stats.total],

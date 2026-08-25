@@ -47,7 +47,7 @@ const ctx: BuildContext = {
 
 describe("buildRespondDeps prompt selection", () => {
   it("uses the respond section's own prompt while keeping agent kind + allowedTools", () => {
-    const config = makeConfig({ respond: { prompt: "prompts/respond.md" } });
+    const config = makeConfig({ respond: { prompt: "prompts/respond.md", ignoreAuthors: [] } });
     const result = buildRespondDeps(config, ctx);
 
     expect(result.config.agent.prompt).toBe("prompts/respond.md");
@@ -68,5 +68,34 @@ describe("buildRespondDeps prompt selection", () => {
     const config = makeConfig();
     const result = buildRespondDeps(config, ctx);
     expect(result.deps.baseBranch).toBe("main");
+  });
+});
+
+/**
+ * Oracle: TJ-1680. The container backend falls back to alpine:3 when a spec
+ * carries no image, and that image has no git, no node, and no claude, so
+ * every respond pass died on the first command it ran.
+ */
+describe("buildRespondDeps carries the configured image", () => {
+  it("passes the configured container image through to the pass", () => {
+    const config = makeConfig({ respond: { prompt: "prompts/respond.md", ignoreAuthors: [] } });
+    config.backend = {
+      kind: "container",
+      image: "ghostrail-factory:local",
+      managedCheckout: false,
+    };
+
+    const result = buildRespondDeps(config, ctx);
+
+    expect(result.deps.image).toBe("ghostrail-factory:local");
+  });
+
+  it("omits the image when the config sets none, leaving the backend's own default", () => {
+    const config = makeConfig({ respond: { prompt: "prompts/respond.md", ignoreAuthors: [] } });
+    config.backend = { kind: "local-worktree", managedCheckout: false };
+
+    const result = buildRespondDeps(config, ctx);
+
+    expect(result.deps.image).toBeUndefined();
   });
 });

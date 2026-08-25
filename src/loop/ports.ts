@@ -104,7 +104,17 @@ export type AgentOutcome = AgentSpend &
         testPlan?: string;
       }
     | { status: "blocked"; questions: string }
-    | { status: "failed"; error: string }
+    | {
+        status: "failed";
+        error: string;
+        /**
+         * Set true when the failure looks like flakiness rather than a wrong
+         * change (a provisioning error, a timeout) — worth a cheaper retry
+         * allowance than a red gate or an agent-reported failure. Absent (the
+         * default) is treated as not transient. See `loop/retry.ts`.
+         */
+        transient?: boolean;
+      }
     | {
         status: "noop";
         /**

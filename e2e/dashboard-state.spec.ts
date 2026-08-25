@@ -163,16 +163,23 @@ test("renders a run's error and comment as text, injecting no element into the p
   await twirl(page, "Nothing to do").click();
 
   for (const value of [errorText, commentText]) {
-    // The characters are on screen, as characters.
-    const holder = page.getByText(value, { exact: true });
-    await expect(holder).toHaveCount(1);
-    await expect(holder).toBeVisible();
-    await expect(holder).toHaveText(value);
+    // The characters are on screen, as characters. An error appears twice now,
+    // once on the summary line and once in the panel (TJ-1676), so the claim is
+    // that every holder is text, not that there is exactly one of them.
+    const holders = page.getByText(value, { exact: true });
+    expect(await holders.count()).toBeGreaterThan(0);
 
-    // Nothing in that run text became an element: the holder's text is one
-    // text node, with no child elements parsed out of it.
-    await expect.poll(async () => holder.evaluate((node) => node.childElementCount)).toBe(0);
-    await expect.poll(async () => holder.evaluate((node) => node.textContent)).toBe(value);
+    const total = await holders.count();
+    for (let i = 0; i < total; i++) {
+      const holder = holders.nth(i);
+      await expect(holder).toBeVisible();
+      await expect(holder).toHaveText(value);
+
+      // Nothing in that run text became an element: the holder's text is one
+      // text node, with no child elements parsed out of it.
+      await expect.poll(async () => holder.evaluate((node) => node.childElementCount)).toBe(0);
+      await expect.poll(async () => holder.evaluate((node) => node.textContent)).toBe(value);
+    }
   }
 });
 
@@ -278,4 +285,15 @@ test("a collapsed row shows no detail panel and no twirl that still looks open",
       ),
     )
     .toBe(collapsedLook);
+});
+
+test("a failed run shows why it failed without expanding it (TJ-1676)", async ({ page }) => {
+  await page.goto("/");
+
+  const errorText = "gate step 'test' failed: 3 assertions did not hold";
+  const row = page.getByRole("row").filter({ hasText: "The one that failed" });
+
+  // No twirl clicked: the reason is on the summary line itself, because the
+  // detail panel is a click nobody thinks to make.
+  await expect(row.getByText(errorText, { exact: true })).toBeVisible();
 });

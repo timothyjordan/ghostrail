@@ -109,7 +109,11 @@ describe("the board page's CI-failed state and Fix CI button", () => {
       state: "merged",
       checks: [{ name: "build", status: "completed", conclusion: "failure" }],
     });
-    expect(ctx.rowHtml(row())).toContain("state done");
+    // Terminal PR status wins over "done" (specs/dashboard-updates.spec.md);
+    // "ci-failed" only applies while the PR is still open, so a merged PR
+    // never gets flagged regardless of what its checks say.
+    expect(ctx.rowHtml(row())).toContain("state merged");
+    expect(ctx.rowHtml(row())).not.toContain("ci-failed");
   });
 
   it("never flags a run that has not reached 'done'", () => {

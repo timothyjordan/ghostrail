@@ -1,6 +1,6 @@
 {
   "name": "ghostrail",
-  "version": "0.17.1",
+  "version": "0.21.0",
   "description": "Open source software factory for coding agents. Config-driven loops, pluggable isolation backends, human merge gate.",
   "keywords": [
     "ai-agents",

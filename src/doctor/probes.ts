@@ -11,7 +11,15 @@ import { ContainerBackend } from "../backend/container.js";
 import { DEFAULT_CONTAINER_IMAGE } from "../backend/docker.js";
 import { spawnCollect } from "../backend/proc.js";
 import type { ExecOptions, ExecResult } from "../backend/types.js";
-import type { BackendKind } from "../config/schema.js";
+import type { BackendKind, EligibleFilter } from "../config/schema.js";
+import { GhHost } from "../publish/gh.js";
+import { GHOSTRAIL_MARKER } from "../publish/githost.js";
+import {
+  ELIGIBLE_ISSUES_QUERY,
+  LINEAR_ENDPOINT,
+  buildIssueFilter,
+  createFetchRequester,
+} from "../source/linear.js";
 import type { ClaudeProbeResult, LinearProbeResult } from "./checks.js";
 
 /** Whether `relPath` is present in the repo's `HEAD` tree (not merely on disk). */
@@ -125,37 +133,77 @@ export function interpretClaudeProbe(result: ExecResult): ClaudeProbeResult {
   };
 }
 
-const LINEAR_PROBE_BODY = JSON.stringify({ query: "{ viewer { id } }" });
+export interface LinearProbeOptions {
+  apiKey: string;
+  /** The Linear team key (`[source].team`) the real query is scoped to. */
+  team: string;
+  /** Optional Linear project name (`[source].project`). */
+  project?: string;
+  /** The configured eligibility filter (`[source].eligible`). */
+  eligible: EligibleFilter;
+}
 
-/** Send one cheap authenticated Linear query to check the key actually works. */
+/** How many issues the probe query asks for: enough to prove the document runs, never more. */
+const LINEAR_PROBE_FIRST = 1;
+
+/**
+ * Run the real eligible-issues query — the document `LinearSource.listEligible`
+ * sends every tick, scoped to the configured team/project/filter — rather than
+ * a stand-in, since a credential authenticating is not the same as that
+ * document being valid GraphQL (TJ-1660). Reuses the same requester the
+ * source module sends real traffic through, so a failure carries the response
+ * body Linear sent (TJ-1661) instead of a bare status.
+ */
 export async function probeLinearAuth(
-  apiKey: string,
+  options: LinearProbeOptions,
   fetchImpl: typeof fetch = fetch,
 ): Promise<LinearProbeResult> {
-  let response: Response;
+  const request = createFetchRequester(options.apiKey, LINEAR_ENDPOINT, fetchImpl);
+  const filter = buildIssueFilter(options.eligible, {
+    teamKey: options.team,
+    ...(options.project === undefined ? {} : { project: options.project }),
+  });
   try {
-    response = await fetchImpl("https://api.linear.app/graphql", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: apiKey },
-      body: LINEAR_PROBE_BODY,
-    });
+    await request(ELIGIBLE_ISSUES_QUERY, { filter, first: LINEAR_PROBE_FIRST });
   } catch (error) {
-    return { kind: "error", message: error instanceof Error ? error.message : String(error) };
-  }
-  if (response.status === 401) return { kind: "unauthorized" };
-  if (!response.ok) return { kind: "error", message: `HTTP ${response.status}` };
-
-  let body: { errors?: { message?: string }[] };
-  try {
-    body = (await response.json()) as { errors?: { message?: string }[] };
-  } catch {
-    return { kind: "ok" };
-  }
-  const firstError = body.errors?.[0]?.message;
-  if (firstError !== undefined) {
-    return /auth/i.test(firstError)
-      ? { kind: "unauthorized" }
-      : { kind: "error", message: firstError };
+    const message = error instanceof Error ? error.message : String(error);
+    if (/HTTP 401\b/.test(message) || /auth/i.test(message)) return { kind: "unauthorized" };
+    return { kind: "error", message };
   }
   return { kind: "ok" };
+}
+
+/**
+ * The distinct authors of comments on open factory PRs that the respond pass
+ * would act on: not already ignored, and not ghostrail's own marked comments.
+ * Lowercased and deduped, so it lines up with the resolved ignore list.
+ *
+ * Best-effort: any `gh` failure yields an empty list, because doctor reporting
+ * "nothing to filter" is a far better outcome than doctor failing over a
+ * diagnostic probe.
+ */
+export async function probePrCommentAuthors(options: {
+  repoPath: string;
+  label: string;
+  ignored: readonly string[];
+  repoSlug?: string;
+}): Promise<string[]> {
+  const runner = (args: readonly string[]): Promise<ExecResult> =>
+    spawnCollect(["gh", ...args], { cwd: options.repoPath });
+  const host = new GhHost(runner, options.repoSlug);
+  const ignored = new Set(options.ignored.map((author) => author.toLowerCase()));
+  const authors = new Set<string>();
+  try {
+    for (const pr of await host.listOpenPrs(options.label)) {
+      for (const comment of await host.listComments(pr.number)) {
+        const author = comment.author.toLowerCase();
+        if (ignored.has(author)) continue;
+        if (comment.body.includes(GHOSTRAIL_MARKER)) continue;
+        authors.add(author);
+      }
+    }
+  } catch {
+    return [];
+  }
+  return [...authors];
 }

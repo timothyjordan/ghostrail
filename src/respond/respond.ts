@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { writeWorkspaceFile } from "../backend/fs.js";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, Guardrails } from "../config/schema.js";
@@ -12,8 +13,11 @@ import {
   gitStageAllArgs,
   hasFailingCheck,
 } from "../publish/githost.js";
+import { type EventSink, emitEvent } from "../store/events.js";
 import type { CiFixQueueStore } from "./ci-fix-queue.js";
 import { resolveConflictsAndMergeSafely } from "./merge.js";
+import { findExistingRunId } from "./run-id.js";
+import type { RunLookup } from "./run-row.js";
 import { isMergeCommand, latestTimestamp, selectNewComments } from "./select.js";
 import type { WatermarkStore } from "./store.js";
 
@@ -34,6 +38,13 @@ export interface RespondDeps {
    * before merging the PR itself.
    */
   baseBranch: string;
+  /**
+   * The configured container image, carried through to every workspace this
+   * pass provisions. Without it the container backend falls back to its own
+   * default (`alpine:3`), which has no git, no node, and no claude, so every
+   * respond pass died on the first command it ran (TJ-1680).
+   */
+  image?: string;
   /** Optional tracker source; when set, the respond pass also folds in new
    * tracker (e.g. Linear) comments on the PR's issue, not just PR comments. */
   source?: Source;
@@ -47,6 +58,14 @@ export interface RespondDeps {
   /** Host path to the composed Claude profile, staged into the workspace. */
   claudeProfileDir?: string;
   logger?: Logger;
+  /** Optional run-event sink (the store). Omit to record nothing. */
+  events?: EventSink;
+  /**
+   * Optional read side of the same store, used to find the row an item
+   * already has so a respond pass continues it instead of opening a sibling
+   * (TJ-1665). Omitted, every pass starts a row of its own.
+   */
+  runs?: RunLookup;
 }
 
 /** Match the issue id a branch was built for: `<prefix>/<team-number>[-slug]`. */
@@ -389,8 +408,39 @@ async function respondToPr(
     return { prNumber: pr.number, state: "noop" };
   }
 
+  // The row this PR already has, if any: a respond pass is more work on the
+  // item that row is about, not a new item (TJ-1665).
+  const existingRunId = await findExistingRunId(deps, pr, logger);
+  const runId = existingRunId ?? randomUUID();
+  const item: WorkItem = {
+    id: `PR-${pr.number}`,
+    title: `respond to PR #${pr.number}`,
+    url: pr.url,
+  };
+
   let workspace: Workspace | undefined;
   try {
+    // Only when there is no row yet. Re-emitting `claimed` onto an existing
+    // one would overwrite the item's real id and title with respond's own,
+    // and `pr_opened` would rewrite fields with the values they already hold.
+    if (existingRunId === undefined) {
+      await emitEvent(deps.events, {
+        type: "claimed",
+        runId,
+        ts: Date.now(),
+        itemId: item.id,
+        title: item.title,
+        url: item.url,
+      });
+      await emitEvent(deps.events, {
+        type: "pr_opened",
+        runId,
+        ts: Date.now(),
+        prNumber: pr.number,
+        prUrl: pr.url,
+      });
+    }
+
     if (ci.actionable && ci.status !== undefined) {
       await announceCiFix(deps, pr, ci.status, logger);
     }
@@ -400,6 +450,7 @@ async function respondToPr(
       baseBranch: pr.headBranch,
       branch: pr.headBranch,
       mode: "attach",
+      ...(deps.image === undefined ? {} : { image: deps.image }),
       ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
     });
     // Only a section for what actually applies: a queued PR with no fresh
@@ -410,11 +461,6 @@ async function respondToPr(
     if (ci.actionable && ci.status !== undefined) sections.push(renderCiFailureFeedback(ci.status));
     await writeWorkspaceFile(deps.backend, workspace, FEEDBACK_PATH, sections.join("\n"));
 
-    const item: WorkItem = {
-      id: `PR-${pr.number}`,
-      title: `respond to PR #${pr.number}`,
-      url: pr.url,
-    };
     const outcome = await deps.agent.run({
       backend: deps.backend,
       workspace,
@@ -422,7 +468,30 @@ async function respondToPr(
       agent: config.agent,
       guardrails: config.guardrails,
     });
+    // Respond recorded no cost at all until now, so a pass spent money that
+    // never showed up anywhere. On a continued row it adds to the item's
+    // running total (TJ-1665), which is what makes that total mean "what this
+    // item has cost" rather than "what its last agent run cost".
+    await emitEvent(deps.events, {
+      type: "agent_finished",
+      runId,
+      ts: Date.now(),
+      status: outcome.status,
+      ...(outcome.costUsd === undefined ? {} : { costUsd: outcome.costUsd }),
+    });
     const result = await routeRespond(deps, pr, workspace, outcome, logger);
+    await emitEvent(deps.events, {
+      type: "outcome",
+      runId,
+      ts: Date.now(),
+      state: result.state,
+      ...(result.state === "failed" && result.summary !== undefined
+        ? { error: result.summary }
+        : {}),
+      ...(result.state !== "failed" && result.summary !== undefined
+        ? { summary: result.summary }
+        : {}),
+    });
 
     const mark = latestTimestamp(fresh);
     if (mark !== undefined) await deps.watermarks.set(pr.number, mark);
@@ -441,6 +510,13 @@ async function respondToPr(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn(`respond #${pr.number}: errored: ${message}`);
+    await emitEvent(deps.events, {
+      type: "outcome",
+      runId,
+      ts: Date.now(),
+      state: "failed",
+      error: message,
+    });
     return { prNumber: pr.number, state: "failed", summary: message };
   } finally {
     if (workspace !== undefined) {
