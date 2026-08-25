@@ -77,6 +77,20 @@ export async function emitEvent(sink: EventSink | undefined, event: RunEvent): P
   }
 }
 
+/**
+ * One pass's completed account of itself, kept after a later pass supersedes
+ * it. The row's `state`, `summary`, and `error` are always the newest pass's;
+ * this is what the earlier ones said, so answering review feedback three times
+ * reads as one item with a history rather than losing everything but the last
+ * word (TJ-1676).
+ */
+export interface OutcomeEntry {
+  ts: number;
+  state: string;
+  summary?: string;
+  error?: string;
+}
+
 export interface GateStepRow {
   name: string;
   exitCode: number;
@@ -115,6 +129,11 @@ export interface RunRow {
   summary?: string;
   /** Set only when `state` is "failed"; see {@link FailureKind}. */
   failureKind?: FailureKind;
+  /**
+   * Every outcome this row has seen, oldest first, including the current one.
+   * Optional because rows written before this existed do not carry it.
+   */
+  outcomes?: OutcomeEntry[];
   artifacts: ArtifactRef[];
   /** Epoch millis of the first and last events seen. */
   startedAt?: number;
@@ -188,15 +207,26 @@ export function applyEvent(row: RunRow, event: RunEvent): RunRow {
       next.artifacts.push({ name: event.name, hash: event.hash });
       break;
     case "outcome":
+      // The row's state, summary, and error are always the newest pass's, so a
+      // later outcome replaces them rather than layering onto them: leaving the
+      // previous pass's success summary beside a new failure's error made the
+      // row claim both at once (TJ-1676).
+      //
+      // Replaced, not discarded. What each pass said is kept in `outcomes`, so
+      // a row a later pass continues (TJ-1665) still carries the comment the
+      // earlier pass posted on the PR.
+      next.outcomes = [
+        ...(row.outcomes ?? []),
+        {
+          ts: event.ts,
+          state: event.state,
+          ...(event.summary === undefined ? {} : { summary: event.summary }),
+          ...(event.error === undefined ? {} : { error: event.error }),
+        },
+      ];
       next.state = event.state;
-      // The latest outcome replaces the row's account of itself rather than
-      // layering on top of it. On a row a later pass continues (TJ-1665) the
-      // old behavior left the previous pass's success summary sitting next to
-      // the new failure's error, so the row claimed both at once (TJ-1676).
-      next.summary = undefined;
-      next.error = undefined;
-      if (event.error !== undefined) next.error = event.error;
-      if (event.summary !== undefined) next.summary = event.summary;
+      next.summary = event.summary;
+      next.error = event.error;
       if (event.failureKind !== undefined) next.failureKind = event.failureKind;
       break;
   }

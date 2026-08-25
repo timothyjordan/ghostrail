@@ -17,6 +17,7 @@ export const PAGE_HTML = `<!doctype html>
   table { border-collapse: collapse; width: 100%; }
   th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #8883; }
   .state { font-weight: 600; }
+  .hist-entry { margin: 6px 0 0 0; padding-left: 8px; border-left: 2px solid #ddd; }
   .row-err { font-size: 12px; color: #b3261e; margin-top: 2px; overflow-wrap: anywhere; }
   .done, .merged, .responded { color: #2a9d3a; } .failed { color: #d33; } .blocked, .abandoned { color: #d90; }
   .noop, .skipped, .closed { opacity: .6; } .muted { opacity: .6; }
@@ -100,6 +101,27 @@ function prStatusHtml(status) {
   return parts.join("");
 }
 
+/**
+ * What earlier passes said, once a later one has superseded them. The row's own
+ * Error and Comment above are always the latest pass's; this is the record of
+ * the ones before it, so a comment posted on the PR two passes ago is still
+ * readable here (TJ-1676).
+ */
+function outcomeHistoryHtml(row) {
+  const all = row.outcomes || [];
+  if (all.length < 2) return "";
+  const earlier = all.slice(0, -1).reverse();
+  const items = earlier.map((o) => {
+    const said = o.error || o.summary || "";
+    return "<div class=hist-entry>" +
+      "<span class='state " + esc(o.state) + "'>" + esc(o.state) + "</span> " +
+      "<span class=muted>" + esc(fmtWhen(o.ts)) + "</span>" +
+      (said ? "<pre>" + esc(said) + "</pre>" : "") +
+      "</div>";
+  }).join("");
+  return "<div><b>Earlier passes</b>" + items + "</div>";
+}
+
 function detailBodyHtml(row) {
   const parts = [];
   const itemLabel = esc(row.itemId || "");
@@ -115,6 +137,7 @@ function detailBodyHtml(row) {
   parts.push("<div><b>Gate</b>" + gateStepsHtml(row.gate) + "</div>");
   if (row.error) parts.push("<div><b>Error</b><pre class=failed>" + esc(row.error) + "</pre></div>");
   if (row.summary) parts.push("<div><b>Comment</b><pre>" + esc(row.summary) + "</pre></div>");
+  parts.push(outcomeHistoryHtml(row));
   if (row.prUrl) {
     parts.push("<div><b>PR</b> " + link(row.prUrl, esc(row.prUrl)) + "</div>");
   }

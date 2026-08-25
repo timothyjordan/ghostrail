@@ -124,3 +124,81 @@ describe("rowHtml: the failure reason on the summary line", () => {
     expect(html).toContain("&lt;img");
   });
 });
+
+/**
+ * Oracle: TJ-1676, refined. The panel shows the latest pass in its own fields
+ * and the earlier ones as history, so a comment posted two passes ago is still
+ * readable.
+ */
+describe("detailBodyHtml: earlier passes", () => {
+  const entry = (over: Record<string, unknown> = {}) => ({
+    ts: Date.parse("2026-08-20T10:00:00Z"),
+    state: "done",
+    summary: "shipped the thing",
+    ...over,
+  });
+
+  it("shows nothing extra for a run with a single outcome", () => {
+    const html = loadDetailBodyHtml()(
+      row({ state: "done", summary: "shipped it", outcomes: [entry()] }),
+    );
+    expect(html).not.toContain("Earlier passes");
+  });
+
+  it("keeps an earlier pass's comment visible after a later pass fails", () => {
+    const html = loadDetailBodyHtml()(
+      row({
+        state: "failed",
+        error: "git checkout failed",
+        outcomes: [
+          entry({ summary: "Adds a pre-alpha stability warning" }),
+          entry({
+            ts: Date.parse("2026-08-25T10:00:00Z"),
+            state: "failed",
+            error: "git checkout failed",
+            summary: undefined,
+          }),
+        ],
+      }),
+    );
+    expect(html).toContain("Earlier passes");
+    expect(html).toContain("Adds a pre-alpha stability warning");
+  });
+
+  it("puts the latest failure in the row's own Error field, not in history", () => {
+    const html = loadDetailBodyHtml()(
+      row({
+        state: "failed",
+        error: "the newest failure",
+        outcomes: [
+          entry(),
+          entry({ state: "failed", error: "the newest failure", summary: undefined }),
+        ],
+      }),
+    );
+    const errorAt = html.indexOf("<b>Error</b>");
+    const historyAt = html.indexOf("Earlier passes");
+    expect(errorAt).toBeGreaterThan(-1);
+    expect(historyAt).toBeGreaterThan(errorAt);
+  });
+
+  it("renders nothing for a row stored before history existed", () => {
+    const html = loadDetailBodyHtml()(row({ state: "done", summary: "old row" }));
+    expect(html).not.toContain("Earlier passes");
+  });
+
+  it("escapes an earlier pass's text", () => {
+    const html = loadDetailBodyHtml()(
+      row({
+        state: "failed",
+        error: "boom",
+        outcomes: [
+          entry({ summary: "<img src=x onerror=alert(1)>" }),
+          entry({ state: "failed", error: "boom", summary: undefined }),
+        ],
+      }),
+    );
+    expect(html).not.toContain("<img");
+    expect(html).toContain("&lt;img");
+  });
+});
