@@ -1,6 +1,7 @@
 export {
   GhHost,
   type GhRunner,
+  ghMergePrArgs,
   ghOpenPrArgs,
   parseCommentList,
   parseOpenPrList,
@@ -11,6 +12,7 @@ export {
   type GitHost,
   GHOSTRAIL_MARKER,
   commitMessage,
+  hasFailingCheck,
   type OpenPr,
   type PrComment,
   type PrRef,

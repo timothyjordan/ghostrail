@@ -50,6 +50,20 @@ assignee all AND together). Two ways to mark work for the factory:
   bot is a distinct user, so queues never collide, and the audit trail reads as
   the bot. This is the recommended model. Set a `project` too to scope tighter.
 
+### Epics and dependencies
+
+An issue does not have to carry the label itself: if its *parent* issue does
+(an epic tagged for the factory), each of the epic's sub-issues becomes
+eligible on its own, in the order their `blocks` relations allow — exactly the
+sub-issues and dependency links `ghostrail triage` creates when it splits a
+large issue. The epic itself is never run directly once it has children.
+
+A sub-issue blocked by another sub-issue of the same epic just waits for its
+turn. A sub-issue blocked by something outside the factory's scope (not
+tagged, and not under a tagged epic) is not run blind: the factory claims it,
+comments naming the blocker, and reassigns it to a human, the same way a
+`blocked` agent outcome is routed.
+
 On a blocked outcome the factory hands the issue back to whoever held it just
 before the bot (from Linear's issue history) and leaves it there; it does not
 re-queue it.

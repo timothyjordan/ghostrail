@@ -99,12 +99,15 @@ function item(id: string, title: string, description?: string): WorkItem {
 }
 
 describe("runTick — recurrence gating on discovery", () => {
-  it("a non-recurring item is never checked for comments and always runs", async () => {
+  it("a non-recurring item's discovery gating never checks comments (workspace comment thread aside)", async () => {
     const { deps, spies } = makeDeps({ eligible: [item("A", "Fix the bug")] });
 
     const out = await runTick(deps, makeConfig());
 
-    expect(spies.listComments).not.toHaveBeenCalled();
+    // The recurrence gate itself never calls listComments for a non-recurring
+    // item; the single call below comes from writeCommentThread staging the
+    // comment thread into the workspace, unrelated to recurrence.
+    expect(spies.listComments).toHaveBeenCalledTimes(1);
     expect(out.results.map((r) => r.itemId)).toEqual(["A"]);
   });
 
@@ -113,7 +116,9 @@ describe("runTick — recurrence gating on discovery", () => {
 
     const out = await runTick(deps, makeConfig());
 
-    expect(spies.listComments).toHaveBeenCalledTimes(1);
+    // One call from the recurrence gate's due check, one from
+    // writeCommentThread staging the comment thread into the workspace.
+    expect(spies.listComments).toHaveBeenCalledTimes(2);
     expect(out.results.map((r) => r.itemId)).toEqual(["A"]);
   });
 

@@ -1,4 +1,4 @@
-import { mkdtemp, rm, utimes } from "node:fs/promises";
+import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -56,6 +56,17 @@ describe("FileStore", () => {
     // identical content yields the same hash
     expect(await store.putArtifact("hello transcript")).toBe(hash);
     expect(await store.getArtifact("deadbeef")).toBeUndefined();
+  });
+
+  it("refuses to read outside the artifacts dir (TJ-1641)", async () => {
+    // A real file, in the store root, one level above where artifacts live.
+    // Reachable by `..` from the artifacts dir and by nothing legitimate.
+    await writeFile(join(dir, "secrets.env"), "GH_TOKEN=hunter2");
+    expect(await store.getArtifact("../secrets.env")).toBeUndefined();
+    expect(await store.getArtifact("..%2Fsecrets.env")).toBeUndefined();
+    expect(await store.getArtifact("/etc/passwd")).toBeUndefined();
+    // Not merely absent from the store: still refused once it exists there.
+    expect(await store.getArtifact("../../../../../../etc/passwd")).toBeUndefined();
   });
 
   it("prunes rows older than the retention window", async () => {

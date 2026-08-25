@@ -54,8 +54,10 @@ manually resetting the issue by hand each time.
 
 - Non-recurring issues: no hashtag in the title or description means the
   recurrence parser returns nothing, and every behavior above is skipped —
-  no extra comment, no extra `listComments` call, no change to `done`
-  routing.
+  no extra comment, no extra `listComments` call from the recurrence gate
+  itself, no change to `done` routing. (`writeCommentThread` still calls
+  `listComments` for every item, recurring or not, to stage its comment
+  thread into the workspace — that call is unrelated to recurrence.)
 - `noop`, `blocked`, `failed`, and `skipped` outcomes, for both recurring and
   non-recurring items: their existing comment/reassign/reset behavior in
   `route` is untouched.
