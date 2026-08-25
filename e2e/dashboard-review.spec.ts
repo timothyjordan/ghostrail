@@ -2,7 +2,12 @@ import { type Locator, type Page, expect, test } from "@playwright/test";
 
 /**
  * Browser coverage for review mode and the "resolve conflicts and merge"
- * button, written against `specs/dashboard-review-mode.spec.md`.
+ * button, written against `specs/dashboard-review-mode.spec.md` and
+ * `specs/review-needs-action.spec.md`.
+ *
+ * Alpha's fixture (`e2e/dashboard-fixture.mjs`) has five runs, but the one
+ * still going (`ALPHA_RUNNING`, no terminal state) needs no action yet, so
+ * review mode's Prev/Next only ever steps through the other four.
  *
  * Runs after `dashboard-detail.spec.ts` (alphabetically "review" sorts after
  * "detail"), so PR 101's CI-timing window has already settled by the time
@@ -52,54 +57,60 @@ test("each ghostrail's header line links to review mode scoped to that ghostrail
 test("opens the newest run by default, with Prev disabled and Next enabled", async ({ page }) => {
   await page.goto("/review?path=%2Frepos%2Falpha");
   await expect(heading(page)).toHaveText(ALPHA_MERGED);
-  await expect(position(page)).toHaveText("run 1 of 5");
+  await expect(position(page)).toHaveText("run 1 of 4");
   await expect(prevBtn(page)).toBeDisabled();
   await expect(nextBtn(page)).toBeEnabled();
 });
 
-test("Prev/Next step one run at a time through the ghostrail's whole history, and back", async ({
+test("Prev/Next step one run at a time through the ghostrail's runs that need action, and back", async ({
   page,
 }) => {
   await page.goto("/review?path=%2Frepos%2Falpha");
 
   await nextBtn(page).click();
   await expect(heading(page)).toHaveText(ALPHA_WAITING);
-  await expect(position(page)).toHaveText("run 2 of 5");
+  await expect(position(page)).toHaveText("run 2 of 4");
   await expect(page).toHaveURL(/[?&]run=aaaaaaaa-0000-0000-0000-000000000002/);
 
   await nextBtn(page).click();
   await expect(heading(page)).toHaveText(ALPHA_FAILED);
-  await expect(position(page)).toHaveText("run 3 of 5");
+  await expect(position(page)).toHaveText("run 3 of 4");
 
   await nextBtn(page).click();
   await expect(heading(page)).toHaveText(ALPHA_NOOP);
-  await expect(position(page)).toHaveText("run 4 of 5");
-
-  await nextBtn(page).click();
-  await expect(heading(page)).toHaveText(ALPHA_RUNNING);
-  await expect(position(page)).toHaveText("run 5 of 5");
+  await expect(position(page)).toHaveText("run 4 of 4");
   await expect(nextBtn(page)).toBeDisabled();
 
   await prevBtn(page).click();
   await prevBtn(page).click();
   await prevBtn(page).click();
-  await prevBtn(page).click();
   await expect(heading(page)).toHaveText(ALPHA_MERGED);
-  await expect(position(page)).toHaveText("run 1 of 5");
+  await expect(position(page)).toHaveText("run 1 of 4");
   await expect(prevBtn(page)).toBeDisabled();
 });
 
 test("a ?run= query opens that specific run rather than the newest", async ({ page }) => {
   await page.goto("/review?path=%2Frepos%2Falpha&run=aaaaaaaa-0000-0000-0000-000000000003");
   await expect(heading(page)).toHaveText(ALPHA_FAILED);
-  await expect(position(page)).toHaveText("run 3 of 5");
+  await expect(position(page)).toHaveText("run 3 of 4");
 });
 
-test("a run still going says so, rather than a dangling 'finished' (TJ-1650)", async ({ page }) => {
+test("the run still going never appears: it needs no action yet (TJ-1677)", async ({ page }) => {
+  await page.goto("/review?path=%2Frepos%2Falpha");
+  await expect(page.getByText(ALPHA_RUNNING)).toHaveCount(0);
+  await nextBtn(page).click();
+  await nextBtn(page).click();
+  await nextBtn(page).click();
+  await expect(page.getByText(ALPHA_RUNNING)).toHaveCount(0);
+  await expect(nextBtn(page)).toBeDisabled();
+});
+
+test("a ?run= naming a run that needs no action falls back to the newest one that does (TJ-1677)", async ({
+  page,
+}) => {
   await page.goto("/review?path=%2Frepos%2Falpha&run=aaaaaaaa-0000-0000-0000-000000000005");
-  await expect(heading(page)).toHaveText(ALPHA_RUNNING);
-  await expect(page.locator("#body")).toContainText("still running");
-  await expect(page.locator("#body")).not.toContainText(", finished");
+  await expect(heading(page)).toHaveText(ALPHA_MERGED);
+  await expect(position(page)).toHaveText("run 1 of 4");
 });
 
 test("the links the panel renders open in a new tab (TJ-1653)", async ({ page }) => {

@@ -128,6 +128,43 @@ export function displayState(state: string | undefined): string {
 }
 
 /**
+ * The `kind` a triage row carries (`src/triage/engine.ts` sets it), so any
+ * view can tell a triage pass's row apart from a fix-loop or respond row. The
+ * fix loop and respond set no kind, so an absent one keeps meaning "fix loop".
+ *
+ * Lives here, alongside `IN_PROGRESS_STATE`, rather than in
+ * `src/triage/engine.ts` where it is set: a caller that only wants the
+ * vocabulary (`needsAction`, below) should not have to import triage's whole
+ * execution graph — the backend, the agent, the source — for one string.
+ * `src/triage/engine.ts` re-exports this binding, so nothing that already
+ * imports it from there changes.
+ */
+export const TRIAGE_RUN_KIND = "triage";
+
+/**
+ * Whether a run row is something a person should look at right now: an open
+ * PR ready for review or merge, a triage split waiting for someone to assign
+ * a sub-issue, or a row where an automated pass gave up and handed the item
+ * back (blocked, failed, or — outside triage — a noop, which the fix loop and
+ * respond both treat as "give it to a person" rather than a failure).
+ *
+ * False for:
+ * - a row with no terminal state yet (still in progress)
+ * - `"skipped"`: nothing was done, and the next tick retries it on its own
+ * - a triage row's `"noop"`: triage looked and decided no split was needed,
+ *   which is triage completing normally, not handing anything back
+ *
+ * See `specs/review-needs-action.spec.md` for the full state-by-kind table
+ * this implements.
+ */
+export function needsAction(row: Pick<RunRow, "state" | "kind">): boolean {
+  if (row.state === undefined) return false;
+  if (row.state === "skipped") return false;
+  if (row.kind === TRIAGE_RUN_KIND && row.state === "noop") return false;
+  return true;
+}
+
+/**
  * Apply one event to a run row, returning the updated row (does not mutate the
  * input). `startedAt` tracks the earliest `ts`, `finishedAt` the latest, and
  * `events` counts applications. Later same-kind fields overwrite earlier ones;
