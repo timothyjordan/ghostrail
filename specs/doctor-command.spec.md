@@ -192,11 +192,25 @@ command"; `fail` means "confirmed broken, fix it".
      command's stdout.
 
 9. **Linear auth probe** (`probe:linear-auth`). Only run when
-   `credential:linear` is not already `fail`. Sends one cheap authenticated
-   GraphQL query (`{ viewer { id } }`) to the Linear API with the configured
-   key. A `401`/unauthorized response is `fail`, fix "generate a new key at
-   Linear Settings > Security & Access". A network or other error is `fail`
-   with the error text. Success is `pass`. Never includes the key value.
+   `credential:linear` is not already `fail`, and only once config has parsed
+   (see below) — the query it sends is scoped to the configured team, project,
+   and filter, so there is nothing to build it from otherwise. Sends the real
+   eligible-issues query (`ELIGIBLE_ISSUES_QUERY`, the same document
+   `LinearSource.listEligible` sends every tick — see
+   specs/doctor-linear-probe-real-query.spec.md), scoped to `[source].team`,
+   `[source].project`, and `[source].eligible`, with a small `first`. A
+   credential that authenticates is not the same as the document every tick
+   actually sends being valid GraphQL: doctor's old stand-in query
+   (`{ viewer { id } }`) checked only the former, so it kept reporting this
+   check as passing through the entire TJ-1660 outage where every real tick
+   failed with `Linear HTTP 400`. A `401`/unauthorized response is `fail`, fix
+   "generate a new key at Linear Settings > Security & Access". Any other
+   failure — transport, HTTP, or GraphQL — is `fail` with the message text,
+   which includes the failure body Linear sent (TJ-1661) rather than a bare
+   status. Success is `pass`. Never includes the key value. When config failed
+   to parse (check 1), this check is `not-run`, the same outcome as an unset
+   credential, rather than omitted — it keeps its fixed place in
+   `DoctorReport.checks` below.
 
 10. **Recent history** (`history`). Reads this repo's run store
    (`.factory/events.ndjson`, resolved the same way `status`/`board` resolve

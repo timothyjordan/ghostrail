@@ -119,6 +119,12 @@ describe("runDoctor", () => {
     expect(report.checks[0]?.status).toBe("fail");
     expect(deps.isCommitted).not.toHaveBeenCalled();
     expect(deps.readPackageScripts).not.toHaveBeenCalled();
+    // The real eligible-issues query needs the configured team/project/filter,
+    // which does not exist without a parsed config (TJ-1662).
+    expect(deps.probeLinearAuth).not.toHaveBeenCalled();
+    const linearProbe = report.checks.find((check) => check.id === "probe:linear-auth");
+    expect(linearProbe?.status).toBe("warn");
+    expect(linearProbe?.detail).toContain("ghostrail.toml failed to parse");
   });
 
   it("only checks a prompt path actually configured (respond/triage are optional)", async () => {
@@ -245,6 +251,41 @@ describe("runDoctor", () => {
     expect(deps.probeClaudeAuth).toHaveBeenCalledWith(
       expect.objectContaining({ backendKind: "container", image: "ghostrail-factory:local" }),
     );
+  });
+
+  it("passes the configured team/project/filter to the linear probe, not a stand-in", async () => {
+    const deps = noopDeps();
+    const toml = `
+[factory]
+name = "f"
+[source]
+kind = "linear"
+team = "TJ"
+project = "Factory"
+eligible = { state = "Todo", label = "x" }
+[agent]
+kind = "claude-code"
+prompt = "prompts/agent.md"
+[gate]
+commands = ["pnpm lint"]
+`;
+    await runDoctor(
+      {
+        repoPath,
+        config: parsedConfig(toml),
+        env: { LINEAR_API_KEY: "lin_real" },
+        quick: false,
+        claudeSourceHome: "/home/op",
+        historyRows: [],
+      },
+      deps,
+    );
+    expect(deps.probeLinearAuth).toHaveBeenCalledWith({
+      apiKey: "lin_real",
+      team: "TJ",
+      project: "Factory",
+      eligible: { state: "Todo", labels: ["x"] },
+    });
   });
 
   it("checks image presence only when docker is available and a custom image is configured", async () => {
