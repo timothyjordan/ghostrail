@@ -52,6 +52,12 @@ export const DASHBOARD_PAGE_HTML = `<!doctype html>
   .merge-row { display: flex; align-items: center; gap: .5rem; }
   .merge-btn { font: inherit; }
   .merge-status { font-size: .85em; opacity: .8; }
+  .log-section { margin-top: .6rem; }
+  .log-head { display: flex; align-items: center; gap: .5rem; }
+  .countdown { opacity: .7; font-size: .85em; }
+  .log-panel { margin-top: .4rem; max-height: 30rem; overflow-y: auto; border-radius: 6px; padding: .5rem .75rem; background: color-mix(in oklab, currentColor 6%, transparent); }
+  .log-panel pre { white-space: pre-wrap; word-break: break-word; margin: 0; font: .85em/1.4 ui-monospace, monospace; }
+  .load-more { display: inline-block; margin-top: .4rem; font-size: .85em; cursor: pointer; background: none; border: none; color: inherit; text-decoration: underline; padding: 0; }
 </style>
 <h1>ghostrails</h1>
 <p class="sub">The checkbox is what <code>ghostrail start</code> should bring up. The pill beside it is what is running right now.</p>
@@ -79,8 +85,26 @@ const prStatus = new Map();
 const rowKey = (path, runId) => JSON.stringify([path, runId]);
 let latest = [];
 
+// The log section's own state, keyed by ghostrail path (there is one section
+// per ghostrail, not per run). Kept outside render() for the same reason
+// \`expanded\` and \`prStatus\` are: it must survive the 10s poll's re-render.
+const logOpen = new Set();
+const logLimit = new Map();
+const logData = new Map();
+const LOG_PAGE = 100;
+
 function fmtWhen(ts) {
   return ts ? new Date(ts).toLocaleString() : "";
+}
+
+function fmtCountdown(nextTickAt) {
+  if (nextTickAt === undefined) return "next tick: unknown";
+  const ms = nextTickAt - Date.now();
+  if (ms <= 0) return "next tick: due now";
+  const totalSeconds = Math.round(ms / 1000);
+  const m = Math.floor(totalSeconds / 60);
+  const s = totalSeconds % 60;
+  return "next tick in " + (m > 0 ? m + "m " : "") + s + "s";
 }
 
 function gateStepsHtml(gate) {
@@ -199,6 +223,32 @@ function runsHtml(g, gi) {
     body + "</tbody></table>";
 }
 
+// The log section: collapsed by default (\`specs/dashboard-log.spec.md\`). The
+// countdown in its header is always visible, open or not; the log lines only
+// render once it's expanded.
+function logSectionHtml(g, gi) {
+  const open = logOpen.has(g.path);
+  const data = logData.get(g.path);
+  const nextTickAt = data ? data.nextTickAt : undefined;
+  const head = "<div class='log-head'>" +
+    "<button class='twirl log-twirl" + (open ? " open" : "") + "' id='lt-" + gi + "'" +
+    " aria-expanded='" + open + "' data-path='" + esc(g.path) + "' title='show log'>▶</button>" +
+    "<span>log</span>" +
+    "<span class='countdown' data-next='" + esc(nextTickAt === undefined ? "" : nextTickAt) + "'>" +
+    fmtCountdown(nextTickAt) + "</span></div>";
+  if (!open) return "<div class='log-section'>" + head + "</div>";
+
+  const lines = data ? data.lines : [];
+  const total = data ? data.total : 0;
+  const body = lines.length
+    ? "<div class='log-panel'><pre>" + esc(lines.join("\\n")) + "</pre></div>"
+    : "<div class='log-panel muted'>no log yet</div>";
+  const more = total > lines.length
+    ? "<button class='load-more' type='button' data-path='" + esc(g.path) + "'>load more</button>"
+    : "";
+  return "<div class='log-section'>" + head + body + more + "</div>";
+}
+
 function render(ghostrails) {
   latest = ghostrails;
   const list = document.getElementById("list");
@@ -213,7 +263,7 @@ function render(ghostrails) {
     "<span class='pill'>" + esc(g.state) + "</span>" +
     "<span class='path'>" + esc(g.path) + "</span>" +
     "<a class='review' href='" + esc(api("review?path=" + enc(g.path))) + "'>review</a>" +
-    "</div>" + runsHtml(g, gi) + "</div>"
+    "</div>" + runsHtml(g, gi) + logSectionHtml(g, gi) + "</div>"
   ).join("");
 }
 
@@ -238,6 +288,25 @@ async function refreshPrStatus() {
   render(latest);
 }
 
+/**
+ * Fetch the countdown (and, for an expanded section, the log lines) for every
+ * ghostrail on the page. A collapsed section asks for \`limit=0\`, so a
+ * ghostrail nobody has expanded costs a small JSON reply, not a log dump.
+ */
+async function refreshLogs() {
+  if (!latest.length) return;
+  await Promise.all(latest.map(async (g) => {
+    const limit = logOpen.has(g.path) ? (logLimit.get(g.path) ?? LOG_PAGE) : 0;
+    try {
+      const res = await fetch(api("/api/log?path=" + enc(g.path) + "&limit=" + limit));
+      if (res.ok) logData.set(g.path, await res.json());
+    } catch {
+      // Leave whatever was last known. A dropped poll is not new information.
+    }
+  }));
+  render(latest);
+}
+
 function toggle(path, runId, buttonId) {
   const k = rowKey(path, runId);
   if (expanded.has(k)) expanded.delete(k);
@@ -248,6 +317,24 @@ function toggle(path, runId, buttonId) {
   const btn = document.getElementById(buttonId);
   if (btn) btn.focus();
   if (expanded.has(k)) refreshPrStatus();
+}
+
+function toggleLog(path, buttonId) {
+  if (logOpen.has(path)) {
+    logOpen.delete(path);
+  } else {
+    logOpen.add(path);
+    if (!logLimit.has(path)) logLimit.set(path, LOG_PAGE);
+  }
+  render(latest);
+  const btn = document.getElementById(buttonId);
+  if (btn) btn.focus();
+  if (logOpen.has(path)) refreshLogs();
+}
+
+function loadMoreLog(path) {
+  logLimit.set(path, (logLimit.get(path) ?? LOG_PAGE) + LOG_PAGE);
+  refreshLogs();
 }
 
 async function postMerge(path, runId, button) {
@@ -271,9 +358,21 @@ async function postMerge(path, runId, button) {
 const list = document.getElementById("list");
 
 list.addEventListener("click", (e) => {
+  // Checked before the generic \`.twirl\` below: a log section's twirl carries
+  // both classes, and it has no \`data-run\` for \`toggle\` to key on.
+  const logTwirlBtn = e.target.closest(".log-twirl");
+  if (logTwirlBtn) {
+    toggleLog(logTwirlBtn.dataset.path, logTwirlBtn.id);
+    return;
+  }
   const twirlBtn = e.target.closest(".twirl");
   if (twirlBtn) {
     toggle(twirlBtn.dataset.path, twirlBtn.dataset.run, twirlBtn.id);
+    return;
+  }
+  const loadMoreBtn = e.target.closest(".load-more");
+  if (loadMoreBtn) {
+    loadMoreLog(loadMoreBtn.dataset.path);
     return;
   }
   const mergeBtn = e.target.closest(".merge-btn");
@@ -303,11 +402,22 @@ async function load() {
     if (!res.ok) throw new Error((await res.json()).error || res.statusText);
     render((await res.json()).ghostrails);
     await refreshPrStatus();
+    await refreshLogs();
   } catch (err) {
     document.getElementById("list").innerHTML = '<p class="err">' + esc(err.message) + "</p>";
   }
 }
 load();
 setInterval(load, 10000);
+// Ticks every countdown down by one second between polls, without touching
+// anything else on the page (no re-fetch, no re-render of the log or run
+// tables, so an open log panel's scroll position and an in-flight "load
+// more" are both left alone).
+setInterval(() => {
+  for (const el of document.querySelectorAll(".countdown")) {
+    const raw = el.getAttribute("data-next");
+    el.textContent = fmtCountdown(raw ? Number(raw) : undefined);
+  }
+}, 1000);
 </script>
 `;

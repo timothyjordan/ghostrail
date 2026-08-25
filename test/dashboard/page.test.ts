@@ -20,6 +20,11 @@ import { IN_PROGRESS_STATE } from "../../src/store/index.js";
 interface PageContext {
   render(ghostrails: unknown[]): void;
   toggle(path: string, runId: string, buttonId: string): void;
+  toggleLog(path: string, buttonId: string): void;
+  loadMoreLog(path: string): void;
+  fmtCountdown(nextTickAt: number | undefined): string;
+  refreshLogs(): Promise<void>;
+  fetch(url: string): Promise<{ ok: boolean; json(): Promise<unknown> }>;
 }
 
 function loadPage(): { ctx: PageContext & vm.Context; html: () => string } {
@@ -270,6 +275,147 @@ describe("the dashboard page", () => {
     expect(page.html()).toContain("No ghostrails registered");
     page.ctx.render([ghostrail([])]);
     expect(page.html()).toContain("no runs yet");
+  });
+});
+
+/**
+ * The log section (specs/dashboard-log.spec.md): a collapsed-by-default
+ * twirl-down with an always-visible countdown, and a scrollable log panel
+ * with a "load more" affordance once expanded.
+ */
+describe("the dashboard page's log section", () => {
+  let page: ReturnType<typeof loadPage>;
+
+  beforeEach(() => {
+    page = loadPage();
+  });
+
+  function setLogData(path: string, data: unknown): void {
+    const logData = vm.runInContext("logData", page.ctx) as Map<string, unknown>;
+    logData.set(path, data);
+  }
+
+  it("renders collapsed by default, with no log panel", () => {
+    page.ctx.render([ghostrail([])]);
+    const html = page.html();
+    expect(html).toContain("class='log-head'");
+    expect(html).toContain("class='twirl log-twirl'");
+    expect(html).not.toContain("log-panel");
+  });
+
+  it("shows an unknown countdown before any data has arrived", () => {
+    page.ctx.render([ghostrail([])]);
+    expect(page.html()).toContain("next tick: unknown");
+  });
+
+  it("shows the countdown even while collapsed, once data is known", () => {
+    page.ctx.render([ghostrail([])]);
+    setLogData("/repos/demo", { nextTickAt: Date.now() + 90_000, lines: [], total: 0 });
+    page.ctx.render([ghostrail([])]);
+    const html = page.html();
+    expect(html).toContain("next tick in 1m");
+    expect(html).not.toContain("log-panel");
+  });
+
+  it("expands into a log panel on twirl, and rotates the button", () => {
+    page.ctx.render([ghostrail([])]);
+    page.ctx.toggleLog("/repos/demo", "lt-0");
+    const html = page.html();
+    expect(html).toContain("twirl log-twirl open");
+    expect(html).toContain("log-panel");
+  });
+
+  it("says there is no log yet before any lines have arrived", () => {
+    page.ctx.render([ghostrail([])]);
+    page.ctx.toggleLog("/repos/demo", "lt-0");
+    expect(page.html()).toContain("no log yet");
+  });
+
+  it("renders fetched lines, oldest first, inside the scrollable panel", () => {
+    page.ctx.render([ghostrail([])]);
+    page.ctx.toggleLog("/repos/demo", "lt-0");
+    setLogData("/repos/demo", {
+      nextTickAt: undefined,
+      lines: ["2026-01-01T00:00:00.000Z first", "2026-01-01T00:00:01.000Z second"],
+      total: 2,
+    });
+    page.ctx.render([ghostrail([])]);
+    const html = page.html();
+    const panel = /<div class='log-panel'><pre>([\s\S]*?)<\/pre><\/div>/.exec(html)?.[1];
+    expect(panel).toBeDefined();
+    expect(panel?.indexOf("first")).toBeGreaterThanOrEqual(0);
+    expect(panel?.indexOf("first") ?? -1).toBeLessThan(panel?.indexOf("second") ?? -1);
+  });
+
+  it("escapes log content rather than rendering it as markup", () => {
+    page.ctx.render([ghostrail([])]);
+    page.ctx.toggleLog("/repos/demo", "lt-0");
+    setLogData("/repos/demo", { lines: ["<img src=x onerror=alert(1)>"], total: 1 });
+    page.ctx.render([ghostrail([])]);
+    const html = page.html();
+    expect(html).not.toContain("<img src=x");
+    expect(html).toContain("&lt;img src=x");
+  });
+
+  it("shows load more exactly when more lines exist than are shown", () => {
+    page.ctx.render([ghostrail([])]);
+    page.ctx.toggleLog("/repos/demo", "lt-0");
+    setLogData("/repos/demo", { lines: ["a", "b"], total: 5 });
+    page.ctx.render([ghostrail([])]);
+    expect(page.html()).toContain("load more");
+  });
+
+  it("hides load more once every line is shown", () => {
+    page.ctx.render([ghostrail([])]);
+    page.ctx.toggleLog("/repos/demo", "lt-0");
+    setLogData("/repos/demo", { lines: ["a", "b"], total: 2 });
+    page.ctx.render([ghostrail([])]);
+    expect(page.html()).not.toContain("load more");
+  });
+
+  it("raises the requested limit each time load more is clicked", () => {
+    page.ctx.render([ghostrail([])]);
+    page.ctx.toggleLog("/repos/demo", "lt-0");
+    page.ctx.loadMoreLog("/repos/demo");
+    page.ctx.loadMoreLog("/repos/demo");
+    const logLimit = vm.runInContext("logLimit", page.ctx) as Map<string, number>;
+    expect(logLimit.get("/repos/demo")).toBe(300);
+  });
+
+  it("does not cache a non-ok /api/log response", async () => {
+    page.ctx.render([ghostrail([])]);
+    page.ctx.fetch = async () => ({ ok: false, json: async () => ({ error: "internal error" }) });
+    await page.ctx.refreshLogs();
+    const logData = vm.runInContext("logData", page.ctx) as Map<string, unknown>;
+    expect(logData.has("/repos/demo")).toBe(false);
+  });
+
+  it("collapses an expanded log section again", () => {
+    page.ctx.render([ghostrail([])]);
+    page.ctx.toggleLog("/repos/demo", "lt-0");
+    page.ctx.toggleLog("/repos/demo", "lt-0");
+    expect(page.html()).not.toContain("log-panel");
+  });
+
+  describe("fmtCountdown", () => {
+    it("reads unknown when there is no timestamp", () => {
+      expect(page.ctx.fmtCountdown(undefined)).toBe("next tick: unknown");
+    });
+
+    it("reads due now once the countdown reaches or passes zero", () => {
+      expect(page.ctx.fmtCountdown(Date.now() - 1000)).toBe("next tick: due now");
+      expect(page.ctx.fmtCountdown(Date.now())).toBe("next tick: due now");
+    });
+
+    it("counts down in minutes and seconds", () => {
+      const text = page.ctx.fmtCountdown(Date.now() + 125_000);
+      expect(text).toMatch(/^next tick in 2m \d+s$/);
+    });
+
+    it("omits the minutes part once under a minute remains", () => {
+      const text = page.ctx.fmtCountdown(Date.now() + 30_000);
+      expect(text).toMatch(/^next tick in \d+s$/);
+    });
   });
 });
 
