@@ -70,8 +70,8 @@ scaffolding step, which is the one this decision actually belongs to.
 ### Resolving prompts outside the repo
 
 - When the config actually used for a run was found outside the repo (its
-  directory is not the repo path), the agent's prompt file — `[agent].prompt`,
-  or `[respond].prompt` / `[triage].prompt` when those sections are used — is
+  directory is not the repo path), the agent's prompt file (`[agent].prompt`,
+  or `[respond].prompt` / `[triage].prompt` when those sections are used) is
   read from the host filesystem, relative to that directory, instead of from
   the provisioned workspace. This is what makes a prompt that is never
   committed to the repo's history reachable by a run at all, for every
@@ -105,7 +105,7 @@ scaffolding step, which is the one this decision actually belongs to.
 - When the repo already has its own `ghostrail.toml` and/or `prompts/` (a
   repo set up before switching to a greenroom, or a plain `init` run
   earlier), those repo-local copies are removed after a successful scaffold
-  into `<path>`, along with the repo's own provenance manifest — this is the
+  into `<path>`, along with the repo's own provenance manifest. This is the
   "switch to it later" path the issue asks for, and it is the same flag as
   the "from the start" path, distinguished only by whether the repo had
   local files to begin with. A `prompts/` directory left empty by the removal
