@@ -21,9 +21,20 @@
  * conflicts and merge" button) have an isolated PR to fail against, without
  * touching alpha's or beta's fixed row counts or PR 101's timing state.
  * gamma's trigger always fails; every other ghostrail's always succeeds.
+ *
+ * `stateDir` resolves to a real temp directory per ghostrail, so `/api/log`
+ * (specs/dashboard-log.spec.md) has somewhere to read from too: alpha's is
+ * seeded with a few log lines and a next-tick timestamp, beta's and gamma's
+ * are left empty (never ticked under `watch`), the same as a freshly
+ * registered ghostrail.
  */
 import { createHash } from "node:crypto";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createDashboardServer } from "../dist/dashboard/server.js";
+import { writeNextTickAt } from "../dist/loop/next-tick.js";
+import { appendLog } from "../dist/loop/tick-log.js";
 
 const PORT = Number(process.env.FIXTURE_PORT ?? 5099);
 
@@ -175,6 +186,21 @@ const SESSION_GAP_MS = 30_000;
 let ciFirstSeenAt = 0;
 let ciLastSeenAt = 0;
 
+// One real temp directory per ghostrail, so /api/log has somewhere to read
+// from. Alpha's is seeded below; beta's and gamma's are left empty, matching
+// a ghostrail that has never ticked under `watch`.
+const stateDirs = new Map(
+  await Promise.all(
+    registry.map(async (e) => [e.path, await mkdtemp(join(tmpdir(), "ghostrail-dashboard-e2e-"))]),
+  ),
+);
+
+const alphaDir = stateDirs.get("/repos/alpha");
+await writeNextTickAt(alphaDir, Date.now() + 90_000);
+await appendLog(alphaDir, "tick started");
+await appendLog(alphaDir, "TJ-100: opened https://github.com/o/alpha/pull/53");
+await appendLog(alphaDir, "TJ-102: gate step 'test' failed: 3 assertions did not hold");
+
 const server = createDashboardServer({
   readRegistry: async () => registry,
   writeRegistry: async (next) => {
@@ -183,6 +209,7 @@ const server = createDashboardServer({
   health: async () => "ok",
   states: async (entries) =>
     new Map(entries.map((e) => [e.path, e.path === "/repos/alpha" ? "active" : "inactive"])),
+  stateDir: async (entry) => stateDirs.get(entry.path),
   store: (entry) => ({
     listRuns: async () => RUNS[entry.path] ?? [],
     getRun: async (runId) => (RUNS[entry.path] ?? []).find((r) => r.runId === runId),

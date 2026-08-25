@@ -91,6 +91,7 @@ import { concurrencyAdvice } from "../loop/advice.js";
 import { fileControl } from "../loop/control.js";
 import { readControl } from "../loop/control.js";
 import { type LoopDeps, runTick } from "../loop/engine.js";
+import { writeNextTickAt } from "../loop/next-tick.js";
 import type { Logger } from "../loop/ports.js";
 import {
   type PassIntervals,
@@ -98,6 +99,7 @@ import {
   type PassName,
   duePasses,
 } from "../loop/schedule.js";
+import { appendLog } from "../loop/tick-log.js";
 import { watchLoop } from "../loop/watch.js";
 import { GhHost, parseRepoSlug } from "../publish/gh.js";
 import { resolveIgnoredAuthors } from "../respond/authors.js";
@@ -180,6 +182,28 @@ function makeLogger(streams: CommandStreams, secrets: readonly string[]): Logger
   return {
     info: (message) => streams.out(`${redactSecrets(message, secrets)}\n`),
     warn: (message) => streams.err(`${redactSecrets(message, secrets)}\n`),
+  };
+}
+
+/**
+ * `watch`'s logger: everything `makeLogger` does, plus a redacted copy of
+ * every line appended to this repo's rolling watch log (`src/loop/tick-log.ts`),
+ * so the dashboard has something to show for a daemon it has no live
+ * connection to. `ghostrail run` and a standalone respond/triage pass keep
+ * using the plain logger: only the watch loop is what the dashboard's log
+ * section is about.
+ */
+function watchLogger(streams: CommandStreams, secrets: readonly string[], dir: string): Logger {
+  const base = makeLogger(streams, secrets);
+  return {
+    info: (message) => {
+      base.info(message);
+      void appendLog(dir, redactSecrets(message, secrets));
+    },
+    warn: (message) => {
+      base.warn(message);
+      void appendLog(dir, `WARN ${redactSecrets(message, secrets)}`);
+    },
   };
 }
 
@@ -493,7 +517,7 @@ export async function cmdWatch(
   const onSignal = (): void => controller.abort();
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
-  const logger = makeLogger(streams, setup.secrets);
+  const logger = watchLogger(streams, setup.secrets, setup.stateDir);
   const passes = schedulablePasses(setup, streams);
   streams.err(
     `watching every ${watch.intervalLabel}${describeSchedule(passes)}; press Ctrl-C to stop\n`,
@@ -533,6 +557,14 @@ export async function cmdWatch(
             );
           }
           if (pass !== "fix") lastRunAt[pass] = Date.now();
+        }
+        // Best-effort and for display only (specs/dashboard-log.spec.md): the
+        // dashboard's countdown reads this back, but nothing here depends on
+        // it, so a write failure must not touch the loop.
+        try {
+          await writeNextTickAt(setup.stateDir, Date.now() + watch.intervalMs);
+        } catch {
+          // the countdown is a convenience, not something the loop depends on
         }
       },
     });

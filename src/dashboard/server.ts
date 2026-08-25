@@ -5,6 +5,8 @@ import { isLoopback, normalizeToken } from "../board/server.js";
 import { resolveStateDir } from "../factory/state.js";
 import type { Ghostrail } from "../global/registry.js";
 import { repoStateDir } from "../global/state-dir.js";
+import { readNextTickAt } from "../loop/next-tick.js";
+import { readLog } from "../loop/tick-log.js";
 import type { PrStatus } from "../publish/githost.js";
 import { MERGE_COMMAND_PHRASE } from "../respond/select.js";
 import type { RunRow } from "../store/events.js";
@@ -18,6 +20,7 @@ import {
   parseDashboardRoute,
   parseDetailQuery,
   parseGhostrailQuery,
+  parseLogLimit,
   parseWatchUpdate,
 } from "./routes.js";
 
@@ -294,6 +297,22 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
         // ghostrail's whole history, not the five-row fleet overview.
         const runs = await (await storeFor(deps, entry)).listRuns({});
         return sendJson(res, 200, { name: entry.name, path: entry.path, runs });
+      }
+
+      if (route.kind === "log") {
+        if (req.method !== "GET") return sendJson(res, 405, { error: "use GET" });
+        const query = parseGhostrailQuery(url.searchParams);
+        if (query === undefined) {
+          return sendJson(res, 400, { error: "expected ?path=<ghostrail path>" });
+        }
+        const entry = entries.find((e) => e.path === query.path);
+        if (entry === undefined) {
+          return sendJson(res, 404, { error: "no registered ghostrail at that path" });
+        }
+        const limit = parseLogLimit(url.searchParams);
+        const dir = await deps.stateDir(entry);
+        const [nextTickAt, page] = await Promise.all([readNextTickAt(dir), readLog(dir, limit)]);
+        return sendJson(res, 200, { nextTickAt, ...page });
       }
 
       if (route.kind === "merge") {

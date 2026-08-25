@@ -130,6 +130,15 @@ trigger comment a human typing that phrase would, so the next `ghostrail
 respond` (or `watch`) tick does the actual conflict resolution and merge; the
 button itself never merges anything.
 
+Each ghostrail's block also carries a log section, collapsed by default behind
+a twirl-down of its own. Its header shows a countdown to the ghostrail's next
+tick, visible whether the section is expanded or not; expanding it shows the
+`ghostrail watch` process's own recent output — up to 100 lines by default, in
+a taller, scrollable panel, with a "load more" control for older lines. Only a
+ghostrail actually running under `watch` (which is what `ghostrail start`
+brings up) has anything here; one driven by `ghostrail run` on an external
+cron has no countdown and no log to show.
+
 ## Review mode
 
 Each ghostrail's header line on the dashboard has a "review" link, which opens
