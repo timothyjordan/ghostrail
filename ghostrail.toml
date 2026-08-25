@@ -17,7 +17,8 @@ kind = "claude-code"
 prompt = "prompts/resolve-issue.md"
 
 [backend]
-kind = "local-worktree"
+kind = "container"
+image = "ghostrail-factory:local"
 
 [gate]                         # ghostrail's own CI, mirrored
 commands = [
