@@ -363,10 +363,13 @@ test("the item links to the tracker issue when the run has one (TJ-1653)", async
   ).toHaveCount(0);
 });
 
-test("every link the dashboard renders opens in a new tab (TJ-1653)", async ({ page }) => {
+test("every link that leaves the dashboard opens in a new tab (TJ-1653)", async ({ page }) => {
   await page.goto("/");
   await expand(page, ALPHA_MERGED);
-  const anchors = page.locator("a[href]");
+  // The review link is in-app navigation, not a trip off the dashboard, so it
+  // keeps the tab and carries its own way back (TJ-1657); every other link
+  // here points at a tracker issue, a PR, a CI check, or an artifact.
+  const anchors = page.locator("a[href]:not(.review)");
   const count = await anchors.count();
   expect(count, "the dashboard renders at least one link").toBeGreaterThan(0);
   for (let i = 0; i < count; i++) {
@@ -377,6 +380,13 @@ test("every link the dashboard renders opens in a new tab (TJ-1653)", async ({ p
       /noopener/,
     );
   }
+});
+
+test("the review link stays in the tab it was clicked in (TJ-1657)", async ({ page }) => {
+  await page.goto("/");
+  const review = page.locator("a.review").first();
+  await expect(review).toBeVisible();
+  await expect(review).not.toHaveAttribute("target", "_blank");
 });
 
 test("the PR, each CI check, and each artifact are real links with an href", async ({ page }) => {

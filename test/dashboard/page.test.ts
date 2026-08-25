@@ -123,6 +123,27 @@ describe("the dashboard page", () => {
     expect(html).toContain("https://github.com/o/r/pull/7");
   });
 
+  it("links each ghostrail's header line to review mode scoped to that ghostrail", () => {
+    page.ctx.render([ghostrail([row()])]);
+    const html = page.html();
+    expect(html).toContain("<a class='review' href='review?path=%2Frepos%2Fdemo'>review</a>");
+  });
+
+  it("shows a resolve-conflicts-and-merge button in the detail panel when the run has a PR", () => {
+    page.ctx.render([ghostrail([row()])]);
+    page.ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
+    const html = page.html();
+    expect(html).toContain("class='merge-btn'");
+    expect(html).toContain("resolve conflicts and merge");
+    expect(html).toContain("data-run='abcdef1234567890'");
+  });
+
+  it("shows no merge button when the run never opened a PR", () => {
+    page.ctx.render([ghostrail([row({ prNumber: undefined, prUrl: undefined })])]);
+    page.ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
+    expect(page.html()).not.toContain("merge-btn");
+  });
+
   it("links an artifact at the ghostrail it belongs to", () => {
     page.ctx.render([ghostrail([row()])]);
     page.ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
@@ -146,15 +167,27 @@ describe("the dashboard page", () => {
     expect(html).toContain("<td>Fix the thing</td>");
   });
 
-  it("opens every link it renders in a new tab (TJ-1653)", () => {
+  it("opens every link that leaves the dashboard in a new tab (TJ-1653)", () => {
     page.ctx.render([ghostrail([row({ url: "https://linear.app/x/issue/TJ-9" })])]);
     page.ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
-    const anchors = page.html().match(/<a [^>]*>/g) ?? [];
+    // The review link is the one anchor that stays inside the dashboard, so
+    // it is the one anchor that keeps the tab (TJ-1657); it has its own claim
+    // below. Everything else here points off the dashboard.
+    const anchors = (page.html().match(/<a [^>]*>/g) ?? []).filter(
+      (a) => !a.includes("class='review'"),
+    );
     expect(anchors.length).toBeGreaterThan(0);
     for (const a of anchors) {
       expect(a).toContain("target='_blank'");
       expect(a).toContain("rel='noopener noreferrer'");
     }
+  });
+
+  it("keeps the tab for the review link, which stays inside the dashboard (TJ-1657)", () => {
+    page.ctx.render([ghostrail([row()])]);
+    const review = /<a class='review'[^>]*>/.exec(page.html())?.[0];
+    expect(review).toBeDefined();
+    expect(review).not.toContain("target='_blank'");
   });
 
   it("escapes run text rather than rendering it as markup", () => {

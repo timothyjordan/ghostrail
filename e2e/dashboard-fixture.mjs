@@ -15,6 +15,12 @@
  * assert that the check is still in progress, because the first spec to look
  * spends the in-progress window for everything after it. Assert against PR 53,
  * whose merged state never moves, for anything else.
+ *
+ * A third ghostrail, gamma, holds one run of its own (PR 900) so the
+ * merge-trigger specs (review mode's and the twirl-down panel's "resolve
+ * conflicts and merge" button) have an isolated PR to fail against, without
+ * touching alpha's or beta's fixed row counts or PR 101's timing state.
+ * gamma's trigger always fails; every other ghostrail's always succeeds.
  */
 import { createHash } from "node:crypto";
 import { createDashboardServer } from "../dist/dashboard/server.js";
@@ -111,6 +117,22 @@ const RUNS = {
       summary: "Which database should this use?",
     }),
   ],
+  // A ghostrail of its own, so the merge-trigger failure path has an isolated
+  // PR to exercise without disturbing alpha's or beta's fixed row counts or
+  // alpha's PR 101, whose CI-timing state the detail specs depend on.
+  "/repos/gamma": [
+    row({
+      runId: "cccccccc-0000-0000-0000-000000000001",
+      itemId: "TJ-300",
+      title: "Needs a rebase",
+      state: "done",
+      backend: "container",
+      branch: "gr/tj-300",
+      prNumber: 900,
+      prUrl: "https://github.com/o/gamma/pull/900",
+      summary: "Opened for review.",
+    }),
+  ],
 };
 
 const ARTIFACTS = { [TRANSCRIPT_HASH]: Buffer.from(TRANSCRIPT) };
@@ -128,6 +150,13 @@ let registry = [
     repo: "github.com/o/beta",
     path: "/repos/beta",
     added: "2026-01-02",
+    watch: false,
+  },
+  {
+    name: "gamma",
+    repo: "github.com/o/gamma",
+    path: "/repos/gamma",
+    added: "2026-01-03",
     watch: false,
   },
 ];
@@ -193,6 +222,14 @@ const server = createDashboardServer({
             },
       ],
     };
+  },
+  // gamma's PR always fails to trigger, so the merge-button specs can cover
+  // both outcomes without any real GitHub access. Every other ghostrail's
+  // trigger succeeds.
+  mergeTrigger: async (entry) => {
+    if (entry.path === "/repos/gamma") {
+      throw new Error("gh: pr comment failed: simulated failure");
+    }
   },
 });
 
