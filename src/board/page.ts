@@ -17,7 +17,7 @@ export const PAGE_HTML = `<!doctype html>
   table { border-collapse: collapse; width: 100%; }
   th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #8883; }
   .state { font-weight: 600; }
-  .done, .merged, .responded { color: #2a9d3a; } .failed { color: #d33; } .blocked { color: #d90; }
+  .done, .merged, .responded { color: #2a9d3a; } .failed { color: #d33; } .blocked, .abandoned { color: #d90; }
   .noop, .skipped, .closed { opacity: .6; } .muted { opacity: .6; }
   a { color: inherit; }
   .twirl {

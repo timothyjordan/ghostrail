@@ -137,6 +137,10 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
     draft: config.output.draft,
     commitType: config.output.commitType,
   });
+  // One store instance for both the write side (events) and the read side
+  // (history) the retry decision needs, so a run's own failure is visible to
+  // the very next tick's discovery.
+  const store = new FileStore(ctx.stateDir);
   return {
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
     source: buildSource(config, ctx),
@@ -145,7 +149,8 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
     gate: new CommandGate(),
     publisher,
     lock: ctx.lock,
-    events: new FileStore(ctx.stateDir),
+    events: store,
+    history: store,
     ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),

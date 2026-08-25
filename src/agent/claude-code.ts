@@ -142,7 +142,7 @@ export class ClaudeCodeAgent implements Agent {
     const spend = withSpend(costFromJson(run.stdout));
 
     if (run.timedOut) {
-      return { ...spend, status: "failed", error: "agent timed out" };
+      return { ...spend, status: "failed", error: "agent timed out", transient: true };
     }
 
     const raw = await readFile(backend, workspace, RESULT_PATH);

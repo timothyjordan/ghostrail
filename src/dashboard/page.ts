@@ -35,7 +35,7 @@ export const DASHBOARD_PAGE_HTML = `<!doctype html>
   table.runs th { font-weight: 600; opacity: .7; font-size: .85em; }
   a { color: inherit; }
   .state { font-weight: 600; }
-  .done { color: #2a9d3a; } .failed { color: #d33; } .blocked { color: #d90; }
+  .done { color: #2a9d3a; } .failed { color: #d33; } .blocked, .abandoned { color: #d90; }
   .noop, .skipped { opacity: .6; } .muted { opacity: .6; }
   .twirl {
     background: none; border: none; cursor: pointer; font: inherit; padding: 0 .3rem;

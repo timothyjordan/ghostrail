@@ -30,7 +30,7 @@ export const REVIEW_PAGE_HTML = `<!doctype html>
   .panel ul { margin: .25rem 0 0; padding-left: 1.2rem; }
   .title { font-weight: 600; font-size: 1.1em; }
   .state { font-weight: 600; }
-  .done { color: #2a9d3a; } .failed { color: #d33; } .blocked { color: #d90; }
+  .done { color: #2a9d3a; } .failed { color: #d33; } .blocked, .abandoned { color: #d90; }
   .noop, .skipped { opacity: .6; } .muted { opacity: .6; }
   a { color: inherit; }
   .subtable { border-collapse: collapse; margin-top: .25rem; }

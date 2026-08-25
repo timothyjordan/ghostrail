@@ -5,6 +5,7 @@ export {
   emitEvent,
   emptyRow,
   type EventSink,
+  type FailureKind,
   foldRun,
   type GateStepRow,
   IN_PROGRESS_STATE,
