@@ -18,6 +18,7 @@ const ALPHA_MERGED = "Ship the merged one"; // TJ-100, PR 53, merged
 const ALPHA_WAITING = "Waiting on CI"; // TJ-101, PR 101, open
 const ALPHA_FAILED = "The one that failed"; // TJ-102, no PR
 const ALPHA_NOOP = "Nothing to do"; // TJ-103, no PR
+const ALPHA_GOING = "Still going"; // TJ-104, no PR, no finishedAt
 const BETA_BLOCKED = "Blocked on a question"; // TJ-200, no PR
 
 /** The summary row for a run, found by the item text the spec says it shows. */
@@ -102,7 +103,7 @@ test("PR 101's CI check starts in progress and reaches its conclusion on the pag
   ).toBe(1);
 });
 
-test("alpha renders a summary table of its four runs, with a column per run", async ({ page }) => {
+test("alpha renders a summary table of its five runs, with a column per run", async ({ page }) => {
   await page.goto("/");
   const table = summaryTable(page, ALPHA_MERGED);
   await expect(table).toBeVisible();
@@ -125,12 +126,12 @@ test("alpha renders a summary table of its four runs, with a column per run", as
   }
 
   // Spec: a table, not a bullet list.
-  for (const item of [ALPHA_MERGED, ALPHA_WAITING, ALPHA_FAILED, ALPHA_NOOP]) {
+  for (const item of [ALPHA_MERGED, ALPHA_WAITING, ALPHA_FAILED, ALPHA_NOOP, ALPHA_GOING]) {
     await expect(page.getByRole("listitem").filter({ hasText: item })).toHaveCount(0);
     await expect(runRow(page, item)).toHaveCount(1);
   }
-  // Header row plus the four runs, and nothing expanded.
-  await expect(table.getByRole("row")).toHaveCount(5);
+  // Header row plus the five runs, and nothing expanded.
+  await expect(table.getByRole("row")).toHaveCount(6);
 
   const runId = await columnIndex(table, /^run/i);
   const item = await columnIndex(table, /^item/i);
@@ -145,13 +146,16 @@ test("alpha renders a summary table of its four runs, with a column per run", as
     { title: ALPHA_WAITING, state: "done", pr: "101" },
     { title: ALPHA_FAILED, state: "failed", backend: "container" },
     { title: ALPHA_NOOP, state: "noop", backend: "container" },
+    { title: ALPHA_GOING, state: "in-progress", backend: "container" },
   ];
 
   for (const expected of expectations) {
     const row = runRow(page, expected.title);
     expect(await row.getByRole("cell").count()).toBeGreaterThanOrEqual(7);
     await expect(cell(row, runId)).not.toBeEmpty();
-    await expect(cell(row, item)).toHaveText(expected.title);
+    // Contains, not equals: a failed row also carries its reason under the
+    // title on the summary line now (TJ-1676).
+    await expect(cell(row, item)).toContainText(expected.title);
     await expect(cell(row, state)).toHaveText(expected.state);
     if (expected.backend) await expect(cell(row, backend)).toHaveText(expected.backend);
     await expect(cell(row, when)).not.toBeEmpty();
@@ -163,8 +167,8 @@ test("alpha renders a summary table of its four runs, with a column per run", as
   }
 
   // Gate marks: one per gate step the run recorded. TJ-100 passed lint and
-  // test, TJ-101 passed lint, TJ-102 passed lint and failed test, TJ-103 ran
-  // no gate at all.
+  // test, TJ-101 passed lint, TJ-102 passed lint and failed test, TJ-103 and
+  // TJ-104 ran no gate at all.
   const merged = await gateMarks(page, ALPHA_MERGED, gate);
   expect(merged).toHaveLength(2);
   expect(merged[0]).toBe(merged[1]);
@@ -177,6 +181,7 @@ test("alpha renders a summary table of its four runs, with a column per run", as
   expect(failed[1], "test failed, a different mark from a pass").not.toBe(failed[0]);
 
   expect(await gateMarks(page, ALPHA_NOOP, gate)).toHaveLength(0);
+  expect(await gateMarks(page, ALPHA_GOING, gate)).toHaveLength(0);
 });
 
 test("beta renders a summary table of its one run", async ({ page }) => {
@@ -287,6 +292,17 @@ test("an expanded panel shows the error text and the comment the run recorded", 
   await expect(blocked).toContainText("Which database should this use?");
 });
 
+test("the in-progress run's panel says it is still running, not a dangling 'finished' (TJ-1650)", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expand(page, ALPHA_GOING);
+  const going = panel(page, ALPHA_GOING);
+  await expect(going).toContainText("TJ-104");
+  await expect(going).toContainText(/still running/i);
+  await expect(going).not.toContainText(/,\s*finished\b/i);
+});
+
 test("rows in both ghostrails can be expanded at the same time", async ({ page }) => {
   await page.goto("/");
 
@@ -331,6 +347,48 @@ test("a merged PR shows as merged, with a line per CI check", async ({ page }) =
   await expand(page, ALPHA_WAITING);
   await expect(panel(page, ALPHA_WAITING)).toContainText(/PR state:?\s*open/i);
   await expect(panel(page, ALPHA_WAITING)).not.toContainText(/merged/i);
+});
+
+test("the item links to the tracker issue when the run has one (TJ-1653)", async ({ page }) => {
+  await page.goto("/");
+  const table = summaryTable(page, ALPHA_MERGED);
+  const itemColumn = await columnIndex(table, /item/i);
+
+  const link = cell(runRow(page, ALPHA_MERGED), itemColumn).getByRole("link");
+  await expect(link, "the item is a link").toHaveCount(1);
+  await expect(link).toHaveAttribute("href", /linear\.app\/.*TJ-100/);
+
+  // A run with no url stays plain text, not an empty link.
+  await expect(
+    cell(runRow(page, ALPHA_FAILED), itemColumn).getByRole("link"),
+    "a run with no url gets no item link",
+  ).toHaveCount(0);
+});
+
+test("every link that leaves the dashboard opens in a new tab (TJ-1653)", async ({ page }) => {
+  await page.goto("/");
+  await expand(page, ALPHA_MERGED);
+  // The review link is in-app navigation, not a trip off the dashboard, so it
+  // keeps the tab and carries its own way back (TJ-1657); every other link
+  // here points at a tracker issue, a PR, a CI check, or an artifact.
+  const anchors = page.locator("a[href]:not(.review)");
+  const count = await anchors.count();
+  expect(count, "the dashboard renders at least one link").toBeGreaterThan(0);
+  for (let i = 0; i < count; i++) {
+    const a = anchors.nth(i);
+    await expect(a, `link ${i} opens in a new tab`).toHaveAttribute("target", "_blank");
+    await expect(a, `link ${i} does not hand over window.opener`).toHaveAttribute(
+      "rel",
+      /noopener/,
+    );
+  }
+});
+
+test("the review link stays in the tab it was clicked in (TJ-1657)", async ({ page }) => {
+  await page.goto("/");
+  const review = page.locator("a.review").first();
+  await expect(review).toBeVisible();
+  await expect(review).not.toHaveAttribute("target", "_blank");
 });
 
 test("the PR, each CI check, and each artifact are real links with an href", async ({ page }) => {

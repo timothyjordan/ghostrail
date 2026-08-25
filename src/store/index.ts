@@ -2,14 +2,18 @@ export {
   applyEvent,
   type ArtifactRef,
   displayState,
+  emitEvent,
   emptyRow,
   type EventSink,
+  type FailureKind,
   foldRun,
   type GateStepRow,
   IN_PROGRESS_STATE,
+  needsAction,
   ROW_SCHEMA_VERSION,
   type RunEvent,
   type RunRow,
+  TRIAGE_RUN_KIND,
 } from "./events.js";
 export { FileStore } from "./file-store.js";
 export type { RetentionPolicy, RunFilter, RunStore } from "./port.js";

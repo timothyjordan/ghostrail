@@ -3,6 +3,11 @@
 // `registerGhostrail` is called by both plain `init` and `init --update`, and
 // both share this test file: the silent-repoint bug does not care which
 // command reached it, so neither should the fix.
+//
+// Every `cmdInit` call here passes `--register`, because the fixtures are two
+// checkouts under the OS temp dir and registration is otherwise skipped for a
+// temp path (TJ-1654). That guard is orthogonal to what these tests assert:
+// they need an entry in the registry before a repoint has anything to move.
 
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -53,13 +58,15 @@ describe("init never repoints a registered ghostrail without being asked", () =>
 
   it("reports the mismatch and leaves the registry alone on `init --update`", async () => {
     const first = capture();
-    expect(await cmdInit(["code", "--repo", a], first.streams, a, env())).toBe(0);
+    expect(await cmdInit(["code", "--repo", a, "--register"], first.streams, a, env())).toBe(0);
 
     const registryBefore = await readFile(join(globalDir, "ghostrails.toml"), "utf8");
     expect(registryBefore).toContain(a);
 
     const second = capture();
-    expect(await cmdInit(["code", "--repo", b, "--update"], second.streams, b, env())).toBe(0);
+    expect(
+      await cmdInit(["code", "--repo", b, "--update", "--register"], second.streams, b, env()),
+    ).toBe(0);
 
     expect(second.text()).toContain("registered at a different checkout");
     expect(second.text()).toContain(`registered: ${a}`);
@@ -72,11 +79,11 @@ describe("init never repoints a registered ghostrail without being asked", () =>
 
   it("reports the mismatch and leaves the registry alone on a plain `init` too", async () => {
     const first = capture();
-    expect(await cmdInit(["code", "--repo", a], first.streams, a, env())).toBe(0);
+    expect(await cmdInit(["code", "--repo", a, "--register"], first.streams, a, env())).toBe(0);
     const registryBefore = await readFile(join(globalDir, "ghostrails.toml"), "utf8");
 
     const second = capture();
-    expect(await cmdInit(["code", "--repo", b], second.streams, b, env())).toBe(0);
+    expect(await cmdInit(["code", "--repo", b, "--register"], second.streams, b, env())).toBe(0);
 
     expect(second.text()).toContain("registered at a different checkout");
     const registryAfter = await readFile(join(globalDir, "ghostrails.toml"), "utf8");
@@ -84,11 +91,16 @@ describe("init never repoints a registered ghostrail without being asked", () =>
   });
 
   it("moves the entry when --repoint is passed explicitly", async () => {
-    await cmdInit(["code", "--repo", a], capture().streams, a, env());
+    await cmdInit(["code", "--repo", a, "--register"], capture().streams, a, env());
 
     const third = capture();
     expect(
-      await cmdInit(["code", "--repo", b, "--update", "--repoint"], third.streams, b, env()),
+      await cmdInit(
+        ["code", "--repo", b, "--update", "--repoint", "--register"],
+        third.streams,
+        b,
+        env(),
+      ),
     ).toBe(0);
 
     expect(third.text()).toContain("pointed it at this checkout");
@@ -101,12 +113,17 @@ describe("init never repoints a registered ghostrail without being asked", () =>
   });
 
   it("--repoint never turns `watch` back on for a ghostrail switched off", async () => {
-    await cmdInit(["code", "--repo", a], capture().streams, a, env());
+    await cmdInit(["code", "--repo", a, "--register"], capture().streams, a, env());
     const registryPath = join(globalDir, "ghostrails.toml");
     const registered = await readFile(registryPath, "utf8");
     await writeFile(registryPath, registered.replace("watch = true", "watch = false"), "utf8");
 
-    await cmdInit(["code", "--repo", b, "--update", "--repoint"], capture().streams, b, env());
+    await cmdInit(
+      ["code", "--repo", b, "--update", "--repoint", "--register"],
+      capture().streams,
+      b,
+      env(),
+    );
 
     const registryAfter = await readFile(registryPath, "utf8");
     expect(registryAfter).toContain("watch = false");

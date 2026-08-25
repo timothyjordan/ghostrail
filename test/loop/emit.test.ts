@@ -90,6 +90,64 @@ describe("runTick event emission", () => {
     expect(outcome).toMatchObject({ state: "done", summary: "fixed" });
   });
 
+  it("carries the item's url onto the claimed event when it has one", async () => {
+    const events: RunEvent[] = [];
+    const deps: LoopDeps = {
+      repoPath: "/repo",
+      source: {
+        listEligible: async () => [
+          { id: "TJ-1", title: "Bug", url: "https://linear.app/acme/issue/TJ-1" },
+        ],
+        claim: async () => true,
+        comment: async () => {},
+        reassignToHuman: async () => {},
+        listComments: async () => [],
+        reset: async () => {},
+      },
+      backend,
+      agent: { run: async () => ({ status: "done", summary: "fixed" }) },
+      gate: { run: async () => ({ passed: true, steps: [] }) },
+      publisher: {
+        openPullRequest: async () => ({ number: 9, url: "https://github.com/o/r/pull/9" }),
+      },
+      lock: { acquire: async () => true, release: async () => {} },
+      events: { emit: vi.fn(async (e: RunEvent) => void events.push(e)) },
+    };
+
+    await runTick(deps, makeConfig());
+
+    const claimed = events.find((e) => e.type === "claimed");
+    expect(claimed).toMatchObject({ url: "https://linear.app/acme/issue/TJ-1" });
+  });
+
+  it("omits the claimed event's url when the item has none", async () => {
+    const events: RunEvent[] = [];
+    const deps: LoopDeps = {
+      repoPath: "/repo",
+      source: {
+        listEligible: async () => [{ id: "TJ-1", title: "Bug" }],
+        claim: async () => true,
+        comment: async () => {},
+        reassignToHuman: async () => {},
+        listComments: async () => [],
+        reset: async () => {},
+      },
+      backend,
+      agent: { run: async () => ({ status: "done", summary: "fixed" }) },
+      gate: { run: async () => ({ passed: true, steps: [] }) },
+      publisher: {
+        openPullRequest: async () => ({ number: 9, url: "https://github.com/o/r/pull/9" }),
+      },
+      lock: { acquire: async () => true, release: async () => {} },
+      events: { emit: vi.fn(async (e: RunEvent) => void events.push(e)) },
+    };
+
+    await runTick(deps, makeConfig());
+
+    const claimed = events.find((e) => e.type === "claimed");
+    expect(claimed?.type === "claimed" ? claimed.url : undefined).toBeUndefined();
+  });
+
   it("carries a blocked run's questions onto the outcome event as summary", async () => {
     const events: RunEvent[] = [];
     const deps: LoopDeps = {

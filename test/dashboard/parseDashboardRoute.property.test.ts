@@ -35,18 +35,32 @@ const API_ROUTES: ReadonlyArray<readonly [name: string, kind: string]> = [
   ["watch", "watch"],
   ["pr-status", "prStatus"],
   ["artifact", "artifact"],
+  ["runs", "runs"],
+  ["merge", "merge"],
 ];
 
 /** Every kind the declared `DashboardRoute` union allows. */
-const ALL_KINDS = ["page", "ghostrails", "watch", "prStatus", "artifact", "notfound"] as const;
+const ALL_KINDS = [
+  "page",
+  "review",
+  "ghostrails",
+  "watch",
+  "prStatus",
+  "artifact",
+  "runs",
+  "merge",
+  "notfound",
+] as const;
 
 /**
  * The spec restated as a total function. The spec enumerates every recognized
- * pathname (the all-slash root forms and the four two-segment `/api` routes)
- * and sends everything else to `notfound`, so this is a complete oracle.
+ * pathname (the all-slash root forms, the top-level `/review` page, and the
+ * two-segment `/api` routes) and sends everything else to `notfound`, so this
+ * is a complete oracle.
  */
 function specRoute(pathname: string): { kind: string } {
   if (/^\/*$/.test(pathname)) return { kind: "page" };
+  if (/^\/*review\/*$/.test(pathname)) return { kind: "review" };
   for (const [name, kind] of API_ROUTES) {
     if (pathname === `/api/${name}`) return { kind };
   }
@@ -100,6 +114,11 @@ const awkwardStrings = fc.constantFrom(
   "/api/../api/watch",
 );
 
+/** A slash-padded rendering of the review page's path. */
+const reviewPathname = fc
+  .tuple(fc.nat({ max: 4 }), fc.nat({ max: 4 }))
+  .map(([lead, trail]) => `${"/".repeat(lead)}review${"/".repeat(trail)}`);
+
 /** Any string at all, including binary and non-ASCII code points. */
 const anyPathname = fc.oneof(
   fc.string(),
@@ -107,6 +126,7 @@ const anyPathname = fc.oneof(
   awkwardStrings,
   fc.array(segment, { minLength: 1, maxLength: 4 }).map((segs) => `/${segs.join("/")}`),
   routeName.map((name) => `/api/${name}`),
+  reviewPathname,
   fc.nat({ max: 6 }).map((n) => "/".repeat(n)),
 );
 
@@ -126,6 +146,15 @@ describe("parseDashboardRoute (property)", () => {
         expect(parseDashboardRoute("/".repeat(count))).toEqual({
           kind: "page",
         });
+      }),
+      RUNS,
+    );
+  });
+
+  it("maps 'review', however slash-padded, to the review route", () => {
+    fc.assert(
+      fc.property(reviewPathname, (pathname) => {
+        expect(parseDashboardRoute(pathname)).toEqual({ kind: "review" });
       }),
       RUNS,
     );
