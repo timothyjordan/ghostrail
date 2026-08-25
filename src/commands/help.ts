@@ -38,6 +38,9 @@ export const COMMANDS: readonly CommandHelp[] = [
       "      --force           Overwrite existing files (destroys your edits)",
       "      --greenroom [path]  Scaffold outside the repo (default: a per-repo",
       "                        directory in your global config dir)",
+      "      --repoint         Move an already-registered ghostrail's entry to",
+      "                        this checkout (default: report the mismatch and",
+      "                        leave the registry alone)",
     ],
   },
   {

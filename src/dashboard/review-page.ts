@@ -1,4 +1,4 @@
-import { IN_PROGRESS_STATE } from "../store/events.js";
+import { IN_PROGRESS_STATE, TRIAGE_RUN_KIND } from "../store/events.js";
 
 /**
  * The review-mode page: one ghostrail's runs, one at a time, with Prev/Next.
@@ -11,6 +11,11 @@ import { IN_PROGRESS_STATE } from "../store/events.js";
  * The detail rendering (gate steps, artifacts, PR status) intentionally mirrors
  * `page.ts`'s: same information, same shape, because this is the same detail
  * panel shown one run at a time instead of behind a twirl.
+ *
+ * Prev/Next pages through runs that need a person's attention, not every run
+ * in the ghostrail's history: `needsAction` mirrors the pure predicate of the
+ * same name in `src/store/events.ts` (see `specs/review-needs-action.spec.md`
+ * for the full rule and why each case belongs on its side of it).
  */
 export const REVIEW_PAGE_HTML = `<!doctype html>
 <meta charset="utf-8">
@@ -30,7 +35,7 @@ export const REVIEW_PAGE_HTML = `<!doctype html>
   .panel ul { margin: .25rem 0 0; padding-left: 1.2rem; }
   .title { font-weight: 600; font-size: 1.1em; }
   .state { font-weight: 600; }
-  .done { color: #2a9d3a; } .failed { color: #d33; } .blocked { color: #d90; }
+  .done { color: #2a9d3a; } .failed { color: #d33; } .blocked, .abandoned { color: #d90; }
   .noop, .skipped { opacity: .6; } .muted { opacity: .6; }
   a { color: inherit; }
   .subtable { border-collapse: collapse; margin-top: .25rem; }
@@ -66,7 +71,18 @@ const NEWTAB = " target='_blank' rel='noopener noreferrer'";
 const itemLink = (r, label) =>
   r.url ? "<a href='" + esc(r.url) + "'" + NEWTAB + ">" + esc(label) + "</a>" : esc(label);
 
+// Mirrors \`needsAction\` in src/store/events.ts: whether a row is something a
+// person should look at right now, not a run still going or one an automated
+// pass already resolved on its own. See specs/review-needs-action.spec.md.
+function needsAction(r) {
+  if (!r.state) return false;
+  if (r.state === "skipped") return false;
+  if (r.kind === ${JSON.stringify(TRIAGE_RUN_KIND)} && r.state === "noop") return false;
+  return true;
+}
+
 let runs = [];
+let hadAnyRuns = false;
 let index = 0;
 let name = "";
 const prStatus = new Map();
@@ -171,7 +187,9 @@ function render() {
   const body = document.getElementById("body");
   if (runs.length === 0) {
     nav.hidden = true;
-    body.innerHTML = "<p class=none>no runs yet</p>";
+    body.innerHTML = hadAnyRuns
+      ? "<p class=none>nothing needs your attention right now</p>"
+      : "<p class=none>no runs yet</p>";
     return;
   }
   nav.hidden = false;
@@ -242,7 +260,9 @@ async function load() {
     if (!res.ok) throw new Error((await res.json()).error || res.statusText);
     const data = await res.json();
     name = data.name || "";
-    runs = data.runs || [];
+    const all = data.runs || [];
+    hadAnyRuns = all.length > 0;
+    runs = all.filter(needsAction);
     const wanted = params.get("run");
     const found = wanted ? runs.findIndex((r) => r.runId === wanted) : -1;
     index = found >= 0 ? found : 0;

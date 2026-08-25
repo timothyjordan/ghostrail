@@ -153,7 +153,10 @@ later phase introduces.
 
 - Entries are keyed on the repo identity. `upsert` replaces by identity, so
   `init` in a second checkout of a known repo updates that ghostrail instead of
-  adding one.
+  adding one. (`upsert` itself is unconditional; TJ-1652, in
+  `specs/init-repoint-confirmation.spec.md`, later gates *when the CLI calls
+  it* for an entry that already has an identity, so this no longer happens as
+  a side effect of an ordinary `init` in a second checkout.)
 - `path` remains, as the checkout most recently used for that repo. It is a
   hint for a human and for a local-worktree run, not an identity.
 - **A registry written before this still loads.** An entry with no identity is

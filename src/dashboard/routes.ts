@@ -14,9 +14,11 @@ export type DashboardRoute =
   | { kind: "watch" }
   | { kind: "prStatus" }
   | { kind: "artifact" }
+  | { kind: "queueCiFix" }
   | { kind: "runs" }
   | { kind: "merge" }
   | { kind: "release" }
+  | { kind: "log" }
   | { kind: "notfound" };
 
 /** Map a request pathname to a route. Total; never throws. */
@@ -37,9 +39,11 @@ export function parseDashboardRoute(pathname: string): DashboardRoute {
   // these stay two-segment routes like the others. See `parseDetailQuery`.
   if (parts[1] === "pr-status") return { kind: "prStatus" };
   if (parts[1] === "artifact") return { kind: "artifact" };
+  if (parts[1] === "queue-ci-fix") return { kind: "queueCiFix" };
   if (parts[1] === "runs") return { kind: "runs" };
   if (parts[1] === "merge") return { kind: "merge" };
   if (parts[1] === "release") return { kind: "release" };
+  if (parts[1] === "log") return { kind: "log" };
   return { kind: "notfound" };
 }
 
@@ -96,6 +100,25 @@ export function parseArtifactHash(params: URLSearchParams): string | undefined {
   const hash = params.get("hash");
   if (hash === null || !isArtifactHash(hash)) return undefined;
   return hash;
+}
+
+/** The most `/api/log` will ever return in one request, whatever `limit` asks for. */
+export const MAX_LOG_LIMIT = 2000;
+
+/**
+ * The `limit` query param for `/api/log`: how many of the most recent log
+ * lines to return, oldest first. Absent, non-numeric, negative, or
+ * non-integer all mean `0` — the collapsed section's request, which still
+ * wants `nextTickAt` and `total` but no line content. A supplied value is
+ * clamped to {@link MAX_LOG_LIMIT}, so a malformed or hostile value can't
+ * force an unbounded read.
+ */
+export function parseLogLimit(params: URLSearchParams): number {
+  const raw = params.get("limit");
+  if (raw === null) return 0;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) return 0;
+  return Math.min(n, MAX_LOG_LIMIT);
 }
 
 /**

@@ -92,6 +92,7 @@ import { concurrencyAdvice } from "../loop/advice.js";
 import { fileControl } from "../loop/control.js";
 import { readControl } from "../loop/control.js";
 import { type LoopDeps, runTick } from "../loop/engine.js";
+import { writeNextTickAt } from "../loop/next-tick.js";
 import type { Logger } from "../loop/ports.js";
 import {
   type PassIntervals,
@@ -99,10 +100,12 @@ import {
   type PassName,
   duePasses,
 } from "../loop/schedule.js";
+import { appendLog } from "../loop/tick-log.js";
 import { watchLoop } from "../loop/watch.js";
 import { GhHost, parseRepoSlug } from "../publish/gh.js";
 import { releaseNow, releaseTick, requestRelease } from "../release/release.js";
 import { resolveIgnoredAuthors } from "../respond/authors.js";
+import { FileCiFixQueueStore } from "../respond/ci-fix-queue.js";
 import { respondTick } from "../respond/respond.js";
 import {
   GLOBAL_SECRETS_FILE,
@@ -182,6 +185,28 @@ function makeLogger(streams: CommandStreams, secrets: readonly string[]): Logger
   return {
     info: (message) => streams.out(`${redactSecrets(message, secrets)}\n`),
     warn: (message) => streams.err(`${redactSecrets(message, secrets)}\n`),
+  };
+}
+
+/**
+ * `watch`'s logger: everything `makeLogger` does, plus a redacted copy of
+ * every line appended to this repo's rolling watch log (`src/loop/tick-log.ts`),
+ * so the dashboard has something to show for a daemon it has no live
+ * connection to. `ghostrail run` and a standalone respond/triage pass keep
+ * using the plain logger: only the watch loop is what the dashboard's log
+ * section is about.
+ */
+function watchLogger(streams: CommandStreams, secrets: readonly string[], dir: string): Logger {
+  const base = makeLogger(streams, secrets);
+  return {
+    info: (message) => {
+      base.info(message);
+      void appendLog(dir, redactSecrets(message, secrets));
+    },
+    warn: (message) => {
+      base.warn(message);
+      void appendLog(dir, `WARN ${redactSecrets(message, secrets)}`);
+    },
   };
 }
 
@@ -504,7 +529,7 @@ export async function cmdWatch(
   const onSignal = (): void => controller.abort();
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
-  const logger = makeLogger(streams, setup.secrets);
+  const logger = watchLogger(streams, setup.secrets, setup.stateDir);
   const passes = schedulablePasses(setup, streams);
   streams.err(
     `watching every ${watch.intervalLabel}${describeSchedule(passes)}; press Ctrl-C to stop\n`,
@@ -545,6 +570,14 @@ export async function cmdWatch(
           }
           // `release` has no interval to stamp (see PassIntervals), same as `fix`.
           if (pass !== "fix" && pass !== "release") lastRunAt[pass] = Date.now();
+        }
+        // Best-effort and for display only (specs/dashboard-log.spec.md): the
+        // dashboard's countdown reads this back, but nothing here depends on
+        // it, so a write failure must not touch the loop.
+        try {
+          await writeNextTickAt(setup.stateDir, Date.now() + watch.intervalMs);
+        } catch {
+          // the countdown is a convenience, not something the loop depends on
         }
       },
     });
@@ -795,6 +828,10 @@ export async function cmdBoard(
       bind: flags.bind,
       gitHost,
       control: fileControl(store.dir),
+      // Same directory `buildRespondDeps` resolves for this repo and config
+      // (`stateDirFor`), so a "Fix CI" click here is what the next
+      // `ghostrail respond` tick actually reads.
+      ciFixQueue: new FileCiFixQueueStore(join(store.dir, "ci-fix-queue.json")),
       ...(flags.token === undefined ? {} : { token: flags.token }),
       ...(unauthenticated ? { allowNoToken: true } : {}),
     });
@@ -888,6 +925,11 @@ function dashboardDeps(env: CommandEnv, manager: ServiceManager): DashboardDeps 
     // whole dashboard, with PR status reported as unavailable.
     prStatus: async (entry, prNumber) =>
       new GhHost(repoGhRunner(entry.path), await slugFor(entry)).getPrStatus(prNumber),
+    // The same directory `buildRespondDeps` resolves for this repo and
+    // config, so a "Fix CI" click here is what that ghostrail's next
+    // `ghostrail respond` tick actually reads.
+    ciFixQueue: async (entry) =>
+      new FileCiFixQueueStore(join(await defaultStateDir(entry), "ci-fix-queue.json")),
     // Posts the same trigger comment a human typing "resolve conflicts and
     // merge" by hand would; the next respond pass does the actual work (see
     // specs/dashboard-review-mode.spec.md). A machine with no `gh` and no
@@ -1635,6 +1677,12 @@ async function ghostrailName(repo: string): Promise<string> {
  * as it is, because re-running `init --update` must not switch `watch` back on
  * for a ghostrail the operator deliberately turned off.
  *
+ * `options.repoint` gates the one case that is an act, not an add: an entry
+ * that already has an identity, pointing at a checkout other than this one.
+ * Off by default, an existing entry is reported and left alone rather than
+ * rewritten, so a second clone of a registered repo cannot silently steal the
+ * entry that governs what `start` runs unattended (TJ-1652).
+ *
  * Never fails the command. Scaffolding the repo is the job; registering it is a
  * convenience, and aborting a good scaffold over an unwritable config dir would
  * be the worse trade.
@@ -1693,12 +1741,12 @@ async function registerGhostrail(
   repo: string,
   env: CommandEnv,
   streams: CommandStreams,
-  forceRegister = false,
+  options: { repoint?: boolean; forceRegister?: boolean } = {},
 ): Promise<void> {
   const store = globalStoreFor(env);
   const path = resolve(repo);
   try {
-    if (!forceRegister && (await isTempPath(path, env))) {
+    if (options.forceRegister !== true && (await isTempPath(path, env))) {
       // `watch` defaults to true and, for a repo with no remote, `path` is the
       // identity: registering here would switch on a service unit pointed at a
       // directory that is going to vanish. Scaffolding still happened; only the
@@ -1718,11 +1766,28 @@ async function registerGhostrail(
     const repoId = await resolveRepoId(path);
     const existing = await findForRepoResolving(entries, repoId, path, resolveRepoId);
     if (existing !== undefined) {
+      if (existing.repo === repoId && existing.path === path) return;
+      // An entry that already has an identity, at a *different* path than this
+      // checkout, is a deliberate repoint, not a migration. `--update` promises
+      // to write only what it can prove is safe everywhere else, and moving the
+      // entry that governs what `start` runs unattended is a far bigger act
+      // than anything else it does, so it never happens as a side effect of
+      // asking for template changes. Report it and leave the registry alone,
+      // the way a stale entry is already reported rather than pruned.
+      if (existing.repo !== undefined && options.repoint !== true) {
+        streams.out(
+          `this repo already has the ghostrail "${existing.name}", registered at a different checkout
+  registered: ${existing.path}
+  this one:   ${path}
+  \`ghostrail ls\` lists it; re-run with --repoint to point it here instead
+`,
+        );
+        return;
+      }
       // Everything the entry already carries survives, `watch` above all:
       // re-registering must never switch a ghostrail back on that the operator
       // deliberately turned off.
       const adopted: Ghostrail = { ...existing, repo: repoId, path };
-      if (existing.repo === repoId && existing.path === path) return;
       // By the entry's *old* key: adopting an identity re-keys it, so an
       // ordinary upsert would append beside it rather than replace it.
       await store.writeRegistry(replaceEntry(entries, entryKey(existing), adopted));
@@ -1799,7 +1864,7 @@ async function applyTemplateUpdate(
   repo: string,
   streams: CommandStreams,
   env: CommandEnv,
-  register: boolean,
+  options: { repoint: boolean; register: boolean },
 ): Promise<number> {
   const manifest = await readManifest(repo);
   const rels = await scaffoldFiles(srcDir);
@@ -1933,7 +1998,10 @@ async function applyTemplateUpdate(
     await writeManifest(repo, mergeManifest(manifest, template, VERSION, written, writtenRegions));
   }
 
-  await registerGhostrail(repo, env, streams, register);
+  await registerGhostrail(repo, env, streams, {
+    repoint: options.repoint,
+    forceRegister: options.register,
+  });
 
   streams.out("\n");
   if (took > 0) streams.out(`took ${took} file(s) you had not edited\n`);
@@ -1986,7 +2054,8 @@ async function removeLocalScaffold(repo: string, rels: readonly string[]): Promi
 }
 
 /**
- * `ghostrail init <template> [--repo <path>] [--force|--diff|--update|--greenroom [<path>]] [--register]`:
+ * `ghostrail init <template> [--repo <path>] [--force|--diff|--update|--greenroom
+ * [<path>]] [--register] [--repoint]`:
  * scaffold `ghostrail.toml` and `prompts/` from a quickstart template. Safe for
  * a fresh OR an existing repo: existing files are left untouched (skipped)
  * unless `--force` is given. `--diff` reports drift instead of writing
@@ -1998,6 +2067,11 @@ async function removeLocalScaffold(repo: string, rels: readonly string[]): Promi
  *
  * Registration is skipped, not just the write, when the target looks like a
  * temp directory (TJ-1654); `--register` registers it anyway.
+ *
+ * `--repoint` opts into the one registry write that is an act rather than an
+ * add: moving an already-registered ghostrail's entry to this checkout when it
+ * is currently pointing somewhere else. Without it, that mismatch is reported
+ * and the registry is left alone (TJ-1652).
  */
 export async function cmdInit(
   argv: readonly string[],
@@ -2010,6 +2084,7 @@ export async function cmdInit(
   let force = false;
   let diff = false;
   let update = false;
+  let repoint = false;
   let register = false;
   let greenroom = false;
   let greenroomPath: string | undefined;
@@ -2025,6 +2100,8 @@ export async function cmdInit(
       diff = true;
     } else if (arg === "--update") {
       update = true;
+    } else if (arg === "--repoint") {
+      repoint = true;
     } else if (arg === "--register") {
       register = true;
     } else if (arg === "--greenroom") {
@@ -2040,7 +2117,7 @@ export async function cmdInit(
 
   if (template === undefined || !(TEMPLATES as readonly string[]).includes(template)) {
     streams.err(
-      `usage: ghostrail init <template> [--repo <path>] [--force|--diff|--update|--greenroom [<path>]] [--register]\ntemplates: ${TEMPLATES.join(", ")}\n`,
+      `usage: ghostrail init <template> [--repo <path>] [--force|--diff|--update|--greenroom [<path>]] [--register] [--repoint]\ntemplates: ${TEMPLATES.join(", ")}\n`,
     );
     return 1;
   }
@@ -2065,7 +2142,10 @@ export async function cmdInit(
   const srcDir = join(templatesDir(), template);
   if (update) {
     try {
-      return await applyTemplateUpdate(template, srcDir, repo, streams, env, register);
+      return await applyTemplateUpdate(template, srcDir, repo, streams, env, {
+        repoint,
+        register,
+      });
     } catch (error) {
       streams.err(
         `init --update failed: ${error instanceof Error ? error.message : String(error)}\n`,
@@ -2171,7 +2251,7 @@ export async function cmdInit(
     );
   }
 
-  await registerGhostrail(repo, env, streams, register);
+  await registerGhostrail(repo, env, streams, { repoint, forceRegister: register });
   streams.out(await initNextStepsHint(env, cwd));
   return 0;
 }

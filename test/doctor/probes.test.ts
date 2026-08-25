@@ -100,18 +100,44 @@ describe("interpretClaudeProbe", () => {
 });
 
 describe("probeLinearAuth", () => {
+  const OPTIONS = {
+    apiKey: "lin_api_real",
+    team: "TJ",
+    eligible: { labels: ["ghostrail"] },
+  };
+
+  it("sends the real eligible-issues query, scoped to the configured team/project/filter", async () => {
+    let sentBody: { query?: string; variables?: unknown } | undefined;
+    const fetchImpl = (async (_url, init) => {
+      sentBody = JSON.parse((init as { body: string }).body);
+      return new Response(JSON.stringify({ data: { issues: { nodes: [] } } }), { status: 200 });
+    }) as typeof fetch;
+
+    await probeLinearAuth({ ...OPTIONS, project: "Factory" }, fetchImpl);
+
+    expect(sentBody?.query).toContain("query EligibleIssues");
+    expect(sentBody?.variables).toEqual({
+      filter: {
+        team: { key: { eq: "TJ" } },
+        project: { name: { eq: "Factory" } },
+        and: [{ labels: { some: { name: { eq: "ghostrail" } } } }],
+      },
+      first: 1,
+    });
+  });
+
   it("is ok on a clean, error-free response", async () => {
     const fetchImpl = (async () =>
-      new Response(JSON.stringify({ data: { viewer: { id: "u1" } } }), {
+      new Response(JSON.stringify({ data: { issues: { nodes: [] } } }), {
         status: 200,
       })) as typeof fetch;
-    const result = await probeLinearAuth("lin_api_real", fetchImpl);
+    const result = await probeLinearAuth(OPTIONS, fetchImpl);
     expect(result).toEqual({ kind: "ok" });
   });
 
   it("is unauthorized on an HTTP 401", async () => {
     const fetchImpl = (async () => new Response("", { status: 401 })) as typeof fetch;
-    const result = await probeLinearAuth("lin_api_bad", fetchImpl);
+    const result = await probeLinearAuth(OPTIONS, fetchImpl);
     expect(result).toEqual({ kind: "unauthorized" });
   });
 
@@ -120,8 +146,21 @@ describe("probeLinearAuth", () => {
       new Response(JSON.stringify({ errors: [{ message: "Authentication required" }] }), {
         status: 200,
       })) as typeof fetch;
-    const result = await probeLinearAuth("lin_api_bad", fetchImpl);
+    const result = await probeLinearAuth(OPTIONS, fetchImpl);
     expect(result).toEqual({ kind: "unauthorized" });
+  });
+
+  it("is an error naming the failed field for an invalid document, not a bare status (TJ-1661)", async () => {
+    const fetchImpl = (async () =>
+      new Response(
+        JSON.stringify({
+          errors: [{ message: 'Field "filter" is not defined by type "IssueFilter"' }],
+        }),
+        { status: 400 },
+      )) as typeof fetch;
+    const result = await probeLinearAuth(OPTIONS, fetchImpl);
+    expect(result.kind).toBe("error");
+    expect(result.kind === "error" && result.message).toContain('Field "filter" is not defined');
   });
 
   it("is a plain error for a non-auth GraphQL error", async () => {
@@ -129,15 +168,16 @@ describe("probeLinearAuth", () => {
       new Response(JSON.stringify({ errors: [{ message: "rate limited" }] }), {
         status: 200,
       })) as typeof fetch;
-    const result = await probeLinearAuth("lin_api_real", fetchImpl);
-    expect(result).toEqual({ kind: "error", message: "rate limited" });
+    const result = await probeLinearAuth(OPTIONS, fetchImpl);
+    expect(result.kind).toBe("error");
+    expect(result.kind === "error" && result.message).toContain("rate limited");
   });
 
   it("is a plain error when the network call itself throws", async () => {
     const fetchImpl = (async () => {
       throw new Error("network unreachable");
     }) as typeof fetch;
-    const result = await probeLinearAuth("lin_api_real", fetchImpl);
+    const result = await probeLinearAuth(OPTIONS, fetchImpl);
     expect(result).toEqual({ kind: "error", message: "network unreachable" });
   });
 });

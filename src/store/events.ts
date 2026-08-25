@@ -1,4 +1,13 @@
 /**
+ * How a "failed" outcome should be weighed when deciding whether to retry: a
+ * `persistent` failure (a red gate, or the agent reporting one) means the
+ * agent's own work was wrong and a retry is likely to repeat it; a `transient`
+ * one (a provisioning error, a timeout) may just be flakiness and is worth a
+ * cheaper allowance. See `loop/retry.ts`.
+ */
+export type FailureKind = "transient" | "persistent";
+
+/**
  * The append-only event is the source of truth (research Appendix C). A run row
  * is a fold over its events, so a crashed mid-stage run still leaves a trail and
  * the row is always rebuildable. `ts` is an epoch-millis timestamp stamped by
@@ -42,6 +51,8 @@ export type RunEvent =
       state: string;
       error?: string;
       summary?: string;
+      /** Set only when `state` is "failed"; see {@link FailureKind}. */
+      failureKind?: FailureKind;
     };
 
 /** A sink the loop emits run events to. A no-op sink means "don't record". */
@@ -64,6 +75,20 @@ export async function emitEvent(sink: EventSink | undefined, event: RunEvent): P
   } catch {
     // recording is best-effort
   }
+}
+
+/**
+ * One pass's completed account of itself, kept after a later pass supersedes
+ * it. The row's `state`, `summary`, and `error` are always the newest pass's;
+ * this is what the earlier ones said, so answering review feedback three times
+ * reads as one item with a history rather than losing everything but the last
+ * word (TJ-1676).
+ */
+export interface OutcomeEntry {
+  ts: number;
+  state: string;
+  summary?: string;
+  error?: string;
 }
 
 export interface GateStepRow {
@@ -102,6 +127,13 @@ export interface RunRow {
   error?: string;
   /** The completion comment: blocked questions, a noop's reason, or a done run's summary. */
   summary?: string;
+  /** Set only when `state` is "failed"; see {@link FailureKind}. */
+  failureKind?: FailureKind;
+  /**
+   * Every outcome this row has seen, oldest first, including the current one.
+   * Optional because rows written before this existed do not carry it.
+   */
+  outcomes?: OutcomeEntry[];
   artifacts: ArtifactRef[];
   /** Epoch millis of the first and last events seen. */
   startedAt?: number;
@@ -125,6 +157,43 @@ export const IN_PROGRESS_STATE = "in-progress";
 /** The state to show for a run row: its terminal state, or the in-progress fallback. */
 export function displayState(state: string | undefined): string {
   return state ?? IN_PROGRESS_STATE;
+}
+
+/**
+ * The `kind` a triage row carries (`src/triage/engine.ts` sets it), so any
+ * view can tell a triage pass's row apart from a fix-loop or respond row. The
+ * fix loop and respond set no kind, so an absent one keeps meaning "fix loop".
+ *
+ * Lives here, alongside `IN_PROGRESS_STATE`, rather than in
+ * `src/triage/engine.ts` where it is set: a caller that only wants the
+ * vocabulary (`needsAction`, below) should not have to import triage's whole
+ * execution graph — the backend, the agent, the source — for one string.
+ * `src/triage/engine.ts` re-exports this binding, so nothing that already
+ * imports it from there changes.
+ */
+export const TRIAGE_RUN_KIND = "triage";
+
+/**
+ * Whether a run row is something a person should look at right now: an open
+ * PR ready for review or merge, a triage split waiting for someone to assign
+ * a sub-issue, or a row where an automated pass gave up and handed the item
+ * back (blocked, failed, or — outside triage — a noop, which the fix loop and
+ * respond both treat as "give it to a person" rather than a failure).
+ *
+ * False for:
+ * - a row with no terminal state yet (still in progress)
+ * - `"skipped"`: nothing was done, and the next tick retries it on its own
+ * - a triage row's `"noop"`: triage looked and decided no split was needed,
+ *   which is triage completing normally, not handing anything back
+ *
+ * See `specs/review-needs-action.spec.md` for the full state-by-kind table
+ * this implements.
+ */
+export function needsAction(row: Pick<RunRow, "state" | "kind">): boolean {
+  if (row.state === undefined) return false;
+  if (row.state === "skipped") return false;
+  if (row.kind === TRIAGE_RUN_KIND && row.state === "noop") return false;
+  return true;
 }
 
 /**
@@ -175,9 +244,27 @@ export function applyEvent(row: RunRow, event: RunEvent): RunRow {
       next.artifacts.push({ name: event.name, hash: event.hash });
       break;
     case "outcome":
+      // The row's state, summary, and error are always the newest pass's, so a
+      // later outcome replaces them rather than layering onto them: leaving the
+      // previous pass's success summary beside a new failure's error made the
+      // row claim both at once (TJ-1676).
+      //
+      // Replaced, not discarded. What each pass said is kept in `outcomes`, so
+      // a row a later pass continues (TJ-1665) still carries the comment the
+      // earlier pass posted on the PR.
+      next.outcomes = [
+        ...(row.outcomes ?? []),
+        {
+          ts: event.ts,
+          state: event.state,
+          ...(event.summary === undefined ? {} : { summary: event.summary }),
+          ...(event.error === undefined ? {} : { error: event.error }),
+        },
+      ];
       next.state = event.state;
-      if (event.error !== undefined) next.error = event.error;
-      if (event.summary !== undefined) next.summary = event.summary;
+      next.summary = event.summary;
+      next.error = event.error;
+      if (event.failureKind !== undefined) next.failureKind = event.failureKind;
       break;
   }
   return next;

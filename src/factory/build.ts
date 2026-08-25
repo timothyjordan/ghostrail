@@ -12,6 +12,7 @@ import type { Lock, Logger, Source } from "../loop/ports.js";
 import { GhHost, type GhRunner, parseRepoSlug } from "../publish/gh.js";
 import { GitHubPublisher } from "../publish/github-publisher.js";
 import type { ReleaseDeps, ReleaseRunConfig } from "../release/release.js";
+import { FileCiFixQueueStore } from "../respond/ci-fix-queue.js";
 import type { RespondConfig, RespondDeps } from "../respond/respond.js";
 import { FileWatermarkStore } from "../respond/store.js";
 import { DEFAULT_FORWARD_ENV } from "../secrets/known.js";
@@ -138,6 +139,10 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
     draft: config.output.draft,
     commitType: config.output.commitType,
   });
+  // One store instance for both the write side (events) and the read side
+  // (history) the retry decision needs, so a run's own failure is visible to
+  // the very next tick's discovery.
+  const store = new FileStore(ctx.stateDir);
   return {
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
     source: buildSource(config, ctx),
@@ -146,7 +151,8 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
     gate: new CommandGate(),
     publisher,
     lock: ctx.lock,
-    events: new FileStore(ctx.stateDir),
+    events: store,
+    history: store,
     ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
@@ -203,7 +209,11 @@ export function buildRespondDeps(
     backend,
     agent: new ClaudeCodeAgent(ctx.claudeProfileDir, ctx.promptSourceDir),
     watermarks: new FileWatermarkStore(join(ctx.stateDir, "watermarks.json")),
+    ciFixQueue: new FileCiFixQueueStore(join(ctx.stateDir, "ci-fix-queue.json")),
     baseBranch: config.factory.baseBranch,
+    // The same image the fix loop runs in. Omitted, the container backend uses
+    // its own default, which carries no git and no agent (TJ-1680).
+    ...(config.backend.image === undefined ? {} : { image: config.backend.image }),
     // Fold in tracker (Linear) comments too, not just PR comments.
     source: buildSource(config, ctx),
     // One store, read and written: the sink records the pass, and the lookup

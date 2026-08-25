@@ -26,10 +26,14 @@ one the template changed, then print the diff command for anything worth a look.
 A tick discovers eligible tracker items and, for each (up to a guardrail), claims
 it, provisions an isolated workspace, runs the agent, gates a successful change,
 and routes the outcome to a PR (done), back to a human (blocked/noop), or a
-reset (failed). A blocked item's question, and any reply left on the issue, are
-handed to the agent the next time a human reassigns it to the factory, so
-asking for input never requires an interactive session. Items run one at a
-time by default; set `[guardrails].concurrency`
+reset (failed). A repeatedly failing item is retried on a widening backoff
+rather than every tick, and after `[guardrails].max_failures` (or
+`max_transient_failures`, counted separately for provisioning errors and
+timeouts) it stops being claimed at all and is handed to a human instead. A
+blocked item's question, and any reply left on the issue, are handed to the
+agent the next time a human reassigns it to the factory, so asking for input
+never requires an interactive session. Items run one at a time by default; set
+`[guardrails].concurrency`
 to process several per tick. Above 1, `local-worktree` runs share your tool
 caches and the machine, while a container backend gives each run its own
 filesystem; `run` and `start` say which applies to your config. `ghostrail watch` runs the fix queue on its `--interval` and, when their sections are configured, the respond and triage passes on theirs (`[respond].every`, default 5m; `[triage].every`, default 30m; either can be `"off"`). One pass at a time per tick, since they share the global lock. `ghostrail start` installs a service that runs `watch`, so it covers all three. `ghostrail respond` folds new human
@@ -130,6 +134,15 @@ and merge" button for a run that opened a PR. Clicking it posts the same
 trigger comment a human typing that phrase would, so the next `ghostrail
 respond` (or `watch`) tick does the actual conflict resolution and merge; the
 button itself never merges anything.
+
+Each ghostrail's block also carries a log section, collapsed by default behind
+a twirl-down of its own. Its header shows a countdown to the ghostrail's next
+tick, visible whether the section is expanded or not; expanding it shows the
+`ghostrail watch` process's own recent output — up to 100 lines by default, in
+a taller, scrollable panel, with a "load more" control for older lines. Only a
+ghostrail actually running under `watch` (which is what `ghostrail start`
+brings up) has anything here; one driven by `ghostrail run` on an external
+cron has no countdown and no log to show.
 
 ## Review mode
 

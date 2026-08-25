@@ -4,6 +4,303 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.21.0] - 2026-08-25
+
+### Added
+
+- **The dashboard shows each ghostrail's log, and when its next tick lands.**
+  The cross-ghostrail dashboard could tell you what a ghostrail had run, but
+  nothing about what it was doing right now: whether `watch` was alive, when it
+  would tick next, or what it printed while ticking. Reading that meant shelling
+  into the host and finding the service's output (TJ-1674).
+
+  Each ghostrail's block gains a collapsed "log" row below its run table. The
+  row carries a countdown to the next tick ("next tick in Xm Ys") that runs live
+  in the page and re-syncs on the normal 10s poll. Expanding it shows the watch
+  process's recent output in a scrollable panel, newest lines first, with a
+  "load more" link that pages back through older lines rather than loading a
+  whole log file into the page.
+
+  A ghostrail that has only ever been run by hand, never under `watch`, reads
+  "next tick: unknown" and "no log yet" instead of erroring.
+
+- **The dashboard states which version it is running.** Checking which release a
+  fleet was on meant shelling into each host and running `ghostrail --version`
+  (TJ-1673). The version now sits next to the dashboard's heading, styled the
+  way the page's other secondary metadata is. It is baked into the markup at
+  page load rather than fetched by the page's script, so it is there
+  immediately. `ghostrail board` is unchanged.
+
+- **Review mode pages through only the runs that need a person.** Review mode
+  walked a ghostrail's entire run history, so getting to the PR waiting on you
+  meant clicking past every run that needed nothing (TJ-1677).
+
+  A new `needsAction(row)` predicate decides what counts: a PR ready to merge or
+  re-review (`done`/`responded`), a triage split waiting for someone to assign a
+  sub-issue, anything `blocked` or `failed`, and a fix-loop or respond `noop`,
+  which the loop hands to a human by design. Out: a run still in progress, a
+  `skipped` run (retried on its own, nothing to do), and a triage `noop`, which
+  means triage decided no split was needed and finished normally.
+
+  Prev/Next, the "run X of Y" counter, and `?run=` all operate on the filtered
+  list, and a `?run=` naming a run that no longer needs action falls back to the
+  newest one that does. Two empty states now instead of one: "no runs yet" when
+  the ghostrail has never run, and "nothing needs your attention right now" when
+  it has runs but none are waiting on you. `GET /api/runs` is unchanged and
+  still returns the whole history; the filter is the review page's own
+  presentation rule.
+
+### Fixed
+
+- **Respond had never worked under the container backend.** Neither respond flow
+  passed `image` to `provision`, so the container backend fell back to its own
+  default of `alpine:3`, which carries no git, no node, and no claude. Every
+  respond pass died on the first command it ran (TJ-1680):
+
+  ```
+  merge #124: errored: git fetch origin main failed: OCI runtime exec failed:
+  exec: "git": executable file not found in $PATH
+  ```
+
+  The merge pass died at the fetch; a comment-answering pass would have died at
+  the agent step or at `commitAndPush`. It stayed hidden because the fix loop
+  passes the image correctly and is the pass people watch, and because nothing
+  ran respond on a schedule until TJ-1664. `RespondDeps` gains `image`, set from
+  `config.backend.image` in `buildRespondDeps`, and both flows pass it through.
+  Triage already did this correctly and is unchanged.
+
+- **A checkbox showed the value it failed to set, until the write came back.**
+  The board's run/pause checkbox and the dashboard's watch checkbox let the
+  browser's native click stand while the write was in flight, so between the
+  click and the response the box showed a value the server had not set and might
+  refuse (TJ-1649).
+
+  Both now undo the native flip synchronously in the `change` handler, before the
+  request starts, and only show the new value once the server confirms it. While
+  the write is outstanding the box reads `indeterminate` and is `disabled`, so a
+  mid-flight click looks different from no click at all rather than identical to
+  it. On failure it settles back to the value it held before the click, never
+  having shown the clicked one. The dashboard's watch checkbox is now disabled
+  during the write too, matching the board.
+
+- **`init --update` silently repointed a registry entry at whatever checkout it
+  was run from.** Running `init` or `init --update` in a second checkout of an
+  already-registered repo moved that ghostrail's registry entry to the new path,
+  as a side effect of asking for template changes (TJ-1652). The entry governs
+  what `start` runs unattended, which makes moving it a far bigger act than
+  anything else `--update` does.
+
+  Auto-repointing is now limited to the case it was written for: an entry that
+  has no `repo` identity yet, which is the legacy-registry migration path from
+  TJ-1584 and TJ-1632. An entry that already carries an identity matching this
+  checkout, at a different path, gets its mismatch reported and the registry left
+  untouched. A new `--repoint` flag (with or without `--update`) opts into the
+  move explicitly, preserving every other field the entry carries, `watch`
+  included.
+
+- **doctor's Linear probe passed while the real query was rejected.** The probe
+  sent a stand-in query (`{ viewer { id } }`) that only proved the API key
+  authenticated, so it reported `probe:linear-auth` as passing through the whole
+  TJ-1660 outage, during which the real eligible-issues query was invalid GraphQL
+  and every tick failed (TJ-1662).
+
+  The probe now sends the same document `LinearSource.listEligible` sends every
+  tick, scoped to the configured `[source].team`, `[source].project`, and
+  `[source].eligible`, with a small `first`, through the same requester the
+  Linear source itself uses. A failure carries the response body Linear sent
+  (TJ-1661) rather than a bare status. Because the real query needs the
+  configured scope, `probe:linear-auth` is now config-dependent: when
+  `ghostrail.toml` fails to parse, the check reports `not-run` with the reason
+  instead of running with nothing to build a filter from. The GitHub side has no
+  equivalent gap; `doctor` has no network probe for GitHub at all, only presence
+  and shape checks on `GH_TOKEN`/`GITHUB_TOKEN`, and never promised more.
+
+### Notes
+
+Three of the four fixes above (TJ-1649, TJ-1652, TJ-1662) were written against
+an earlier `main` and had gone stale by the time they merged. Two conflicts were
+substantive rather than textual, and both are worth recording because they are
+the shape stale branches take here:
+
+`init`'s flag handling had gained `--greenroom` and `--register` on `main` while
+TJ-1652 was adding `--repoint`, so `registerGhostrail` and `applyTemplateUpdate`
+now take an options object rather than a growing tail of positional booleans.
+TJ-1652's own tests then failed against the merged tree, correctly: `main` had
+added the temp-directory guard (TJ-1654) that skips registration entirely for a
+path under the OS temp dir, which is where those fixtures live. They pass
+`--register` now, and say why.
+
+Each claim above was checked against `main` rather than against the PR
+description, per the hazard recorded in the 0.16.0 notes.
+
+## [0.20.1] - 2026-08-25
+
+### Fixed
+
+- **Attaching to a branch failed whenever the clone never received it.** Every
+  respond pass against an open factory PR failed on every tick with
+  `git checkout failed: error: pathspec '<branch>' did not match any file(s)
+  known to git`, and would have kept failing (TJ-1675).
+
+  `ContainerBackend.provision` clones the repo and then, for `mode: "attach"`,
+  checks the branch out. But `git clone` of a local path copies only that
+  repo's `refs/heads/*`, not its remote-tracking refs, so a branch the source
+  knows only as `origin/<branch>` is absent from the clone entirely. That is
+  every factory PR branch on a machine that did not open it, which is the
+  ordinary case as soon as a second clone or a second machine exists.
+
+  Attach now fetches the branch from `origin` and checks out `FETCH_HEAD`,
+  falling back to a plain local checkout when the fetch fails so an offline or
+  remote-less repo still works. The container backend repoints `origin` at the
+  real URL before the checkout rather than after, because that is what the
+  fetch needs. `local-worktree`'s clone path had the identical hole and now
+  shares the same code, in `src/backend/attach.ts`. Attach also works for the
+  first time when `repoPath` is a URL rather than a local path.
+
+- **A failed run hid its reason behind an earlier pass's success.** A row could
+  read `failed` while displaying the summary of a pass that had genuinely
+  succeeded, with the actual error only inside the collapsed detail panel
+  (TJ-1676).
+
+  A row's `state`, `summary`, and `error` are now strictly the newest pass's,
+  so what is current is never ambiguous. Superseded outcomes are kept rather
+  than dropped: `RunRow` gains `outcomes`, every outcome the row has seen,
+  oldest first, and both detail panels render the earlier ones under "Earlier
+  passes" below the current Error and Comment. A comment an earlier pass posted
+  on the PR stays readable instead of vanishing when a later pass fails.
+
+  The board and the dashboard also state the failure reason on the summary
+  line, truncated with the full text on hover, rather than only behind a twirl
+  that nobody thinks to click.
+
+  This became reachable only when rows started being continued across passes in
+  0.19.0 (TJ-1665). Before that each pass had a row of its own and could not
+  inherit another's summary.
+
+### Notes
+
+Each claim above was checked against `main` rather than against the PR
+description, per the hazard recorded in the 0.16.0 notes.
+
+`RunRow.outcomes` is optional and read through `?? []` on purpose. Rows are
+updated in place on disk rather than refolded from their events, so rows written
+by earlier versions are real and do not carry the field; declaring it required
+would have been a lie the type system believed.
+
+## [0.20.0] - 2026-08-25
+
+### Added
+
+- **A failing item backs off, and eventually stops being claimed at all.** An
+  outcome of `failed` reset the item to exactly the state that made it eligible,
+  and eligibility is a tracker query with no memory, so an item that could not
+  succeed was retried every tick, forever, at the full price of a real agent run
+  each time (TJ-1573).
+
+  Discovery now reads the run store's own history for each eligible item before
+  claiming it. The history was already there, keyed by item id; nobody consulted
+  it. An item's next attempt is pushed out exponentially from its last failure
+  (`retry_backoff`, default `"10m"`, doubling per failure in the streak, capped
+  at `retry_backoff_cap`, default `"4h"`), and the tick interval is a natural
+  floor under that since discovery runs once per tick.
+
+  Failures are counted by kind against separate allowances: `max_failures`
+  (default 3) for persistent ones (a red gate, or the agent itself reporting
+  failure) and `max_transient_failures` (default 5) for transient ones (a
+  provisioning error, an agent timeout). Separate on purpose, so a run of flakes
+  cannot spend the allowance a genuine dead end needs, and a dead end cannot hide
+  behind an allowance meant for flakes.
+
+  Once either allowance is exhausted the item is claimed just long enough to
+  comment why and hand it to a human, reusing the same claim plus
+  `reassignToHuman` pair `blocked` and `noop` already use. No agent run, no gate,
+  no cost. It is recorded as its own run with state `abandoned`, so the board and
+  the dashboard show what happened rather than an item that simply stopped
+  moving. Because that row is not `failed`, it ends the streak: if a human sends
+  the item back into the pool later, the count starts clean.
+
+  Backward compatible in both directions. The history reader is optional, and
+  without it every eligible item is claimed exactly as before. All four
+  guardrails are optional with the defaults above.
+
+- **Review mode on the dashboard, and a merge button that does not need GitHub.**
+  The dashboard could show five runs per ghostrail in a summary table with a
+  twirl-down panel, which is the wrong shape for going through a ghostrail's
+  history one run at a time (TJ-1657).
+
+  Each ghostrail's header line gains a "review" link to `/review?path=<path>`, a
+  page that shows one run's full detail with Prev/Next over that ghostrail's
+  whole run history, not just the summary table's slice. It is scoped to one
+  ghostrail and never mixes runs from more than one. `GET /api/runs?path=<path>`
+  backs it with the unsliced list, and the URL's `run=` always names the run on
+  screen, so a particular run can be linked to.
+
+  Both the review page and the main dashboard's twirl-down panel gain a "resolve
+  conflicts and merge" button. It posts a comment on the run's PR carrying the
+  trigger phrase, worded the way a human typing the instruction would word it and
+  deliberately carrying no ghostrail marker, so the next `respond` or `watch`
+  tick reads it as fresh human feedback and does the real work through the
+  existing merge flow. The button says the comment was posted, never that a merge
+  happened, because at that moment none has.
+
+- **A repo's config and prompts can live entirely outside the repo.** `init`
+  scaffolded `ghostrail.toml` and `prompts/*.md` into the repo it configures,
+  which for a public repo puts the factory's prompts and possibly a Linear team
+  or project into a public `git log` forever (TJ-1594).
+
+  `ghostrail init <template> --greenroom [<path>]` scaffolds into an external
+  directory instead and writes a `.ghostrail-config` pointer file at the repo
+  root naming it. `<path>` defaults to `<global config dir>/greenroom/<repo
+  key>`, the same identity-derived key the state directory already uses, so a
+  bare `--greenroom` needs no path. Run on a repo already set up the plain way,
+  it converts in place: the repo's own copies are removed once they are safely
+  scaffolded elsewhere.
+
+  `run`, `watch`, `respond`, `triage`, `ls`, and `start` follow that pointer when
+  the repo has no `ghostrail.toml` of its own, so a greenroomed repo needs no
+  extra flags and `ghostrail ls` reports it correctly. An explicit `--config`
+  still wins outright. Because no backend carries untracked host files into a
+  fresh workspace, the prompt is read from the host greenroom directory whenever
+  the config in use was found outside the repo. A repo not using a greenroom sees
+  no change.
+
+### Fixed
+
+- **`init` registered a scratch scaffold as a permanent, watched ghostrail.**
+  `registerGhostrail` resolved whatever path it was handed and registered it,
+  with no opinion about where that path was. Since `watch` defaults to true and,
+  for a repo with no usable remote, the path *is* the identity, trying `init` out
+  in a scratch directory left behind a registry entry and a service unit pointed
+  at a directory that was about to vanish. One day of experimenting took one
+  development machine's registry from two real ghostrails to seven (TJ-1654).
+
+  The registry write is now skipped when the target looks like a temp directory,
+  and said plainly rather than silently, with `--register` to force it anyway.
+  Scaffolding itself is unchanged: only the registry write is declined. The check
+  (`src/global/tempdir.ts`) resolves both the path and the candidate roots
+  (`$TMPDIR`, `/tmp`, `/var/tmp`) through symlinks and compares by path
+  component, so `/tmp/foobar` is never mistaken for a child of `/tmp/foo`.
+
+### Notes
+
+0.19.0 merged to `main` but its `v0.19.0` tag was never pushed, and the tag is
+what publishes, so 0.19.0 never reached npm. npm goes from 0.18.0 to this
+release, which carries everything in the 0.19.0 entry as well.
+
+The review mode, greenroom, and `init` entries above describe changes that
+merged before the 0.19.0 entry was written and were documented in no release at
+all. They are recorded here rather than left out, since this is the release that
+ships them.
+
+TJ-1573's branch was cut at 0.15.1 and came forward across four releases, which
+surfaced two things neither side could have known about alone. A give-up row's
+`claimed` event carried no `url`, so the one row a human most wants to open
+would have shown its item id as plain text while every other row links to the
+tracker. And `abandoned` was a run state the board and both dashboard pages had
+no style for, since it did not exist when their state colors were written; it
+now reads amber alongside `blocked`, which carries the same "a human has this
+now" meaning.
+
 ## [0.19.0] - 2026-08-25
 
 ### Added

@@ -486,3 +486,21 @@ describe("the merge pass continues the row its item already has", () => {
     expect(claimed && "itemId" in claimed ? claimed.itemId : undefined).toBe("PR-7-merge");
   });
 });
+
+/**
+ * Oracle: TJ-1680. The merge pass runs git inside the workspace, so it is the
+ * flow that broke loudest when the image defaulted to one without git.
+ */
+describe("the merge pass provisions with the configured image", () => {
+  it("puts the image in the spec", async () => {
+    const { host } = fakeHost([trigger()], [PR]);
+    const { backend, provisions } = fakeBackend((cmd) =>
+      cmd[0] === "git" && cmd[1] === "rev-parse" ? { ...ok, stdout: "abc123" } : ok,
+    );
+    const { deps: d } = deps(host, backend, { status: "noop" });
+    await respondTick({ ...d, image: "factory:local" }, config);
+
+    expect(provisions).toHaveLength(1);
+    expect(provisions[0]).toMatchObject({ image: "factory:local", mode: "attach" });
+  });
+});

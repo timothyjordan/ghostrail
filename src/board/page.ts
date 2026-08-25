@@ -17,8 +17,16 @@ export const PAGE_HTML = `<!doctype html>
   table { border-collapse: collapse; width: 100%; }
   th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #8883; }
   .state { font-weight: 600; }
-  .done, .merged, .responded { color: #2a9d3a; } .failed { color: #d33; } .blocked { color: #d90; }
+  .hist-entry { margin: 6px 0 0 0; padding-left: 8px; border-left: 2px solid #ddd; }
+  .row-err { font-size: 12px; color: #b3261e; margin-top: 2px; overflow-wrap: anywhere; }
+  .done, .merged, .responded { color: #2a9d3a; } .failed { color: #d33; } .blocked, .abandoned { color: #d90; }
   .noop, .skipped, .closed { opacity: .6; } .muted { opacity: .6; }
+  .ci-failed { color: #d33; }
+  .fix-ci {
+    font: inherit; font-size: .8em; margin-left: .4rem; padding: .05rem .4rem;
+    border-radius: 4px; border: 1px solid currentColor; background: none; cursor: pointer;
+  }
+  .fix-ci:disabled { cursor: default; opacity: .6; }
   a { color: inherit; }
   .twirl {
     background: none; border: none; cursor: pointer; font: inherit; padding: 0 .3rem;
@@ -51,9 +59,48 @@ const link = (href, label) => '<a href="' + esc(href) + '" ' + NEW_TAB + '>' + l
 const expanded = new Set();
 const detailHtml = new Map();
 const prStatusCache = new Map();
+const queuedCi = new Set();
 
 function fmtWhen(ts) {
   return ts ? new Date(ts).toLocaleString() : "";
+}
+
+// Same rule as publish/githost.ts's hasFailingCheck: at least one check has
+// concluded and did not succeed. Restated here because this inline script
+// cannot import that module.
+function ciFailed(status) {
+  return !!(
+    status && status.available && status.state === "open" &&
+    (status.checks || []).some((c) => c.conclusion && c.conclusion !== "success")
+  );
+}
+
+// The summary table's State cell: the live PR status once it resolves to
+// something terminal (e.g. "merged" instead of "done"); otherwise a "done"
+// row with a still-open PR shows "ci-failed" once its live status confirms a
+// failing check; every other row keeps its stored/fallback state.
+function deriveState(r) {
+  const status = prStatusCache.get(r.runId);
+  if (isTerminalPrStatus(status)) return status.state;
+  if (r.state === "done" && r.prNumber !== undefined && ciFailed(status)) {
+    return "ci-failed";
+  }
+  return r.state || ${JSON.stringify(IN_PROGRESS_STATE)};
+}
+
+async function queueCiFix(runId, btn) {
+  if (queuedCi.has(runId)) return;
+  btn.disabled = true;
+  try {
+    const res = await fetch("api/runs/" + encodeURIComponent(runId) + "/queue-ci-fix", {
+      method: "POST",
+    });
+    if (!res.ok) throw new Error("queue failed");
+    queuedCi.add(runId);
+    btn.textContent = "queued";
+  } catch {
+    btn.disabled = false;
+  }
 }
 
 function gateStepsHtml(gate) {
@@ -99,6 +146,27 @@ function prStatusHtml(status) {
   return parts.join("");
 }
 
+/**
+ * What earlier passes said, once a later one has superseded them. The row's own
+ * Error and Comment above are always the latest pass's; this is the record of
+ * the ones before it, so a comment posted on the PR two passes ago is still
+ * readable here (TJ-1676).
+ */
+function outcomeHistoryHtml(row) {
+  const all = row.outcomes || [];
+  if (all.length < 2) return "";
+  const earlier = all.slice(0, -1).reverse();
+  const items = earlier.map((o) => {
+    const said = o.error || o.summary || "";
+    return "<div class=hist-entry>" +
+      "<span class='state " + esc(o.state) + "'>" + esc(o.state) + "</span> " +
+      "<span class=muted>" + esc(fmtWhen(o.ts)) + "</span>" +
+      (said ? "<pre>" + esc(said) + "</pre>" : "") +
+      "</div>";
+  }).join("");
+  return "<div><b>Earlier passes</b>" + items + "</div>";
+}
+
 function detailBodyHtml(row) {
   const parts = [];
   const itemLabel = esc(row.itemId || "");
@@ -114,6 +182,7 @@ function detailBodyHtml(row) {
   parts.push("<div><b>Gate</b>" + gateStepsHtml(row.gate) + "</div>");
   if (row.error) parts.push("<div><b>Error</b><pre class=failed>" + esc(row.error) + "</pre></div>");
   if (row.summary) parts.push("<div><b>Comment</b><pre>" + esc(row.summary) + "</pre></div>");
+  parts.push(outcomeHistoryHtml(row));
   if (row.prUrl) {
     parts.push("<div><b>PR</b> " + link(row.prUrl, esc(row.prUrl)) + "</div>");
   }
@@ -163,15 +232,6 @@ function isTerminalPrStatus(status) {
   return Boolean(status && status.available && status.state !== "open");
 }
 
-// What the summary table's State cell shows: the live PR status once it
-// resolves to something other than "open" (e.g. "merged" instead of "done"),
-// falling back to the run's own state exactly like before.
-function mainLineState(r) {
-  const status = prStatusCache.get(r.runId);
-  if (isTerminalPrStatus(status)) return status.state;
-  return r.state || ${JSON.stringify(IN_PROGRESS_STATE)};
-}
-
 function paintDetail(runId) {
   const cell = document.getElementById("detail-" + runId);
   if (cell) cell.innerHTML = detailHtml.get(runId) || "<div class=muted>loading…</div>";
@@ -191,19 +251,38 @@ function toggle(runId) {
   if (expanded.has(runId)) paintDetail(runId);
 }
 
+/**
+ * A failed row's reason, on the summary line. It used to live only in the
+ * detail panel, so a row read "failed" with nothing to say why and the reason
+ * was one click away on a page nobody thinks to click (TJ-1676). Truncated
+ * here, in full on hover.
+ */
+function errLine(r) {
+  if (!r.error) return "";
+  const oneLine = String(r.error).replace(/\\s+/g, " ").trim();
+  const short = oneLine.length > 120 ? oneLine.slice(0, 119) + "…" : oneLine;
+  return "<div class='row-err' title='" + esc(oneLine) + "'>" + esc(short) + "</div>";
+}
+
 function rowHtml(r) {
   const isOpen = expanded.has(r.runId);
   const gate = (r.gate || []).map((s) => (s.exitCode === 0 ? "✓" : "✗")).join("");
   const pr = r.prUrl ? link(r.prUrl, "#" + esc(r.prNumber)) : "";
   const when = fmtWhen(r.startedAt);
   const itemLabel = esc(r.title || r.itemId || "");
-  const item = r.url ? link(r.url, itemLabel) : itemLabel;
-  const state = esc(mainLineState(r));
+  const item = (r.url ? link(r.url, itemLabel) : itemLabel) + errLine(r);
+  const state = deriveState(r);
+  const stateLabel = state === "ci-failed" ? "CI failed" : state;
+  const fixCi = state === "ci-failed"
+    ? "<button class='fix-ci' data-run-id='" + esc(r.runId) + "'" +
+      (queuedCi.has(r.runId) ? " disabled" : "") + ">" +
+      (queuedCi.has(r.runId) ? "queued" : "fix CI") + "</button>"
+    : "";
   const main = "<tr class=run-row>" +
     "<td><button class='twirl" + (isOpen ? " open" : "") + "' data-run-id='" + esc(r.runId) + "'>▶</button></td>" +
     "<td class=muted>" + esc(r.runId.slice(0, 8)) + "</td>" +
     "<td>" + item + "</td>" +
-    "<td class='state " + state + "'>" + state + "</td>" +
+    "<td class='state " + esc(state) + "'>" + esc(stateLabel) + fixCi + "</td>" +
     "<td>" + esc(r.backend || "") + "</td>" +
     "<td>" + gate + "</td>" +
     "<td>" + pr + "</td>" +
@@ -216,14 +295,25 @@ function rowHtml(r) {
 }
 
 document.getElementById("rows").addEventListener("click", (e) => {
-  const btn = e.target.closest(".twirl");
-  if (btn) toggle(btn.dataset.runId);
+  const twirl = e.target.closest(".twirl");
+  if (twirl) {
+    toggle(twirl.dataset.runId);
+    return;
+  }
+  const fixCi = e.target.closest(".fix-ci");
+  if (fixCi) queueCiFix(fixCi.dataset.runId, fixCi);
 });
 
 const runningBox = document.getElementById("running");
 let toggling = false;
 runningBox.addEventListener("change", async () => {
   const wanted = runningBox.checked;
+  const before = !wanted;
+  // Undo the browser's own flip before anything else runs: nothing is true
+  // until the server confirms it, so the box shows the old value, not the
+  // clicked one, for the whole width of the request.
+  runningBox.checked = before;
+  runningBox.indeterminate = true;
   toggling = true;
   runningBox.disabled = true;
   try {
@@ -236,8 +326,9 @@ runningBox.addEventListener("change", async () => {
     const state = await res.json();
     runningBox.checked = state.enabled;
   } catch {
-    runningBox.checked = !wanted;
+    runningBox.checked = before;
   } finally {
+    runningBox.indeterminate = false;
     runningBox.disabled = false;
     toggling = false;
   }
@@ -265,6 +356,14 @@ async function refresh() {
   ].map(([k, v]) => '<div class="stat"><b>' + esc(v) + "</b>" + esc(k) + "</div>").join("");
   document.getElementById("rows").innerHTML = runs.map(rowHtml).join("");
   for (const runId of expanded) loadDetail(runId);
+  // A collapsed "done" row with an open PR still needs its live status polled,
+  // so "CI failed" can show up without expanding anything; an expanded one
+  // already gets this via loadDetail above.
+  for (const r of runs) {
+    if (r.state === "done" && r.prNumber !== undefined && !expanded.has(r.runId)) {
+      loadPrStatus(r.runId);
+    }
+  }
 }
 refresh();
 setInterval(refresh, 5000);

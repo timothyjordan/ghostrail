@@ -279,3 +279,109 @@ describe("the review page's in-progress label", () => {
     expect(REVIEW_PAGE_HTML).toContain('r.state || "in-progress"');
   });
 });
+
+/**
+ * Claims come from specs/review-needs-action.spec.md (TJ-1677): review mode
+ * pages through only the runs that need a person, not every run in the
+ * ghostrail's history.
+ */
+describe("the review page's needs-action filter", () => {
+  it("skips a run that is still in progress (no terminal state)", async () => {
+    const { ctx, elements } = loadPage("?path=%2Frepos%2Fdemo", {
+      name: "demo",
+      runs: [
+        row({ runId: "run-running", title: "Still going", state: undefined }),
+        row({ runId: "run-done", title: "Ready to merge", state: "done" }),
+      ],
+    });
+    await ctx.load();
+
+    expect(elements.body?.innerHTML).toContain("Ready to merge");
+    expect(elements.body?.innerHTML).not.toContain("Still going");
+    expect(elements.pos?.textContent).toBe("run 1 of 1");
+  });
+
+  it("skips a skipped run: nothing was done, and the next tick retries on its own", async () => {
+    const { ctx, elements } = loadPage("?path=%2Frepos%2Fdemo", {
+      name: "demo",
+      runs: [
+        row({ runId: "run-skipped", title: "Claim lost", state: "skipped" }),
+        row({ runId: "run-done", title: "Ready to merge", state: "done" }),
+      ],
+    });
+    await ctx.load();
+
+    expect(elements.body?.innerHTML).toContain("Ready to merge");
+    expect(elements.body?.innerHTML).not.toContain("Claim lost");
+    expect(elements.pos?.textContent).toBe("run 1 of 1");
+  });
+
+  it("skips a triage row that decided no split was needed", async () => {
+    const { ctx, elements } = loadPage("?path=%2Frepos%2Fdemo", {
+      name: "demo",
+      runs: [
+        row({ runId: "run-triage-noop", title: "No split needed", state: "noop", kind: "triage" }),
+        row({ runId: "run-split", title: "Ready for approval", state: "split", kind: "triage" }),
+      ],
+    });
+    await ctx.load();
+
+    expect(elements.body?.innerHTML).toContain("Ready for approval");
+    expect(elements.body?.innerHTML).not.toContain("No split needed");
+    expect(elements.pos?.textContent).toBe("run 1 of 1");
+  });
+
+  it("keeps a fix-loop or respond noop: it was handed back to a human for a look", async () => {
+    const { ctx, elements } = loadPage("?path=%2Frepos%2Fdemo", {
+      name: "demo",
+      runs: [row({ runId: "run-noop", title: "Needs a look", state: "noop", kind: undefined })],
+    });
+    await ctx.load();
+
+    expect(elements.body?.innerHTML).toContain("Needs a look");
+    expect(elements.pos?.textContent).toBe("run 1 of 1");
+  });
+
+  it("keeps blocked, failed, done, responded, and triage split runs", async () => {
+    const runs = [
+      row({ runId: "r-blocked", title: "Blocked", state: "blocked" }),
+      row({ runId: "r-failed", title: "Failed", state: "failed" }),
+      row({ runId: "r-done", title: "Done", state: "done" }),
+      row({ runId: "r-responded", title: "Responded", state: "responded" }),
+      row({ runId: "r-split", title: "Split", state: "split", kind: "triage" }),
+    ];
+    const { ctx, elements } = loadPage("?path=%2Frepos%2Fdemo", { name: "demo", runs });
+    await ctx.load();
+
+    expect(elements.pos?.textContent).toBe("run 1 of 5");
+  });
+
+  it("shows 'nothing needs your attention' when runs exist but none need action", async () => {
+    const { ctx, elements } = loadPage("?path=%2Frepos%2Fdemo", {
+      name: "demo",
+      runs: [
+        row({ runId: "run-running", state: undefined }),
+        row({ runId: "run-skipped", state: "skipped" }),
+      ],
+    });
+    await ctx.load();
+
+    expect(elements.body?.innerHTML).toContain("nothing needs your attention right now");
+    expect(elements.body?.innerHTML).not.toContain("no runs yet");
+    expect(elements.nav?.hidden).toBe(true);
+  });
+
+  it("falls back to the newest actionable run when ?run= names a run that no longer needs action", async () => {
+    const { ctx, elements } = loadPage("?path=%2Frepos%2Fdemo&run=run-skipped", {
+      name: "demo",
+      runs: [
+        row({ runId: "run-skipped", title: "Skipped", state: "skipped" }),
+        row({ runId: "run-done", title: "Ready to merge", state: "done" }),
+      ],
+    });
+    await ctx.load();
+
+    expect(elements.body?.innerHTML).toContain("Ready to merge");
+    expect(elements.pos?.textContent).toBe("run 1 of 1");
+  });
+});

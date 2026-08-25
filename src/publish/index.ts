@@ -12,6 +12,7 @@ export {
   type GitHost,
   GHOSTRAIL_MARKER,
   commitMessage,
+  hasFailingCheck,
   type OpenPr,
   type PrComment,
   type PrRef,
