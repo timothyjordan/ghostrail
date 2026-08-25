@@ -5,7 +5,7 @@ import { isLoopback, normalizeToken } from "../board/server.js";
 import { resolveStateDir } from "../factory/state.js";
 import type { Ghostrail } from "../global/registry.js";
 import { repoStateDir } from "../global/state-dir.js";
-import { readNextTickAt } from "../loop/next-tick.js";
+import { readTickState } from "../loop/next-tick.js";
 import { readLog } from "../loop/tick-log.js";
 import type { PrStatus } from "../publish/githost.js";
 import { MERGE_COMMAND_PHRASE } from "../respond/select.js";
@@ -311,8 +311,8 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
         }
         const limit = parseLogLimit(url.searchParams);
         const dir = await deps.stateDir(entry);
-        const [nextTickAt, page] = await Promise.all([readNextTickAt(dir), readLog(dir, limit)]);
-        return sendJson(res, 200, { nextTickAt, ...page });
+        const [tick, page] = await Promise.all([readTickState(dir), readLog(dir, limit)]);
+        return sendJson(res, 200, { ...tick, ...page });
       }
 
       if (route.kind === "merge") {

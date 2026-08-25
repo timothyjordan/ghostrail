@@ -36,7 +36,14 @@ on the dashboard:
   grow without bound over a long-running daemon.
 - `cmdWatch` wraps the logger it already builds (`makeLogger`) so every `info`
   and `warn` line also reaches `appendLog`, redacted the same way the
-  console/stderr copy is. `ghostrail run` (one tick, then exit) and a bare
+  console/stderr copy is. The wrapped logger must be the one the loop deps are
+  built with, not a second one made afterwards: the engine narrates through
+  `BuildContext.logger`, so a logger `watch` keeps to itself sees only pause,
+  resume, and a thrown tick, and the log stays empty for a healthy loop
+  (TJ-1682). `prepareLoop` therefore takes an optional logger factory, keyed on
+  the state directory it resolves, and `watch` is the only caller that passes
+  one. A tick's per-pass result goes through that logger too, rather than
+  straight to stdout. `ghostrail run` (one tick, then exit) and a bare
   `respondTick`/`triageTick` are unaffected: only the watch loop persists a
   log, since only the watch loop is what the countdown and this section are
   about.
@@ -49,15 +56,32 @@ on the dashboard:
 
 ### `ghostrail watch` records when its next tick is due (`src/loop/next-tick.ts`, `src/cli/commands.ts`)
 
-- `writeNextTickAt(dir, at)` persists one epoch-millis timestamp to
-  `<dir>/next-tick.json`. `cmdWatch`'s tick callback writes
-  `Date.now() + intervalMs` to it after every tick (whichever passes ran, and
-  whether or not any of them failed), matching the loop's own timing:
-  `watchLoop` sleeps `intervalMs` starting from when the tick that just ran
-  finishes, not from when it started (see `docs/ticks.md`).
-- `readNextTickAt(dir)` returns that timestamp, or `undefined` when the file
-  is absent, unreadable, or malformed — a ghostrail that has never ticked
-  under `watch`, or was last run under plain `ghostrail run`.
+- `<dir>/next-tick.json` holds the loop's cycle state: `nextTickAt`, epoch
+  millis of the next scheduled tick, and `tickStartedAt`, epoch millis of the
+  tick running right now, absent when none is.
+- `writeNextTickAt(dir, at)` writes `nextTickAt` and no `tickStartedAt`.
+  `cmdWatch`'s tick callback writes `Date.now() + intervalMs` to it after every
+  tick (whichever passes ran, and whether or not any of them failed), matching
+  the loop's own timing: `watchLoop` sleeps `intervalMs` starting from when the
+  tick that just ran finishes, not from when it started (see `docs/ticks.md`).
+  Ending a tick therefore clears the in-flight marker in the same write.
+- `markTickStarted(dir, at)` records `tickStartedAt` at the top of every tick,
+  keeping whatever `nextTickAt` was already there so a reader still knows when
+  this tick was originally due. A tick that outlasts the interval is the
+  ordinary case for an agent-backed repo, not an edge case: without this the
+  countdown reaches zero and sits at "due now" for the rest of the run
+  (TJ-1683).
+- `clearTickStarted(dir)` drops the marker and keeps `nextTickAt`. `cmdWatch`
+  calls it once at startup, which is the one moment it can be certain no tick
+  of its own is running, so a process killed mid-tick cannot leave the
+  dashboard reading "ticking now" forever. A ghostrail whose unit is not
+  running is already visible in the state pill.
+- `readTickState(dir)` returns both fields, or an empty record when the file is
+  absent, unreadable, or malformed — a ghostrail that has never ticked under
+  `watch`, or was last run under plain `ghostrail run`. Each field is read
+  independently, so a file carrying one valid field and one junk field still
+  yields the valid one. `readNextTickAt(dir)` remains, returning just
+  `nextTickAt`.
 - This is a display convenience, not scheduling data the loop depends on:
   writing it is best-effort, and a failure to write or read it never affects
   a tick.
@@ -65,15 +89,18 @@ on the dashboard:
   paused loop keeps whatever `next-tick.json` said before it was paused, so
   the dashboard's countdown reaches "due now" and stays there rather than
   tracking the pause. The existing state pill already shows that the
-  ghostrail is paused; the countdown doesn't need to say it twice.
+  ghostrail is paused; the countdown doesn't need to say it twice. Paused is
+  not ticking, so a paused loop never reads "ticking now": `markTickStarted`
+  runs inside the tick callback, which a paused loop never reaches.
 
 ### The dashboard serves it (`src/dashboard/routes.ts`, `src/dashboard/server.ts`)
 
 - `GET /api/log?path=<ghostrail path>&limit=<n>` returns
-  `{ nextTickAt?: number, lines: string[], total: number }` for the one named
-  ghostrail: `nextTickAt` from `readNextTickAt`, `lines`/`total` from
-  `readLog`, both against the same state directory `/api/runs` already
-  resolves (`deps.stateDir`).
+  `{ nextTickAt?: number, tickStartedAt?: number, lines: string[], total: number }`
+  for the one named ghostrail: the two timestamps from `readTickState`,
+  `lines`/`total` from `readLog`, both against the same state directory
+  `/api/runs` already resolves (`deps.stateDir`). A field the state does not
+  carry is omitted rather than sent as null.
 - `limit` is optional; absent, non-numeric, negative, or non-integer all mean
   `0` (lines omitted, `nextTickAt`/`total` still returned — the collapsed
   section's request). A supplied limit is clamped to at most 2000, so a
@@ -91,7 +118,9 @@ on the dashboard:
   markup pattern as a run row's, rotating the same way when opened) plus a
   countdown that is always visible, whether the section is open or not:
   "next tick in Xm Ys", "next tick: due now" once the countdown reaches zero,
-  or "next tick: unknown" when `nextTickAt` is absent.
+  or "next tick: unknown" when `nextTickAt` is absent. A present
+  `tickStartedAt` overrides all three and reads "ticking now": a tick is
+  running, so what the countdown would say is either wrong or useless.
 - The countdown is fetched for every ghostrail on every 10s poll the page
   already does (`limit=0` for a collapsed section, so a ghostrail nobody has
   expanded costs a small JSON reply, not a log dump), and ticks down itself
