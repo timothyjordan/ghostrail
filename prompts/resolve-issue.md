@@ -9,6 +9,7 @@ branches, and PRs.
 Ghostrail is a TypeScript/Node CLI (an open-source software factory for coding
 agents).
 
+<!-- ghostrail:managed id="item" -->
 ## The issue
 - ID: {{id}}
 - Title: {{title}}
@@ -17,6 +18,16 @@ agents).
 ### Description
 
 {{description}}
+<!-- /ghostrail:managed -->
+
+<!-- ghostrail:managed id="prior-discussion" -->
+## Prior discussion
+
+If `.ghostrail/comments.md` exists, read it. It holds the comment thread on
+this issue, oldest first, and it can include a question a previous run of the
+factory asked and a human's reply. Treat an already-answered question as
+settled and act on the answer; do not ask it again.
+<!-- /ghostrail:managed -->
 
 ## How this repo is laid out
 
@@ -72,6 +83,7 @@ agents).
 - `[output].auto_merge` in `ghostrail.toml`. It stays `false`.
 - Secrets and real tokens, including in test fixtures. Never write one.
 
+<!-- ghostrail:managed id="result-contract" -->
 ## Reporting your result (required, do this last)
 Write a JSON file at `.ghostrail/result.json` with exactly one of:
 
@@ -84,12 +96,15 @@ Write a JSON file at `.ghostrail/result.json` with exactly one of:
 `feat` for a feature, `fix` for a bug, `docs`, `refactor`, ...); it sets the
 commit and PR title. If you omit it, the factory's configured default is used.
 
+`summary` and `testPlan` are rendered into the pull request body under headings
+the factory supplies, so do not add headings of your own.
+<!-- /ghostrail:managed -->
+
 `summary` and `testPlan` are the pull request a human reads, so write them for
 that reader rather than as a log of what you did:
 
 - **`summary`**: one or two sentences on what changed and why, then markdown
-  bullets for the specifics. Do not write a single long paragraph, and do not
-  add headings; the factory supplies its own.
+  bullets for the specifics. Do not write a single long paragraph.
 - **`testPlan`**: the steps someone runs to check this by hand. Concrete
   commands, what to look at, and what they should see. The gate has already run
   lint, typecheck, and the unit suite, so do not just repeat those: give the

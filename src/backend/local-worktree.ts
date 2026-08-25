@@ -3,6 +3,7 @@ import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
+import { attachToBranch, checkoutNewArgs } from "./attach.js";
 import { CLONE_TOKEN_ENV, cloneCredentialArgs } from "./git-credentials.js";
 import { spawnCollect } from "./proc.js";
 import type {
@@ -82,11 +83,12 @@ export class LocalWorktreeBackend implements Backend {
           `local-clone provision failed: ${clone.stderr.trim() || clone.stdout.trim()}`,
         );
       }
-      const checkoutArgs =
+      // Attach fetches the branch rather than assuming a local ref survived the
+      // clone; see ./attach.ts and TJ-1675.
+      const checkout =
         spec.mode === "attach"
-          ? ["checkout", spec.branch]
-          : ["checkout", "-B", spec.branch, spec.baseBranch];
-      const checkout = await spawnCollect(["git", "-C", dir, ...checkoutArgs]);
+          ? await attachToBranch(dir, spec.branch)
+          : await spawnCollect(checkoutNewArgs(dir, spec.branch, spec.baseBranch));
       if (checkout.exitCode !== 0) {
         await rm(dir, { recursive: true, force: true });
         throw new Error(`local-clone checkout failed: ${checkout.stderr.trim()}`);

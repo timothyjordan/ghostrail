@@ -11,6 +11,7 @@ import type { LoopDeps } from "../loop/engine.js";
 import type { Lock, Logger, Source } from "../loop/ports.js";
 import { GhHost, type GhRunner, parseRepoSlug } from "../publish/gh.js";
 import { GitHubPublisher } from "../publish/github-publisher.js";
+import { FileCiFixQueueStore } from "../respond/ci-fix-queue.js";
 import type { RespondConfig, RespondDeps } from "../respond/respond.js";
 import { FileWatermarkStore } from "../respond/store.js";
 import { DEFAULT_FORWARD_ENV } from "../secrets/known.js";
@@ -57,6 +58,12 @@ export interface BuildContext {
   globalStore?: GlobalStore;
   /** ghostrail Claude profile dir; when set the agent runs against it, not the user's config. */
   claudeProfileDir?: string;
+  /**
+   * Host directory the config in use was actually read from, when that is
+   * outside `repoPath` (a greenroom directory). Set, the agent reads its
+   * prompt file from here instead of from the provisioned workspace.
+   */
+  promptSourceDir?: string;
   /**
    * `owner/repo` for `gh` to target explicitly. Needed when the host has no
    * checkout (fully-ephemeral runs) or the branch was pushed from a container.
@@ -131,15 +138,20 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
     draft: config.output.draft,
     commitType: config.output.commitType,
   });
+  // One store instance for both the write side (events) and the read side
+  // (history) the retry decision needs, so a run's own failure is visible to
+  // the very next tick's discovery.
+  const store = new FileStore(ctx.stateDir);
   return {
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
     source: buildSource(config, ctx),
     backend,
-    agent: new ClaudeCodeAgent(ctx.claudeProfileDir),
+    agent: new ClaudeCodeAgent(ctx.claudeProfileDir, ctx.promptSourceDir),
     gate: new CommandGate(),
     publisher,
     lock: ctx.lock,
-    events: new FileStore(ctx.stateDir),
+    events: store,
+    history: store,
     ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
@@ -171,8 +183,11 @@ export function buildTriageDeps(config: GhostrailConfig, ctx: BuildContext): Tri
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
     source,
     backend: buildBackend(config),
-    agent: new ClaudeCodeAgent(ctx.claudeProfileDir),
+    agent: new ClaudeCodeAgent(ctx.claudeProfileDir, ctx.promptSourceDir),
     lock: ctx.lock,
+    // Same store the fix loop writes to, so a triage pass shows up on the
+    // board and the dashboard alongside the runs (TJ-1666).
+    events: new FileStore(ctx.stateDir),
     ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
@@ -186,14 +201,24 @@ export function buildRespondDeps(
 ): { deps: RespondDeps; config: RespondConfig } {
   const backend = buildBackend(config);
   const host = new GhHost(ctx.ghRunner ?? repoGhRunner(ctx.repoPath), ctx.repoSlug);
+  const respondStore = new FileStore(ctx.stateDir);
   const deps: RespondDeps = {
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
     host,
     backend,
-    agent: new ClaudeCodeAgent(ctx.claudeProfileDir),
+    agent: new ClaudeCodeAgent(ctx.claudeProfileDir, ctx.promptSourceDir),
     watermarks: new FileWatermarkStore(join(ctx.stateDir, "watermarks.json")),
+    ciFixQueue: new FileCiFixQueueStore(join(ctx.stateDir, "ci-fix-queue.json")),
+    baseBranch: config.factory.baseBranch,
+    // The same image the fix loop runs in. Omitted, the container backend uses
+    // its own default, which carries no git and no agent (TJ-1680).
+    ...(config.backend.image === undefined ? {} : { image: config.backend.image }),
     // Fold in tracker (Linear) comments too, not just PR comments.
     source: buildSource(config, ctx),
+    // One store, read and written: the sink records the pass, and the lookup
+    // finds the row the item already has so the pass continues it (TJ-1665).
+    events: respondStore,
+    runs: respondStore,
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
   };

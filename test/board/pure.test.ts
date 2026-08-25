@@ -105,6 +105,9 @@ describe("computeStats", () => {
   });
 });
 
+/** A real sha256 digest, the only shape an artifact hash ever takes. */
+const HASH = "d".repeat(64);
+
 describe("parseRoute", () => {
   it("maps '/' to the page route", () => {
     expect(parseRoute("/")).toEqual({ kind: "page" });
@@ -143,6 +146,13 @@ describe("parseRoute", () => {
     });
   });
 
+  it("maps '/api/runs/<id>/queue-ci-fix' to the queueCiFix route", () => {
+    expect(parseRoute("/api/runs/abc/queue-ci-fix")).toEqual({
+      kind: "queueCiFix",
+      id: "abc",
+    });
+  });
+
   it("maps '/api/stats' to the stats route", () => {
     expect(parseRoute("/api/stats")).toEqual({ kind: "stats" });
   });
@@ -152,9 +162,9 @@ describe("parseRoute", () => {
   });
 
   it("maps '/api/artifacts/<hash>' to the artifact route", () => {
-    expect(parseRoute("/api/artifacts/deadbeef")).toEqual({
+    expect(parseRoute(`/api/artifacts/${HASH}`)).toEqual({
       kind: "artifact",
-      hash: "deadbeef",
+      hash: HASH,
     });
   });
 
@@ -162,11 +172,23 @@ describe("parseRoute", () => {
     expect(parseRoute("/api/runs/TJ%2D1")).toEqual({ kind: "run", id: "TJ-1" });
   });
 
-  it("decodes a URI-encoded artifact hash", () => {
-    expect(parseRoute("/api/artifacts/a%2Fb")).toEqual({
+  it("still decodes a percent-encoded artifact hash", () => {
+    // `%64` is "d". Decoding has to keep happening; it is only the values that
+    // survive it that changed.
+    expect(parseRoute(`/api/artifacts/%64${HASH.slice(1)}`)).toEqual({
       kind: "artifact",
-      hash: "a/b",
+      hash: HASH,
     });
+  });
+
+  it("refuses an artifact hash that is not a sha256 digest (TJ-1641)", () => {
+    // The traversal this closed: one path segment until `decodeURIComponent`
+    // turns it back into slashes, then `join` walks out of the artifacts dir.
+    expect(parseRoute("/api/artifacts/..%2F..%2F..%2Fetc%2Fpasswd")).toEqual({
+      kind: "notfound",
+    });
+    expect(parseRoute("/api/artifacts/deadbeef")).toEqual({ kind: "notfound" });
+    expect(parseRoute(`/api/artifacts/${HASH.toUpperCase()}`)).toEqual({ kind: "notfound" });
   });
 
   it("maps an unknown run subpath to notfound", () => {

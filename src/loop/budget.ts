@@ -1,3 +1,5 @@
+import type { BudgetUsd } from "../config/schema.js";
+
 /**
  * What a tick has spent, and whether it may start another item.
  *
@@ -35,11 +37,21 @@ function usable(value: number | undefined): value is number {
  *
  * A `capUsd` that is not a positive finite number disables the cap rather than
  * halting a tick that had real work to do. Config validation already rejects
- * those, so this is only the harmless reading of an impossible value.
+ * those as input, except for the literal `"unlimited"`, which reaches this
+ * same disabled-cap path deliberately.
+ *
+ * `assumedUsd` of `"unlimited"` charges `$0` for an unmeasured run rather
+ * than an arbitrary number: once the per-item budget itself is unbounded,
+ * there is no upper bound left to assume. It is still counted by
+ * `unmeasured()`. One consequence worth knowing: if `capUsd` is a finite
+ * number while `assumedUsd` is `"unlimited"`, an unmeasured run then
+ * contributes nothing toward that finite cap.
  */
-export function createRunBudget(capUsd: number, assumedUsd: number): RunBudget {
-  const cap = usable(capUsd) && capUsd > 0 ? capUsd : undefined;
-  const assumed = usable(assumedUsd) ? assumedUsd : 0;
+export function createRunBudget(capUsd: BudgetUsd, assumedUsd: BudgetUsd): RunBudget {
+  const resolvedCap = capUsd === "unlimited" ? undefined : capUsd;
+  const resolvedAssumed = assumedUsd === "unlimited" ? 0 : assumedUsd;
+  const cap = usable(resolvedCap) && resolvedCap > 0 ? resolvedCap : undefined;
+  const assumed = usable(resolvedAssumed) ? resolvedAssumed : 0;
   let spent = 0;
   let assumedRuns = 0;
 

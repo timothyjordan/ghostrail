@@ -15,6 +15,12 @@ export interface TemplateManifest {
   template: string;
   version: string;
   files: Record<string, string>;
+  /**
+   * Per-managed-region baselines, keyed by the same manifest key as `files`,
+   * then by region id (TJ-1539). Absent on every repo scaffolded before regions
+   * existed, which is why nothing may treat a missing entry as "unmodified".
+   */
+  regions?: Record<string, Record<string, string>>;
 }
 
 /**
@@ -65,11 +71,29 @@ export function mergeManifest(
   template: string,
   version: string,
   written: Record<string, string>,
+  writtenRegions: Record<string, Record<string, string>> = {},
 ): TemplateManifest {
+  const regions: Record<string, Record<string, string>> = {};
+  // Copied a level deep, not spread. A shallow copy hands the caller's own
+  // inner objects back inside the result, so a later edit to the returned
+  // manifest reaches into the manifest that was passed in.
+  for (const [key, hashes] of Object.entries(existing?.regions ?? {})) {
+    regions[key] = { ...hashes };
+  }
+  for (const [key, hashes] of Object.entries(writtenRegions)) {
+    // Per file, not per manifest: a run that merged one prompt must not drop
+    // the region baselines recorded for every other file.
+    regions[key] = { ...(regions[key] ?? {}), ...hashes };
+  }
+  // A file with no baselines left is not a file with an empty record of them.
+  for (const [key, hashes] of Object.entries(regions)) {
+    if (Object.keys(hashes).length === 0) delete regions[key];
+  }
   return {
     template,
     version,
     files: { ...(existing?.files ?? {}), ...written },
+    ...(Object.keys(regions).length === 0 ? {} : { regions }),
   };
 }
 
@@ -93,7 +117,20 @@ function parseManifest(raw: unknown): TemplateManifest | undefined {
     if (typeof value !== "string") return undefined;
     entries[key] = value;
   }
-  return { template, version, files: entries };
+  const { regions } = raw;
+  if (regions === undefined) return { template, version, files: entries };
+  if (!isRecord(regions)) return undefined;
+  const perFile: Record<string, Record<string, string>> = {};
+  for (const [key, value] of Object.entries(regions)) {
+    if (!isRecord(value)) return undefined;
+    const hashes: Record<string, string> = {};
+    for (const [id, hash] of Object.entries(value)) {
+      if (typeof hash !== "string") return undefined;
+      hashes[id] = hash;
+    }
+    perFile[key] = hashes;
+  }
+  return { template, version, files: entries, regions: perFile };
 }
 
 /** Read the manifest, or undefined if it is absent, unreadable, or malformed. */

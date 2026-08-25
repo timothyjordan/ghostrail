@@ -29,6 +29,25 @@ export function selectNewComments(
 }
 
 /**
+ * The phrase a human types in a PR or tracker comment to ask the factory to
+ * resolve that PR's conflicts with the base branch and merge it. A plain
+ * phrase rather than an `@mention` or a `/command`: ghostrail posts through a
+ * personal or app token, not a mentionable bot identity, and the comment may
+ * come from a GitHub PR or a Linear issue, so the trigger has to read the
+ * same in both.
+ */
+export const MERGE_COMMAND_PHRASE = "resolve conflicts and merge";
+
+/**
+ * True when `body` asks the factory to resolve conflicts and merge: a
+ * case-insensitive substring match, so the phrase can appear anywhere in a
+ * longer comment.
+ */
+export function isMergeCommand(body: string): boolean {
+  return body.toLowerCase().includes(MERGE_COMMAND_PHRASE);
+}
+
+/**
  * The latest `createdAt` across the comments (lexicographic max, valid for
  * ISO-8601), or undefined when there are none. Used as the next watermark.
  */

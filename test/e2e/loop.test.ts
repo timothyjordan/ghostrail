@@ -82,6 +82,7 @@ describe("end-to-end tick", () => {
       listComments: vi.fn(async () => []),
       postComment: vi.fn(async () => {}),
       getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
+      mergePr: vi.fn(async () => {}),
     };
 
     const backend = new LocalWorktreeBackend();

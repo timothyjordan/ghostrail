@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { appendFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type EventSink, type RunEvent, type RunRow, applyEvent, emptyRow } from "./events.js";
-import type { RetentionPolicy, RunFilter, RunStore } from "./port.js";
+import { type RetentionPolicy, type RunFilter, type RunStore, isArtifactHash } from "./port.js";
 
 // Re-exported so the many existing importers of these from here keep working;
 // they are defined next to the port they belong to.
@@ -113,6 +113,11 @@ export class FileStore implements RunStore {
   }
 
   async getArtifact(hash: string): Promise<Buffer | undefined> {
+    // Before the join, not after. `hash` reaches here straight off a URL on
+    // both servers, and `join` resolves `..` happily, so an unchecked value is
+    // a read of any file this process can open. Nothing `putArtifact` returned
+    // is rejected by this, so a real lookup is unaffected.
+    if (!isArtifactHash(hash)) return undefined;
     try {
       return await readFile(join(this.artifactsDir, hash));
     } catch {

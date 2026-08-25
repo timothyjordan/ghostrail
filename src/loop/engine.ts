@@ -3,9 +3,11 @@ import type { Backend, Workspace } from "../backend/types.js";
 import type { GhostrailConfig } from "../config/schema.js";
 import { stageArtifacts } from "../global/stage.js";
 import type { GlobalStore } from "../global/store.js";
-import type { EventSink, RunEvent } from "../store/events.js";
+import { type EventSink, type RunEvent, type RunRow, emitEvent } from "../store/events.js";
+import type { RunStore } from "../store/port.js";
 import { branchName } from "./branch.js";
 import { type RunBudget, createRunBudget } from "./budget.js";
+import { writeCommentThread } from "./comments.js";
 import { mapWithConcurrency } from "./concurrency.js";
 import type {
   Agent,
@@ -19,6 +21,7 @@ import type {
   WorkItem,
 } from "./ports.js";
 import type { RunResult, TickResult } from "./record.js";
+import { type RetryDecision, decideRetry, giveUpReason, resolveRetryGuardrails } from "./retry.js";
 
 /** The adapters and services a tick runs against. */
 export interface LoopDeps {
@@ -33,6 +36,14 @@ export interface LoopDeps {
   logger?: Logger;
   /** Optional run-event sink (the store). Omit to record nothing. */
   events?: EventSink;
+  /**
+   * Optional read side of the run store, for the retry-backoff decision at
+   * discovery time (`listRuns` is all this needs). Omit to disable
+   * backoff/give-up entirely and claim every eligible item, as if it had never
+   * failed — the pre-TJ-1573 behavior, kept as the default when there is no
+   * history to read.
+   */
+  history?: Pick<RunStore, "listRuns">;
   /** Optional global store for staging shared artifacts into the workspace. */
   globalStore?: GlobalStore;
   /** Host path to the composed Claude profile, staged into each workspace. */
@@ -41,13 +52,17 @@ export interface LoopDeps {
 
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
 
-/** Emit an event to the sink if present; recording never breaks a run. */
-async function emitEvent(sink: EventSink | undefined, event: RunEvent): Promise<void> {
-  if (sink === undefined) return;
-  try {
-    await sink.emit(event);
-  } catch {
-    // recording is best-effort
+/**
+ * Say plainly when a tick is running with an uncapped guardrail. "unlimited"
+ * never surfaces in a validation error, so the only place it is visible is
+ * here, and it has to be, so an uncapped run is never a silent surprise.
+ */
+function logUncappedGuardrails(logger: Logger, guardrails: GhostrailConfig["guardrails"]): void {
+  const uncapped: string[] = [];
+  if (guardrails.budgetUsdPerItem === "unlimited") uncapped.push("budget_usd_per_item");
+  if (guardrails.maxCostUsdPerRun === "unlimited") uncapped.push("max_cost_usd_per_run");
+  if (uncapped.length > 0) {
+    logger.warn(`uncapped guardrail(s): ${uncapped.join(", ")}, no spending limit enforced`);
   }
 }
 
@@ -79,7 +94,20 @@ async function recordResult(
     state: result.state,
     ...(result.error === undefined ? {} : { error: result.error }),
     ...(result.summary === undefined ? {} : { summary: result.summary }),
+    ...(result.failureKind === undefined ? {} : { failureKind: result.failureKind }),
   });
+}
+
+/** Every run row keyed by its item id, for the retry decision at discovery time. */
+function groupByItem(rows: readonly RunRow[]): Map<string, RunRow[]> {
+  const byItem = new Map<string, RunRow[]>();
+  for (const row of rows) {
+    if (row.itemId === undefined) continue;
+    const existing = byItem.get(row.itemId);
+    if (existing === undefined) byItem.set(row.itemId, [row]);
+    else existing.push(row);
+  }
+  return byItem;
 }
 
 /** Swallow errors from a best-effort cleanup call so it can't mask the real outcome. */
@@ -116,11 +144,45 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
   let results: RunResult[] = [];
   try {
     const eligible = await deps.source.listEligible();
-    const items = eligible.slice(0, config.guardrails.maxItemsPerRun);
+
+    // Backoff and give-up are read from the run history the store already
+    // keeps, at discovery time, so a failing item costs nothing extra to
+    // track. No history reader means no memory of past failures: every
+    // eligible item is claimed, exactly as before this guardrail existed.
+    const retryGuardrails = resolveRetryGuardrails(config.guardrails);
+    const rowsByItem =
+      deps.history === undefined ? undefined : groupByItem(await deps.history.listRuns());
+    const now = Date.now();
+    const ready: WorkItem[] = [];
+    const givingUp: { item: WorkItem; decision: RetryDecision }[] = [];
+    let waiting = 0;
+    for (const item of eligible) {
+      if (rowsByItem === undefined) {
+        ready.push(item);
+        continue;
+      }
+      const decision = decideRetry(rowsByItem.get(item.id) ?? [], now, retryGuardrails);
+      if (decision.action === "ready") ready.push(item);
+      else if (decision.action === "waiting") waiting++;
+      else givingUp.push({ item, decision });
+    }
+
+    const items = ready.slice(0, config.guardrails.maxItemsPerRun);
     const { concurrency } = config.guardrails;
+    const waitingNote = waiting > 0 ? `, ${waiting} waiting on backoff` : "";
+    const givingUpNote = givingUp.length > 0 ? `, giving up on ${givingUp.length}` : "";
     logger.info(
-      `discovered ${eligible.length} eligible item(s), taking ${items.length} (concurrency ${concurrency})`,
+      `discovered ${eligible.length} eligible item(s), taking ${items.length} (concurrency ${concurrency})${waitingNote}${givingUpNote}`,
     );
+    logUncappedGuardrails(logger, config.guardrails);
+
+    // Give-ups run first and unconditionally: unlike a real attempt, this is
+    // one cheap tracker mutation with no agent, so it does not compete with
+    // max_items_per_run or the cost budget.
+    const givenUp: RunResult[] = [];
+    for (const { item, decision } of givingUp) {
+      givenUp.push(await giveUp(deps, item, decision, retryGuardrails, logger));
+    }
 
     // One budget for the whole tick, shared by every worker. Safe to share
     // because JS runs them on one thread: a charge cannot interleave with a
@@ -132,9 +194,12 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
 
     // runItem never throws (it catches and returns a failed result), so the
     // bounded map cannot reject and every item is accounted for, in order.
-    results = await mapWithConcurrency(items, concurrency, (item) =>
-      runItem(deps, config, item, logger, budget),
-    );
+    results = [
+      ...givenUp,
+      ...(await mapWithConcurrency(items, concurrency, (item) =>
+        runItem(deps, config, item, logger, budget),
+      )),
+    ];
 
     if (budget.unmeasured() > 0) {
       logger.warn(
@@ -146,6 +211,60 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
   }
 
   return { lockAcquired: true, results };
+}
+
+/**
+ * Give up on an item whose failure allowance (persistent or transient) is
+ * exhausted: claim it just enough to say why on the tracker, then hand it to a
+ * human exactly like a `blocked` outcome — no agent run, no gate, no cost.
+ * Recorded to the run store as its own run (state "abandoned") so it shows up
+ * on the board like any other run, distinct from the failed runs before it.
+ */
+async function giveUp(
+  deps: LoopDeps,
+  item: WorkItem,
+  decision: RetryDecision,
+  retryGuardrails: ReturnType<typeof resolveRetryGuardrails>,
+  logger: Logger,
+): Promise<RunResult> {
+  const runId = randomUUID();
+  const reason = giveUpReason(decision, retryGuardrails);
+  try {
+    const claimed = await deps.source.claim(item);
+    if (!claimed) {
+      logger.info(`${item.id}: claim lost while giving up, skipping`);
+      return { itemId: item.id, state: "skipped" };
+    }
+    await emitEvent(deps.events, {
+      type: "claimed",
+      runId,
+      ts: Date.now(),
+      itemId: item.id,
+      title: item.title,
+      // A give-up row links to its tracker item like any other row (TJ-1653);
+      // it is the row a human is most likely to want to open.
+      ...(item.url === undefined ? {} : { url: item.url }),
+    });
+    logger.info(`${item.id}: ${reason}`);
+    await deps.source.comment(item, reason);
+    await deps.source.reassignToHuman(item);
+    const result: RunResult = { itemId: item.id, state: "abandoned", summary: reason };
+    await recordResult(deps.events, runId, result);
+    return result;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn(`${item.id}: errored while giving up, resetting: ${message}`);
+    await ignoreErrors(() => deps.source.reset(item));
+    await emitEvent(deps.events, {
+      type: "outcome",
+      runId,
+      ts: Date.now(),
+      state: "failed",
+      error: message,
+      failureKind: "transient",
+    });
+    return { itemId: item.id, state: "failed", error: message, failureKind: "transient" };
+  }
 }
 
 async function runItem(
@@ -181,6 +300,7 @@ async function runItem(
       ts: Date.now(),
       itemId: item.id,
       title: item.title,
+      ...(item.url === undefined ? {} : { url: item.url }),
     });
 
     const source = config.factory.source;
@@ -203,6 +323,8 @@ async function runItem(
     if (deps.globalStore !== undefined && config.artifacts.length > 0) {
       await stageArtifacts(deps.backend, workspace, deps.globalStore, config.artifacts, logger);
     }
+
+    await writeCommentThread(deps.source, deps.backend, workspace, item, logger);
 
     const outcome = await deps.agent.run({
       backend: deps.backend,
@@ -227,14 +349,18 @@ async function runItem(
     const message = error instanceof Error ? error.message : String(error);
     logger.warn(`${item.id}: errored, resetting: ${message}`);
     await ignoreErrors(() => deps.source.reset(item));
+    // Everything that lands here happened outside the agent's own work
+    // (provisioning, staging, an unexpected port throw), so it counts against
+    // the transient allowance rather than the one a wrong change would.
     await emitEvent(deps.events, {
       type: "outcome",
       runId,
       ts: Date.now(),
       state: "failed",
       error: message,
+      failureKind: "transient",
     });
-    return { itemId: item.id, state: "failed", error: message };
+    return { itemId: item.id, state: "failed", error: message, failureKind: "transient" };
   } finally {
     if (workspace !== undefined) {
       await ignoreErrors(() => deps.backend.teardown(workspace as Workspace));
@@ -292,11 +418,13 @@ async function route(
       await deps.source.reassignToHuman(item);
       return { itemId: item.id, state: "blocked", summary: outcome.questions };
 
-    case "failed":
+    case "failed": {
+      const failureKind = outcome.transient === true ? "transient" : "persistent";
       logger.info(`${item.id}: agent failed, resetting`);
       await deps.source.comment(item, outcome.error);
       await deps.source.reset(item);
-      return { itemId: item.id, state: "failed", error: outcome.error };
+      return { itemId: item.id, state: "failed", error: outcome.error, failureKind };
+    }
 
     case "done":
       return routeDone(deps, config, item, workspace, outcome.summary, prContent(outcome), logger);
@@ -333,7 +461,9 @@ async function routeDone(
       logger.info(`${item.id}: ${reason}, resetting`);
       await deps.source.comment(item, reason);
       await deps.source.reset(item);
-      return { itemId: item.id, state: "failed", error: reason, gate };
+      // A red gate means the agent's own change was wrong, not that anything
+      // around it misbehaved: it counts against the persistent allowance.
+      return { itemId: item.id, state: "failed", error: reason, gate, failureKind: "persistent" };
     }
 
     if (!config.output.openPr) {

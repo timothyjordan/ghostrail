@@ -6,6 +6,7 @@ Ghostrail finds eligible work in your tracker, isolates it, runs a sandboxed cod
 
 ## Docs
 - [Overview](https://ghostrail.dev/index.md): what ghostrail is, the loop, and the adapter seams
+- [How a tick works](https://ghostrail.dev/ticks.md): the tick sequence and how every guardrail lever interacts
 - [Spec](https://ghostrail.dev/SPEC.md): the config surface and the loop stages
 - [Quickstart: code](https://ghostrail.dev/templates/code): a code factory on your own hardware
 - [Quickstart: content](https://ghostrail.dev/templates/content): a content factory (agent writes files, draft PRs)

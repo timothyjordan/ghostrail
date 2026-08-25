@@ -45,6 +45,7 @@ function fakeHost(comments: PrComment[], prs: OpenPr[]) {
       posted.push({ prNumber, body });
     }),
     getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
+    mergePr: vi.fn(async () => {}),
   };
   return { host, posted };
 }
@@ -92,6 +93,7 @@ function deps(
     backend,
     agent,
     watermarks: new MemoryWatermarkStore(),
+    baseBranch: "main",
   };
   if (source) d.source = source;
   return { deps: d, agent };

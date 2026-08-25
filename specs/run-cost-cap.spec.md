@@ -32,8 +32,12 @@ export interface RunBudget {
   unmeasured(): number;
 }
 
-export function createRunBudget(capUsd: number, assumedUsd: number): RunBudget;
+export function createRunBudget(capUsd: BudgetUsd, assumedUsd: BudgetUsd): RunBudget;
 ```
+
+`BudgetUsd = number | "unlimited"`. The `"unlimited"` case is specified in
+[unlimited-guardrail-budget.spec.md](./unlimited-guardrail-budget.spec.md);
+everything below still governs the numeric case.
 
 ## `costFromJson`
 
