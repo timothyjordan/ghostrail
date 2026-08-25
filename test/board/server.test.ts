@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createBoardServer } from "../../src/board/server.js";
 import { fileControl } from "../../src/loop/control.js";
+import { MemoryCiFixQueueStore } from "../../src/respond/index.js";
 import { FileStore } from "../../src/store/file-store.js";
 
 async function listen(server: Server): Promise<string> {
@@ -141,6 +142,50 @@ describe("board server", () => {
     await store.append({ type: "pr_opened", runId: "r1", ts: 1100, prNumber: 9, prUrl: "u" });
     const base = await start({ token: "s3cr3t" });
     expect((await fetch(`${base}/api/runs/r1/pr-status`)).status).toBe(401);
+  });
+
+  it("503s queue-ci-fix when no ciFixQueue is configured", async () => {
+    await store.append({ type: "pr_opened", runId: "r1", ts: 1100, prNumber: 9, prUrl: "u" });
+    const base = await start();
+    const res = await fetch(`${base}/api/runs/r1/queue-ci-fix`, { method: "POST" });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: "this board cannot queue a CI fix" });
+  });
+
+  it("404s queue-ci-fix for a run with no PR", async () => {
+    const base = await start({ ciFixQueue: new MemoryCiFixQueueStore() });
+    const res = await fetch(`${base}/api/runs/r1/queue-ci-fix`, { method: "POST" });
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "no pull request for this run" });
+  });
+
+  it("404s queue-ci-fix for an unknown run id", async () => {
+    const base = await start({ ciFixQueue: new MemoryCiFixQueueStore() });
+    const res = await fetch(`${base}/api/runs/missing/queue-ci-fix`, { method: "POST" });
+    expect(res.status).toBe(404);
+  });
+
+  it("405s a GET on queue-ci-fix", async () => {
+    await store.append({ type: "pr_opened", runId: "r1", ts: 1100, prNumber: 9, prUrl: "u" });
+    const base = await start({ ciFixQueue: new MemoryCiFixQueueStore() });
+    const res = await fetch(`${base}/api/runs/r1/queue-ci-fix`);
+    expect(res.status).toBe(405);
+  });
+
+  it("queues a run's PR number and can be queried back through the store", async () => {
+    await store.append({ type: "pr_opened", runId: "r1", ts: 1100, prNumber: 9, prUrl: "u" });
+    const ciFixQueue = new MemoryCiFixQueueStore();
+    const base = await start({ ciFixQueue });
+    const res = await fetch(`${base}/api/runs/r1/queue-ci-fix`, { method: "POST" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ queued: true });
+    expect(await ciFixQueue.has(9)).toBe(true);
+  });
+
+  it("requires the token on queue-ci-fix like every other route", async () => {
+    await store.append({ type: "pr_opened", runId: "r1", ts: 1100, prNumber: 9, prUrl: "u" });
+    const base = await start({ ciFixQueue: new MemoryCiFixQueueStore(), token: "s3cr3t" });
+    expect((await fetch(`${base}/api/runs/r1/queue-ci-fix`, { method: "POST" })).status).toBe(401);
   });
 
   it("defaults /api/control to enabled and lets a POST toggle it", async () => {

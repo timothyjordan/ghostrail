@@ -8,7 +8,8 @@ this workspace. Do not use git: the factory owns commits and pushes.
 <!-- ghostrail:managed id="feedback" -->
 ## The feedback
 Read `.ghostrail/feedback.md`. It contains the new comments (author and time),
-newest work last. Treat it as the review to act on.
+newest work last, and, when a human queued a fix for a failing CI check, a
+section naming the checks that failed. Treat it as the review to act on.
 <!-- /ghostrail:managed -->
 
 ## What to do

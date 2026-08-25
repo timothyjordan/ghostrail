@@ -9,9 +9,12 @@ import {
   type GitHost,
   type OpenPr,
   type PrComment,
+  type PrStatus,
   gitStageAllArgs,
+  hasFailingCheck,
 } from "../publish/githost.js";
 import { type EventSink, emitEvent } from "../store/events.js";
+import type { CiFixQueueStore } from "./ci-fix-queue.js";
 import { resolveConflictsAndMergeSafely } from "./merge.js";
 import { findExistingRunId } from "./run-id.js";
 import type { RunLookup } from "./run-row.js";
@@ -45,6 +48,13 @@ export interface RespondDeps {
   /** Optional tracker source; when set, the respond pass also folds in new
    * tracker (e.g. Linear) comments on the PR's issue, not just PR comments. */
   source?: Source;
+  /**
+   * Optional CI-fix request queue. When set, a PR a human queued (via the board
+   * or dashboard's "Fix CI" button) is picked up even with no fresh comments,
+   * as long as its live PR status still shows a failing check. Omitted, every
+   * PR is handled exactly as it was before this queue existed.
+   */
+  ciFixQueue?: CiFixQueueStore;
   /** Host path to the composed Claude profile, staged into the workspace. */
   claudeProfileDir?: string;
   logger?: Logger;
@@ -89,10 +99,59 @@ export interface RespondResult {
   summary?: string;
 }
 
+/**
+ * Whether a queued CI-fix request is still worth attempting this tick, and the
+ * live status that made that call, when it is.
+ */
+interface CiFixRequest {
+  actionable: boolean;
+  status?: PrStatus;
+}
+
+const NOT_ACTIONABLE: CiFixRequest = { actionable: false };
+
 /** Render fresh human comments into the feedback document the agent reads. */
 export function renderFeedback(comments: readonly PrComment[]): string {
   const blocks = comments.map((c) => `> from @${c.author} at ${c.createdAt}\n\n${c.body.trim()}`);
   return `# New feedback to address\n\n${blocks.join("\n\n---\n\n")}\n`;
+}
+
+/**
+ * The failing checks on a queued PR, rendered into the same feedback document
+ * `renderFeedback` writes to. One line per check: its name, its conclusion, and
+ * its URL when it has one. Checks that are not failing (per {@link
+ * hasFailingCheck}'s rule) are omitted; a caller only calls this once it has
+ * already confirmed at least one check qualifies.
+ */
+export function renderCiFailureFeedback(status: PrStatus): string {
+  const failing = status.checks.filter(
+    (check) => check.conclusion !== undefined && check.conclusion !== "success",
+  );
+  const lines = failing.map((check) => {
+    const url = check.url === undefined ? "" : ` (${check.url})`;
+    return `- ${check.name}: ${check.conclusion}${url}`;
+  });
+  return `# CI failure to fix\n\nThe following checks failed on this PR:\n\n${lines.join("\n")}\n`;
+}
+
+/** The failing check names, for the announcement comment and log lines. */
+function failingCheckNames(status: PrStatus): string[] {
+  return status.checks
+    .filter((check) => check.conclusion !== undefined && check.conclusion !== "success")
+    .map((check) => check.name);
+}
+
+/**
+ * The comment ghostrail posts (to the PR, and to the tracker issue when one is
+ * known) when it picks up a queued CI-fix request, before it runs the agent.
+ * Always carries the marker (via {@link markedComment} for GitHub, and
+ * automatically for the tracker via `Source.comment`), so it reads as the
+ * "already being handled" notice the human clicking "Fix CI" is for: nobody
+ * needs to also leave a comment asking for the same fix.
+ */
+export function ciFixAnnouncement(status: PrStatus): string {
+  const names = failingCheckNames(status).join(", ");
+  return `Attempting a fix for the failing CI check(s): ${names}.`;
 }
 
 /**
@@ -129,11 +188,20 @@ export async function respondTick(
   const prs = await deps.host.listOpenPrs(config.label);
   logger.info(`respond: ${prs.length} open ${config.label} PR(s)`);
 
-  // Fresh comments are read once per PR, up front, so the merge-command check
-  // below and the flow it dispatches to never re-fetch or re-filter them.
+  // A PR that closed or merged since it was queued can never be picked up
+  // through the loop below (it iterates `prs`, which is already open-only), so
+  // its entry would otherwise wait forever.
+  if (deps.ciFixQueue !== undefined) {
+    await sweepCiFixQueue(deps.ciFixQueue, prs, logger);
+  }
+
+  // Fresh comments and any queued CI-fix request are read once per PR, up
+  // front, so the merge-command check below and the flow it dispatches to
+  // never re-fetch or re-filter them.
   const withFresh = await mapWithConcurrency(prs, config.guardrails.concurrency, async (pr) => ({
     pr,
     fresh: await freshCommentsFor(deps, config, pr, logger),
+    ci: await resolveCiFixRequest(deps, pr, logger),
   }));
 
   const mergeRequests = withFresh.filter(({ fresh }) => fresh.some((c) => isMergeCommand(c.body)));
@@ -152,7 +220,7 @@ export async function respondTick(
   const normalResults = await mapWithConcurrency(
     normal,
     config.guardrails.concurrency,
-    ({ pr, fresh }) => respondToPrSafely(deps, config, pr, fresh, logger),
+    ({ pr, fresh, ci }) => respondToPrSafely(deps, config, pr, fresh, ci, logger),
   );
 
   const byNumber = new Map(
@@ -185,6 +253,98 @@ async function freshCommentsFor(
   });
 }
 
+/** Drop any queued PR number that is no longer open; best-effort, never throws. */
+async function sweepCiFixQueue(
+  queue: CiFixQueueStore,
+  prs: readonly OpenPr[],
+  logger: Logger,
+): Promise<void> {
+  const open = new Set(prs.map((pr) => pr.number));
+  try {
+    const queued = await queue.list();
+    await Promise.all(queued.filter((n) => !open.has(n)).map((n) => queue.remove(n)));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn(`respond: could not sweep the CI-fix queue: ${message}`);
+  }
+}
+
+/**
+ * Whether `pr` has a queued CI-fix request worth attempting this tick.
+ *
+ * A request that cannot be confirmed (the queue itself, or the live PR status,
+ * could not be read) is treated as not actionable for this tick and left
+ * queued for the next one — never dropped on an error that might be transient.
+ * A request that can be confirmed but whose checks are no longer failing is
+ * dequeued immediately: there is nothing left to attempt.
+ */
+async function resolveCiFixRequest(
+  deps: RespondDeps,
+  pr: OpenPr,
+  logger: Logger,
+): Promise<CiFixRequest> {
+  if (deps.ciFixQueue === undefined) return NOT_ACTIONABLE;
+
+  let queued: boolean;
+  try {
+    queued = await deps.ciFixQueue.has(pr.number);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn(`respond #${pr.number}: could not read the CI-fix queue: ${message}`);
+    return NOT_ACTIONABLE;
+  }
+  if (!queued) return NOT_ACTIONABLE;
+
+  let status: PrStatus;
+  try {
+    status = await deps.host.getPrStatus(pr.number);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn(`respond #${pr.number}: could not check CI status for a queued fix: ${message}`);
+    return NOT_ACTIONABLE;
+  }
+  if (!hasFailingCheck(status.checks)) {
+    try {
+      await deps.ciFixQueue.remove(pr.number);
+    } catch {
+      // best-effort
+    }
+    return NOT_ACTIONABLE;
+  }
+  return { actionable: true, status };
+}
+
+/**
+ * Announce a CI-fix attempt on the PR and, when the branch resolves to a
+ * tracker issue and a source is configured, on that issue too. Both carry the
+ * ghostrail marker (the GitHub one explicitly, the tracker one automatically),
+ * so a later tick's `selectNewComments` still ignores them as its own, and a
+ * human sees the fix is already in flight before leaving a duplicate request.
+ * The tracker post is best-effort, matching `listTrackerComments`; the GitHub
+ * post is not, since it is the announcement that matters most for this PR.
+ */
+async function announceCiFix(
+  deps: RespondDeps,
+  pr: OpenPr,
+  status: PrStatus,
+  logger: Logger,
+): Promise<void> {
+  const body = ciFixAnnouncement(status);
+  await deps.host.postComment(pr.number, markedComment(body));
+
+  if (deps.source === undefined) return;
+  const issueId = extractIssueId(pr.headBranch);
+  if (issueId === undefined) return;
+  try {
+    await deps.source.comment({ id: issueId, title: `issue ${issueId}`, url: pr.url }, body);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn(
+      `respond #${pr.number}: could not post the CI-fix announcement to ${issueId}: ${message}`,
+    );
+  }
+}
+
 /**
  * `respondToPr`, guaranteed not to throw.
  *
@@ -199,10 +359,11 @@ async function respondToPrSafely(
   config: RespondConfig,
   pr: OpenPr,
   fresh: readonly PrComment[],
+  ci: CiFixRequest,
   logger: Logger,
 ): Promise<RespondResult> {
   try {
-    return await respondToPr(deps, config, pr, fresh, logger);
+    return await respondToPr(deps, config, pr, fresh, ci, logger);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn(`respond #${pr.number}: ${message}`);
@@ -240,9 +401,10 @@ async function respondToPr(
   config: RespondConfig,
   pr: OpenPr,
   fresh: readonly PrComment[],
+  ci: CiFixRequest,
   logger: Logger,
 ): Promise<RespondResult> {
-  if (fresh.length === 0) {
+  if (fresh.length === 0 && !ci.actionable) {
     return { prNumber: pr.number, state: "noop" };
   }
 
@@ -279,6 +441,10 @@ async function respondToPr(
       });
     }
 
+    if (ci.actionable && ci.status !== undefined) {
+      await announceCiFix(deps, pr, ci.status, logger);
+    }
+
     workspace = await deps.backend.provision({
       repoPath: deps.repoPath,
       baseBranch: pr.headBranch,
@@ -287,7 +453,13 @@ async function respondToPr(
       ...(deps.image === undefined ? {} : { image: deps.image }),
       ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
     });
-    await writeWorkspaceFile(deps.backend, workspace, FEEDBACK_PATH, renderFeedback(fresh));
+    // Only a section for what actually applies: a queued PR with no fresh
+    // comments (the common case) gets just the CI section, not an empty
+    // "New feedback to address" heading with nothing under it.
+    const sections: string[] = [];
+    if (fresh.length > 0) sections.push(renderFeedback(fresh));
+    if (ci.actionable && ci.status !== undefined) sections.push(renderCiFailureFeedback(ci.status));
+    await writeWorkspaceFile(deps.backend, workspace, FEEDBACK_PATH, sections.join("\n"));
 
     const outcome = await deps.agent.run({
       backend: deps.backend,
@@ -323,6 +495,17 @@ async function respondToPr(
 
     const mark = latestTimestamp(fresh);
     if (mark !== undefined) await deps.watermarks.set(pr.number, mark);
+    // Only once this attempt actually reached a terminal outcome: an entry
+    // left behind by a thrown error below is retried next tick, the same way
+    // a fetch failure in `resolveCiFixRequest` leaves it queued rather than
+    // dropping a request nothing was ever attempted for.
+    if (ci.actionable && deps.ciFixQueue !== undefined) {
+      try {
+        await deps.ciFixQueue.remove(pr.number);
+      } catch {
+        // best-effort
+      }
+    }
     return result;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

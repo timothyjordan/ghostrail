@@ -8,6 +8,7 @@ import { repoStateDir } from "../global/state-dir.js";
 import { readNextTickAt } from "../loop/next-tick.js";
 import { readLog } from "../loop/tick-log.js";
 import type { PrStatus } from "../publish/githost.js";
+import type { CiFixQueueStore } from "../respond/ci-fix-queue.js";
 import { MERGE_COMMAND_PHRASE } from "../respond/select.js";
 import type { RunRow } from "../store/events.js";
 import { FileStore } from "../store/file-store.js";
@@ -79,6 +80,17 @@ export interface DashboardDeps {
    * unavailable, rather than failing or refusing to start.
    */
   prStatus?(entry: Ghostrail, prNumber: number): Promise<PrStatus>;
+  /**
+   * Where a "Fix CI" click queues a PR number for that ghostrail's next
+   * respond tick. Resolved through the entry, the same as `store` and
+   * `prStatus`: the dashboard spans repos, and a PR number means nothing
+   * without knowing which one. Async, like `prStatus` and unlike `store`,
+   * because building it means resolving the ghostrail's state directory, which
+   * `defaultStateDir` cannot always do synchronously. Without it,
+   * `/api/queue-ci-fix` refuses the request rather than claiming a request it
+   * cannot actually queue.
+   */
+  ciFixQueue?(entry: Ghostrail): Promise<CiFixQueueStore>;
   /**
    * Post the resolve-conflicts-and-merge trigger comment to a PR in one
    * ghostrail's repo, the way `/api/merge` does for the review page's and the
@@ -281,6 +293,33 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
             error: error instanceof Error ? error.message : String(error),
           });
         }
+      }
+
+      if (route.kind === "queueCiFix") {
+        if (req.method !== "POST") return sendJson(res, 405, { error: "use POST" });
+        // Same hygiene the `watch` write route already applies: a mutating
+        // route refuses a request that looks like a cross-origin form post.
+        if (isCrossOriginWrite(req.headers)) {
+          return sendJson(res, 403, { error: "cross-origin writes are refused" });
+        }
+        const query = parseDetailQuery(url.searchParams, "run");
+        if (query === undefined) {
+          return sendJson(res, 400, { error: "expected ?path=<ghostrail path>&run=<id>" });
+        }
+        const entry = entries.find((e) => e.path === query.path);
+        if (entry === undefined) {
+          return sendJson(res, 404, { error: "no registered ghostrail at that path" });
+        }
+        const row = await (await storeFor(deps, entry)).getRun(query.value);
+        if (row === undefined) return sendJson(res, 404, { error: "not found" });
+        if (row.prNumber === undefined) {
+          return sendJson(res, 404, { error: "no pull request for this run" });
+        }
+        if (deps.ciFixQueue === undefined) {
+          return sendJson(res, 503, { error: "this dashboard cannot queue a CI fix" });
+        }
+        await (await deps.ciFixQueue(entry)).add(row.prNumber);
+        return sendJson(res, 200, { queued: true });
       }
 
       if (route.kind === "runs") {
