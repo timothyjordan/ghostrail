@@ -53,11 +53,12 @@ All notable changes to ghostrail are documented here. The format follows
   screen, so a particular run can be linked to.
 
   Both the review page and the main dashboard's twirl-down panel gain a "resolve
-  conflicts and merge" button. It posts an unmarked comment carrying that literal
-  phrase to the run's PR, exactly as a human typing it would, so the next
-  `respond` or `watch` tick does the real work through the existing merge flow.
-  The button says the comment was posted, never that a merge happened, because at
-  that moment none has.
+  conflicts and merge" button. It posts a comment on the run's PR carrying the
+  trigger phrase, worded the way a human typing the instruction would word it and
+  deliberately carrying no ghostrail marker, so the next `respond` or `watch`
+  tick reads it as fresh human feedback and does the real work through the
+  existing merge flow. The button says the comment was posted, never that a merge
+  happened, because at that moment none has.
 
 - **A repo's config and prompts can live entirely outside the repo.** `init`
   scaffolded `ghostrail.toml` and `prompts/*.md` into the repo it configures,
