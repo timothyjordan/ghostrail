@@ -12,6 +12,8 @@ import { DEFAULT_CONTAINER_IMAGE } from "../backend/docker.js";
 import { spawnCollect } from "../backend/proc.js";
 import type { ExecOptions, ExecResult } from "../backend/types.js";
 import type { BackendKind, EligibleFilter } from "../config/schema.js";
+import { GhHost } from "../publish/gh.js";
+import { GHOSTRAIL_MARKER } from "../publish/githost.js";
 import {
   ELIGIBLE_ISSUES_QUERY,
   LINEAR_ENDPOINT,
@@ -169,4 +171,39 @@ export async function probeLinearAuth(
     return { kind: "error", message };
   }
   return { kind: "ok" };
+}
+
+/**
+ * The distinct authors of comments on open factory PRs that the respond pass
+ * would act on: not already ignored, and not ghostrail's own marked comments.
+ * Lowercased and deduped, so it lines up with the resolved ignore list.
+ *
+ * Best-effort: any `gh` failure yields an empty list, because doctor reporting
+ * "nothing to filter" is a far better outcome than doctor failing over a
+ * diagnostic probe.
+ */
+export async function probePrCommentAuthors(options: {
+  repoPath: string;
+  label: string;
+  ignored: readonly string[];
+  repoSlug?: string;
+}): Promise<string[]> {
+  const runner = (args: readonly string[]): Promise<ExecResult> =>
+    spawnCollect(["gh", ...args], { cwd: options.repoPath });
+  const host = new GhHost(runner, options.repoSlug);
+  const ignored = new Set(options.ignored.map((author) => author.toLowerCase()));
+  const authors = new Set<string>();
+  try {
+    for (const pr of await host.listOpenPrs(options.label)) {
+      for (const comment of await host.listComments(pr.number)) {
+        const author = comment.author.toLowerCase();
+        if (ignored.has(author)) continue;
+        if (comment.body.includes(GHOSTRAIL_MARKER)) continue;
+        authors.add(author);
+      }
+    }
+  } catch {
+    return [];
+  }
+  return [...authors];
 }

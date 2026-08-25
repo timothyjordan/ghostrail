@@ -24,7 +24,17 @@ import { parseDashboardRoute } from "../../src/dashboard/routes.js";
  */
 
 /** Every kind the spec's union allows. */
-const KINDS = ["page", "ghostrails", "watch", "prStatus", "artifact", "notfound"] as const;
+const KINDS = [
+  "page",
+  "review",
+  "ghostrails",
+  "watch",
+  "prStatus",
+  "artifact",
+  "runs",
+  "merge",
+  "notfound",
+] as const;
 
 /** The exact route table the acceptance criteria spell out. */
 const ROUTES: ReadonlyArray<readonly [string, string]> = [
@@ -32,6 +42,8 @@ const ROUTES: ReadonlyArray<readonly [string, string]> = [
   ["/api/watch", "watch"],
   ["/api/pr-status", "prStatus"],
   ["/api/artifact", "artifact"],
+  ["/api/runs", "runs"],
+  ["/api/merge", "merge"],
 ];
 
 describe("parseDashboardRoute: the route table", () => {
@@ -54,6 +66,29 @@ describe("parseDashboardRoute: the route table", () => {
       expect(pathname.split("/")[1]).toBe("api");
     }
   });
+});
+
+describe("parseDashboardRoute: the review page", () => {
+  it("maps /review to the review route", () => {
+    expect(parseDashboardRoute("/review")).toEqual({ kind: "review" });
+  });
+
+  it("maps a trailing-slash /review/ to the review route", () => {
+    expect(parseDashboardRoute("/review/")).toEqual({ kind: "review" });
+  });
+
+  // A missing leading slash is the same "empty segments are noise" rule the
+  // other routes already follow (see "api/artifact" below).
+  it("reads a leading-slash-less 'review' as the review route too", () => {
+    expect(parseDashboardRoute("review")).toEqual({ kind: "review" });
+  });
+
+  it.each(["/review/x", "/api/review", "/reviews", "/Review"])(
+    "treats %o as notfound, not review",
+    (pathname) => {
+      expect(parseDashboardRoute(pathname)).toEqual({ kind: "notfound" });
+    },
+  );
 });
 
 describe("parseDashboardRoute: the root", () => {

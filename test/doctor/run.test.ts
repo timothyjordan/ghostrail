@@ -79,6 +79,7 @@ describe("runDoctor", () => {
       "config",
       "prompt:agent.prompt",
       "gate",
+      "respond:ignore-authors",
       "backend",
       "claude-profile",
       "credential:claude-auth",

@@ -11,6 +11,7 @@ import {
   checkLinearCredential,
   checkLinearProbe,
   checkPrompt,
+  checkRespondIgnoreAuthors,
   classifyCredential,
   scriptNameOf,
   unresolvedGateCommands,
@@ -388,5 +389,54 @@ describe("checkHistory", () => {
     ]);
     expect(check.status).toBe("warn");
     expect(check.detail).toContain("no error was recorded");
+  });
+});
+
+/**
+ * Oracle: specs/respond-comment-filtering.spec.md (TJ-1667), "Doctor".
+ */
+describe("checkRespondIgnoreAuthors", () => {
+  it("passes and names what is being ignored", () => {
+    const check = checkRespondIgnoreAuthors({
+      ignored: ["linear", "codecov"],
+      sourceHasKnownBot: true,
+      unfilteredAuthors: [],
+    });
+    expect(check.status).toBe("pass");
+    expect(check.detail).toContain("linear");
+    expect(check.detail).toContain("codecov");
+    expect(check.fix).toBeUndefined();
+  });
+
+  it("warns when a source with a known bot is ignoring nothing, and names the key to set", () => {
+    const check = checkRespondIgnoreAuthors({
+      ignored: [],
+      sourceHasKnownBot: true,
+      unfilteredAuthors: [],
+    });
+    expect(check.status).toBe("warn");
+    expect(check.fix).toContain("ignore_authors");
+  });
+
+  it("warns when open PRs carry comments respond would act on, naming those authors", () => {
+    const check = checkRespondIgnoreAuthors({
+      ignored: [],
+      sourceHasKnownBot: false,
+      unfilteredAuthors: ["dependabot", "codecov"],
+    });
+    expect(check.status).toBe("warn");
+    expect(check.detail).toContain("dependabot");
+    expect(check.detail).toContain("codecov");
+    expect(check.fix).toContain("dependabot");
+  });
+
+  it("passes when there is nothing to filter and nothing was seen", () => {
+    const check = checkRespondIgnoreAuthors({
+      ignored: [],
+      sourceHasKnownBot: false,
+      unfilteredAuthors: [],
+    });
+    expect(check.status).toBe("pass");
+    expect(check.fix).toBeUndefined();
   });
 });

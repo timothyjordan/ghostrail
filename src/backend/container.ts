@@ -3,6 +3,7 @@ import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
+import { attachToBranch, checkoutNewArgs, originUrlArgs, setOriginArgs } from "./attach.js";
 import {
   CONTAINER_GIT_IDENTITY,
   CONTAINER_PROFILE_DIR,
@@ -98,43 +99,33 @@ export class ContainerBackend implements Backend {
         cloneOpts,
       );
       if (clone.exitCode !== 0) throw new Error(`git clone failed: ${clone.stderr.trim()}`);
-      // "create" makes a new branch off the base; "attach" checks out an existing branch.
-      const checkoutArgs =
-        spec.mode === "attach"
-          ? ["checkout", spec.branch]
-          : ["checkout", "-B", spec.branch, spec.baseBranch];
-      const branch = await spawnCollect(["git", "-C", hostClone, ...checkoutArgs]);
-      if (branch.exitCode !== 0) throw new Error(`git checkout failed: ${branch.stderr.trim()}`);
 
-      // Cloning from a local path leaves `origin` pointing at that path, which
-      // does not exist inside the container, so the publish step's push dies with
-      // "does not appear to be a git repository". Carry the source repo's own
-      // origin over instead; the image's gh credential helper authenticates it
-      // from the forwarded token. When `repoPath` is already a URL this `git -C`
-      // fails and the clone's origin is left exactly as it is.
-      const sourceOrigin = await spawnCollect([
-        "git",
-        "-C",
-        spec.repoPath,
-        "remote",
-        "get-url",
-        "origin",
-      ]);
+      // Repoint `origin` before the checkout, not after: attach mode fetches
+      // the branch from it, and cloning from a local path leaves origin on that
+      // path, which has the branch only as a remote-tracking ref (if at all).
+      //
+      // It has to happen regardless, because that path does not exist inside
+      // the container, so the publish step's push would die with "does not
+      // appear to be a git repository". The image's gh credential helper
+      // authenticates the real URL from the forwarded token. When `repoPath` is
+      // already a URL this `git -C` fails and origin is left exactly as it is.
+      const sourceOrigin = await spawnCollect(originUrlArgs(spec.repoPath));
       const originUrl = sourceOrigin.exitCode === 0 ? sourceOrigin.stdout.trim() : "";
       if (originUrl !== "" && originUrl !== spec.repoPath) {
-        const setUrl = await spawnCollect([
-          "git",
-          "-C",
-          hostClone,
-          "remote",
-          "set-url",
-          "origin",
-          originUrl,
-        ]);
+        const setUrl = await spawnCollect(setOriginArgs(hostClone, originUrl));
         if (setUrl.exitCode !== 0) {
           throw new Error(`git remote set-url origin failed: ${setUrl.stderr.trim()}`);
         }
       }
+
+      // "create" makes a new branch off the base; "attach" checks out one that
+      // already exists, which means fetching it (see ./attach.ts for why a bare
+      // checkout is not enough).
+      const branch =
+        spec.mode === "attach"
+          ? await attachToBranch(hostClone, spec.branch)
+          : await spawnCollect(checkoutNewArgs(hostClone, spec.branch, spec.baseBranch));
+      if (branch.exitCode !== 0) throw new Error(`git checkout failed: ${branch.stderr.trim()}`);
 
       const run = await docker(dockerRunArgs(name, image));
       if (run.exitCode !== 0) throw new Error(`docker run failed: ${run.stderr.trim()}`);
