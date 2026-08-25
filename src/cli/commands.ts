@@ -103,6 +103,7 @@ import { appendLog } from "../loop/tick-log.js";
 import { watchLoop } from "../loop/watch.js";
 import { GhHost, parseRepoSlug } from "../publish/gh.js";
 import { resolveIgnoredAuthors } from "../respond/authors.js";
+import { FileCiFixQueueStore } from "../respond/ci-fix-queue.js";
 import { respondTick } from "../respond/respond.js";
 import {
   GLOBAL_SECRETS_FILE,
@@ -817,6 +818,10 @@ export async function cmdBoard(
       bind: flags.bind,
       gitHost,
       control: fileControl(store.dir),
+      // Same directory `buildRespondDeps` resolves for this repo and config
+      // (`stateDirFor`), so a "Fix CI" click here is what the next
+      // `ghostrail respond` tick actually reads.
+      ciFixQueue: new FileCiFixQueueStore(join(store.dir, "ci-fix-queue.json")),
       ...(flags.token === undefined ? {} : { token: flags.token }),
       ...(unauthenticated ? { allowNoToken: true } : {}),
     });
@@ -910,6 +915,11 @@ function dashboardDeps(env: CommandEnv, manager: ServiceManager): DashboardDeps 
     // whole dashboard, with PR status reported as unavailable.
     prStatus: async (entry, prNumber) =>
       new GhHost(repoGhRunner(entry.path), await slugFor(entry)).getPrStatus(prNumber),
+    // The same directory `buildRespondDeps` resolves for this repo and
+    // config, so a "Fix CI" click here is what that ghostrail's next
+    // `ghostrail respond` tick actually reads.
+    ciFixQueue: async (entry) =>
+      new FileCiFixQueueStore(join(await defaultStateDir(entry), "ci-fix-queue.json")),
     // Posts the same trigger comment a human typing "resolve conflicts and
     // merge" by hand would; the next respond pass does the actual work (see
     // specs/dashboard-review-mode.spec.md). A machine with no `gh` and no

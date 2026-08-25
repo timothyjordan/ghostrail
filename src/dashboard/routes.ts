@@ -14,6 +14,7 @@ export type DashboardRoute =
   | { kind: "watch" }
   | { kind: "prStatus" }
   | { kind: "artifact" }
+  | { kind: "queueCiFix" }
   | { kind: "runs" }
   | { kind: "merge" }
   | { kind: "log" }
@@ -37,6 +38,7 @@ export function parseDashboardRoute(pathname: string): DashboardRoute {
   // these stay two-segment routes like the others. See `parseDetailQuery`.
   if (parts[1] === "pr-status") return { kind: "prStatus" };
   if (parts[1] === "artifact") return { kind: "artifact" };
+  if (parts[1] === "queue-ci-fix") return { kind: "queueCiFix" };
   if (parts[1] === "runs") return { kind: "runs" };
   if (parts[1] === "merge") return { kind: "merge" };
   if (parts[1] === "log") return { kind: "log" };
