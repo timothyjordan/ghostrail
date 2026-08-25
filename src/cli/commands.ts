@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { access, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import process from "node:process";
@@ -54,7 +54,7 @@ import {
   replaceEntry,
   upsert,
 } from "../global/registry.js";
-import { canonicalRepoId, localRepoId } from "../global/repo-id.js";
+import { canonicalRepoId, localRepoId, repoKey } from "../global/repo-id.js";
 import { GlobalStore, resolveGlobalDir } from "../global/store.js";
 import { isTempPath } from "../global/tempdir.js";
 import {
@@ -71,9 +71,15 @@ import {
   missingSignals,
   repoPathFor,
 } from "../init/drift.js";
+import {
+  GREENROOM_POINTER_FILE,
+  parseGreenroomPointer,
+  resolveGreenroomDir,
+} from "../init/greenroom.js";
 import { mergeRegions, parseRegions, regionHashes } from "../init/regions.js";
 import {
   type FileStatus,
+  MANIFEST_FILE,
   classify,
   hashContent,
   mergeManifest,
@@ -180,6 +186,46 @@ function makeLogger(streams: CommandStreams, secrets: readonly string[]): Logger
 interface LoadedConfig {
   config: GhostrailConfig;
   globalStore: GlobalStore;
+  /**
+   * Host directory the config was actually read from, set only when that is
+   * outside `flags.repo` (a greenroom directory). See
+   * specs/greenroom-compatibility.spec.md.
+   */
+  promptSourceDir?: string;
+}
+
+/**
+ * The effective `ghostrail.toml` path for a repo: the repo's own file if it
+ * has one, else wherever its `.ghostrail-config` pointer file names, else
+ * undefined. Used for status/metadata reads that only ever look at the
+ * repo's default config, never an explicit `--config`.
+ */
+async function resolveConfigPath(repo: string): Promise<string | undefined> {
+  const local = join(repo, "ghostrail.toml");
+  if (await pathExists(local)) return local;
+  const pointerRaw = await readIfPresent(join(repo, GREENROOM_POINTER_FILE));
+  if (pointerRaw === undefined) return undefined;
+  const pointer = parseGreenroomPointer(pointerRaw);
+  if (pointer === undefined) return undefined;
+  const external = join(resolveGreenroomDir(repo, pointer), "ghostrail.toml");
+  return (await pathExists(external)) ? external : undefined;
+}
+
+/**
+ * The config path `flags` name: an explicit `--config` wins outright, and a
+ * relative default that resolves inside the repo is used as-is (the common
+ * case). Only the untouched default (`ghostrail.toml`, absent from the repo)
+ * falls through to `resolveConfigPath`'s `.ghostrail-config` lookup, so an
+ * explicit but wrong `--config` still fails exactly as it did before.
+ */
+async function configPathForFlags(flags: CommandFlags): Promise<string> {
+  if (isAbsolute(flags.config)) return flags.config;
+  const local = join(flags.repo, flags.config);
+  if (flags.config === "ghostrail.toml" && !(await pathExists(local))) {
+    const resolved = await resolveConfigPath(flags.repo);
+    if (resolved !== undefined) return resolved;
+  }
+  return local;
 }
 
 /**
@@ -191,7 +237,7 @@ async function loadConfig(
   streams: CommandStreams,
   env: CommandEnv,
 ): Promise<LoadedConfig | undefined> {
-  const configPath = isAbsolute(flags.config) ? flags.config : join(flags.repo, flags.config);
+  const configPath = await configPathForFlags(flags);
   let repoToml: string;
   try {
     repoToml = await readFile(configPath, "utf8");
@@ -215,7 +261,16 @@ async function loadConfig(
     }
     return undefined;
   }
-  return { config: parsed.value, globalStore };
+  // Only set when the config actually used lives outside the repo: the
+  // default (in-repo) case must read the agent's prompt from the provisioned
+  // workspace exactly as it always has.
+  const configDir = resolve(dirname(configPath));
+  const promptSourceDir = configDir === resolve(flags.repo) ? undefined : configDir;
+  return {
+    config: parsed.value,
+    globalStore,
+    ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
+  };
 }
 
 /**
@@ -276,7 +331,7 @@ async function prepareLoop(
   const secrets = await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return undefined;
-  const { config, globalStore } = loaded;
+  const { config, globalStore, promptSourceDir } = loaded;
 
   const linearApiKey = env.LINEAR_API_KEY;
   if (linearApiKey === undefined || linearApiKey.length === 0) {
@@ -308,6 +363,7 @@ async function prepareLoop(
       ...(env.GHOSTRAIL_SELF_LOGINS === undefined ? {} : { env: env.GHOSTRAIL_SELF_LOGINS }),
     }),
     ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
+    ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
     ...(repoSlug === undefined ? {} : { repoSlug }),
     logger: makeLogger(streams, secrets),
   };
@@ -499,7 +555,7 @@ export async function cmdTriage(
   const secrets = await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return 1;
-  const { config, globalStore } = loaded;
+  const { config, globalStore, promptSourceDir } = loaded;
   if (config.triage === undefined) {
     streams.err("no [triage] section in the config; add one to use `ghostrail triage`\n");
     return 1;
@@ -529,6 +585,7 @@ export async function cmdTriage(
     lock,
     globalStore,
     ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
+    ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
     logger: makeLogger(streams, secrets),
   });
 
@@ -548,7 +605,7 @@ export async function cmdRespond(
   const secrets = await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return 1;
-  const { config } = loaded;
+  const { config, promptSourceDir } = loaded;
 
   const linearApiKey = env.LINEAR_API_KEY ?? "";
   // The union of the source kind's built-in bots, `[respond].ignore_authors`,
@@ -580,6 +637,7 @@ export async function cmdRespond(
     lock: { acquire: async () => true, release: async () => {} },
     selfLogins,
     ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
+    ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
     ...(repoSlug === undefined ? {} : { repoSlug }),
     logger: makeLogger(streams, secrets),
   });
@@ -898,7 +956,7 @@ export type GhostrailHealth = "ok" | "no config" | "missing";
 /** Check one registered path without trusting the registry's own claims. */
 export async function ghostrailHealth(path: string): Promise<GhostrailHealth> {
   if (!(await pathExists(path))) return "missing";
-  return (await pathExists(join(path, "ghostrail.toml"))) ? "ok" : "no config";
+  return (await resolveConfigPath(path)) !== undefined ? "ok" : "no config";
 }
 
 /** `ghostrail ls`: the ghostrails this account knows about. */
@@ -946,7 +1004,8 @@ function ghostrailExecPath(): string {
 
 /** A ghostrail's configured agent timeout, for the unit's stop timeout. */
 async function agentTimeoutMs(repo: string): Promise<number> {
-  const raw = await readIfPresent(join(repo, "ghostrail.toml"));
+  const configPath = await resolveConfigPath(repo);
+  const raw = configPath === undefined ? undefined : await readIfPresent(configPath);
   if (raw !== undefined) {
     const parsed = parseConfig(raw);
     if (parsed.ok) return parsed.value.guardrails.timeoutMs;
@@ -1481,7 +1540,8 @@ function globalStoreFor(env: CommandEnv): GlobalStore {
 
 /** A ghostrail's display name: `[factory].name`, else the directory. */
 async function ghostrailName(repo: string): Promise<string> {
-  const raw = await readIfPresent(join(repo, "ghostrail.toml"));
+  const configPath = await resolveConfigPath(repo);
+  const raw = configPath === undefined ? undefined : await readIfPresent(configPath);
   if (raw !== undefined) {
     const parsed = parseConfig(raw);
     if (parsed.ok && parsed.value.factory.name.length > 0) return parsed.value.factory.name;
@@ -1529,7 +1589,9 @@ async function resolveRepoId(path: string): Promise<string> {
  * the checkout's origin.
  */
 async function configAt(repo: string): Promise<GhostrailConfig | undefined> {
-  const raw = await readIfPresent(join(repo, "ghostrail.toml"));
+  const configPath = await resolveConfigPath(repo);
+  if (configPath === undefined) return undefined;
+  const raw = await readIfPresent(configPath);
   if (raw === undefined) return undefined;
   const parsed = parseConfig(raw);
   return parsed.ok ? parsed.value : undefined;
@@ -1811,12 +1873,48 @@ async function applyTemplateUpdate(
 }
 
 /**
- * `ghostrail init <template> [--repo <path>] [--force|--diff|--update] [--register]`:
- * scaffold `ghostrail.toml` and `prompts/` from a quickstart template. Safe for a
- * fresh OR an existing repo: existing files are left untouched (skipped) unless
- * `--force` is given. `--diff` reports drift instead of writing anything, and
- * `--update` takes the template changes this repo never edited while naming what
- * a customized file is missing.
+ * Where `--greenroom` scaffolds when no path is given: `<global config
+ * dir>/greenroom/<repo key>`, the same identity-derived key `stateDirFor`
+ * already uses, so a bare `--greenroom` needs no path and a second run on a
+ * machine that already knows this repo lands in the same place.
+ */
+async function defaultGreenroomDir(repo: string, env: CommandEnv): Promise<string> {
+  const globalDir = resolveGlobalDir(
+    { GHOSTRAIL_HOME: env.GHOSTRAIL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
+    homedir(),
+  );
+  const repoId = await resolveRepoId(repo);
+  return join(globalDir, "greenroom", repoKey(repoId));
+}
+
+/**
+ * Remove a repo's own copy of a plain `init`'s scaffold, now superseded by a
+ * greenroom directory: the scaffolded files themselves, the provenance
+ * manifest, and a `prompts/` directory only if scaffolding left it empty
+ * (something else living there is left alone).
+ */
+async function removeLocalScaffold(repo: string, rels: readonly string[]): Promise<void> {
+  for (const rel of rels) {
+    await rm(join(repo, rel), { force: true });
+  }
+  await rm(join(repo, MANIFEST_FILE), { force: true });
+  try {
+    await rmdir(join(repo, "prompts"));
+  } catch {
+    // Non-empty, or never existed: leave it exactly as it is.
+  }
+}
+
+/**
+ * `ghostrail init <template> [--repo <path>] [--force|--diff|--update|--greenroom [<path>]] [--register]`:
+ * scaffold `ghostrail.toml` and `prompts/` from a quickstart template. Safe for
+ * a fresh OR an existing repo: existing files are left untouched (skipped)
+ * unless `--force` is given. `--diff` reports drift instead of writing
+ * anything, `--update` takes the template changes this repo never edited while
+ * naming what a customized file is missing, and `--greenroom` scaffolds into a
+ * directory outside the repo instead of into it (see
+ * specs/greenroom-compatibility.spec.md), converting an existing plain `init`
+ * in place when the repo already has one.
  *
  * Registration is skipped, not just the write, when the target looks like a
  * temp directory (TJ-1654); `--register` registers it anyway.
@@ -1833,6 +1931,8 @@ export async function cmdInit(
   let diff = false;
   let update = false;
   let register = false;
+  let greenroom = false;
+  let greenroomPath: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = argv[i + 1];
@@ -1847,6 +1947,12 @@ export async function cmdInit(
       update = true;
     } else if (arg === "--register") {
       register = true;
+    } else if (arg === "--greenroom") {
+      greenroom = true;
+      if (next !== undefined && !next.startsWith("-")) {
+        greenroomPath = next;
+        i++;
+      }
     } else if (arg !== undefined && !arg.startsWith("-")) {
       template ??= arg;
     }
@@ -1854,7 +1960,7 @@ export async function cmdInit(
 
   if (template === undefined || !(TEMPLATES as readonly string[]).includes(template)) {
     streams.err(
-      `usage: ghostrail init <template> [--repo <path>] [--force|--diff|--update] [--register]\ntemplates: ${TEMPLATES.join(", ")}\n`,
+      `usage: ghostrail init <template> [--repo <path>] [--force|--diff|--update|--greenroom [<path>]] [--register]\ntemplates: ${TEMPLATES.join(", ")}\n`,
     );
     return 1;
   }
@@ -1866,6 +1972,13 @@ export async function cmdInit(
     // --force overwrites customizations and --diff writes nothing, so neither
     // has a sensible ordering against --update. Refuse rather than pick one.
     streams.err("init: --update cannot be combined with --force or --diff\n");
+    return 1;
+  }
+  if (greenroom && (update || diff)) {
+    // --update and --diff both compare against the template this CLI ships;
+    // where the resulting files land is an orthogonal question, and combining
+    // them is refused rather than guessing an order.
+    streams.err("init: --greenroom cannot be combined with --update or --diff\n");
     return 1;
   }
 
@@ -1891,6 +2004,10 @@ export async function cmdInit(
     }
   }
 
+  const configRoot = greenroom
+    ? resolve(greenroomPath ?? (await defaultGreenroomDir(repo, env)))
+    : repo;
+
   const written: string[] = [];
   const skipped: string[] = [];
   // Baselines for the files this run actually wrote. A skipped file gets no
@@ -1913,11 +2030,12 @@ export async function cmdInit(
     regionBaselines[key] = regionHashes(parsed.regions);
   };
 
+  const rels = await scaffoldFiles(srcDir);
   try {
-    const existing = await readManifest(repo);
-    for (const rel of await scaffoldFiles(srcDir)) {
+    const existing = await readManifest(configRoot);
+    for (const rel of rels) {
       const key = manifestKey(rel);
-      const to = join(repo, rel);
+      const to = join(configRoot, rel);
       const content = await readFile(join(srcDir, rel), "utf8");
       const templateHash = hashContent(content);
 
@@ -1943,7 +2061,7 @@ export async function cmdInit(
       recordRegions(key, content);
     }
     await writeManifest(
-      repo,
+      configRoot,
       mergeManifest(existing, template, VERSION, baselines, regionBaselines),
     );
   } catch (error) {
@@ -1951,13 +2069,28 @@ export async function cmdInit(
     return 1;
   }
 
-  streams.out(`initialized ${template} in ${repo}: wrote ${written.length} file(s)`);
+  streams.out(`initialized ${template} in ${configRoot}: wrote ${written.length} file(s)`);
   if (skipped.length > 0) {
     streams.out(
       `, kept ${skipped.length} existing (${skipped.join(", ")}; use --force to overwrite)`,
     );
   }
   streams.out("\n");
+
+  if (greenroom) {
+    // A repo set up before switching to a greenroom (or by a plain `init`
+    // moments ago) has its own copies now superseded by configRoot: this is
+    // the "switch to it later" path, distinguished from "from the start" only
+    // by whether there was anything here to remove.
+    await removeLocalScaffold(repo, rels);
+    await writeFile(join(repo, GREENROOM_POINTER_FILE), `${configRoot}\n`, "utf8");
+    streams.out(`wrote ${join(repo, GREENROOM_POINTER_FILE)}, pointing at ${configRoot}\n`);
+    streams.out(
+      "this repo's config and prompts now live outside it; keep that pointer file out of\n" +
+        "version control (it is host-specific), the same as .ghostrail.env\n",
+    );
+  }
+
   await registerGhostrail(repo, env, streams, register);
   streams.out(await initNextStepsHint(env, cwd));
   return 0;

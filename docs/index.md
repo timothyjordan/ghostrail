@@ -203,6 +203,62 @@ ghostrail secrets-setup --write    # create or top up, then edit
 Values never appear in output: the command reports key names only, and run logs
 redact secret values.
 
+## Keeping config and prompts out of the repo (greenroom)
+
+`ghostrail.toml` and `prompts/` normally live in the repo they configure, which
+is a leak for a public repo: the prompts describe how the factory works, and
+the config can name a tracker team or project. `--greenroom` scaffolds them
+into a directory outside the repo instead:
+
+```bash
+ghostrail init code --greenroom             # a per-repo directory you manage
+ghostrail init code --greenroom ~/my-greenroom-repo   # or one of your own choosing
+```
+
+It writes a small pointer file, `.ghostrail-config`, at the repo root, and
+`run`/`watch`/`respond`/`triage`/`start` all follow it automatically, with
+no `--config` flag needed. Keep `.ghostrail-config` out of version control; it is
+host-specific, the same as `.ghostrail.env`. Ghostrail does not create or push
+a git repository at the greenroom directory itself; manage that however you
+manage any other private repo.
+
+Running `ghostrail init code --greenroom` again on a repo already set up the
+plain way converts it in place: the repo's own `ghostrail.toml` and `prompts/`
+are removed once their content is safely scaffolded into the greenroom
+directory.
+
+### Using this with Greenroom
+
+The name comes from [Greenroom](https://github.com/jesserobbins/greenroom) by
+Jesse Robbins, a skill that keeps private design docs, drafts, and review notes
+in a private repo sitting beside the public one. Greenroom lays a project out as
+two sibling repos under a plain parent folder:
+
+```
+~/src/myproject/
+├── myproject-public/     # the repo ghostrail runs in
+└── myproject-private/    # the green room
+```
+
+If you already work that way, point `--greenroom` at a directory inside the
+private repo, and the factory's config and prompts land in source control you
+already have:
+
+```bash
+cd ~/src/myproject/myproject-public
+ghostrail init code --greenroom ../myproject-private/ghostrail
+```
+
+`init` records that as an absolute path in `.ghostrail-config`. To make the
+pointer work on any machine that uses the same layout, edit it to the
+repo-relative form (`../myproject-private/ghostrail`): a pointer that is not
+absolute resolves against the repo, so `..` reaches its sibling.
+
+The two tools do not overlap and neither needs the other installed. Greenroom
+manages the private repo and the writing that goes in it. Ghostrail only reads a
+`ghostrail.toml` and a `prompts/` directory from wherever you point it, and does
+not care what else lives there.
+
 ## Global artifacts
 
 Shared references (writing guidelines, formats, strategy) live once in your

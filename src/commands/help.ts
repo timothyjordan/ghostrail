@@ -27,7 +27,7 @@ export const COMMANDS: readonly CommandHelp[] = [
     name: "init",
     summary: "Scaffold a repo from a template (code, content)",
     detail:
-      "Writes ghostrail.toml and the prompts into a repo, skipping anything that already exists. Pick code for a code repo gated by CI, or content for a writing repo with no code gate. Afterwards, run /ghostrail customize in your coding agent to tailor the prompts and gate commands to the codebase. Later, when a ghostrail release improves a template, `--update` carries what it can into your repo: files you never edited, plus the managed regions inside prompts you did edit, leaving your own wording alone. Whatever it cannot merge, it names.",
+      "Writes ghostrail.toml and the prompts into a repo, skipping anything that already exists. Pick code for a code repo gated by CI, or content for a writing repo with no code gate. Afterwards, run /ghostrail customize in your coding agent to tailor the prompts and gate commands to the codebase. Later, when a ghostrail release improves a template, `--update` carries what it can into your repo: files you never edited, plus the managed regions inside prompts you did edit, leaving your own wording alone. Whatever it cannot merge, it names. `--greenroom` scaffolds into a directory outside the repo instead, for a repo whose config and prompts should never end up in its own (possibly public) git history; run it again on a repo already set up the plain way to move it there.",
     usage: "ghostrail init <template> [options]",
     options: [
       "  -C, --repo <path>     Repo to scaffold into (default: cwd)",
@@ -36,6 +36,8 @@ export const COMMANDS: readonly CommandHelp[] = [
       "                        managed regions of prompts you did, and name the",
       "                        rest",
       "      --force           Overwrite existing files (destroys your edits)",
+      "      --greenroom [path]  Scaffold outside the repo (default: a per-repo",
+      "                        directory in your global config dir)",
     ],
   },
   {

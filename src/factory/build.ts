@@ -58,6 +58,12 @@ export interface BuildContext {
   /** ghostrail Claude profile dir; when set the agent runs against it, not the user's config. */
   claudeProfileDir?: string;
   /**
+   * Host directory the config in use was actually read from, when that is
+   * outside `repoPath` (a greenroom directory). Set, the agent reads its
+   * prompt file from here instead of from the provisioned workspace.
+   */
+  promptSourceDir?: string;
+  /**
    * `owner/repo` for `gh` to target explicitly. Needed when the host has no
    * checkout (fully-ephemeral runs) or the branch was pushed from a container.
    */
@@ -135,7 +141,7 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
     source: buildSource(config, ctx),
     backend,
-    agent: new ClaudeCodeAgent(ctx.claudeProfileDir),
+    agent: new ClaudeCodeAgent(ctx.claudeProfileDir, ctx.promptSourceDir),
     gate: new CommandGate(),
     publisher,
     lock: ctx.lock,
@@ -171,7 +177,7 @@ export function buildTriageDeps(config: GhostrailConfig, ctx: BuildContext): Tri
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
     source,
     backend: buildBackend(config),
-    agent: new ClaudeCodeAgent(ctx.claudeProfileDir),
+    agent: new ClaudeCodeAgent(ctx.claudeProfileDir, ctx.promptSourceDir),
     lock: ctx.lock,
     // Same store the fix loop writes to, so a triage pass shows up on the
     // board and the dashboard alongside the runs (TJ-1666).
@@ -194,7 +200,7 @@ export function buildRespondDeps(
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
     host,
     backend,
-    agent: new ClaudeCodeAgent(ctx.claudeProfileDir),
+    agent: new ClaudeCodeAgent(ctx.claudeProfileDir, ctx.promptSourceDir),
     watermarks: new FileWatermarkStore(join(ctx.stateDir, "watermarks.json")),
     baseBranch: config.factory.baseBranch,
     // Fold in tracker (Linear) comments too, not just PR comments.
