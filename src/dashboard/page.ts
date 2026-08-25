@@ -1,4 +1,5 @@
 import { IN_PROGRESS_STATE } from "../store/events.js";
+import { VERSION } from "../version.js";
 
 /**
  * The dashboard page. Inline, like the board's, so the package ships one file
@@ -22,6 +23,7 @@ export const DASHBOARD_PAGE_HTML = `<!doctype html>
   body { font: 15px/1.5 ui-sans-serif, system-ui, sans-serif; margin: 2rem auto; max-width: 72rem; padding: 0 1rem; }
   h1 { font-size: 1.3rem; margin: 0 0 .25rem; }
   .sub { opacity: .7; margin: 0 0 1.5rem; }
+  .ver { opacity: .5; font-size: .6em; font-weight: 400; margin-left: .5rem; }
   .gr { border: 1px solid color-mix(in oklab, currentColor 20%, transparent); border-radius: 8px; padding: .9rem 1rem; margin-bottom: .75rem; }
   .top { display: flex; align-items: baseline; gap: .6rem; flex-wrap: wrap; }
   .name { font-weight: 600; }
@@ -53,7 +55,7 @@ export const DASHBOARD_PAGE_HTML = `<!doctype html>
   .merge-btn { font: inherit; }
   .merge-status { font-size: .85em; opacity: .8; }
 </style>
-<h1>ghostrails</h1>
+<h1>ghostrails <span class="ver">v${VERSION}</span></h1>
 <p class="sub">The checkbox is what <code>ghostrail start</code> should bring up. The pill beside it is what is running right now.</p>
 <div id="list">loading…</div>
 <script>

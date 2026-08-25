@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { DASHBOARD_PAGE_HTML } from "../../src/dashboard/page.js";
 import type { RunRow } from "../../src/store/events.js";
 import { IN_PROGRESS_STATE } from "../../src/store/index.js";
+import { VERSION } from "../../src/version.js";
 
 /**
  * The dashboard page's script, run in a vm over a DOM stub.
@@ -287,5 +288,21 @@ describe("the dashboard page's in-progress label", () => {
 
   it("never falls back to a bare '?' for a run's state", () => {
     expect(DASHBOARD_PAGE_HTML).not.toContain('r.state || "?"');
+  });
+});
+
+/**
+ * The version label (TJ-1673), spec'd in
+ * `specs/dashboard-version-label.spec.md`.
+ *
+ * This reads the page source rather than driving it: the claim is that the
+ * running ghostrail's own version is baked into the static markup, not
+ * something the page's client-side script computes.
+ */
+describe("the dashboard page's version label", () => {
+  it("renders the ghostrail version next to the heading", () => {
+    expect(DASHBOARD_PAGE_HTML).toContain(
+      `<h1>ghostrails <span class="ver">v${VERSION}</span></h1>`,
+    );
   });
 });
