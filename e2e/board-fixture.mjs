@@ -41,6 +41,9 @@ const ROWS = [
     runId: "11111111-0000-0000-0000-000000000001",
     itemId: "TJ-100",
     title: "Ship the merged one",
+    // One row carries the tracker URL, so the item link has something to
+    // point at and the rows without it still show plain text (TJ-1653).
+    url: "https://linear.app/o/issue/TJ-100",
     kind: "issue",
     state: "done",
     backend: "container",

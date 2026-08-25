@@ -152,6 +152,7 @@ exists.
   row that already has a `prNumber`.
 - The respond pass and its own comment-posting: this change only affects what
   the board can display about a run's own row; it does not add new events to
-  the store for respond-pass activity.
+  the store for respond-pass activity. (Superseded by TJ-1653: the respond pass
+  now emits its own run events — see `dashboard-updates.spec.md`.)
 - Token authentication: the new route is gated exactly like the others,
   through the same `options.token` check in `handle`.

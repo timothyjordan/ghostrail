@@ -47,7 +47,7 @@ const ctx: BuildContext = {
 
 describe("buildRespondDeps prompt selection", () => {
   it("uses the respond section's own prompt while keeping agent kind + allowedTools", () => {
-    const config = makeConfig({ respond: { prompt: "prompts/respond.md" } });
+    const config = makeConfig({ respond: { prompt: "prompts/respond.md", ignoreAuthors: [] } });
     const result = buildRespondDeps(config, ctx);
 
     expect(result.config.agent.prompt).toBe("prompts/respond.md");
