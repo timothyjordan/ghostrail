@@ -7,7 +7,7 @@ import { branchName } from "../loop/branch.js";
 import { writeCommentThread } from "../loop/comments.js";
 import { mapWithConcurrency } from "../loop/concurrency.js";
 import type { Agent, Lock, Logger, TriageSource, WorkItem } from "../loop/ports.js";
-import type { EventSink, RunEvent } from "../store/events.js";
+import { type EventSink, type RunEvent, TRIAGE_RUN_KIND } from "../store/events.js";
 import { type TriageResult, applyTriagePlan } from "./apply.js";
 import { parseTriagePlan } from "./plan.js";
 
@@ -72,8 +72,12 @@ async function recordOutcome(
  * The `kind` a triage row carries, so the board can tell which pass produced
  * it. The fix loop sets no kind, so an absent one keeps meaning "fix loop"
  * and no row already in a store changes meaning.
+ *
+ * Defined in `src/store/events.ts`, next to the rest of `RunRow`'s
+ * vocabulary, and re-exported here so nothing importing it from this module
+ * changes.
  */
-export const TRIAGE_RUN_KIND = "triage";
+export { TRIAGE_RUN_KIND };
 
 /** What a finished triage item is worth saying on its row, or undefined for noop. */
 export function triageSummary(result: TriageResult): string | undefined {
