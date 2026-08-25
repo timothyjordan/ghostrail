@@ -49,6 +49,20 @@ function loadDetailBodyHtml(): (row: RunRow) => string {
   return vm.runInContext("detailBodyHtml", ctx);
 }
 
+/** `rowHtml` out of the same page script, for the summary-line claims. */
+function loadRowHtml(): (row: RunRow) => string {
+  const script = /<script>([\s\S]*?)<\/script>/.exec(PAGE_HTML)?.[1];
+  if (script === undefined) throw new Error("the page has no script block");
+  const stubEl = () => ({ innerHTML: "", addEventListener: () => {}, checked: false });
+  const ctx = vm.createContext({
+    document: { getElementById: () => stubEl(), querySelector: () => null },
+    fetch: async () => ({ ok: true, json: async () => [] }),
+    setInterval: () => {},
+  });
+  vm.runInContext(script, ctx);
+  return vm.runInContext("rowHtml", ctx);
+}
+
 function row(partial: Partial<RunRow> = {}): RunRow {
   return {
     schemaVersion: 1,
@@ -72,5 +86,41 @@ describe("detailBodyHtml", () => {
     const html = loadDetailBodyHtml()(row({ finishedAt: undefined }));
     expect(html).toContain(", still running");
     expect(html).not.toContain(", finished");
+  });
+});
+
+/**
+ * Oracle: TJ-1676. A failed row's reason belongs on the summary line, not only
+ * behind a twirl nobody thinks to click.
+ */
+describe("rowHtml: the failure reason on the summary line", () => {
+  it("shows the error for a failed run without expanding anything", () => {
+    const html = loadRowHtml()(
+      row({ state: "failed", error: "git checkout failed: pathspec did not match" }),
+    );
+    expect(html).toContain("git checkout failed: pathspec did not match");
+  });
+
+  it("adds nothing for a run that carries no error", () => {
+    const html = loadRowHtml()(row({ state: "done", summary: "shipped it" }));
+    expect(html).not.toContain("row-err");
+  });
+
+  it("truncates a long error but keeps the whole thing on hover", () => {
+    const long = "x".repeat(400);
+    const html = loadRowHtml()(row({ state: "failed", error: long }));
+    expect(html).toContain("…");
+    expect(html).toContain(`title='${long}'`);
+  });
+
+  it("flattens a multi-line error onto one line", () => {
+    const html = loadRowHtml()(row({ state: "failed", error: "line one\nline two" }));
+    expect(html).toContain("line one line two");
+  });
+
+  it("escapes an error so it cannot inject markup into the table", () => {
+    const html = loadRowHtml()(row({ state: "failed", error: "<img src=x onerror=alert(1)>" }));
+    expect(html).not.toContain("<img");
+    expect(html).toContain("&lt;img");
   });
 });

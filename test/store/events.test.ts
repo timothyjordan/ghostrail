@@ -450,3 +450,45 @@ describe("agent_finished totals", () => {
     expect(row.costUsd).toBe(1.5);
   });
 });
+
+/**
+ * Oracle: TJ-1676. A row that a later pass continues (TJ-1665) must not claim
+ * both the earlier pass's success and the latest pass's failure.
+ */
+describe("an outcome replaces the row's account of itself", () => {
+  const outcome = (over: Partial<RunEvent> = {}): RunEvent =>
+    ({ type: "outcome", runId: "r1", ts: 1, state: "done", ...over }) as RunEvent;
+
+  it("drops the previous pass's summary when the latest pass failed", () => {
+    let row = applyEvent(emptyRow("r1"), outcome({ state: "done", summary: "shipped the thing" }));
+    row = applyEvent(row, outcome({ ts: 2, state: "failed", error: "git checkout failed" }));
+
+    expect(row.state).toBe("failed");
+    expect(row.error).toBe("git checkout failed");
+    expect(row.summary).toBeUndefined();
+  });
+
+  it("drops a previous error when the latest pass succeeded", () => {
+    let row = applyEvent(emptyRow("r1"), outcome({ state: "failed", error: "boom" }));
+    row = applyEvent(row, outcome({ ts: 2, state: "responded", summary: "addressed feedback" }));
+
+    expect(row.state).toBe("responded");
+    expect(row.summary).toBe("addressed feedback");
+    expect(row.error).toBeUndefined();
+  });
+
+  it("leaves a single run's summary exactly as it was", () => {
+    const row = applyEvent(emptyRow("r1"), outcome({ summary: "shipped the thing" }));
+    expect(row).toMatchObject({ state: "done", summary: "shipped the thing" });
+    expect(row.error).toBeUndefined();
+  });
+
+  it("says nothing rather than something stale when an outcome carries neither", () => {
+    let row = applyEvent(emptyRow("r1"), outcome({ state: "done", summary: "shipped" }));
+    row = applyEvent(row, outcome({ ts: 2, state: "noop" }));
+
+    expect(row.state).toBe("noop");
+    expect(row.summary).toBeUndefined();
+    expect(row.error).toBeUndefined();
+  });
+});

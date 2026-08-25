@@ -189,6 +189,12 @@ export function applyEvent(row: RunRow, event: RunEvent): RunRow {
       break;
     case "outcome":
       next.state = event.state;
+      // The latest outcome replaces the row's account of itself rather than
+      // layering on top of it. On a row a later pass continues (TJ-1665) the
+      // old behavior left the previous pass's success summary sitting next to
+      // the new failure's error, so the row claimed both at once (TJ-1676).
+      next.summary = undefined;
+      next.error = undefined;
       if (event.error !== undefined) next.error = event.error;
       if (event.summary !== undefined) next.summary = event.summary;
       if (event.failureKind !== undefined) next.failureKind = event.failureKind;

@@ -164,7 +164,10 @@ describe("the dashboard page", () => {
   it("leaves the item as plain text when the run has no url", () => {
     page.ctx.render([ghostrail([row({ url: undefined })])]);
     const html = page.html();
-    expect(html).toContain("<td>Fix the thing</td>");
+    // Not an exact cell match: a failed row also carries its error on the
+    // summary line (TJ-1676). The claim is that the item is not a link.
+    expect(html).toContain("<td>Fix the thing<");
+    expect(html).not.toContain(">Fix the thing</a>");
   });
 
   it("opens every link that leaves the dashboard in a new tab (TJ-1653)", () => {
