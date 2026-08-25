@@ -4,6 +4,120 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.19.0] - 2026-08-25
+
+### Added
+
+- **`watch` runs the whole factory, not just the fix queue.** `ghostrail start`
+  installs a service that runs `watch`, and `watch` ticked the fix queue and
+  nothing else. Respond and triage each needed their own schedule, which nothing
+  provided, so on a machine set up the documented way they never ran at all: a
+  review comment was never folded back into its branch, a `resolve conflicts and
+  merge` comment was never acted on, and the triage queue never moved (TJ-1664).
+
+  One loop still, one `--interval`, one pause control, one global lock. Each tick
+  runs the fix queue, then any other pass that is due, one at a time. Sequential
+  on purpose: the fix loop and triage take the same lock, so running them
+  together would mean one of them logging "another tick holds the lock" on most
+  ticks instead of doing its work.
+
+  `[respond].every` (default `"5m"`) and `[triage].every` (default `"30m"`) set
+  each pass's own interval, and either accepts `"off"` to leave a pass out of the
+  watch loop while keeping the command usable by hand. A pass is scheduled only
+  when its config section is present, so a config with neither is unchanged. A
+  pass that has never run is due immediately, which is what picks up work left
+  waiting while the machine was off. A pass that throws is logged, does not stop
+  the other passes, and still stamps its last-run time, so a pass that fails fast
+  cannot spend money in a retry loop.
+
+- **Triage passes appear on the board and the dashboard.** `src/triage/` emitted
+  no run events at all, so a pass that decomposed an issue and created sub-issues
+  left no trace on either surface: no row while it ran, no record of what it
+  cost, no sign when it failed (TJ-1666).
+
+  It now emits `claimed`, `provisioned`, `agent_finished`, and `outcome`, one row
+  per triaged item. No `pr_opened`, since it opens none, and no `gate_step`, since
+  it runs no gate. The `claimed` event sets `kind: "triage"`, the first use of a
+  `RunRow` field that existed and was set by nobody; both detail panels already
+  render it, so a triage row is labelled without a renderer change. The fix loop
+  still sets no kind, so every row already in a store keeps its meaning. The
+  outcome's summary names what the split produced, because a triage row has no PR
+  link to speak for it.
+
+### Changed
+
+- **A respond pass continues the row its item already has.** Respond took a fresh
+  run id per pass, and a row is a fold over one run id's events, so a PR through
+  three rounds of review feedback read as four unrelated runs sitting beside each
+  other, one of which happened to have opened the PR (TJ-1665).
+
+  It now reuses the run id of the row whose `prNumber` matches and emits only what
+  adds information. It deliberately never re-emits `claimed` onto an existing row,
+  which would overwrite the row's real item id and title with respond's own
+  (`PR-123`, `respond to PR #123`) and lose the identity of the item the row is
+  about. With no row to continue (a PR opened by hand, or one whose run predates
+  the store) it mints an id and emits the full sequence, so respond is never
+  invisible. The row's `kind` is left alone: the row still belongs to the pass
+  that created it, and the `responded` state is what says respond touched it.
+
+  This revises a decision 0.18.0 shipped one release ago. The conflict-resolving
+  merge pass took its own run id and its own `PR-<n>-merge` item id to stay
+  distinct from the comment-answering pass on the same PR. A row per pass is what
+  this change exists to undo, and resolving conflicts before a merge is the last
+  thing that happens to an item rather than a separate item, so it continues the
+  row too. The `PR-<n>-merge` item id is still set when that pass has to create a
+  row.
+
+- **A run row's cost is the item's total, not its last agent run's.** Applying an
+  `agent_finished` event overwrote `costUsd`, `tokensIn`, and `tokensOut`. On a
+  continued row that meant a respond pass's cost replacing the fix run's. They
+  accumulate now. This is a no-op for every row written until today, since a
+  fix-loop or triage run emits exactly one such event, and on a continued row it
+  makes the field mean what it always should have.
+
+  Respond also emits `agent_finished` at all now, which it never did, so a
+  respond pass no longer runs an agent and spends money that shows up nowhere.
+
+### Fixed
+
+- **Respond acted on the Linear bot's linkback comments.** A comment was ignored
+  only if it carried ghostrail's hidden marker or its author was in
+  `GHOSTRAIL_SELF_LOGINS`, an environment variable read in exactly one place,
+  with no config key, no default, no validation, and no mention in any
+  documentation (TJ-1667).
+
+  The Linear GitHub integration posts a linkback comment on every factory PR
+  whose body is the issue's own description. It carries no marker and matched no
+  default, so respond read it as a human asking for work and handed the agent the
+  issue description as if it were review feedback, once per open PR. Every
+  Linear-backed factory hit this on its first respond pass. Left unfixed, the
+  scheduling change above would have done it unattended, on a timer.
+
+  The ignore list is now the union of the source kind's built-in bots, the new
+  `[respond].ignore_authors` config key, and the environment variable, which keeps
+  working. A `linear` source ignores `linear` whether or not anyone configures it,
+  and the union only ever adds, so nothing can un-ignore a built-in. `ghostrail
+  init` seeds the key in both templates, and it is documented in the README config
+  reference, `docs/index.md`, and the example config. `ghostrail doctor` gains a
+  `respond:ignore-authors` check that warns when open factory PRs carry comments
+  respond would act on, naming the authors, since the fix is to add exactly those
+  logins.
+
+### Notes
+
+Each claim above was checked against `main` rather than against the PR
+description, per the hazard recorded in the 0.16.0 notes. One was corrected while
+writing: the triage `kind` needs no renderer change, because the board and the
+dashboard detail panels already render `RunRow.kind` when a row carries one.
+
+The units added here were tested through testbotpro by clean subagents that never
+saw the implementation, in adversarial and seeded property mode. No candidate bug
+survived triage. One property failed and was triaged as a test defect rather than
+a code defect: it asserted `duePasses` never mutates its input via
+`structuredClone` plus `toStrictEqual`, and fast-check yields null-prototype
+objects while `structuredClone` returns one carrying `Object.prototype`, so the
+two differ on the prototype before the function under test is called at all.
+
 ## [0.18.0] - 2026-08-24
 
 ### Added
