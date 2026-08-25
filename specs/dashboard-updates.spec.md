@@ -29,6 +29,13 @@ Two things stood in the way:
 
 ### The respond pass writes to the run store (`src/respond/respond.ts`)
 
+> **Partly superseded by TJ-1665** (specs/respond-continues-its-run-row.spec.md).
+> A respond pass now reuses the `runId` of the row the PR already has, so it
+> continues that row instead of opening one per pass, and it emits `claimed`
+> and `pr_opened` only when there is no such row. It also emits
+> `agent_finished`, which this spec did not call for. Everything below still
+> describes the no-existing-row case exactly.
+
 - `RespondDeps` gains an optional `events?: EventSink`, mirroring `LoopDeps`.
   Omitted, `respondTick` records nothing, exactly like today.
 - For a PR with fresh comments to act on, `respondToPr` emits, in order:

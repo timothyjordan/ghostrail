@@ -16,7 +16,7 @@ import {
   renderConflictInstruction,
   respondTick,
 } from "../../src/respond/index.js";
-import type { RunEvent } from "../../src/store/index.js";
+import { type RunEvent, type RunRow, emptyRow } from "../../src/store/index.js";
 
 const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false };
 
@@ -432,5 +432,57 @@ describe("respondTick: the merge pass writes to the run store", () => {
 
     expect(results[0]).toMatchObject({ state: "responded" });
     expect(merged).toEqual([7]);
+  });
+});
+
+/**
+ * Oracle: specs/respond-continues-its-run-row.spec.md (TJ-1665), "The
+ * conflict-resolving merge pass".
+ */
+describe("the merge pass continues the row its item already has", () => {
+  const priorRow = (): RunRow => ({
+    ...emptyRow("run-that-opened-the-pr"),
+    itemId: "TJ-42",
+    title: "the original issue",
+    prNumber: 7,
+    prUrl: "http://x/7",
+    state: "done",
+    startedAt: 1000,
+    finishedAt: 2000,
+  });
+
+  function withStore(rows: readonly RunRow[]): { deps: RespondDeps; events: RunEvent[] } {
+    const { host } = fakeHost([trigger()], [PR]);
+    // Same HEAD before and after: nothing to merge, so the pass goes straight
+    // to merging the PR and the events are the ones under test.
+    const { backend } = fakeBackend((cmd) =>
+      cmd[0] === "git" && cmd[1] === "rev-parse" ? { ...ok, stdout: "abc123" } : ok,
+    );
+    const { deps: d, events } = depsWithEvents(host, backend, { status: "noop" });
+    return { deps: { ...d, runs: { listRuns: async () => [...rows] } }, events };
+  }
+
+  it("reuses the run id of the row that opened the PR", async () => {
+    const { deps: d, events } = withStore([priorRow()]);
+    await respondTick(d, config);
+
+    expect(events.length).toBeGreaterThan(0);
+    for (const event of events) expect(event.runId).toBe("run-that-opened-the-pr");
+  });
+
+  it("does not re-emit claimed onto a row that already has one", async () => {
+    const { deps: d, events } = withStore([priorRow()]);
+    await respondTick(d, config);
+
+    expect(events.some((e) => e.type === "claimed")).toBe(false);
+    expect(events.some((e) => e.type === "outcome")).toBe(true);
+  });
+
+  it("still opens its own labelled row when the PR has none", async () => {
+    const { deps: d, events } = withStore([]);
+    await respondTick(d, config);
+
+    const claimed = events.find((e) => e.type === "claimed");
+    expect(claimed && "itemId" in claimed ? claimed.itemId : undefined).toBe("PR-7-merge");
   });
 });

@@ -105,7 +105,22 @@ command"; `fail` means "confirmed broken, fix it".
    further — this is best-effort resolution, not a shell-execution simulator,
    and a false failure here is worse than a missed one.
 
-4. **Backend** (`backend`). For `[backend].kind = "local-worktree"` (or any
+4. **Respond comment filter** (`respond:ignore-authors`). Whether the respond
+   pass is filtering the bots that comment on its PRs, per
+   specs/respond-comment-filtering.spec.md. `pass` when the resolved ignore
+   list (built-ins + `[respond].ignore_authors` + `GHOSTRAIL_SELF_LOGINS`) is
+   non-empty, naming what is ignored. `warn` when it is empty and the source
+   kind has a known bot, fix: set `[respond].ignore_authors`. `warn` when it is
+   empty and open factory PRs carry comments from authors that are neither the
+   user nor ghostrail, naming those authors, since the fix is to add exactly
+   those logins. `pass` when it is empty with nothing seen to filter.
+
+   The authors are discovered by listing open factory PRs and their comments
+   through `gh`, so the probe is skipped (yielding an empty list, hence the
+   quiet `pass`) under `--quick`, when no GitHub token is set, or when the list
+   is already non-empty and the check would pass regardless.
+
+5. **Backend** (`backend`). For `[backend].kind = "local-worktree"` (or any
    non-container kind), `pass`: no image is needed. For `"container"`:
    - When `--quick` skips these probes, the check is `warn` and says so rather
      than silently passing (see "Probes and `--quick`" below).
@@ -124,7 +139,7 @@ command"; `fail` means "confirmed broken, fix it".
      to, so if it is not built locally, provisioning cannot succeed.
    - Otherwise (docker reachable, a configured image present locally) `pass`.
 
-5. **Claude profile** (`claude-profile`). When no ghostrail Claude profile exists
+6. **Claude profile** (`claude-profile`). When no ghostrail Claude profile exists
    (`resolveClaudeProfile` finds nothing), `pass`, noting runs use the operator's
    own `~/.claude`. When one exists:
    - Its detail always notes that a run redirects `HOME` (and `CLAUDE_CONFIG_DIR`)
@@ -140,7 +155,7 @@ command"; `fail` means "confirmed broken, fix it".
      does not actually carry is worth surfacing again.
    - `pass` otherwise.
 
-6. **Credentials** (`credential:claude-auth`, `credential:linear`,
+7. **Credentials** (`credential:claude-auth`, `credential:linear`,
    `credential:github`). Presence/shape only (no network yet — see the probe
    checks below), computed after applying the same secrets-file precedence
    every other command uses (`.ghostrail.env` > global `secrets.env` > ambient
@@ -160,7 +175,7 @@ command"; `fail` means "confirmed broken, fix it".
      set (publish will fail with nothing to open a PR with); `fail` when either
      is set to an empty/whitespace value; `pass` otherwise.
 
-7. **Claude auth probe** (`probe:claude-auth`). Only meaningful when
+8. **Claude auth probe** (`probe:claude-auth`). Only meaningful when
    `credential:claude-auth` is not already `fail` for "neither set". Runs a
    trivial `claude -p` prompt **in the configured backend**, not on the host:
    for `kind = "container"` this means inside the configured image (a healthy
@@ -176,14 +191,14 @@ command"; `fail` means "confirmed broken, fix it".
      response text, itself passed through the same redaction as every other
      command's stdout.
 
-8. **Linear auth probe** (`probe:linear-auth`). Only run when
+9. **Linear auth probe** (`probe:linear-auth`). Only run when
    `credential:linear` is not already `fail`. Sends one cheap authenticated
    GraphQL query (`{ viewer { id } }`) to the Linear API with the configured
    key. A `401`/unauthorized response is `fail`, fix "generate a new key at
    Linear Settings > Security & Access". A network or other error is `fail`
    with the error text. Success is `pass`. Never includes the key value.
 
-9. **Recent history** (`history`). Reads this repo's run store
+10. **Recent history** (`history`). Reads this repo's run store
    (`.factory/events.ndjson`, resolved the same way `status`/`board` resolve
    it). An absent or empty store is `pass`, with a detail that says plainly
    that there is no history yet — explicitly not implying the setup is healthy,
@@ -206,8 +221,9 @@ mistaken for a clean bill of health.
 ### Ordering and output
 
 `DoctorReport.checks` is in a fixed order: config, prompts (in `agent`,
-`respond`, `triage` order), gate, backend, claude-profile, credentials (claude,
-linear, github order), probes (claude, linear), history.
+`respond`, `triage` order), gate, respond comment filter, backend,
+claude-profile, credentials (claude, linear, github order), probes (claude,
+linear), history.
 
 `renderDoctorText` prints one line per check (`<glyph> <label>: <detail>`, plus
 a trailing ` — fix: <fix>` when the check carries one), in that order, followed

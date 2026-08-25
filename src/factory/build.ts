@@ -173,6 +173,9 @@ export function buildTriageDeps(config: GhostrailConfig, ctx: BuildContext): Tri
     backend: buildBackend(config),
     agent: new ClaudeCodeAgent(ctx.claudeProfileDir),
     lock: ctx.lock,
+    // Same store the fix loop writes to, so a triage pass shows up on the
+    // board and the dashboard alongside the runs (TJ-1666).
+    events: new FileStore(ctx.stateDir),
     ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
@@ -186,6 +189,7 @@ export function buildRespondDeps(
 ): { deps: RespondDeps; config: RespondConfig } {
   const backend = buildBackend(config);
   const host = new GhHost(ctx.ghRunner ?? repoGhRunner(ctx.repoPath), ctx.repoSlug);
+  const respondStore = new FileStore(ctx.stateDir);
   const deps: RespondDeps = {
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
     host,
@@ -195,7 +199,10 @@ export function buildRespondDeps(
     baseBranch: config.factory.baseBranch,
     // Fold in tracker (Linear) comments too, not just PR comments.
     source: buildSource(config, ctx),
-    events: new FileStore(ctx.stateDir),
+    // One store, read and written: the sink records the pass, and the lookup
+    // finds the row the item already has so the pass continues it (TJ-1665).
+    events: respondStore,
+    runs: respondStore,
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
   };

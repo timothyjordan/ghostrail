@@ -12,6 +12,7 @@ import {
   commitAndPush,
   markedComment,
 } from "./respond.js";
+import { findExistingRunId } from "./run-id.js";
 import { latestTimestamp } from "./select.js";
 
 /**
@@ -145,27 +146,32 @@ async function resolveConflictsAndMerge(
   logger: Logger,
 ): Promise<RespondResult> {
   // This is a respond pass like any other: it provisions a workspace and runs
-  // an agent, so it gets a row on the board and the dashboard while it runs and
-  // once it lands (TJ-1653). Its own `itemId` keeps it distinct from the
-  // comment-answering pass on the same PR.
-  const runId = randomUUID();
+  // an agent, so it belongs on the board and the dashboard while it runs and
+  // once it lands (TJ-1653). Like the comment-answering pass it continues the
+  // row the item already has rather than opening one beside it (TJ-1665):
+  // resolving conflicts and merging is the last thing that happens to that
+  // item, not a separate item.
+  const existingRunId = await findExistingRunId(deps, pr, logger);
+  const runId = existingRunId ?? randomUUID();
   let workspace: Workspace | undefined;
   try {
-    await emitEvent(deps.events, {
-      type: "claimed",
-      runId,
-      ts: Date.now(),
-      itemId: `PR-${pr.number}-merge`,
-      title: `resolve conflicts with ${deps.baseBranch} for PR #${pr.number}`,
-      url: pr.url,
-    });
-    await emitEvent(deps.events, {
-      type: "pr_opened",
-      runId,
-      ts: Date.now(),
-      prNumber: pr.number,
-      prUrl: pr.url,
-    });
+    if (existingRunId === undefined) {
+      await emitEvent(deps.events, {
+        type: "claimed",
+        runId,
+        ts: Date.now(),
+        itemId: `PR-${pr.number}-merge`,
+        title: `resolve conflicts with ${deps.baseBranch} for PR #${pr.number}`,
+        url: pr.url,
+      });
+      await emitEvent(deps.events, {
+        type: "pr_opened",
+        runId,
+        ts: Date.now(),
+        prNumber: pr.number,
+        prUrl: pr.url,
+      });
+    }
 
     workspace = await deps.backend.provision({
       repoPath: deps.repoPath,

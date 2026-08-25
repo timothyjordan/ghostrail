@@ -388,3 +388,46 @@ describe("emitEvent", () => {
     await expect(emitEvent(sink, event)).resolves.toBeUndefined();
   });
 });
+
+/**
+ * Oracle: specs/respond-continues-its-run-row.spec.md (TJ-1665), "Cost
+ * accumulates".
+ */
+describe("agent_finished totals", () => {
+  const finished = (over: Partial<RunEvent> = {}): RunEvent =>
+    ({
+      type: "agent_finished",
+      runId: "r1",
+      ts: 1,
+      status: "done",
+      ...over,
+    }) as RunEvent;
+
+  it("reads back a single run's cost unchanged, as it always did", () => {
+    const row = applyEvent(emptyRow("r1"), finished({ costUsd: 2.5, tokensIn: 10, tokensOut: 20 }));
+    expect(row).toMatchObject({ costUsd: 2.5, tokensIn: 10, tokensOut: 20 });
+  });
+
+  it("adds a later agent run's cost to the row's total, rather than replacing it", () => {
+    // A respond pass continuing the row of the run that opened the PR.
+    let row = applyEvent(emptyRow("r1"), finished({ costUsd: 2.5, tokensIn: 10, tokensOut: 20 }));
+    row = applyEvent(row, finished({ ts: 2, costUsd: 0.75, tokensIn: 3, tokensOut: 4 }));
+
+    expect(row).toMatchObject({ costUsd: 3.25, tokensIn: 13, tokensOut: 24 });
+  });
+
+  it("leaves the running total alone when an agent reports no cost", () => {
+    let row = applyEvent(emptyRow("r1"), finished({ costUsd: 2.5 }));
+    row = applyEvent(row, finished({ ts: 2 }));
+
+    expect(row.costUsd).toBe(2.5);
+    expect(row.tokensIn).toBeUndefined();
+  });
+
+  it("starts the total from the first reported cost, not from zero", () => {
+    let row = applyEvent(emptyRow("r1"), finished({ ts: 1 }));
+    row = applyEvent(row, finished({ ts: 2, costUsd: 1.5 }));
+
+    expect(row.costUsd).toBe(1.5);
+  });
+});

@@ -41,7 +41,11 @@ auto_merge = false             # a human owns every merge
 
 [respond]                      # `ghostrail respond` folds PR + tracker comments back in
 prompt = "prompts/respond.md"
+ignore_authors = ["linear"]    # the Linear linkback comment is the issue
+                               # description, not review feedback
+every = "5m"                   # how often `watch` runs it
 
 [triage]                       # `ghostrail triage` decomposes large issues
 prompt = "prompts/triage.md"
 eligible = { state = "Todo", label = "triage", assignee = "unassigned" }
+every = "30m"                  # how often `watch` runs it

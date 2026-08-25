@@ -155,9 +155,14 @@ export function applyEvent(row: RunRow, event: RunEvent): RunRow {
       next.branch = event.branch;
       break;
     case "agent_finished":
-      if (event.costUsd !== undefined) next.costUsd = event.costUsd;
-      if (event.tokensIn !== undefined) next.tokensIn = event.tokensIn;
-      if (event.tokensOut !== undefined) next.tokensOut = event.tokensOut;
+      // Accumulated, not overwritten. A fix-loop or triage run emits exactly
+      // one of these, so adding to an absent total yields the same number it
+      // always did. A respond pass continuing an item's row (TJ-1665) emits
+      // another, and the row should then say what the item has cost in total
+      // rather than what its most recent agent run cost.
+      if (event.costUsd !== undefined) next.costUsd = (next.costUsd ?? 0) + event.costUsd;
+      if (event.tokensIn !== undefined) next.tokensIn = (next.tokensIn ?? 0) + event.tokensIn;
+      if (event.tokensOut !== undefined) next.tokensOut = (next.tokensOut ?? 0) + event.tokensOut;
       break;
     case "gate_step":
       next.gate.push({ name: event.name, exitCode: event.exitCode, durationMs: event.durationMs });

@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { DEFAULT_CLAUDE_PINS, buildProposal } from "../claude-profile/index.js";
 import type { ConfigError } from "../config/result.js";
 import type { BackendKind, GhostrailConfig } from "../config/schema.js";
+import { BUILT_IN_IGNORED_AUTHORS, resolveIgnoredAuthors } from "../respond/authors.js";
 import type { RunRow } from "../store/events.js";
 import {
   type ClaudeProbeResult,
@@ -25,6 +26,7 @@ import {
   checkLinearCredential,
   checkLinearProbe,
   checkPrompt,
+  checkRespondIgnoreAuthors,
   classifyCredential,
 } from "./checks.js";
 import {
@@ -33,6 +35,7 @@ import {
   isImagePresent,
   probeClaudeAuth,
   probeLinearAuth,
+  probePrCommentAuthors,
   readPackageScripts,
 } from "./probes.js";
 import type { DoctorCheck, DoctorReport } from "./types.js";
@@ -64,6 +67,7 @@ export interface DoctorDeps {
   isImagePresent?: typeof isImagePresent;
   probeClaudeAuth?: typeof probeClaudeAuth;
   probeLinearAuth?: typeof probeLinearAuth;
+  probePrCommentAuthors?: typeof probePrCommentAuthors;
   buildClaudeProposal?: (
     sourceHome: string,
     profileDir: string,
@@ -90,6 +94,7 @@ export async function runDoctor(
   const imagePresentFn = deps.isImagePresent ?? isImagePresent;
   const claudeProbeFn = deps.probeClaudeAuth ?? probeClaudeAuth;
   const linearProbeFn = deps.probeLinearAuth ?? probeLinearAuth;
+  const prAuthorsFn = deps.probePrCommentAuthors ?? probePrCommentAuthors;
   const proposalFn = deps.buildClaudeProposal ?? buildProposal;
 
   const checks: DoctorCheck[] = [checkConfig(options.config)];
@@ -116,6 +121,32 @@ export async function runDoctor(
 
     const scripts = await readScripts(options.repoPath);
     checks.push(checkGate(config.gate.commands, scripts));
+
+    // The bots that comment on factory PRs are only discoverable by asking
+    // GitHub, so the probe is skipped in --quick and whenever it would fail
+    // for want of a credential. An empty list then reads as "nothing seen",
+    // which the check treats as nothing to warn about.
+    const ignored = resolveIgnoredAuthors({
+      sourceKind: config.source.kind,
+      ...(config.respond === undefined ? {} : { configured: config.respond.ignoreAuthors }),
+      ...(options.env.GHOSTRAIL_SELF_LOGINS === undefined
+        ? {}
+        : { env: options.env.GHOSTRAIL_SELF_LOGINS }),
+    });
+    const githubTokenSet =
+      classifyCredential(options.env.GH_TOKEN) === "set" ||
+      classifyCredential(options.env.GITHUB_TOKEN) === "set";
+    const unfilteredAuthors =
+      options.quick || ignored.length > 0 || !githubTokenSet
+        ? []
+        : await prAuthorsFn({ repoPath: options.repoPath, label: "ghostrail", ignored });
+    checks.push(
+      checkRespondIgnoreAuthors({
+        ignored,
+        sourceHasKnownBot: BUILT_IN_IGNORED_AUTHORS[config.source.kind] !== undefined,
+        unfilteredAuthors,
+      }),
+    );
 
     let dockerAvailable: boolean | undefined;
     let imagePresent: boolean | undefined;
