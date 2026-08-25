@@ -435,3 +435,29 @@ describe("a respond pass continues the row its item already has", () => {
     });
   });
 });
+
+/**
+ * Oracle: TJ-1680. Both respond flows provision with the configured image, or
+ * the container backend silently substitutes one with no git and no agent.
+ */
+describe("respond provisions with the configured image", () => {
+  it("puts the image in the spec for the comment-answering pass", async () => {
+    const { host } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
+    const { backend, provisions } = fakeBackend();
+    await respondTick(
+      { ...deps(host, backend, { status: "done", summary: "ok" }), image: "factory:local" },
+      config,
+    );
+
+    expect(provisions).toHaveLength(1);
+    expect(provisions[0]).toMatchObject({ image: "factory:local", mode: "attach" });
+  });
+
+  it("leaves the image out of the spec when none is configured", async () => {
+    const { host } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
+    const { backend, provisions } = fakeBackend();
+    await respondTick(deps(host, backend, { status: "done", summary: "ok" }), config);
+
+    expect(provisions[0]).not.toHaveProperty("image");
+  });
+});

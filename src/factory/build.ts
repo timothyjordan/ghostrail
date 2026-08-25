@@ -208,6 +208,9 @@ export function buildRespondDeps(
     agent: new ClaudeCodeAgent(ctx.claudeProfileDir, ctx.promptSourceDir),
     watermarks: new FileWatermarkStore(join(ctx.stateDir, "watermarks.json")),
     baseBranch: config.factory.baseBranch,
+    // The same image the fix loop runs in. Omitted, the container backend uses
+    // its own default, which carries no git and no agent (TJ-1680).
+    ...(config.backend.image === undefined ? {} : { image: config.backend.image }),
     // Fold in tracker (Linear) comments too, not just PR comments.
     source: buildSource(config, ctx),
     // One store, read and written: the sink records the pass, and the lookup
