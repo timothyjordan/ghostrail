@@ -4,6 +4,60 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.20.1] - 2026-08-25
+
+### Fixed
+
+- **Attaching to a branch failed whenever the clone never received it.** Every
+  respond pass against an open factory PR failed on every tick with
+  `git checkout failed: error: pathspec '<branch>' did not match any file(s)
+  known to git`, and would have kept failing (TJ-1675).
+
+  `ContainerBackend.provision` clones the repo and then, for `mode: "attach"`,
+  checks the branch out. But `git clone` of a local path copies only that
+  repo's `refs/heads/*`, not its remote-tracking refs, so a branch the source
+  knows only as `origin/<branch>` is absent from the clone entirely. That is
+  every factory PR branch on a machine that did not open it, which is the
+  ordinary case as soon as a second clone or a second machine exists.
+
+  Attach now fetches the branch from `origin` and checks out `FETCH_HEAD`,
+  falling back to a plain local checkout when the fetch fails so an offline or
+  remote-less repo still works. The container backend repoints `origin` at the
+  real URL before the checkout rather than after, because that is what the
+  fetch needs. `local-worktree`'s clone path had the identical hole and now
+  shares the same code, in `src/backend/attach.ts`. Attach also works for the
+  first time when `repoPath` is a URL rather than a local path.
+
+- **A failed run hid its reason behind an earlier pass's success.** A row could
+  read `failed` while displaying the summary of a pass that had genuinely
+  succeeded, with the actual error only inside the collapsed detail panel
+  (TJ-1676).
+
+  A row's `state`, `summary`, and `error` are now strictly the newest pass's,
+  so what is current is never ambiguous. Superseded outcomes are kept rather
+  than dropped: `RunRow` gains `outcomes`, every outcome the row has seen,
+  oldest first, and both detail panels render the earlier ones under "Earlier
+  passes" below the current Error and Comment. A comment an earlier pass posted
+  on the PR stays readable instead of vanishing when a later pass fails.
+
+  The board and the dashboard also state the failure reason on the summary
+  line, truncated with the full text on hover, rather than only behind a twirl
+  that nobody thinks to click.
+
+  This became reachable only when rows started being continued across passes in
+  0.19.0 (TJ-1665). Before that each pass had a row of its own and could not
+  inherit another's summary.
+
+### Notes
+
+Each claim above was checked against `main` rather than against the PR
+description, per the hazard recorded in the 0.16.0 notes.
+
+`RunRow.outcomes` is optional and read through `?? []` on purpose. Rows are
+updated in place on disk rather than refolded from their events, so rows written
+by earlier versions are real and do not carry the field; declaring it required
+would have been a lie the type system believed.
+
 ## [0.20.0] - 2026-08-25
 
 ### Added
