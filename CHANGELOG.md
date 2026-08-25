@@ -4,6 +4,135 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.21.0] - 2026-08-25
+
+### Added
+
+- **The dashboard shows each ghostrail's log, and when its next tick lands.**
+  The cross-ghostrail dashboard could tell you what a ghostrail had run, but
+  nothing about what it was doing right now: whether `watch` was alive, when it
+  would tick next, or what it printed while ticking. Reading that meant shelling
+  into the host and finding the service's output (TJ-1674).
+
+  Each ghostrail's block gains a collapsed "log" row below its run table. The
+  row carries a countdown to the next tick ("next tick in Xm Ys") that runs live
+  in the page and re-syncs on the normal 10s poll. Expanding it shows the watch
+  process's recent output in a scrollable panel, newest lines first, with a
+  "load more" link that pages back through older lines rather than loading a
+  whole log file into the page.
+
+  A ghostrail that has only ever been run by hand, never under `watch`, reads
+  "next tick: unknown" and "no log yet" instead of erroring.
+
+- **The dashboard states which version it is running.** Checking which release a
+  fleet was on meant shelling into each host and running `ghostrail --version`
+  (TJ-1673). The version now sits next to the dashboard's heading, styled the
+  way the page's other secondary metadata is. It is baked into the markup at
+  page load rather than fetched by the page's script, so it is there
+  immediately. `ghostrail board` is unchanged.
+
+- **Review mode pages through only the runs that need a person.** Review mode
+  walked a ghostrail's entire run history, so getting to the PR waiting on you
+  meant clicking past every run that needed nothing (TJ-1677).
+
+  A new `needsAction(row)` predicate decides what counts: a PR ready to merge or
+  re-review (`done`/`responded`), a triage split waiting for someone to assign a
+  sub-issue, anything `blocked` or `failed`, and a fix-loop or respond `noop`,
+  which the loop hands to a human by design. Out: a run still in progress, a
+  `skipped` run (retried on its own, nothing to do), and a triage `noop`, which
+  means triage decided no split was needed and finished normally.
+
+  Prev/Next, the "run X of Y" counter, and `?run=` all operate on the filtered
+  list, and a `?run=` naming a run that no longer needs action falls back to the
+  newest one that does. Two empty states now instead of one: "no runs yet" when
+  the ghostrail has never run, and "nothing needs your attention right now" when
+  it has runs but none are waiting on you. `GET /api/runs` is unchanged and
+  still returns the whole history; the filter is the review page's own
+  presentation rule.
+
+### Fixed
+
+- **Respond had never worked under the container backend.** Neither respond flow
+  passed `image` to `provision`, so the container backend fell back to its own
+  default of `alpine:3`, which carries no git, no node, and no claude. Every
+  respond pass died on the first command it ran (TJ-1680):
+
+  ```
+  merge #124: errored: git fetch origin main failed: OCI runtime exec failed:
+  exec: "git": executable file not found in $PATH
+  ```
+
+  The merge pass died at the fetch; a comment-answering pass would have died at
+  the agent step or at `commitAndPush`. It stayed hidden because the fix loop
+  passes the image correctly and is the pass people watch, and because nothing
+  ran respond on a schedule until TJ-1664. `RespondDeps` gains `image`, set from
+  `config.backend.image` in `buildRespondDeps`, and both flows pass it through.
+  Triage already did this correctly and is unchanged.
+
+- **A checkbox showed the value it failed to set, until the write came back.**
+  The board's run/pause checkbox and the dashboard's watch checkbox let the
+  browser's native click stand while the write was in flight, so between the
+  click and the response the box showed a value the server had not set and might
+  refuse (TJ-1649).
+
+  Both now undo the native flip synchronously in the `change` handler, before the
+  request starts, and only show the new value once the server confirms it. While
+  the write is outstanding the box reads `indeterminate` and is `disabled`, so a
+  mid-flight click looks different from no click at all rather than identical to
+  it. On failure it settles back to the value it held before the click, never
+  having shown the clicked one. The dashboard's watch checkbox is now disabled
+  during the write too, matching the board.
+
+- **`init --update` silently repointed a registry entry at whatever checkout it
+  was run from.** Running `init` or `init --update` in a second checkout of an
+  already-registered repo moved that ghostrail's registry entry to the new path,
+  as a side effect of asking for template changes (TJ-1652). The entry governs
+  what `start` runs unattended, which makes moving it a far bigger act than
+  anything else `--update` does.
+
+  Auto-repointing is now limited to the case it was written for: an entry that
+  has no `repo` identity yet, which is the legacy-registry migration path from
+  TJ-1584 and TJ-1632. An entry that already carries an identity matching this
+  checkout, at a different path, gets its mismatch reported and the registry left
+  untouched. A new `--repoint` flag (with or without `--update`) opts into the
+  move explicitly, preserving every other field the entry carries, `watch`
+  included.
+
+- **doctor's Linear probe passed while the real query was rejected.** The probe
+  sent a stand-in query (`{ viewer { id } }`) that only proved the API key
+  authenticated, so it reported `probe:linear-auth` as passing through the whole
+  TJ-1660 outage, during which the real eligible-issues query was invalid GraphQL
+  and every tick failed (TJ-1662).
+
+  The probe now sends the same document `LinearSource.listEligible` sends every
+  tick, scoped to the configured `[source].team`, `[source].project`, and
+  `[source].eligible`, with a small `first`, through the same requester the
+  Linear source itself uses. A failure carries the response body Linear sent
+  (TJ-1661) rather than a bare status. Because the real query needs the
+  configured scope, `probe:linear-auth` is now config-dependent: when
+  `ghostrail.toml` fails to parse, the check reports `not-run` with the reason
+  instead of running with nothing to build a filter from. The GitHub side has no
+  equivalent gap; `doctor` has no network probe for GitHub at all, only presence
+  and shape checks on `GH_TOKEN`/`GITHUB_TOKEN`, and never promised more.
+
+### Notes
+
+Three of the four fixes above (TJ-1649, TJ-1652, TJ-1662) were written against
+an earlier `main` and had gone stale by the time they merged. Two conflicts were
+substantive rather than textual, and both are worth recording because they are
+the shape stale branches take here:
+
+`init`'s flag handling had gained `--greenroom` and `--register` on `main` while
+TJ-1652 was adding `--repoint`, so `registerGhostrail` and `applyTemplateUpdate`
+now take an options object rather than a growing tail of positional booleans.
+TJ-1652's own tests then failed against the merged tree, correctly: `main` had
+added the temp-directory guard (TJ-1654) that skips registration entirely for a
+path under the OS temp dir, which is where those fixtures live. They pass
+`--register` now, and say why.
+
+Each claim above was checked against `main` rather than against the PR
+description, per the hazard recorded in the 0.16.0 notes.
+
 ## [0.20.1] - 2026-08-25
 
 ### Fixed
