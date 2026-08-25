@@ -1,6 +1,13 @@
-import { describe, expect, it } from "vitest";
-import { applyEvent, emptyRow, foldRun } from "../../src/store/index.js";
-import type { RunEvent, RunRow } from "../../src/store/index.js";
+import { describe, expect, it, vi } from "vitest";
+import {
+  IN_PROGRESS_STATE,
+  applyEvent,
+  displayState,
+  emitEvent,
+  emptyRow,
+  foldRun,
+} from "../../src/store/index.js";
+import type { EventSink, RunEvent, RunRow } from "../../src/store/index.js";
 
 describe("emptyRow", () => {
   it("returns a fresh row with only the base fields set", () => {
@@ -153,6 +160,43 @@ describe("applyEvent", () => {
     expect(row.kind).toBeUndefined();
   });
 
+  it("sets url only when present on claimed", () => {
+    const withUrl = applyEvent(emptyRow("r"), {
+      type: "claimed",
+      runId: "r",
+      ts: 1,
+      itemId: "TJ-1",
+      url: "https://linear.app/acme/issue/TJ-1",
+    });
+    expect(withUrl.url).toBe("https://linear.app/acme/issue/TJ-1");
+
+    const withoutUrl = applyEvent(emptyRow("r"), {
+      type: "claimed",
+      runId: "r",
+      ts: 1,
+      itemId: "TJ-1",
+    });
+    expect(withoutUrl.url).toBeUndefined();
+  });
+
+  it("lets a later claimed event's url overwrite an earlier one", () => {
+    const first = applyEvent(emptyRow("r"), {
+      type: "claimed",
+      runId: "r",
+      ts: 1,
+      itemId: "TJ-1",
+      url: "https://example.com/first",
+    });
+    const second = applyEvent(first, {
+      type: "claimed",
+      runId: "r",
+      ts: 2,
+      itemId: "TJ-1",
+      url: "https://example.com/second",
+    });
+    expect(second.url).toBe("https://example.com/second");
+  });
+
   it("sets backend and branch from provisioned", () => {
     const row = applyEvent(emptyRow("r"), {
       type: "provisioned",
@@ -280,6 +324,19 @@ describe("applyEvent", () => {
   });
 });
 
+describe("displayState", () => {
+  it("returns the in-progress fallback for an undefined state", () => {
+    expect(displayState(undefined)).toBe(IN_PROGRESS_STATE);
+    expect(displayState(undefined)).toBe("in-progress");
+  });
+
+  it("returns a terminal state unchanged", () => {
+    for (const state of ["done", "blocked", "failed", "noop", "skipped"]) {
+      expect(displayState(state)).toBe(state);
+    }
+  });
+});
+
 describe("foldRun", () => {
   it("folds an empty sequence to emptyRow", () => {
     expect(foldRun("r", [])).toEqual(emptyRow("r"));
@@ -327,5 +384,69 @@ describe("foldRun", () => {
     ];
     const row = foldRun("r", events);
     expect(row.gate.map((g) => g.name)).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("emitEvent", () => {
+  const event: RunEvent = { type: "claimed", runId: "r", ts: 1, itemId: "TJ-1" };
+
+  it("does nothing when the sink is undefined", async () => {
+    await expect(emitEvent(undefined, event)).resolves.toBeUndefined();
+  });
+
+  it("forwards the event to the sink", async () => {
+    const emit = vi.fn(async () => {});
+    const sink: EventSink = { emit };
+    await emitEvent(sink, event);
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith(event);
+  });
+
+  it("swallows a rejection from the sink", async () => {
+    const sink: EventSink = { emit: vi.fn(async () => Promise.reject(new Error("full disk"))) };
+    await expect(emitEvent(sink, event)).resolves.toBeUndefined();
+  });
+});
+
+/**
+ * Oracle: specs/respond-continues-its-run-row.spec.md (TJ-1665), "Cost
+ * accumulates".
+ */
+describe("agent_finished totals", () => {
+  const finished = (over: Partial<RunEvent> = {}): RunEvent =>
+    ({
+      type: "agent_finished",
+      runId: "r1",
+      ts: 1,
+      status: "done",
+      ...over,
+    }) as RunEvent;
+
+  it("reads back a single run's cost unchanged, as it always did", () => {
+    const row = applyEvent(emptyRow("r1"), finished({ costUsd: 2.5, tokensIn: 10, tokensOut: 20 }));
+    expect(row).toMatchObject({ costUsd: 2.5, tokensIn: 10, tokensOut: 20 });
+  });
+
+  it("adds a later agent run's cost to the row's total, rather than replacing it", () => {
+    // A respond pass continuing the row of the run that opened the PR.
+    let row = applyEvent(emptyRow("r1"), finished({ costUsd: 2.5, tokensIn: 10, tokensOut: 20 }));
+    row = applyEvent(row, finished({ ts: 2, costUsd: 0.75, tokensIn: 3, tokensOut: 4 }));
+
+    expect(row).toMatchObject({ costUsd: 3.25, tokensIn: 13, tokensOut: 24 });
+  });
+
+  it("leaves the running total alone when an agent reports no cost", () => {
+    let row = applyEvent(emptyRow("r1"), finished({ costUsd: 2.5 }));
+    row = applyEvent(row, finished({ ts: 2 }));
+
+    expect(row.costUsd).toBe(2.5);
+    expect(row.tokensIn).toBeUndefined();
+  });
+
+  it("starts the total from the first reported cost, not from zero", () => {
+    let row = applyEvent(emptyRow("r1"), finished({ ts: 1 }));
+    row = applyEvent(row, finished({ ts: 2, costUsd: 1.5 }));
+
+    expect(row.costUsd).toBe(1.5);
   });
 });

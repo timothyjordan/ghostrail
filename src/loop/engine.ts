@@ -3,10 +3,11 @@ import type { Backend, Workspace } from "../backend/types.js";
 import type { GhostrailConfig } from "../config/schema.js";
 import { stageArtifacts } from "../global/stage.js";
 import type { GlobalStore } from "../global/store.js";
-import type { EventSink, RunEvent, RunRow } from "../store/events.js";
+import { type EventSink, type RunEvent, type RunRow, emitEvent } from "../store/events.js";
 import type { RunStore } from "../store/port.js";
 import { branchName } from "./branch.js";
 import { type RunBudget, createRunBudget } from "./budget.js";
+import { writeCommentThread } from "./comments.js";
 import { mapWithConcurrency } from "./concurrency.js";
 import type {
   Agent,
@@ -51,13 +52,17 @@ export interface LoopDeps {
 
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
 
-/** Emit an event to the sink if present; recording never breaks a run. */
-async function emitEvent(sink: EventSink | undefined, event: RunEvent): Promise<void> {
-  if (sink === undefined) return;
-  try {
-    await sink.emit(event);
-  } catch {
-    // recording is best-effort
+/**
+ * Say plainly when a tick is running with an uncapped guardrail. "unlimited"
+ * never surfaces in a validation error, so the only place it is visible is
+ * here, and it has to be, so an uncapped run is never a silent surprise.
+ */
+function logUncappedGuardrails(logger: Logger, guardrails: GhostrailConfig["guardrails"]): void {
+  const uncapped: string[] = [];
+  if (guardrails.budgetUsdPerItem === "unlimited") uncapped.push("budget_usd_per_item");
+  if (guardrails.maxCostUsdPerRun === "unlimited") uncapped.push("max_cost_usd_per_run");
+  if (uncapped.length > 0) {
+    logger.warn(`uncapped guardrail(s): ${uncapped.join(", ")}, no spending limit enforced`);
   }
 }
 
@@ -169,6 +174,7 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
     logger.info(
       `discovered ${eligible.length} eligible item(s), taking ${items.length} (concurrency ${concurrency})${waitingNote}${givingUpNote}`,
     );
+    logUncappedGuardrails(logger, config.guardrails);
 
     // Give-ups run first and unconditionally: unlike a real attempt, this is
     // one cheap tracker mutation with no agent, so it does not compete with
@@ -235,6 +241,9 @@ async function giveUp(
       ts: Date.now(),
       itemId: item.id,
       title: item.title,
+      // A give-up row links to its tracker item like any other row (TJ-1653);
+      // it is the row a human is most likely to want to open.
+      ...(item.url === undefined ? {} : { url: item.url }),
     });
     logger.info(`${item.id}: ${reason}`);
     await deps.source.comment(item, reason);
@@ -291,6 +300,7 @@ async function runItem(
       ts: Date.now(),
       itemId: item.id,
       title: item.title,
+      ...(item.url === undefined ? {} : { url: item.url }),
     });
 
     const source = config.factory.source;
@@ -313,6 +323,8 @@ async function runItem(
     if (deps.globalStore !== undefined && config.artifacts.length > 0) {
       await stageArtifacts(deps.backend, workspace, deps.globalStore, config.artifacts, logger);
     }
+
+    await writeCommentThread(deps.source, deps.backend, workspace, item, logger);
 
     const outcome = await deps.agent.run({
       backend: deps.backend,

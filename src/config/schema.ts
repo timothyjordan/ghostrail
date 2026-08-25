@@ -90,6 +90,18 @@ export interface GateConfig {
 export interface RespondConfigSection {
   /** Prompt file for the respond agent (reads `.ghostrail/feedback.md`). */
   prompt: string;
+  /**
+   * Comment authors the respond pass ignores, on top of the source kind's
+   * built-in defaults and `GHOSTRAIL_SELF_LOGINS`. Bot logins, not
+   * credentials, so they live in the config rather than the secrets file.
+   */
+  ignoreAuthors: string[];
+  /**
+   * How often `watch` runs this pass, in milliseconds. Undefined when
+   * `every = "off"`, which keeps `ghostrail respond` working by hand while
+   * leaving it out of the watch loop.
+   */
+  everyMs?: number;
 }
 
 /** Optional triage stage: decompose large issues into ordered sub-issues. */
@@ -98,14 +110,27 @@ export interface TriageConfig {
   prompt: string;
   /** Which issues form the triage queue (typically a `triage` label + assignee). */
   eligible: EligibleFilter;
+  /**
+   * How often `watch` runs this pass, in milliseconds. Undefined when
+   * `every = "off"`, which keeps `ghostrail triage` working by hand while
+   * leaving it out of the watch loop.
+   */
+  everyMs?: number;
 }
+
+/**
+ * A guardrail spending cap: a positive USD amount, or `"unlimited"` to
+ * disable the cap entirely. Applies to `budgetUsdPerItem` and
+ * `maxCostUsdPerRun`.
+ */
+export type BudgetUsd = number | "unlimited";
 
 export interface Guardrails {
   maxItemsPerRun: number;
-  budgetUsdPerItem: number;
+  budgetUsdPerItem: BudgetUsd;
   /** Per-item wall-clock cap, in milliseconds (parsed from e.g. `"30m"`). */
   timeoutMs: number;
-  maxCostUsdPerRun: number;
+  maxCostUsdPerRun: BudgetUsd;
   /** Claim time-to-live, in milliseconds (parsed from e.g. `"2h"`). */
   claimTtlMs: number;
   /**
@@ -204,6 +229,14 @@ export const DEFAULT_GUARDRAILS: Guardrails = {
   retryBackoffMs: DEFAULT_RETRY_BACKOFF_MS,
   retryBackoffCapMs: DEFAULT_RETRY_BACKOFF_CAP_MS,
 };
+
+/**
+ * How often `watch` runs each schedulable pass when its section sets no
+ * `every`. Respond answers a human who is waiting, so it runs often; triage
+ * costs an agent run and decomposing an issue is never urgent, so it does not.
+ */
+export const DEFAULT_RESPOND_EVERY_MS = 5 * 60_000;
+export const DEFAULT_TRIAGE_EVERY_MS = 30 * 60_000;
 
 export const DEFAULT_BASE_BRANCH = "main";
 export const DEFAULT_BACKEND_KIND: BackendKind = "local-worktree";

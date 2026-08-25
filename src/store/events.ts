@@ -14,7 +14,16 @@ export type FailureKind = "transient" | "persistent";
  * the emitter.
  */
 export type RunEvent =
-  | { type: "claimed"; runId: string; ts: number; itemId: string; title?: string; kind?: string }
+  | {
+      type: "claimed";
+      runId: string;
+      ts: number;
+      itemId: string;
+      title?: string;
+      kind?: string;
+      /** The tracker item's URL (or, for a respond pass, the PR it responded to). */
+      url?: string;
+    }
   | { type: "provisioned"; runId: string; ts: number; backend: string; branch: string }
   | {
       type: "agent_finished";
@@ -51,6 +60,23 @@ export interface EventSink {
   emit(event: RunEvent): Promise<void>;
 }
 
+/**
+ * Emit an event to a sink if one is present, swallowing whatever it throws.
+ *
+ * Shared by every caller that emits run events (the fix loop, the respond
+ * pass) so recording a run's history is never allowed to be the reason the
+ * run itself fails: a store that is briefly unwritable should cost a row, not
+ * a result.
+ */
+export async function emitEvent(sink: EventSink | undefined, event: RunEvent): Promise<void> {
+  if (sink === undefined) return;
+  try {
+    await sink.emit(event);
+  } catch {
+    // recording is best-effort
+  }
+}
+
 export interface GateStepRow {
   name: string;
   exitCode: number;
@@ -72,6 +98,8 @@ export interface RunRow {
   itemId?: string;
   title?: string;
   kind?: string;
+  /** The tracker item's URL (or, for a respond pass, the PR it responded to). */
+  url?: string;
   backend?: string;
   branch?: string;
   /** Final outcome state (done/blocked/failed/noop/skipped), once known. */
@@ -101,6 +129,18 @@ export function emptyRow(runId: string): RunRow {
 }
 
 /**
+ * The word every view uses for a run that has not yet reached a terminal
+ * `outcome` state. One shared constant so the board and the dashboard cannot
+ * spell the same idea two different ways.
+ */
+export const IN_PROGRESS_STATE = "in-progress";
+
+/** The state to show for a run row: its terminal state, or the in-progress fallback. */
+export function displayState(state: string | undefined): string {
+  return state ?? IN_PROGRESS_STATE;
+}
+
+/**
  * Apply one event to a run row, returning the updated row (does not mutate the
  * input). `startedAt` tracks the earliest `ts`, `finishedAt` the latest, and
  * `events` counts applications. Later same-kind fields overwrite earlier ones;
@@ -121,15 +161,21 @@ export function applyEvent(row: RunRow, event: RunEvent): RunRow {
       next.itemId = event.itemId;
       if (event.title !== undefined) next.title = event.title;
       if (event.kind !== undefined) next.kind = event.kind;
+      if (event.url !== undefined) next.url = event.url;
       break;
     case "provisioned":
       next.backend = event.backend;
       next.branch = event.branch;
       break;
     case "agent_finished":
-      if (event.costUsd !== undefined) next.costUsd = event.costUsd;
-      if (event.tokensIn !== undefined) next.tokensIn = event.tokensIn;
-      if (event.tokensOut !== undefined) next.tokensOut = event.tokensOut;
+      // Accumulated, not overwritten. A fix-loop or triage run emits exactly
+      // one of these, so adding to an absent total yields the same number it
+      // always did. A respond pass continuing an item's row (TJ-1665) emits
+      // another, and the row should then say what the item has cost in total
+      // rather than what its most recent agent run cost.
+      if (event.costUsd !== undefined) next.costUsd = (next.costUsd ?? 0) + event.costUsd;
+      if (event.tokensIn !== undefined) next.tokensIn = (next.tokensIn ?? 0) + event.tokensIn;
+      if (event.tokensOut !== undefined) next.tokensOut = (next.tokensOut ?? 0) + event.tokensOut;
       break;
     case "gate_step":
       next.gate.push({ name: event.name, exitCode: event.exitCode, durationMs: event.durationMs });

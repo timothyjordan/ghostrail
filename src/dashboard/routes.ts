@@ -1,4 +1,5 @@
 import type { IncomingHttpHeaders } from "node:http";
+import { isArtifactHash } from "../store/port.js";
 
 /**
  * Pure routing and request vetting for the cross-ghostrail dashboard. Split
@@ -8,8 +9,13 @@ import type { IncomingHttpHeaders } from "node:http";
 
 export type DashboardRoute =
   | { kind: "page" }
+  | { kind: "review" }
   | { kind: "ghostrails" }
   | { kind: "watch" }
+  | { kind: "prStatus" }
+  | { kind: "artifact" }
+  | { kind: "runs" }
+  | { kind: "merge" }
   | { kind: "notfound" };
 
 /** Map a request pathname to a route. Total; never throws. */
@@ -19,10 +25,75 @@ export function parseDashboardRoute(pathname: string): DashboardRoute {
   // proxy or a hand-built link produces it, and serving the page beats a 404
   // for something that means the root by every reading.
   if (parts.length === 0) return { kind: "page" };
+  // The review page is its own top-level page, not an /api route: it is a
+  // second HTML surface (own script, own polling), the same way the board's
+  // page and the dashboard's page are each their own top-level route.
+  if (parts.length === 1 && parts[0] === "review") return { kind: "review" };
   if (parts[0] !== "api" || parts.length !== 2) return { kind: "notfound" };
   if (parts[1] === "ghostrails") return { kind: "ghostrails" };
   if (parts[1] === "watch") return { kind: "watch" };
+  // Which ghostrail and which run are query parameters, not path segments, so
+  // these stay two-segment routes like the others. See `parseDetailQuery`.
+  if (parts[1] === "pr-status") return { kind: "prStatus" };
+  if (parts[1] === "artifact") return { kind: "artifact" };
+  if (parts[1] === "runs") return { kind: "runs" };
+  if (parts[1] === "merge") return { kind: "merge" };
   return { kind: "notfound" };
+}
+
+/**
+ * The ghostrail a request names, or undefined when `path` is missing or
+ * empty.
+ *
+ * Shares `parseDetailQuery`'s reasoning for using a query parameter rather
+ * than a path segment (a ghostrail's identity does not survive one), but
+ * `GET /api/runs` needs only `path`, not a second key naming a run or a
+ * hash within it.
+ */
+export function parseGhostrailQuery(params: URLSearchParams): { path: string } | undefined {
+  const path = params.get("path");
+  if (path === null || path.length === 0) return undefined;
+  return { path };
+}
+
+/**
+ * The ghostrail a detail request is about, plus the run or artifact within it.
+ *
+ * The selector is `path`, matching the `watch` route and the deps map, and it
+ * travels as a query parameter because a ghostrail's identity does not survive
+ * a path segment: a repo identity holds slashes (`github.com/owner/name`) and
+ * so does the absolute path an entry falls back to. Percent-encoding one into a
+ * segment is exactly the shape that produced TJ-1641.
+ *
+ * Undefined for anything missing or empty, which the routes answer with 400.
+ * Note that `URLSearchParams.get` returns the FIRST value for a repeated key,
+ * so a duplicated `path` cannot smuggle a second one past a caller that checked
+ * the first.
+ */
+export function parseDetailQuery(
+  params: URLSearchParams,
+  key: "run" | "hash",
+): { path: string; value: string } | undefined {
+  const path = params.get("path");
+  const value = params.get(key);
+  if (path === null || path.length === 0) return undefined;
+  if (value === null || value.length === 0) return undefined;
+  return { path, value };
+}
+
+/**
+ * The artifact hash a request names, or undefined when it is not one.
+ *
+ * Separate from "was a hash supplied at all" because the two answers differ: a
+ * missing parameter is the caller's mistake and earns a 400, while a
+ * well-formed request for a hash that could never exist is simply a 404. The
+ * check itself is TJ-1641's, applied here so no non-digest ever reaches a store
+ * that would join it onto a directory.
+ */
+export function parseArtifactHash(params: URLSearchParams): string | undefined {
+  const hash = params.get("hash");
+  if (hash === null || !isArtifactHash(hash)) return undefined;
+  return hash;
 }
 
 /**

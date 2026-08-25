@@ -39,13 +39,16 @@ commands = [
 
 [guardrails]                   # all optional; defaults shown
 max_items_per_run = 3
-budget_usd_per_item = 3
+budget_usd_per_item = 3        # or "unlimited" to pass no --max-budget-usd at all
 timeout = "30m"
 max_cost_usd_per_run = 5       # ceiling for one tick; checked before each claim,
                                # so it bounds what is STARTED. With concurrency
                                # above 1, items already running can carry the
                                # total past it. A run reporting no cost is
-                               # charged budget_usd_per_item rather than nothing.
+                               # charged budget_usd_per_item rather than nothing
+                               # (or $0, if budget_usd_per_item is "unlimited").
+                               # Either key also accepts "unlimited" to disable
+                               # its cap; the tick logs when one is uncapped.
 claim_ttl = "2h"
 concurrency = 1                # items worked at once per tick; 1 is sequential.
                                # The per-tick total is still capped by
@@ -72,3 +75,16 @@ retry_backoff_cap = "4h"
 [output]
 open_pr = true
 auto_merge = false             # hard default; a human owns every merge
+
+[respond]                      # optional: enables `ghostrail respond`
+prompt = "prompts/respond.md"
+ignore_authors = ["linear"]    # comment authors respond never acts on. Respond
+                               # already skips its own marked comments; this is
+                               # for the other bots. A linear source ignores
+                               # `linear` by default even with this key absent,
+                               # because the Linear integration's linkback
+                               # comment is the issue description, not feedback.
+                               # GHOSTRAIL_SELF_LOGINS adds to this list too.
+every = "5m"                   # how often `watch` runs the respond pass.
+                               # "off" leaves it out of the watch loop while
+                               # keeping `ghostrail respond` usable by hand.

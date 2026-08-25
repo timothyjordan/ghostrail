@@ -4,6 +4,431 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.19.0] - 2026-08-25
+
+### Added
+
+- **`watch` runs the whole factory, not just the fix queue.** `ghostrail start`
+  installs a service that runs `watch`, and `watch` ticked the fix queue and
+  nothing else. Respond and triage each needed their own schedule, which nothing
+  provided, so on a machine set up the documented way they never ran at all: a
+  review comment was never folded back into its branch, a `resolve conflicts and
+  merge` comment was never acted on, and the triage queue never moved (TJ-1664).
+
+  One loop still, one `--interval`, one pause control, one global lock. Each tick
+  runs the fix queue, then any other pass that is due, one at a time. Sequential
+  on purpose: the fix loop and triage take the same lock, so running them
+  together would mean one of them logging "another tick holds the lock" on most
+  ticks instead of doing its work.
+
+  `[respond].every` (default `"5m"`) and `[triage].every` (default `"30m"`) set
+  each pass's own interval, and either accepts `"off"` to leave a pass out of the
+  watch loop while keeping the command usable by hand. A pass is scheduled only
+  when its config section is present, so a config with neither is unchanged. A
+  pass that has never run is due immediately, which is what picks up work left
+  waiting while the machine was off. A pass that throws is logged, does not stop
+  the other passes, and still stamps its last-run time, so a pass that fails fast
+  cannot spend money in a retry loop.
+
+- **Triage passes appear on the board and the dashboard.** `src/triage/` emitted
+  no run events at all, so a pass that decomposed an issue and created sub-issues
+  left no trace on either surface: no row while it ran, no record of what it
+  cost, no sign when it failed (TJ-1666).
+
+  It now emits `claimed`, `provisioned`, `agent_finished`, and `outcome`, one row
+  per triaged item. No `pr_opened`, since it opens none, and no `gate_step`, since
+  it runs no gate. The `claimed` event sets `kind: "triage"`, the first use of a
+  `RunRow` field that existed and was set by nobody; both detail panels already
+  render it, so a triage row is labelled without a renderer change. The fix loop
+  still sets no kind, so every row already in a store keeps its meaning. The
+  outcome's summary names what the split produced, because a triage row has no PR
+  link to speak for it.
+
+### Changed
+
+- **A respond pass continues the row its item already has.** Respond took a fresh
+  run id per pass, and a row is a fold over one run id's events, so a PR through
+  three rounds of review feedback read as four unrelated runs sitting beside each
+  other, one of which happened to have opened the PR (TJ-1665).
+
+  It now reuses the run id of the row whose `prNumber` matches and emits only what
+  adds information. It deliberately never re-emits `claimed` onto an existing row,
+  which would overwrite the row's real item id and title with respond's own
+  (`PR-123`, `respond to PR #123`) and lose the identity of the item the row is
+  about. With no row to continue (a PR opened by hand, or one whose run predates
+  the store) it mints an id and emits the full sequence, so respond is never
+  invisible. The row's `kind` is left alone: the row still belongs to the pass
+  that created it, and the `responded` state is what says respond touched it.
+
+  This revises a decision 0.18.0 shipped one release ago. The conflict-resolving
+  merge pass took its own run id and its own `PR-<n>-merge` item id to stay
+  distinct from the comment-answering pass on the same PR. A row per pass is what
+  this change exists to undo, and resolving conflicts before a merge is the last
+  thing that happens to an item rather than a separate item, so it continues the
+  row too. The `PR-<n>-merge` item id is still set when that pass has to create a
+  row.
+
+- **A run row's cost is the item's total, not its last agent run's.** Applying an
+  `agent_finished` event overwrote `costUsd`, `tokensIn`, and `tokensOut`. On a
+  continued row that meant a respond pass's cost replacing the fix run's. They
+  accumulate now. This is a no-op for every row written until today, since a
+  fix-loop or triage run emits exactly one such event, and on a continued row it
+  makes the field mean what it always should have.
+
+  Respond also emits `agent_finished` at all now, which it never did, so a
+  respond pass no longer runs an agent and spends money that shows up nowhere.
+
+### Fixed
+
+- **Respond acted on the Linear bot's linkback comments.** A comment was ignored
+  only if it carried ghostrail's hidden marker or its author was in
+  `GHOSTRAIL_SELF_LOGINS`, an environment variable read in exactly one place,
+  with no config key, no default, no validation, and no mention in any
+  documentation (TJ-1667).
+
+  The Linear GitHub integration posts a linkback comment on every factory PR
+  whose body is the issue's own description. It carries no marker and matched no
+  default, so respond read it as a human asking for work and handed the agent the
+  issue description as if it were review feedback, once per open PR. Every
+  Linear-backed factory hit this on its first respond pass. Left unfixed, the
+  scheduling change above would have done it unattended, on a timer.
+
+  The ignore list is now the union of the source kind's built-in bots, the new
+  `[respond].ignore_authors` config key, and the environment variable, which keeps
+  working. A `linear` source ignores `linear` whether or not anyone configures it,
+  and the union only ever adds, so nothing can un-ignore a built-in. `ghostrail
+  init` seeds the key in both templates, and it is documented in the README config
+  reference, `docs/index.md`, and the example config. `ghostrail doctor` gains a
+  `respond:ignore-authors` check that warns when open factory PRs carry comments
+  respond would act on, naming the authors, since the fix is to add exactly those
+  logins.
+
+### Notes
+
+Each claim above was checked against `main` rather than against the PR
+description, per the hazard recorded in the 0.16.0 notes. One was corrected while
+writing: the triage `kind` needs no renderer change, because the board and the
+dashboard detail panels already render `RunRow.kind` when a row carries one.
+
+The units added here were tested through testbotpro by clean subagents that never
+saw the implementation, in adversarial and seeded property mode. No candidate bug
+survived triage. One property failed and was triaged as a test defect rather than
+a code defect: it asserted `duePasses` never mutates its input via
+`structuredClone` plus `toStrictEqual`, and fast-check yields null-prototype
+objects while `structuredClone` returns one carrying `Object.prototype`, so the
+two differ on the prototype before the function under test is called at all.
+
+## [0.18.0] - 2026-08-24
+
+### Added
+
+- **A `respond` pass is visible while it runs.** `ghostrail respond` never wrote
+  to the run store at all, so answering review comments left no trace on either
+  `ghostrail board` or the cross-ghostrail dashboard: not while it ran, not once
+  it finished. A factory could be busy for twenty minutes on a PR and look idle
+  the whole time (TJ-1653).
+
+  It now emits the same `claimed`/`pr_opened`/`outcome` events the fix loop
+  does, so a respond pass gets its own row on both surfaces. The states are
+  deliberately its own (`responded`, `blocked`, `noop`, `failed`) rather than
+  the fix loop's `done`, so the two read differently at a glance. The
+  conflict-resolving merge pass emits them too, under its own
+  `PR-<n>-merge` item id: it provisions a workspace and runs an agent exactly
+  like the comment-answering pass, and it is the longest pass the factory runs,
+  so leaving it out would have left the biggest gap open.
+
+  No event is recorded for the common no-op poll. Most PRs on most ticks have no
+  fresh comments, and claiming a row for each would flood the store with runs
+  that never provisioned anything. Recording stays best-effort throughout: a
+  store that is briefly unwritable costs a row, not a result.
+
+- **Tracker ids on the board and the dashboard are links.** `RunEvent`'s
+  `claimed` variant and `RunRow` gained a `url`, set from the work item in the
+  fix loop and from the PR in a respond pass, and both pages render the Item
+  cell and the detail panel's Item line as a link when the row carries one. It
+  is generic over what the URL points at: a fix-loop row links to the tracker
+  issue, a respond row to the PR. A run with no URL stays plain text.
+
+- **The board's summary table shows live PR state.** A run whose PR has merged
+  said `done`, which is the run's own outcome and not what an operator scanning
+  the table wants to know. Once the PR resolves to `merged` or `closed` the
+  State cell says that instead, without the row being expanded. The detail
+  panel's "PR state" line is unchanged.
+
+  The board polls PR status for every visible row with a PR on its existing 5s
+  cycle, not only expanded ones. Rows already known `merged` or `closed` are
+  skipped: those are terminal, and re-fetching them forever would turn each
+  refresh's cost into "however many PRs this repo has ever had." The dashboard's
+  summary table deliberately keeps showing the run's own state; it has no
+  `GitHost` wired in per registered repo.
+
+### Fixed
+
+- **Every link the board and dashboard render opens in a new tab.** Clicking a
+  PR, a CI check, an artifact, or a tracker id navigated the board away from
+  itself, and getting back meant the browser's back button. All of them now
+  carry `target="_blank"`, with `rel="noopener noreferrer"` alongside every one:
+  a `target="_blank"` link without it lets the opened page's script reach
+  `window.opener` and repoint the ghostrail's own tab (TJ-1653).
+
+- **A running run's detail panel ended with a dangling "finished".** The panel
+  appended `finished ` and then the run's finish time, which for a run still in
+  flight is nothing at all, so the line trailed off mid-sentence on exactly the
+  runs an operator is most likely watching. A run with no finish time now says
+  "still running" (TJ-1650).
+
+## [0.17.1] - 2026-08-24
+
+### Fixed
+
+- **The eligible-issues query was invalid GraphQL, so every Linear tick failed.**
+  `ELIGIBLE_ISSUES_QUERY` asked `Issue.inverseRelations` for a `filter`
+  argument. Linear's schema gives that connection paging arguments and no
+  filter, so the document failed validation and the whole tick returned
+  `Linear HTTP 400` before it ever looked at the queue. No Linear-backed factory
+  picked up an issue on 0.16.0 or 0.17.0 (TJ-1660).
+
+  The connection is now fetched unfiltered, each relation node carries its
+  `type`, and the `blocks` ones are selected from the response. Strictly: a node
+  that does not say it is a `blocks` relation is not treated as one, so a
+  `related` or `duplicate` issue cannot stall an item.
+
+  Two things let this ship. Every Linear test fakes the requester, so a document
+  was only ever checked against a payload written to match it, which is
+  circular. And a failed request threw away the server's explanation. Both are
+  fixed below.
+
+- **Linear HTTP errors now say what went wrong.** A non-ok response threw
+  `Linear HTTP <status>` and discarded the body, where Linear had put the actual
+  reason (for a validation failure, the exact field and argument at fault).
+  Watching a factory fail every five minutes told an operator a number and
+  nothing else. The status and the server's explanation are both in the message
+  now, truncated so an HTML error page cannot flood a log that repeats every
+  tick (TJ-1661).
+
+  When the body is a GraphQL error envelope, the `message` fields are lifted out
+  of it. Linear escapes the inner quotes of the sentence that names the broken
+  field and wraps it in `locations` and `extensions`, so pasting the body in raw
+  put the useful part behind noise and inside the truncation.
+
+- **An empty `errors` array on a 200 is no longer an error.** The guard tested
+  for the key's presence, so a response carrying `errors: []` threw an error
+  whose entire content was `[]`. The GraphQL spec says the entry should be
+  absent when nothing was raised, but a server that sends an empty array is
+  describing a success.
+
+### Added
+
+- **Every Linear document is checked against Linear's real schema.**
+  `scripts/linear-schema-snapshot.mjs` introspects the live API, validates every
+  document in `LINEAR_DOCUMENTS`, and writes the slice it uses to
+  `test/fixtures/linear-schema.graphql`. The suite validates against that
+  snapshot offline, so a query Linear would reject fails in `pnpm test:unit`
+  instead of in production. Regenerate it when you add or change a document:
+
+  ```
+  pnpm build && LINEAR_API_KEY=... pnpm schema:linear
+  ```
+
+## [0.17.0] - 2026-08-24
+
+### Added
+
+- **"Resolve conflicts and merge" as a comment command.** Concurrency (TJ-1588)
+  makes it ordinary for several factory PRs to be open against one base branch,
+  each branched before the others landed, so the moment one merges the rest are
+  behind and GitHub calls them conflicting. Nothing resolved that: a human
+  pulled each branch, merged by hand, and pushed.
+
+  `auto_merge` is not the answer and stays `false`. It is a standing, repo-wide
+  switch, where what was missing is a per-PR instruction issued by a human at
+  the moment they decide: leave a comment containing "resolve conflicts and
+  merge" and the respond pass does exactly that for that one PR.
+
+  It is a plain case-insensitive substring, not an `@mention` or a slash
+  command, so it reads the same in a GitHub PR comment and a Linear comment.
+  Ghostrail posts through a personal or app token rather than a mentionable bot
+  identity, and its comments arrive from either source, so a literal phrase is
+  the only trigger that works in both. The usual watermark and self-author
+  filtering decides whether the comment is new, so an old or already-answered
+  command does not re-fire.
+
+- **Managed and editable regions in prompts.** A prompt was one blob with one
+  hash, so a single reworded sentence forfeited every later template
+  improvement to that file, forever. `init --update` could only name what a
+  customized prompt was missing and leave a human to place it.
+
+  Templates now mark the text ghostrail owns:
+
+  ```markdown
+  <!-- ghostrail:managed id="result-contract" -->
+  ```
+
+  Each region is hashed independently, so `--update` rewrites the ones the repo
+  never touched and leaves every editable byte alone. That is a real merge, and
+  it needs no baseline content: ghostrail owns the region outright, so what it
+  currently says is irrelevant to producing what it should say.
+
+  A region the repo did edit is left alone and reported, never overwritten, and
+  deliberately not re-recorded, so it keeps being reported rather than looking
+  like a baseline the next run would silently clobber. A region the template
+  adds is inserted, anchored on the regions the repo still shares with the
+  template, which is how a section added upstream reaches a repo that rewrote
+  the prose around it.
+
+  The markers are HTML comments so they cannot read as instructions to the
+  agent consuming the prompt. The split is drawn at contract versus voice: the
+  placeholder block, the `.ghostrail/comments.md` section, the `result.json`
+  shapes and the sentence defining `type` are managed; the role framing, the
+  "what to do" steps, and the guidance on how to write `summary` and `testPlan`
+  stay editable.
+
+  A prompt with no markers behaves exactly as before, with no new output and no
+  writes. Adopting regions is an opt-in guided pass documented in the skill,
+  and it converges incrementally: once one region matches, the file has
+  baselines, and a section the template added is placed on the next run.
+
+### Changed
+
+- **The template now explains which conventional-commit type to pick.** The
+  `type` sentence in the code template's result contract carried no guidance;
+  ghostrail's own copy had grown the hint locally. Since that sentence is
+  managed text, keeping it local would have meant reporting that region as
+  edited forever, so it moved upstream instead. Repos on regions receive it on
+  their next `--update`.
+
+
+- **Browser tests for the board page.** TJ-1642 put Playwright in the repo and
+  covered the dashboard; the per-repo board, which is where the twirl-down
+  detail actually shipped, still had none. It also carries behavior the
+  dashboard does not have at all: a stats strip, a run/pause checkbox that is
+  the board's one write route, and per-run detail fetched lazily when a row is
+  expanded rather than rendered from the listing.
+
+  Twenty-three specs now cover it, including the stats strip's real numbers, a
+  run with no recorded state showing as in progress, the artifact link actually
+  returning the artifact's bytes, and the checkbox leaving its value alone when
+  the board cannot change the flag. That last one runs against a second fixture
+  board built without a control, which is a documented configuration rather
+  than a contrivance: a board that cannot reach the flag reports the ghostrail
+  as running and refuses to change it.
+
+  Both fixtures now boot from one process. Two `webServer` entries start
+  concurrently and only one can own the build, so the other would race `tsc`
+  and import a half-written `dist`.
+
+## [0.16.0] - 2026-08-24
+
+### Added
+
+- **Browser tests for the dashboard page.** The board and the dashboard both
+  ship as one inline HTML string with all their behavior in a single script
+  block, so nothing about them was importable and neither had ever been driven
+  in a browser. Playwright now does, covering what a DOM stub cannot reach:
+  real click handling, the twirl opening and closing, several rows expanded at
+  once across ghostrails, CI status moving from running to concluded on the
+  page's own poll with no reload, expanded rows surviving that poll, run text
+  rendering as text, and a session finishing with no uncaught error and no
+  failed request.
+
+  The specs run against a fixture that boots the real dashboard over fixed
+  data and stubs only the registry, the run stores, and the PR lookup, so
+  `pnpm test:e2e` needs no `gh`, no GitHub credentials, and no ghostrails
+  registered. The server is built before it boots, so a spec cannot pass
+  against a stale `dist`.
+
+- **Run detail on the cross-ghostrail dashboard.** TJ-1565 asked for this on the
+  individual boards *and* the all-ghostrails board, and only the boards got it,
+  so the surface `ghostrail start` actually leaves running still showed each run
+  as one line of a bullet list.
+
+  Every ghostrail now gets the same summary table the board has, and every row
+  twirls open into the same detail: item and branch, backend, cost and tokens,
+  each gate step with its result and duration, the error text, the completion
+  comment ghostrail posted back to the tracker, the PR, and the artifacts. Runs
+  that opened a PR also carry its live GitHub state, so you can see CI queued,
+  running, or concluded, and the merge time once it lands. It refreshes on the
+  page's existing 10s poll, so a check reaching a conclusion appears without a
+  reload, and everything with a link is a link.
+
+  The dashboard spans repos, so it resolves each ghostrail's repo separately
+  from the registry: one dashboard shows CI for several repos, and a ghostrail
+  whose repo `gh` cannot resolve reports unknown status without affecting any
+  other row. A machine with no `gh` and no credentials serves the whole
+  dashboard exactly as before, with PR status reported as unavailable.
+
+### Security
+
+- **The board's artifact route could read any file the server could open.**
+  `GET /api/artifacts/:hash` passed its path segment to the store, which joins
+  it onto the artifacts directory, and nothing checked that it was a hash.
+  Percent-encoding hid it: `..%2F..%2F..%2Fetc%2Fpasswd` stays one path segment
+  until it is decoded, one line before the join, so a request could walk out of
+  the state directory and the route returned the bytes.
+
+  Loopback and the token blunted this but neither is a fix, since the board can
+  be bound non-loopback on purpose and there is no token in the way on loopback
+  at all. An artifact hash is a sha256 digest and only ever that, so anything
+  else is now refused before it reaches a store, which also covers the
+  dashboard's new artifact route.
+
+## [0.15.2] - 2026-08-23
+
+### Fixed
+
+- **`init` stops telling you to install a skill you already have.** The
+  `next:` hint after a plain `ghostrail init` recommended `ghostrail skill`
+  unconditionally, so a repeat `init` repeated advice already followed. It now
+  checks, reusing what `ghostrail skill --check` reports on, and falls back to
+  the original two-line hint if that check cannot run (TJ-1471, #94).
+
+- **The `/ghostrail` skill no longer risks starting a run during `customize`**
+  (TJ-1503, #92). Documentation only.
+
+- **The dashboard showed no runs for a ghostrail registered before 0.15.0.** The
+  runs existed; it was reading an empty directory.
+
+  A run resolves its state directory from the repo, at run time, from
+  `[factory].source` or the checkout's origin. The dashboard derived it from the
+  registry instead, and an entry written before repo identities has no `repo`,
+  so it fell back to the path and keyed a directory nothing ever writes to. Two
+  callers, two answers, one of them empty.
+
+  Both now ask the same resolver, with the registry's identity used only as a
+  fast path when it is already there. A repo with no remote still resolves, to
+  the directory a run would pick for it.
+
+  This is the failure the whole one-ghostrail-per-repo change existed to remove,
+  reappearing inside the fix for it: two places disagreeing about what
+  identifies a ghostrail. The test that would have caught it now exists, and it
+  asserts the thing that actually matters, that the two callers agree, rather
+  than that the function works.
+
+- **`self-update` blamed a split install for a stale npm cache.** It resolved
+  0.15.1, installed 0.15.0, saw the version had not changed, and reported the
+  one cause it knew about, printing two install paths that *agreed* directly
+  above a line saying they might not. That sent an operator looking for a second
+  node install that did not exist.
+
+  Nothing was misinstalled. `npm view` reads the registry while `npm install`
+  may resolve the moving `latest` tag from a cached packument, so for a few
+  minutes after a release the two disagree and npm reinstalls the version
+  already present, exiting 0.
+
+  `self-update` now installs the exact version it resolved rather than the tag,
+  which closes that window: a stale cache produces a real npm error instead of a
+  silent no-op. And when the version still does not change, the explanation
+  follows the evidence. Two paths under one install prefix means the
+  split-install answer is disproved, so it says what was expected against what
+  landed and gives the exact-version command that gets through. Two paths under
+  different prefixes still get the original message, now stated rather than
+  hedged.
+
+  The prefix comparison is the part worth knowing: npm's global root and its bin
+  directory are siblings, `<prefix>/lib/node_modules` against
+  `<prefix>/bin/ghostrail`, so a check for the binary living *under* the root
+  would call every healthy install a split one.
+
 ## [0.15.1] - 2026-08-23
 
 ### Fixed

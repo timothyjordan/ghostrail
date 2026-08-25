@@ -47,7 +47,7 @@ const ctx: BuildContext = {
 
 describe("buildRespondDeps prompt selection", () => {
   it("uses the respond section's own prompt while keeping agent kind + allowedTools", () => {
-    const config = makeConfig({ respond: { prompt: "prompts/respond.md" } });
+    const config = makeConfig({ respond: { prompt: "prompts/respond.md", ignoreAuthors: [] } });
     const result = buildRespondDeps(config, ctx);
 
     expect(result.config.agent.prompt).toBe("prompts/respond.md");
@@ -62,5 +62,11 @@ describe("buildRespondDeps prompt selection", () => {
     const result = buildRespondDeps(config, ctx);
 
     expect(result.config.agent.prompt).toBe(config.agent.prompt);
+  });
+
+  it("threads [factory].base_branch into the deps, for the merge-and-resolve flow", () => {
+    const config = makeConfig();
+    const result = buildRespondDeps(config, ctx);
+    expect(result.deps.baseBranch).toBe("main");
   });
 });

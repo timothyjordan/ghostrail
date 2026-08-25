@@ -110,6 +110,14 @@ export interface GitHost {
   postComment(prNumber: number, body: string): Promise<void>;
   /** The PR's live open/closed/merged state and CI checks. */
   getPrStatus(prNumber: number): Promise<PrStatus>;
+  /**
+   * Merge the pull request as an ordinary merge commit. Only ever called on a
+   * PR whose head already carries the base's tip with no unresolved conflicts
+   * (the resolve-conflicts-and-merge flow gets it there first); this is the
+   * one place ghostrail merges anything, and it only runs because a human
+   * asked for that specific PR.
+   */
+  mergePr(prNumber: number): Promise<void>;
 }
 
 /**

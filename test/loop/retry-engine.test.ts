@@ -217,6 +217,35 @@ describe("runTick — backoff and give-up at discovery time", () => {
     expect(claimedEvent).toMatchObject({ itemId: "TJ-1" });
   });
 
+  it("a give-up row carries the item's tracker url, like every other row (TJ-1653)", async () => {
+    const items = [{ id: "TJ-1", title: "one", url: "https://linear.app/x/issue/TJ-1" }];
+    const recorder = makeRecorder();
+    const now = Date.now();
+    const rows = [
+      failedRow("TJ-1", now - 100, "persistent"),
+      failedRow("TJ-1", now - 200, "persistent"),
+    ];
+    const deps: LoopDeps = {
+      repoPath: "/repo",
+      source: makeSource(items, recorder),
+      backend: fakeBackend(),
+      agent: { run: async () => ({ status: "noop" }) },
+      gate: { run: async () => ({ passed: true, steps: [] }) },
+      publisher: { openPullRequest: async () => ({ number: 1, url: "https://x/pull/1" }) },
+      lock: { acquire: async () => true, release: async () => {} },
+      history: { listRuns: async () => rows },
+      events: { emit: async (e) => void recorder.events.push(e) },
+    };
+
+    await runTick(deps, makeConfig());
+
+    const claimedEvent = recorder.events.find((e) => e.type === "claimed");
+    expect(claimedEvent).toMatchObject({
+      itemId: "TJ-1",
+      url: "https://linear.app/x/issue/TJ-1",
+    });
+  });
+
   it("a give-up does not count against max_items_per_run: a ready item is still claimed alongside it", async () => {
     const items = [
       { id: "TJ-1", title: "gives up" },

@@ -14,6 +14,7 @@ import {
   type RespondDeps,
   respondTick,
 } from "../../src/respond/index.js";
+import { type RunEvent, type RunRow, emptyRow } from "../../src/store/index.js";
 
 const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false };
 
@@ -48,6 +49,7 @@ function fakeHost(comments: PrComment[], prs: OpenPr[]) {
       posted.push({ prNumber, body });
     }),
     getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
+    mergePr: vi.fn(async () => {}),
   };
   return { host, posted };
 }
@@ -65,7 +67,14 @@ const guardrails: Guardrails = {
 
 function deps(host: GitHost, backend: Backend, agentOutcome: AgentOutcome): RespondDeps {
   const agent = { run: vi.fn(async (_ctx: AgentContext) => agentOutcome) };
-  return { repoPath: "/repo", host, backend, agent, watermarks: new MemoryWatermarkStore() };
+  return {
+    repoPath: "/repo",
+    host,
+    backend,
+    agent,
+    watermarks: new MemoryWatermarkStore(),
+    baseBranch: "main",
+  };
 }
 
 const config: RespondConfig = {
@@ -104,7 +113,7 @@ describe("respondTick", () => {
       run: vi.fn(async () => ({ status: "done" as const, summary: "done tweaking" })),
     };
     const results = await respondTick(
-      { repoPath: "/repo", host, backend, agent, watermarks },
+      { repoPath: "/repo", host, backend, agent, watermarks, baseBranch: "main" },
       config,
     );
     expect(results).toEqual([{ prNumber: 7, state: "responded", summary: "done tweaking" }]);
@@ -169,5 +178,260 @@ describe("respondTick", () => {
     );
     expect(results[0]?.state).toBe("noop");
     expect(posted[0]?.body).toContain("No changes were needed");
+  });
+});
+
+describe("respondTick event emission", () => {
+  it("emits nothing to the store when there are no fresh comments", async () => {
+    const own: PrComment = {
+      author: "ghostrail-bot",
+      body: `hi ${GHOSTRAIL_MARKER}`,
+      createdAt: "2026-01-01T00:00:00Z",
+    };
+    const { host } = fakeHost([own], [PR]);
+    const { backend } = fakeBackend();
+    const events: RunEvent[] = [];
+    await respondTick(
+      {
+        ...deps(host, backend, { status: "noop" }),
+        events: { emit: vi.fn(async (e) => void events.push(e)) },
+      },
+      config,
+    );
+    expect(events).toEqual([]);
+  });
+
+  it("emits claimed, pr_opened, agent_finished, and a responded outcome for a successful pass", async () => {
+    const { host } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
+    const { backend } = fakeBackend();
+    const agent = {
+      run: vi.fn(async () => ({ status: "done" as const, summary: "done tweaking" })),
+    };
+    const events: RunEvent[] = [];
+    await respondTick(
+      {
+        repoPath: "/repo",
+        host,
+        backend,
+        agent,
+        watermarks: new MemoryWatermarkStore(),
+        baseBranch: "main",
+        events: { emit: vi.fn(async (e) => void events.push(e)) },
+      },
+      config,
+    );
+
+    expect(events.map((e) => e.type)).toEqual([
+      "claimed",
+      "pr_opened",
+      "agent_finished",
+      "outcome",
+    ]);
+    expect(events[0]).toMatchObject({ itemId: "PR-7", title: "respond to PR #7", url: PR.url });
+    expect(events[1]).toMatchObject({ prNumber: 7, prUrl: PR.url });
+    expect(events[2]).toMatchObject({ type: "agent_finished", status: "done" });
+    expect(events[3]).toMatchObject({ state: "responded", summary: "done tweaking" });
+    // Every event shares one runId, so the store folds them into a single row.
+    const runIds = new Set(events.map((e) => e.runId));
+    expect(runIds.size).toBe(1);
+  });
+
+  it("puts a blocked result's questions on the outcome event as summary, not error", async () => {
+    const { host } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
+    const { backend } = fakeBackend();
+    const events: RunEvent[] = [];
+    await respondTick(
+      {
+        ...deps(host, backend, { status: "blocked", questions: "which one?" }),
+        events: { emit: vi.fn(async (e) => void events.push(e)) },
+      },
+      config,
+    );
+    const outcome = events.find((e) => e.type === "outcome");
+    expect(outcome).toMatchObject({ state: "blocked", summary: "which one?" });
+    expect(outcome && "error" in outcome ? outcome.error : undefined).toBeUndefined();
+  });
+
+  it("emits a failed outcome event with the error message when provisioning throws", async () => {
+    const { host } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
+    const backend: Backend = {
+      kind: "fake",
+      provision: vi.fn(async () => {
+        throw new Error("no space left on device");
+      }),
+      exec: vi.fn(async () => ok),
+      stream: vi.fn(async () => ok),
+      teardown: vi.fn(async () => {}),
+    };
+    const agent = { run: vi.fn(async () => ({ status: "done" as const, summary: "x" })) };
+    const events: RunEvent[] = [];
+    const results = await respondTick(
+      {
+        repoPath: "/repo",
+        host,
+        backend,
+        agent,
+        watermarks: new MemoryWatermarkStore(),
+        baseBranch: "main",
+        events: { emit: vi.fn(async (e) => void events.push(e)) },
+      },
+      config,
+    );
+
+    expect(results[0]).toMatchObject({ state: "failed", summary: "no space left on device" });
+    expect(events.map((e) => e.type)).toEqual(["claimed", "pr_opened", "outcome"]);
+    expect(events[2]).toMatchObject({ state: "failed", error: "no space left on device" });
+  });
+
+  it("records nothing when RespondDeps has no events sink", async () => {
+    const { host } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
+    const { backend } = fakeBackend();
+    // No `events` field at all; respondTick must not throw reaching for it.
+    const results = await respondTick(
+      deps(host, backend, { status: "done", summary: "x" }),
+      config,
+    );
+    expect(results[0]?.state).toBe("responded");
+  });
+});
+
+/**
+ * Oracle: specs/respond-continues-its-run-row.spec.md (TJ-1665).
+ */
+describe("a respond pass continues the row its item already has", () => {
+  const priorRow = (over: Partial<RunRow> = {}): RunRow => ({
+    ...emptyRow("run-that-opened-the-pr"),
+    itemId: "TJ-42",
+    title: "the original issue",
+    prNumber: 7,
+    prUrl: "http://x/7",
+    state: "done",
+    startedAt: 1000,
+    finishedAt: 2000,
+    ...over,
+  });
+
+  function respondWithStore(
+    rows: readonly RunRow[],
+    outcome: AgentOutcome = { status: "done", summary: "done tweaking" },
+  ): { events: RunEvent[]; run: () => Promise<unknown> } {
+    const { host } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
+    const { backend } = fakeBackend();
+    const events: RunEvent[] = [];
+    const base = deps(host, backend, outcome);
+    return {
+      events,
+      run: () =>
+        respondTick(
+          {
+            ...base,
+            events: { emit: vi.fn(async (e) => void events.push(e)) },
+            runs: { listRuns: vi.fn(async () => [...rows]) },
+          },
+          config,
+        ),
+    };
+  }
+
+  it("reuses the run id of the row that opened the PR", async () => {
+    const { events, run } = respondWithStore([priorRow()]);
+    await run();
+
+    expect(events.length).toBeGreaterThan(0);
+    for (const event of events) expect(event.runId).toBe("run-that-opened-the-pr");
+  });
+
+  it("adds only agent_finished and outcome to a row that already exists", async () => {
+    const { events, run } = respondWithStore([priorRow()]);
+    await run();
+
+    expect(events.map((e) => e.type)).toEqual(["agent_finished", "outcome"]);
+  });
+
+  it("never re-emits claimed, which would overwrite the item's real id and title", async () => {
+    const { events, run } = respondWithStore([priorRow()]);
+    await run();
+
+    expect(events.some((e) => e.type === "claimed")).toBe(false);
+  });
+
+  it("records the respond state on the continued row", async () => {
+    const { events, run } = respondWithStore([priorRow()]);
+    await run();
+
+    expect(events.find((e) => e.type === "outcome")).toMatchObject({
+      state: "responded",
+      runId: "run-that-opened-the-pr",
+    });
+  });
+
+  it("starts its own row, fully, when the PR has none", async () => {
+    const { events, run } = respondWithStore([]);
+    await run();
+
+    expect(events.map((e) => e.type)).toEqual([
+      "claimed",
+      "pr_opened",
+      "agent_finished",
+      "outcome",
+    ]);
+    expect(new Set(events.map((e) => e.runId)).size).toBe(1);
+  });
+
+  it("starts its own row when a store is there but holds no row for this PR", async () => {
+    const { events, run } = respondWithStore([priorRow({ prNumber: 99, runId: "someone-else" })]);
+    await run();
+
+    expect(events.map((e) => e.type)).toContain("claimed");
+    expect(events.every((e) => e.runId !== "run-that-opened-the-pr")).toBe(true);
+  });
+
+  it("keeps recording under a fresh id when the store cannot be read", async () => {
+    const { host } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
+    const { backend } = fakeBackend();
+    const events: RunEvent[] = [];
+    const results = await respondTick(
+      {
+        ...deps(host, backend, { status: "done", summary: "ok" }),
+        events: { emit: vi.fn(async (e) => void events.push(e)) },
+        runs: {
+          listRuns: vi.fn(async () => {
+            throw new Error("store is unreadable");
+          }),
+        },
+      },
+      config,
+    );
+
+    expect(results[0]).toMatchObject({ state: "responded" });
+    expect(events.map((e) => e.type)).toContain("claimed");
+  });
+
+  it("still records a row per pass when no lookup is wired in", async () => {
+    const { host } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
+    const { backend } = fakeBackend();
+    const events: RunEvent[] = [];
+    await respondTick(
+      {
+        ...deps(host, backend, { status: "done", summary: "ok" }),
+        events: { emit: vi.fn(async (e) => void events.push(e)) },
+      },
+      config,
+    );
+
+    expect(events.map((e) => e.type)).toContain("claimed");
+  });
+
+  it("continues the row for a blocked pass too", async () => {
+    const { events, run } = respondWithStore([priorRow()], {
+      status: "blocked",
+      questions: "which one?",
+    });
+    await run();
+
+    expect(events.find((e) => e.type === "outcome")).toMatchObject({
+      state: "blocked",
+      runId: "run-that-opened-the-pr",
+    });
   });
 });

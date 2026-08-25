@@ -1,10 +1,13 @@
+import { randomUUID } from "node:crypto";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, GhostrailConfig } from "../config/schema.js";
 import { stageArtifacts } from "../global/stage.js";
 import type { GlobalStore } from "../global/store.js";
 import { branchName } from "../loop/branch.js";
+import { writeCommentThread } from "../loop/comments.js";
 import { mapWithConcurrency } from "../loop/concurrency.js";
 import type { Agent, Lock, Logger, TriageSource, WorkItem } from "../loop/ports.js";
+import type { EventSink, RunEvent } from "../store/events.js";
 import { type TriageResult, applyTriagePlan } from "./apply.js";
 import { parseTriagePlan } from "./plan.js";
 
@@ -31,6 +34,55 @@ export interface TriageDeps {
   globalStore?: GlobalStore;
   /** Host path to the composed Claude profile, staged into each workspace. */
   claudeProfileDir?: string;
+  /**
+   * Where run events go, so a triage pass shows up on the board and the
+   * dashboard like a fix-loop run does. Absent means "don't record".
+   */
+  events?: EventSink;
+}
+
+/** Emit an event to the sink if present; recording never breaks a pass. */
+async function emitEvent(sink: EventSink | undefined, event: RunEvent): Promise<void> {
+  if (sink === undefined) return;
+  try {
+    await sink.emit(event);
+  } catch {
+    // recording is best-effort
+  }
+}
+
+/** Emit the one `outcome` event that closes out a triage item's row. */
+async function recordOutcome(
+  sink: EventSink | undefined,
+  runId: string,
+  result: TriageResult,
+): Promise<void> {
+  const summary = triageSummary(result);
+  await emitEvent(sink, {
+    type: "outcome",
+    runId,
+    ts: Date.now(),
+    state: result.state,
+    ...(result.error === undefined ? {} : { error: result.error }),
+    ...(summary === undefined ? {} : { summary }),
+  });
+}
+
+/**
+ * The `kind` a triage row carries, so the board can tell which pass produced
+ * it. The fix loop sets no kind, so an absent one keeps meaning "fix loop"
+ * and no row already in a store changes meaning.
+ */
+export const TRIAGE_RUN_KIND = "triage";
+
+/** What a finished triage item is worth saying on its row, or undefined for noop. */
+export function triageSummary(result: TriageResult): string | undefined {
+  if (result.state !== "split") return undefined;
+  const created = result.createdIds ?? [];
+  const count = `${created.length} sub-issue${created.length === 1 ? "" : "s"}`;
+  return created.length === 0
+    ? `Split into ${count}.`
+    : `Split into ${count}: ${created.join(", ")}.`;
 }
 
 async function readWorkspaceFile(
@@ -94,26 +146,47 @@ async function triageItem(
   logger: Logger,
 ): Promise<TriageResult> {
   let workspace: Workspace | undefined;
+  const runId = randomUUID();
   try {
     const claimed = await deps.source.claim(item);
     if (!claimed) {
+      // Deliberately before the first event: an item whose claim was lost was
+      // never worked, and a row for it would be a run that never happened.
       logger.info(`${item.id}: claim lost, skipping`);
       return { itemId: item.id, state: "noop" };
     }
+    await emitEvent(deps.events, {
+      type: "claimed",
+      runId,
+      ts: Date.now(),
+      itemId: item.id,
+      title: item.title,
+      kind: TRIAGE_RUN_KIND,
+    });
 
     const source = config.factory.source;
+    const branch = branchName(BRANCH_PREFIX, item.id, item.title);
     workspace = await deps.backend.provision({
       repoPath: source ?? deps.repoPath,
       baseBranch: config.factory.baseBranch,
-      branch: branchName(BRANCH_PREFIX, item.id, item.title),
+      branch,
       ...(source === undefined ? {} : { clone: true }),
       ...(config.backend.image === undefined ? {} : { image: config.backend.image }),
       ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
+    });
+    await emitEvent(deps.events, {
+      type: "provisioned",
+      runId,
+      ts: Date.now(),
+      backend: config.backend.kind,
+      branch,
     });
 
     if (deps.globalStore !== undefined && config.artifacts.length > 0) {
       await stageArtifacts(deps.backend, workspace, deps.globalStore, config.artifacts, logger);
     }
+
+    await writeCommentThread(deps.source, deps.backend, workspace, item, logger);
 
     const agentConfig: AgentConfig = {
       kind: config.agent.kind,
@@ -127,13 +200,24 @@ async function triageItem(
       agent: agentConfig,
       guardrails: config.guardrails,
     });
+    await emitEvent(deps.events, {
+      type: "agent_finished",
+      runId,
+      ts: Date.now(),
+      status: outcome.status,
+      ...(outcome.costUsd === undefined ? {} : { costUsd: outcome.costUsd }),
+    });
 
-    return await route(deps, item, workspace, outcome, logger);
+    const result = await route(deps, item, workspace, outcome, logger);
+    await recordOutcome(deps.events, runId, result);
+    return result;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn(`${item.id}: triage errored, resetting: ${message}`);
     await ignoreErrors(() => deps.source.reset(item));
-    return { itemId: item.id, state: "failed", error: message };
+    const result: TriageResult = { itemId: item.id, state: "failed", error: message };
+    await recordOutcome(deps.events, runId, result);
+    return result;
   } finally {
     if (workspace !== undefined) {
       await ignoreErrors(() => deps.backend.teardown(workspace as Workspace));

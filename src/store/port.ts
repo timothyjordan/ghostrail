@@ -54,3 +54,21 @@ export interface RunStore extends EventSink {
   /** Drop what the policy says is past keeping. */
   prune(policy: RetentionPolicy, now: number): Promise<void>;
 }
+
+/**
+ * True for a string that is a real artifact hash: 64 lowercase hex characters,
+ * exactly what `putArtifact` returns from a sha256 digest.
+ *
+ * This exists because artifact hashes arrive from URLs. A store keeps its
+ * artifacts in one flat directory and looks them up by joining the hash onto
+ * that path, so a "hash" of `../../secrets.env` reads a file the store does not
+ * own. `new URL()` leaves `%2F` encoded in a pathname, so a percent-encoded
+ * traversal survives a `split("/")` intact and only becomes slashes again at
+ * `decodeURIComponent`, which is late enough to look like an ordinary segment.
+ *
+ * Anything `putArtifact` produced passes. Anything else was never in the store
+ * to begin with, so rejecting it costs a caller nothing it could have had.
+ */
+export function isArtifactHash(value: string): boolean {
+  return /^[0-9a-f]{64}$/.test(value);
+}
