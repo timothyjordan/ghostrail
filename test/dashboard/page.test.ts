@@ -28,25 +28,58 @@ interface PageContext {
   fetch(url: string): Promise<{ ok: boolean; json(): Promise<unknown> }>;
 }
 
-function loadPage(): { ctx: PageContext & vm.Context; html: () => string } {
+type WatchResponse = {
+  ok: boolean;
+  statusText?: string;
+  json: () => Promise<{ ghostrails?: unknown[]; error?: string }>;
+};
+
+function loadPage(
+  opts: { watchResponse?: (body: { path: string; watch: boolean }) => Promise<WatchResponse> } = {},
+): {
+  ctx: PageContext & vm.Context;
+  html: () => string;
+  alerts: string[];
+  fireChange: (target: unknown) => unknown;
+} {
   const script = /<script>([\s\S]*?)<\/script>/.exec(DASHBOARD_PAGE_HTML)?.[1];
   if (script === undefined) throw new Error("the page has no script block");
 
   // Only what the script touches. `focus` matters: the page moves focus back to
   // the twirl it re-rendered away, and a stub without it throws.
-  const listEl = { innerHTML: "", addEventListener: () => {}, focus: () => {} };
+  const listeners: Record<string, (e: { target: unknown }) => unknown> = {};
+  const listEl = {
+    innerHTML: "",
+    addEventListener: (type: string, fn: (e: { target: unknown }) => unknown) => {
+      listeners[type] = fn;
+    },
+    focus: () => {},
+  };
+  const alerts: string[] = [];
+  const fetchImpl = async (url: string, init?: { body?: string }) => {
+    if (url.startsWith("/api/watch")) {
+      if (opts.watchResponse) {
+        return opts.watchResponse(JSON.parse(init?.body ?? "{}"));
+      }
+      return { ok: true, json: async () => ({ ghostrails: [] }) };
+    }
+    return { ok: true, json: async () => ({ ghostrails: [] }) };
+  };
   const ctx = vm.createContext({
     location: { search: "" },
     URLSearchParams,
     document: { getElementById: () => listEl },
-    // The page loads on script end; answer with an empty registry so the
-    // constructed state under test is only what the test renders.
-    fetch: async () => ({ ok: true, json: async () => ({ ghostrails: [] }) }),
+    fetch: fetchImpl,
     setInterval: () => {},
-    alert: () => {},
+    alert: (msg: string) => alerts.push(msg),
   });
   vm.runInContext(script, ctx);
-  return { ctx: ctx as PageContext & vm.Context, html: () => listEl.innerHTML };
+  return {
+    ctx: ctx as PageContext & vm.Context,
+    html: () => listEl.innerHTML,
+    alerts,
+    fireChange: (target) => listeners.change?.({ target }),
+  };
 }
 
 const HASH = "a".repeat(64);
@@ -437,6 +470,96 @@ describe("the dashboard page's in-progress label", () => {
 
   it("never falls back to a bare '?' for a run's state", () => {
     expect(DASHBOARD_PAGE_HTML).not.toContain('r.state || "?"');
+  });
+});
+
+/**
+ * The watch checkbox's `change` handler.
+ *
+ * Claims come from `specs/checkbox-toggle-confirmed-only.spec.md`, not from
+ * reading the script: the native flip must never stand past the handler that
+ * observed it, the box reads `indeterminate` and `disabled` while the write
+ * is outstanding, and it only ever settles on a value the server confirmed
+ * (or the value it held before the click, on failure).
+ */
+function watchCheckbox(path: string, checked: boolean) {
+  return {
+    matches: (sel: string) => sel === "input[type=checkbox]",
+    checked,
+    disabled: false,
+    indeterminate: false,
+    dataset: { path },
+  };
+}
+
+describe("the watch checkbox", () => {
+  it("undoes the native flip synchronously, before the request settles", () => {
+    const page = loadPage();
+    // Simulate the browser's own click: it flips `checked` before `change` fires.
+    const box = watchCheckbox("/repos/demo", true);
+
+    const settle = page.fireChange(box);
+
+    // Still inside the same synchronous turn as the click: the handler must
+    // already have undone the flip, marked the box pending, and disabled it,
+    // all before the network request has had any chance to resolve.
+    expect(box.checked).toBe(false);
+    expect(box.indeterminate).toBe(true);
+    expect(box.disabled).toBe(true);
+
+    return settle;
+  });
+
+  it("settles on the server's confirmed state once the write succeeds", async () => {
+    const page = loadPage({
+      watchResponse: async () => ({
+        ok: true,
+        json: async () => ({ ghostrails: [ghostrail([])] }),
+      }),
+    });
+    const box = watchCheckbox("/repos/demo", true);
+
+    await page.fireChange(box);
+
+    // A successful write re-renders the whole list from the confirmed data,
+    // so the stale stub element is no longer in the tree; the rendered
+    // checkbox is what carries the confirmed value.
+    expect(page.html()).toContain("checked");
+    expect(page.alerts).toEqual([]);
+  });
+
+  it("reverts to the pre-click value on a failed write, never showing the clicked value", async () => {
+    const page = loadPage({
+      watchResponse: async () => ({
+        ok: false,
+        statusText: "Internal Server Error",
+        json: async () => ({ error: "disk full" }),
+      }),
+    });
+    const box = watchCheckbox("/repos/demo", true);
+
+    await page.fireChange(box);
+
+    expect(box.checked).toBe(false);
+    expect(box.indeterminate).toBe(false);
+    expect(box.disabled).toBe(false);
+    expect(page.alerts).toEqual(["could not update: disk full"]);
+  });
+
+  it("reverts to the pre-click value when the request itself throws", async () => {
+    const page = loadPage({
+      watchResponse: async () => {
+        throw new Error("network error");
+      },
+    });
+    const box = watchCheckbox("/repos/demo", false);
+
+    await page.fireChange(box);
+
+    expect(box.checked).toBe(true);
+    expect(box.indeterminate).toBe(false);
+    expect(box.disabled).toBe(false);
+    expect(page.alerts).toEqual(["could not update: network error"]);
   });
 });
 

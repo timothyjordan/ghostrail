@@ -120,6 +120,11 @@ POST /api/control  { enabled } -> 200 { enabled: boolean }
   so a second click cannot race the first.
 - A failed toggle (network error, non-2xx response) reverts the checkbox to
   its state from before the click.
+- **The click's native flip never stands on its own.** Per
+  `specs/checkbox-toggle-confirmed-only.spec.md` (TJ-1649), the checkbox is
+  reverted to its pre-click value synchronously, before the request starts,
+  and reads `indeterminate` for the duration of the request. It is never
+  shown the clicked-to value until the server has actually confirmed it.
 
 ## Unaffected
 

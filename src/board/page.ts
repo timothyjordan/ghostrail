@@ -261,6 +261,12 @@ const runningBox = document.getElementById("running");
 let toggling = false;
 runningBox.addEventListener("change", async () => {
   const wanted = runningBox.checked;
+  const before = !wanted;
+  // Undo the browser's own flip before anything else runs: nothing is true
+  // until the server confirms it, so the box shows the old value, not the
+  // clicked one, for the whole width of the request.
+  runningBox.checked = before;
+  runningBox.indeterminate = true;
   toggling = true;
   runningBox.disabled = true;
   try {
@@ -273,8 +279,9 @@ runningBox.addEventListener("change", async () => {
     const state = await res.json();
     runningBox.checked = state.enabled;
   } catch {
-    runningBox.checked = !wanted;
+    runningBox.checked = before;
   } finally {
+    runningBox.indeterminate = false;
     runningBox.disabled = false;
     toggling = false;
   }
