@@ -4,6 +4,120 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.20.0] - 2026-08-25
+
+### Added
+
+- **A failing item backs off, and eventually stops being claimed at all.** An
+  outcome of `failed` reset the item to exactly the state that made it eligible,
+  and eligibility is a tracker query with no memory, so an item that could not
+  succeed was retried every tick, forever, at the full price of a real agent run
+  each time (TJ-1573).
+
+  Discovery now reads the run store's own history for each eligible item before
+  claiming it. The history was already there, keyed by item id; nobody consulted
+  it. An item's next attempt is pushed out exponentially from its last failure
+  (`retry_backoff`, default `"10m"`, doubling per failure in the streak, capped
+  at `retry_backoff_cap`, default `"4h"`), and the tick interval is a natural
+  floor under that since discovery runs once per tick.
+
+  Failures are counted by kind against separate allowances: `max_failures`
+  (default 3) for persistent ones (a red gate, or the agent itself reporting
+  failure) and `max_transient_failures` (default 5) for transient ones (a
+  provisioning error, an agent timeout). Separate on purpose, so a run of flakes
+  cannot spend the allowance a genuine dead end needs, and a dead end cannot hide
+  behind an allowance meant for flakes.
+
+  Once either allowance is exhausted the item is claimed just long enough to
+  comment why and hand it to a human, reusing the same claim plus
+  `reassignToHuman` pair `blocked` and `noop` already use. No agent run, no gate,
+  no cost. It is recorded as its own run with state `abandoned`, so the board and
+  the dashboard show what happened rather than an item that simply stopped
+  moving. Because that row is not `failed`, it ends the streak: if a human sends
+  the item back into the pool later, the count starts clean.
+
+  Backward compatible in both directions. The history reader is optional, and
+  without it every eligible item is claimed exactly as before. All four
+  guardrails are optional with the defaults above.
+
+- **Review mode on the dashboard, and a merge button that does not need GitHub.**
+  The dashboard could show five runs per ghostrail in a summary table with a
+  twirl-down panel, which is the wrong shape for going through a ghostrail's
+  history one run at a time (TJ-1657).
+
+  Each ghostrail's header line gains a "review" link to `/review?path=<path>`, a
+  page that shows one run's full detail with Prev/Next over that ghostrail's
+  whole run history, not just the summary table's slice. It is scoped to one
+  ghostrail and never mixes runs from more than one. `GET /api/runs?path=<path>`
+  backs it with the unsliced list, and the URL's `run=` always names the run on
+  screen, so a particular run can be linked to.
+
+  Both the review page and the main dashboard's twirl-down panel gain a "resolve
+  conflicts and merge" button. It posts a comment on the run's PR carrying the
+  trigger phrase, worded the way a human typing the instruction would word it and
+  deliberately carrying no ghostrail marker, so the next `respond` or `watch`
+  tick reads it as fresh human feedback and does the real work through the
+  existing merge flow. The button says the comment was posted, never that a merge
+  happened, because at that moment none has.
+
+- **A repo's config and prompts can live entirely outside the repo.** `init`
+  scaffolded `ghostrail.toml` and `prompts/*.md` into the repo it configures,
+  which for a public repo puts the factory's prompts and possibly a Linear team
+  or project into a public `git log` forever (TJ-1594).
+
+  `ghostrail init <template> --greenroom [<path>]` scaffolds into an external
+  directory instead and writes a `.ghostrail-config` pointer file at the repo
+  root naming it. `<path>` defaults to `<global config dir>/greenroom/<repo
+  key>`, the same identity-derived key the state directory already uses, so a
+  bare `--greenroom` needs no path. Run on a repo already set up the plain way,
+  it converts in place: the repo's own copies are removed once they are safely
+  scaffolded elsewhere.
+
+  `run`, `watch`, `respond`, `triage`, `ls`, and `start` follow that pointer when
+  the repo has no `ghostrail.toml` of its own, so a greenroomed repo needs no
+  extra flags and `ghostrail ls` reports it correctly. An explicit `--config`
+  still wins outright. Because no backend carries untracked host files into a
+  fresh workspace, the prompt is read from the host greenroom directory whenever
+  the config in use was found outside the repo. A repo not using a greenroom sees
+  no change.
+
+### Fixed
+
+- **`init` registered a scratch scaffold as a permanent, watched ghostrail.**
+  `registerGhostrail` resolved whatever path it was handed and registered it,
+  with no opinion about where that path was. Since `watch` defaults to true and,
+  for a repo with no usable remote, the path *is* the identity, trying `init` out
+  in a scratch directory left behind a registry entry and a service unit pointed
+  at a directory that was about to vanish. One day of experimenting took one
+  development machine's registry from two real ghostrails to seven (TJ-1654).
+
+  The registry write is now skipped when the target looks like a temp directory,
+  and said plainly rather than silently, with `--register` to force it anyway.
+  Scaffolding itself is unchanged: only the registry write is declined. The check
+  (`src/global/tempdir.ts`) resolves both the path and the candidate roots
+  (`$TMPDIR`, `/tmp`, `/var/tmp`) through symlinks and compares by path
+  component, so `/tmp/foobar` is never mistaken for a child of `/tmp/foo`.
+
+### Notes
+
+0.19.0 merged to `main` but its `v0.19.0` tag was never pushed, and the tag is
+what publishes, so 0.19.0 never reached npm. npm goes from 0.18.0 to this
+release, which carries everything in the 0.19.0 entry as well.
+
+The review mode, greenroom, and `init` entries above describe changes that
+merged before the 0.19.0 entry was written and were documented in no release at
+all. They are recorded here rather than left out, since this is the release that
+ships them.
+
+TJ-1573's branch was cut at 0.15.1 and came forward across four releases, which
+surfaced two things neither side could have known about alone. A give-up row's
+`claimed` event carried no `url`, so the one row a human most wants to open
+would have shown its item id as plain text while every other row links to the
+tracker. And `abandoned` was a run state the board and both dashboard pages had
+no style for, since it did not exist when their state colors were written; it
+now reads amber alongside `blocked`, which carries the same "a human has this
+now" meaning.
+
 ## [0.19.0] - 2026-08-25
 
 ### Added
