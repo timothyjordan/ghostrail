@@ -17,6 +17,8 @@ export const PAGE_HTML = `<!doctype html>
   table { border-collapse: collapse; width: 100%; }
   th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #8883; }
   .state { font-weight: 600; }
+  .hist-entry { margin: 6px 0 0 0; padding-left: 8px; border-left: 2px solid #ddd; }
+  .row-err { font-size: 12px; color: #b3261e; margin-top: 2px; overflow-wrap: anywhere; }
   .done, .merged, .responded { color: #2a9d3a; } .failed { color: #d33; } .blocked, .abandoned { color: #d90; }
   .noop, .skipped, .closed { opacity: .6; } .muted { opacity: .6; }
   a { color: inherit; }
@@ -99,6 +101,27 @@ function prStatusHtml(status) {
   return parts.join("");
 }
 
+/**
+ * What earlier passes said, once a later one has superseded them. The row's own
+ * Error and Comment above are always the latest pass's; this is the record of
+ * the ones before it, so a comment posted on the PR two passes ago is still
+ * readable here (TJ-1676).
+ */
+function outcomeHistoryHtml(row) {
+  const all = row.outcomes || [];
+  if (all.length < 2) return "";
+  const earlier = all.slice(0, -1).reverse();
+  const items = earlier.map((o) => {
+    const said = o.error || o.summary || "";
+    return "<div class=hist-entry>" +
+      "<span class='state " + esc(o.state) + "'>" + esc(o.state) + "</span> " +
+      "<span class=muted>" + esc(fmtWhen(o.ts)) + "</span>" +
+      (said ? "<pre>" + esc(said) + "</pre>" : "") +
+      "</div>";
+  }).join("");
+  return "<div><b>Earlier passes</b>" + items + "</div>";
+}
+
 function detailBodyHtml(row) {
   const parts = [];
   const itemLabel = esc(row.itemId || "");
@@ -114,6 +137,7 @@ function detailBodyHtml(row) {
   parts.push("<div><b>Gate</b>" + gateStepsHtml(row.gate) + "</div>");
   if (row.error) parts.push("<div><b>Error</b><pre class=failed>" + esc(row.error) + "</pre></div>");
   if (row.summary) parts.push("<div><b>Comment</b><pre>" + esc(row.summary) + "</pre></div>");
+  parts.push(outcomeHistoryHtml(row));
   if (row.prUrl) {
     parts.push("<div><b>PR</b> " + link(row.prUrl, esc(row.prUrl)) + "</div>");
   }
@@ -191,13 +215,26 @@ function toggle(runId) {
   if (expanded.has(runId)) paintDetail(runId);
 }
 
+/**
+ * A failed row's reason, on the summary line. It used to live only in the
+ * detail panel, so a row read "failed" with nothing to say why and the reason
+ * was one click away on a page nobody thinks to click (TJ-1676). Truncated
+ * here, in full on hover.
+ */
+function errLine(r) {
+  if (!r.error) return "";
+  const oneLine = String(r.error).replace(/\\s+/g, " ").trim();
+  const short = oneLine.length > 120 ? oneLine.slice(0, 119) + "…" : oneLine;
+  return "<div class='row-err' title='" + esc(oneLine) + "'>" + esc(short) + "</div>";
+}
+
 function rowHtml(r) {
   const isOpen = expanded.has(r.runId);
   const gate = (r.gate || []).map((s) => (s.exitCode === 0 ? "✓" : "✗")).join("");
   const pr = r.prUrl ? link(r.prUrl, "#" + esc(r.prNumber)) : "";
   const when = fmtWhen(r.startedAt);
   const itemLabel = esc(r.title || r.itemId || "");
-  const item = r.url ? link(r.url, itemLabel) : itemLabel;
+  const item = (r.url ? link(r.url, itemLabel) : itemLabel) + errLine(r);
   const state = esc(mainLineState(r));
   const main = "<tr class=run-row>" +
     "<td><button class='twirl" + (isOpen ? " open" : "") + "' data-run-id='" + esc(r.runId) + "'>▶</button></td>" +

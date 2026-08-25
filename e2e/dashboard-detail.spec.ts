@@ -153,7 +153,9 @@ test("alpha renders a summary table of its five runs, with a column per run", as
     const row = runRow(page, expected.title);
     expect(await row.getByRole("cell").count()).toBeGreaterThanOrEqual(7);
     await expect(cell(row, runId)).not.toBeEmpty();
-    await expect(cell(row, item)).toHaveText(expected.title);
+    // Contains, not equals: a failed row also carries its reason under the
+    // title on the summary line now (TJ-1676).
+    await expect(cell(row, item)).toContainText(expected.title);
     await expect(cell(row, state)).toHaveText(expected.state);
     if (expected.backend) await expect(cell(row, backend)).toHaveText(expected.backend);
     await expect(cell(row, when)).not.toBeEmpty();
