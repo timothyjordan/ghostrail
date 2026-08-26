@@ -49,6 +49,8 @@ function fakeBackend(execImpl?: (cmd: readonly string[]) => ExecResult) {
 function fakeHost(comments: PrComment[], prs: OpenPr[], opts: { mergeError?: string } = {}) {
   const posted: { prNumber: number; body: string }[] = [];
   const merged: number[] = [];
+  // TJ-1684: what the flow told the host it had just pushed.
+  const mergeHeads: (string | undefined)[] = [];
   const host: GitHost = {
     openPr: vi.fn(async () => ({ number: 0, url: "" })),
     listOpenPrs: vi.fn(async () => prs),
@@ -58,12 +60,13 @@ function fakeHost(comments: PrComment[], prs: OpenPr[], opts: { mergeError?: str
       posted.push({ prNumber, body });
     }),
     getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
-    mergePr: vi.fn(async (prNumber: number) => {
+    mergePr: vi.fn(async (prNumber: number, expectedHeadSha?: string) => {
+      mergeHeads.push(expectedHeadSha);
       if (opts.mergeError !== undefined) throw new Error(opts.mergeError);
       merged.push(prNumber);
     }),
   };
-  return { host, posted, merged };
+  return { host, posted, merged, mergeHeads };
 }
 
 const PR: OpenPr = { number: 7, url: "http://x/7", headBranch: "fix/x" };
@@ -207,6 +210,44 @@ describe("respondTick: resolve conflicts and merge", () => {
     expect(calls.some((c) => c.join(" ") === "git push origin fix/x")).toBe(true);
     expect(merged).toEqual([7]);
     expect(posted[0]?.body).toContain("Resolved conflicts with `main` and merged.");
+  });
+
+  /**
+   * TJ-1684. The host cannot wait for GitHub to catch up unless it is told what
+   * to wait for. On #134 the merge was attempted three seconds after the push
+   * and got GitHub's settled answer about the head the push had replaced.
+   */
+  it("tells the host which commit it just pushed, so the merge is not asked too early", async () => {
+    const RESOLVED = "c0ffee".padEnd(40, "0");
+    const { host, mergeHeads, merged } = fakeHost([trigger()], [PR]);
+    const { backend } = fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
+      if (cmd[0] === "git" && cmd[1] === "diff") return { ...ok, stdout: "src/a.ts\n" };
+      if (cmd[0] === "git" && cmd[1] === "rev-parse") return { ...ok, stdout: `${RESOLVED}\n` };
+      return ok;
+    });
+    const { deps: d } = deps(host, backend, { status: "done", summary: "resolved" });
+
+    await respondTick(d, config);
+
+    expect(merged).toEqual([7]);
+    // The resolution commit, not the base and not undefined.
+    expect(mergeHeads).toEqual([RESOLVED]);
+  });
+
+  it("asks for no wait when it pushed nothing, because there is no staleness to outlast", async () => {
+    const { host, mergeHeads, merged } = fakeHost([trigger()], [PR]);
+    // `git merge` succeeds and leaves HEAD where it was: already up to date.
+    const { backend } = fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "rev-parse") return { ...ok, stdout: "same\n" };
+      return ok;
+    });
+    const { deps: d } = deps(host, backend, { status: "done", summary: "resolved" });
+
+    await respondTick(d, config);
+
+    expect(merged).toEqual([7]);
+    expect(mergeHeads).toEqual([undefined]);
   });
 
   it("stops and posts the questions when the agent is blocked on the conflict, without merging", async () => {

@@ -130,8 +130,14 @@ export interface GitHost {
    * (the resolve-conflicts-and-merge flow gets it there first); this is the
    * one place ghostrail merges anything, and it only runs because a human
    * asked for that specific PR.
+   *
+   * `expectedHeadSha`, when given, is the commit the caller just pushed. The
+   * host waits until the forge reports that commit as the PR's head before
+   * merging: mergeability is computed asynchronously, and asking too soon gets
+   * the answer for the *previous* head, which is the state the caller has just
+   * finished fixing (TJ-1684).
    */
-  mergePr(prNumber: number): Promise<void>;
+  mergePr(prNumber: number, expectedHeadSha?: string): Promise<void>;
 }
 
 /**
