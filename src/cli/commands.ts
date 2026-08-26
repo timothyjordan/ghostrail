@@ -35,6 +35,7 @@ import {
 import {
   type BuildContext,
   buildLoopDeps,
+  buildReleaseDeps,
   buildRespondDeps,
   buildTriageDeps,
   repoGhRunner,
@@ -102,6 +103,7 @@ import {
 import { appendLog } from "../loop/tick-log.js";
 import { watchLoop } from "../loop/watch.js";
 import { GhHost, parseRepoSlug } from "../publish/gh.js";
+import { releaseNow, releaseTick, requestRelease } from "../release/release.js";
 import { resolveIgnoredAuthors } from "../respond/authors.js";
 import { FileCiFixQueueStore } from "../respond/ci-fix-queue.js";
 import { respondTick } from "../respond/respond.js";
@@ -497,6 +499,10 @@ function schedulablePasses(
       );
     }
   }
+  if (setup.config.release !== undefined) {
+    const { deps, config: releaseConfig } = buildReleaseDeps(setup.config, setup.ctx);
+    passes.release = () => releaseTick(deps, releaseConfig);
+  }
   return passes;
 }
 
@@ -512,12 +518,17 @@ function intervalsOf(
   if (passes.triage !== undefined && config.triage?.everyMs !== undefined) {
     intervals.triage = config.triage.everyMs;
   }
+  if (passes.release !== undefined) {
+    intervals.release = true;
+  }
   return intervals;
 }
 
-/** The ", plus respond every 5m" tail of the watch banner. */
+/** The ", plus respond and triage" tail of the watch banner. */
 function describeSchedule(passes: Partial<Record<PassName, PassRunner>>): string {
-  const extra = (["respond", "triage"] as const).filter((pass) => passes[pass] !== undefined);
+  const extra = (["respond", "triage", "release"] as const).filter(
+    (pass) => passes[pass] !== undefined,
+  );
   return extra.length === 0 ? "" : `, plus ${extra.join(" and ")}`;
 }
 
@@ -602,7 +613,8 @@ export async function cmdWatch(
               `${pass} pass failed: ${error instanceof Error ? error.message : String(error)}`,
             );
           }
-          if (pass !== "fix") lastRunAt[pass] = Date.now();
+          // `release` has no interval to stamp (see PassIntervals), same as `fix`.
+          if (pass !== "fix" && pass !== "release") lastRunAt[pass] = Date.now();
         }
         // Best-effort and for display only (specs/dashboard-log.spec.md): the
         // dashboard's countdown reads this back, but nothing here depends on
@@ -723,6 +735,49 @@ export async function cmdRespond(
   const results = await respondTick(deps, respondConfig);
   streams.out(`${redactSecrets(JSON.stringify(results, null, 2), secrets)}\n`);
   return results.some((r) => r.state === "failed") ? 1 : 0;
+}
+
+/** `ghostrail release`: cut one release now. What "release" means is entirely [release].prompt's business. */
+export async function cmdRelease(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  cwd = process.cwd(),
+): Promise<number> {
+  const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
+  const secrets = await applySecrets(flags, env);
+  const loaded = await loadConfig(flags, streams, env);
+  if (loaded === undefined) return 1;
+  const { config, promptSourceDir } = loaded;
+  if (config.release === undefined) {
+    streams.err("no [release] section in the config; add one to use `ghostrail release`\n");
+    return 1;
+  }
+
+  const claudeProfileDir = await resolveClaudeProfile(env);
+  const releaseState = await prepareState(flags.repo, config, env, streams);
+  const releaseWork = await resolveWorkRepo({
+    repoPath: flags.repo,
+    stateDir: releaseState.dir,
+    config,
+    env,
+  });
+  if (releaseWork.note !== undefined) streams.err(`${releaseWork.note}\n`);
+  // No LINEAR_API_KEY requirement: a release touches no tracker item.
+  const { deps, config: releaseConfig } = buildReleaseDeps(config, {
+    repoPath: flags.repo,
+    ...(releaseWork.path === undefined ? {} : { workRepoPath: releaseWork.path }),
+    stateDir: releaseState.dir,
+    linearApiKey: env.LINEAR_API_KEY ?? "",
+    lock: { acquire: async () => true, release: async () => {} },
+    ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
+    ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
+    logger: makeLogger(streams, secrets),
+  });
+
+  const result = await releaseNow(deps, releaseConfig);
+  streams.out(`${redactSecrets(JSON.stringify(result, null, 2), secrets)}\n`);
+  return result.state === "failed" ? 1 : 0;
 }
 
 interface BoardFlags {
@@ -930,6 +985,13 @@ function dashboardDeps(env: CommandEnv, manager: ServiceManager): DashboardDeps 
         prNumber,
         MERGE_TRIGGER_COMMENT,
       ),
+    releaseEnabled: (path) => releaseEnabledFor(path),
+    // Queuing a release is a local file write plus a store event, not a `gh`
+    // call, so this never needs the "no credentials" fallback mergeTrigger has.
+    releaseTrigger: async (entry) => {
+      const dir = await defaultStateDir(entry);
+      return requestRelease(dir, new FileStore(dir));
+    },
     readRegistry: () => store.readRegistry(),
     writeRegistry: (entries) => store.writeRegistry(entries),
     health: ghostrailHealth,
@@ -1044,6 +1106,24 @@ export type GhostrailHealth = "ok" | "no config" | "missing";
 export async function ghostrailHealth(path: string): Promise<GhostrailHealth> {
   if (!(await pathExists(path))) return "missing";
   return (await resolveConfigPath(path)) !== undefined ? "ok" : "no config";
+}
+
+/**
+ * Whether a registered ghostrail has `[release]` configured — the dashboard's
+ * gate for showing the release button. False for anything that cannot be
+ * read or parsed, the same leniency `ghostrailHealth` already has: a config
+ * problem hides the button rather than erroring the whole listing.
+ */
+export async function releaseEnabledFor(path: string): Promise<boolean> {
+  const configPath = await resolveConfigPath(path);
+  if (configPath === undefined) return false;
+  try {
+    const toml = await readFile(configPath, "utf8");
+    const parsed = parseConfig(toml);
+    return parsed.ok && parsed.value.release !== undefined;
+  } catch {
+    return false;
+  }
 }
 
 /** `ghostrail ls`: the ghostrails this account knows about. */

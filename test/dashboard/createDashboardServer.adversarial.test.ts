@@ -174,6 +174,9 @@ async function start(fixture: Fixture = {}): Promise<Harness> {
     async health() {
       return "ok";
     },
+    async releaseEnabled() {
+      return false;
+    },
     async states() {
       return new Map<string, string>();
     },

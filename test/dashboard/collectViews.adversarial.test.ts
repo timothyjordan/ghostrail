@@ -107,6 +107,9 @@ function makeDeps(
       throw new Error("stateDir must not be consulted when store is injected");
     },
     health: async (path: string) => spec[path]?.health ?? "missing",
+    // Not under test here (see test/dashboard/release.test.ts); always off so
+    // the existing runs/health assertions in this file are unaffected by it.
+    releaseEnabled: async () => false,
     states: async () => states,
     store: (e: Entry) => {
       rec.storeCalls.push(e.path);
