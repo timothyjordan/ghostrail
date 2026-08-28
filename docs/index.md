@@ -56,6 +56,11 @@ Everything runs under a single global lock.
 built-in alternative to cron. `ghostrail triage` is a separate stage that
 decomposes large issues into ordered sub-issues (the agent writes a plan;
 ghostrail creates the sub-issues), enabled by a `[triage]` config section.
+`ghostrail release` is a fourth, on-demand stage: it runs `[release].prompt`
+attached directly to the base branch, and never on a schedule — only when you
+run the command or click the dashboard's release button. What "release" means
+is entirely the prompt's business, since it differs per repo (an npm publish,
+a build artifact, both); see [Cutting a release](#cutting-a-release).
 
 For exactly what a tick does end to end, and how the `[guardrails]` levers
 interact (including combinations that quietly do nothing), see
@@ -158,6 +163,27 @@ and Next to step through its whole history, not just the five most recent runs
 the summary table shows. It is scoped to the one ghostrail it was opened from;
 there is no cross-ghostrail review feed. Each run's full detail, including the
 merge button, is the same information the twirl-down panel shows.
+
+## Cutting a release
+
+A ghostrail with a `[release]` section gets a "release" button on the
+dashboard, next to the "review" link, for any ghostrail with one configured
+(off by default: no section, no button). Clicking it queues a release, shown
+as an ordinary `in-progress` row right away, the same as the summary table
+already shows for any other run; the next `watch` tick (or `ghostrail
+release`, run by hand) picks it up, runs `[release].prompt` attached directly
+to the base branch, and the row moves to `released`, `blocked`, `noop`, or
+`failed` as it completes. A release never opens a pull request. `[release]`
+has no `every`: unlike respond and triage, it is never run on a schedule, only
+on an explicit request.
+
+What a release concretely does is entirely the prompt's business, and differs
+per repo: for a package published to npm it typically means bumping the
+version, writing a changelog entry, and pushing a tag that CI turns into a
+publish; another repo might also build and upload an artifact. A `released`
+row means the prompt finished its end of that (pushed the tag, say), not that
+whatever runs after it (an npm publish, say) has finished — the same
+distinction a PR's `done` state already draws from "merged and green".
 
 ## Running the tests
 

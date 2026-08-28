@@ -50,3 +50,6 @@ every = "5m"                   # how often `watch` runs respond; "off" to exclud
 [triage]                       # `ghostrail triage` splits large issues into sub-issues
 prompt = "prompts/triage.md"
 eligible = { state = "Todo", label = "triage", assignee = "unassigned" }
+
+# [release]                    # uncomment for a "release" button on the dashboard
+# prompt = "prompts/release.md"  # customize it to say what a release means here

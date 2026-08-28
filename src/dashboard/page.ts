@@ -62,6 +62,8 @@ export const DASHBOARD_PAGE_HTML = `<!doctype html>
   .merge-row { display: flex; align-items: center; gap: .5rem; }
   .merge-btn { font: inherit; }
   .merge-status { font-size: .85em; opacity: .8; }
+  .release-btn { font: inherit; font-size: .85em; }
+  .release-status { font-size: .85em; opacity: .8; }
   .log-section { margin-top: .6rem; }
   .log-head { display: flex; align-items: center; gap: .5rem; }
   .countdown { opacity: .7; font-size: .85em; }
@@ -143,7 +145,11 @@ async function queueCiFix(path, runId, btn) {
   }
 }
 
-function fmtCountdown(nextTickAt) {
+// \`tickStartedAt\` wins over any countdown: a tick that outlasts the interval is
+// ordinary for an agent-backed repo, and the countdown has nothing left to say
+// once it hits zero (\`specs/dashboard-log.spec.md\`, TJ-1683).
+function fmtCountdown(nextTickAt, tickStartedAt) {
+  if (tickStartedAt !== undefined) return "ticking now";
   if (nextTickAt === undefined) return "next tick: unknown";
   const ms = nextTickAt - Date.now();
   if (ms <= 0) return "next tick: due now";
@@ -312,12 +318,14 @@ function logSectionHtml(g, gi) {
   const open = logOpen.has(g.path);
   const data = logData.get(g.path);
   const nextTickAt = data ? data.nextTickAt : undefined;
+  const tickStartedAt = data ? data.tickStartedAt : undefined;
   const head = "<div class='log-head'>" +
     "<button class='twirl log-twirl" + (open ? " open" : "") + "' id='lt-" + gi + "'" +
     " aria-expanded='" + open + "' data-path='" + esc(g.path) + "' title='show log'>▶</button>" +
     "<span>log</span>" +
-    "<span class='countdown' data-next='" + esc(nextTickAt === undefined ? "" : nextTickAt) + "'>" +
-    fmtCountdown(nextTickAt) + "</span></div>";
+    "<span class='countdown' data-next='" + esc(nextTickAt === undefined ? "" : nextTickAt) +
+    "' data-ticking='" + esc(tickStartedAt === undefined ? "" : tickStartedAt) + "'>" +
+    fmtCountdown(nextTickAt, tickStartedAt) + "</span></div>";
   if (!open) return "<div class='log-section'>" + head + "</div>";
 
   const lines = data ? data.lines : [];
@@ -345,6 +353,10 @@ function render(ghostrails) {
     "<span class='pill'>" + esc(g.state) + "</span>" +
     "<span class='path'>" + esc(g.path) + "</span>" +
     "<a class='review' href='" + esc(api("review?path=" + enc(g.path))) + "'>review</a>" +
+    (g.releaseEnabled
+      ? "<button class='release-btn' type='button' data-path='" + esc(g.path) +
+        "'>release</button><span class='release-status'></span>"
+      : "") +
     "</div>" + runsHtml(g, gi) + logSectionHtml(g, gi) + "</div>"
   ).join("");
 }
@@ -442,6 +454,22 @@ async function postMerge(path, runId, button) {
   }
 }
 
+async function postRelease(path, button) {
+  const status = button.nextElementSibling;
+  button.disabled = true;
+  if (status) status.textContent = "queuing…";
+  try {
+    const res = await fetch(api("/api/release?path=" + enc(path)), { method: "POST" });
+    const data = await res.json();
+    if (!res.ok || data.queued !== true) throw new Error(data.error || res.statusText);
+    if (status) status.textContent = "queued — the next watch tick will cut it";
+  } catch (err) {
+    if (status) status.textContent = "failed: " + err.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
 const list = document.getElementById("list");
 
 list.addEventListener("click", (e) => {
@@ -465,6 +493,11 @@ list.addEventListener("click", (e) => {
   const mergeBtn = e.target.closest(".merge-btn");
   if (mergeBtn) {
     postMerge(mergeBtn.dataset.path, mergeBtn.dataset.run, mergeBtn);
+    return;
+  }
+  const releaseBtn = e.target.closest(".release-btn");
+  if (releaseBtn) {
+    postRelease(releaseBtn.dataset.path, releaseBtn);
     return;
   }
   const fixCi = e.target.closest(".fix-ci");
@@ -518,7 +551,11 @@ setInterval(load, 10000);
 setInterval(() => {
   for (const el of document.querySelectorAll(".countdown")) {
     const raw = el.getAttribute("data-next");
-    el.textContent = fmtCountdown(raw ? Number(raw) : undefined);
+    const ticking = el.getAttribute("data-ticking");
+    el.textContent = fmtCountdown(
+      raw ? Number(raw) : undefined,
+      ticking ? Number(ticking) : undefined,
+    );
   }
 }, 1000);
 </script>

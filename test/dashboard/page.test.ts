@@ -23,7 +23,7 @@ interface PageContext {
   toggle(path: string, runId: string, buttonId: string): void;
   toggleLog(path: string, buttonId: string): void;
   loadMoreLog(path: string): void;
-  fmtCountdown(nextTickAt: number | undefined): string;
+  fmtCountdown(nextTickAt: number | undefined, tickStartedAt?: number | undefined): string;
   refreshLogs(): Promise<void>;
   fetch(url: string): Promise<{ ok: boolean; json(): Promise<unknown> }>;
 }
@@ -116,7 +116,7 @@ function row(partial: Partial<RunRow> = {}): RunRow {
   };
 }
 
-function ghostrail(runs: RunRow[]) {
+function ghostrail(runs: RunRow[], over: Record<string, unknown> = {}) {
   return {
     name: "demo",
     path: "/repos/demo",
@@ -124,7 +124,9 @@ function ghostrail(runs: RunRow[]) {
     added: "2026-01-01",
     health: "ok",
     state: "active",
+    releaseEnabled: false,
     runs,
+    ...over,
   };
 }
 
@@ -166,6 +168,19 @@ describe("the dashboard page", () => {
     page.ctx.render([ghostrail([row()])]);
     const html = page.html();
     expect(html).toContain("<a class='review' href='review?path=%2Frepos%2Fdemo'>review</a>");
+  });
+
+  it("shows a release button next to review when releaseEnabled is true", () => {
+    page.ctx.render([ghostrail([row()], { releaseEnabled: true })]);
+    const html = page.html();
+    expect(html).toContain("class='release-btn'");
+    expect(html).toContain("data-path='/repos/demo'");
+    expect(html.indexOf("class='review'")).toBeLessThan(html.indexOf("class='release-btn'"));
+  });
+
+  it("shows no release button when releaseEnabled is false", () => {
+    page.ctx.render([ghostrail([row()], { releaseEnabled: false })]);
+    expect(page.html()).not.toContain("release-btn");
   });
 
   it("shows a resolve-conflicts-and-merge button in the detail panel when the run has a PR", () => {
@@ -354,6 +369,22 @@ describe("the dashboard page's log section", () => {
     expect(html).not.toContain("log-panel");
   });
 
+  it("says ticking now in the section header while a tick runs (TJ-1683)", () => {
+    page.ctx.render([ghostrail([])]);
+    setLogData("/repos/demo", {
+      // A countdown that has already run out, which is exactly the state a long
+      // tick leaves behind and the state that used to read a dead "due now".
+      nextTickAt: Date.now() - 600_000,
+      tickStartedAt: Date.now() - 300_000,
+      lines: [],
+      total: 0,
+    });
+    page.ctx.render([ghostrail([])]);
+    const html = page.html();
+    expect(html).toContain("ticking now");
+    expect(html).not.toContain("due now");
+  });
+
   it("expands into a log panel on twirl, and rotates the button", () => {
     page.ctx.render([ghostrail([])]);
     page.ctx.toggleLog("/repos/demo", "lt-0");
@@ -452,6 +483,24 @@ describe("the dashboard page's log section", () => {
     it("omits the minutes part once under a minute remains", () => {
       const text = page.ctx.fmtCountdown(Date.now() + 30_000);
       expect(text).toMatch(/^next tick in \d+s$/);
+    });
+
+    /**
+     * TJ-1683. A tick that outlasts the interval is the ordinary case for an
+     * agent-backed repo, not an edge case: the countdown hits zero and then has
+     * nothing left to say for the rest of the run. A running tick therefore
+     * overrides whatever the countdown would have said, in every direction.
+     */
+    it("reads ticking now while a tick is in flight, whatever the countdown says", () => {
+      const started = Date.now() - 60_000;
+      expect(page.ctx.fmtCountdown(Date.now() + 90_000, started)).toBe("ticking now");
+      expect(page.ctx.fmtCountdown(Date.now() - 90_000, started)).toBe("ticking now");
+      expect(page.ctx.fmtCountdown(undefined, started)).toBe("ticking now");
+    });
+
+    it("goes back to the countdown once no tick is in flight", () => {
+      expect(page.ctx.fmtCountdown(Date.now() + 90_000, undefined)).toMatch(/^next tick in 1m/);
+      expect(page.ctx.fmtCountdown(Date.now() - 1000, undefined)).toBe("next tick: due now");
     });
   });
 });

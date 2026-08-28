@@ -17,6 +17,7 @@ export type DashboardRoute =
   | { kind: "queueCiFix" }
   | { kind: "runs" }
   | { kind: "merge" }
+  | { kind: "release" }
   | { kind: "log" }
   | { kind: "notfound" };
 
@@ -41,6 +42,7 @@ export function parseDashboardRoute(pathname: string): DashboardRoute {
   if (parts[1] === "queue-ci-fix") return { kind: "queueCiFix" };
   if (parts[1] === "runs") return { kind: "runs" };
   if (parts[1] === "merge") return { kind: "merge" };
+  if (parts[1] === "release") return { kind: "release" };
   if (parts[1] === "log") return { kind: "log" };
   return { kind: "notfound" };
 }

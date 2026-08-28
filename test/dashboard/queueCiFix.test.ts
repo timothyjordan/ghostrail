@@ -64,6 +64,7 @@ describe("dashboard queue-ci-fix", () => {
       states: async () => new Map(),
       stateDir: async () => dir,
       store: () => store,
+      releaseEnabled: async () => false,
       ...overrides,
     };
   }

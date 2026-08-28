@@ -1,0 +1,252 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { Backend, Workspace } from "../backend/types.js";
+import type { AgentConfig, Guardrails } from "../config/schema.js";
+import type { Agent, AgentOutcome, Logger, WorkItem } from "../loop/ports.js";
+import { type EventSink, emitEvent } from "../store/events.js";
+
+/**
+ * The release pass: an agent-invoked run whose job is to cut a release, on
+ * an explicit request only, never on a schedule. See
+ * specs/release-pass.spec.md.
+ */
+
+const nullLogger: Logger = { info: () => {}, warn: () => {} };
+
+/** A release has no tracker item behind it; every run uses this fixed pair. */
+const RELEASE_ITEM: WorkItem = { id: "release", title: "cut a release" };
+
+/** The pending-release marker file, inside a ghostrail's state directory. */
+export const RELEASE_REQUEST_FILE = "release-request.json";
+
+/** A queued release: minted once, then either picked up by `watch` or run inline. */
+export interface ReleaseRequest {
+  runId: string;
+  requestedAt: number;
+}
+
+function requestPath(stateDir: string): string {
+  return join(stateDir, RELEASE_REQUEST_FILE);
+}
+
+/** Read the pending release request, or undefined when there is none (or it is unreadable). */
+export async function readReleaseRequest(stateDir: string): Promise<ReleaseRequest | undefined> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readFile(requestPath(stateDir), "utf8"));
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null) return undefined;
+  const { runId, requestedAt } = parsed as Record<string, unknown>;
+  if (typeof runId !== "string" || runId.length === 0) return undefined;
+  if (typeof requestedAt !== "number") return undefined;
+  return { runId, requestedAt };
+}
+
+/** Persist the pending release request so any process reading this state dir sees it. */
+export async function writeReleaseRequest(
+  stateDir: string,
+  request: ReleaseRequest,
+): Promise<void> {
+  await mkdir(stateDir, { recursive: true });
+  await writeFile(requestPath(stateDir), `${JSON.stringify(request)}\n`, "utf8");
+}
+
+/** Clear the pending release request. Idempotent: clearing an absent one is not an error. */
+export async function clearReleaseRequest(stateDir: string): Promise<void> {
+  await rm(requestPath(stateDir), { force: true });
+}
+
+/** Everything one release run needs. */
+export interface ReleaseDeps {
+  repoPath: string;
+  backend: Backend;
+  agent: Agent;
+  /** The branch a release lands on directly, e.g. "main". */
+  baseBranch: string;
+  /** Host path to the composed Claude profile, staged into the workspace. */
+  claudeProfileDir?: string;
+  logger?: Logger;
+  /** Optional run-event sink (the store). Omit to record nothing. */
+  events?: EventSink;
+  /** Where this ghostrail's state lives; the pending-request marker lives here too. */
+  stateDir: string;
+}
+
+export interface ReleaseRunConfig {
+  /** The release prompt already swapped in for `config.agent.prompt`. */
+  agent: AgentConfig;
+  guardrails: Guardrails;
+}
+
+/** Release's own terminal states, mirroring respond's "responded" (not "done"). */
+export type ReleaseState = "released" | "blocked" | "noop" | "failed";
+
+export interface ReleaseResult {
+  runId: string;
+  state: ReleaseState;
+  summary?: string;
+}
+
+function routeRelease(runId: string, outcome: AgentOutcome): ReleaseResult {
+  switch (outcome.status) {
+    case "blocked":
+      return { runId, state: "blocked", summary: outcome.questions };
+    case "failed":
+      return { runId, state: "failed", summary: outcome.error };
+    case "noop":
+      return outcome.reason === undefined
+        ? { runId, state: "noop" }
+        : { runId, state: "noop", summary: outcome.reason };
+    case "done":
+      return { runId, state: "released", summary: outcome.summary };
+  }
+}
+
+/**
+ * Run one release for `runId`, attached directly to the base branch: provision,
+ * run the agent, and fold its outcome into the run's events. The release
+ * prompt owns its own git operations (commit, tag, push) rather than handing a
+ * diff back for the factory to commit, since bumping the version and pushing
+ * the tag *is* the release; there is no separate commit-and-push step here,
+ * unlike the respond pass.
+ */
+async function runRelease(
+  deps: ReleaseDeps,
+  config: ReleaseRunConfig,
+  runId: string,
+): Promise<ReleaseResult> {
+  const logger = deps.logger ?? nullLogger;
+  let workspace: Workspace | undefined;
+  try {
+    workspace = await deps.backend.provision({
+      repoPath: deps.repoPath,
+      baseBranch: deps.baseBranch,
+      branch: deps.baseBranch,
+      mode: "attach",
+      ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
+    });
+    await emitEvent(deps.events, {
+      type: "provisioned",
+      runId,
+      ts: Date.now(),
+      backend: workspace.backend,
+      branch: workspace.branch,
+    });
+
+    const outcome = await deps.agent.run({
+      backend: deps.backend,
+      workspace,
+      item: RELEASE_ITEM,
+      agent: config.agent,
+      guardrails: config.guardrails,
+    });
+    await emitEvent(deps.events, {
+      type: "agent_finished",
+      runId,
+      ts: Date.now(),
+      status: outcome.status,
+      ...(outcome.costUsd === undefined ? {} : { costUsd: outcome.costUsd }),
+    });
+
+    const result = routeRelease(runId, outcome);
+    await emitEvent(deps.events, {
+      type: "outcome",
+      runId,
+      ts: Date.now(),
+      state: result.state,
+      ...(result.state === "failed" && result.summary !== undefined
+        ? { error: result.summary }
+        : {}),
+      ...(result.state !== "failed" && result.summary !== undefined
+        ? { summary: result.summary }
+        : {}),
+    });
+    logger.info(`release: ${result.state}`);
+    return result;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.warn(`release: errored: ${message}`);
+    await emitEvent(deps.events, {
+      type: "outcome",
+      runId,
+      ts: Date.now(),
+      state: "failed",
+      error: message,
+    });
+    return { runId, state: "failed", summary: message };
+  } finally {
+    if (workspace !== undefined) {
+      try {
+        await deps.backend.teardown(workspace);
+      } catch {
+        // best-effort
+      }
+    }
+  }
+}
+
+/**
+ * Queue a release: mint a run id, record it as `claimed` right away (so it
+ * shows up `in-progress` in the store immediately, before anything has
+ * actually run it), and persist the pending request. Idempotent: a request
+ * already pending is returned as-is, so a second trigger (another dashboard
+ * click, a concurrent `ghostrail release`) never opens a second row for the
+ * same release.
+ */
+export async function requestRelease(
+  stateDir: string,
+  events: EventSink | undefined,
+): Promise<ReleaseRequest> {
+  const existing = await readReleaseRequest(stateDir);
+  if (existing !== undefined) return existing;
+  const request: ReleaseRequest = { runId: randomUUID(), requestedAt: Date.now() };
+  await emitEvent(events, {
+    type: "claimed",
+    runId: request.runId,
+    ts: request.requestedAt,
+    itemId: RELEASE_ITEM.id,
+    title: RELEASE_ITEM.title,
+    kind: "release",
+  });
+  await writeReleaseRequest(stateDir, request);
+  return request;
+}
+
+/**
+ * The `watch` pass: act on a pending release request, if there is one.
+ * Checked on every base tick (release has no `every` of its own — see
+ * specs/release-pass.spec.md), so this is a single file read on every tick
+ * that has nothing queued, returning `undefined` rather than running anything.
+ */
+export async function releaseTick(
+  deps: ReleaseDeps,
+  config: ReleaseRunConfig,
+): Promise<ReleaseResult | undefined> {
+  const request = await readReleaseRequest(deps.stateDir);
+  if (request === undefined) return undefined;
+  try {
+    return await runRelease(deps, config, request.runId);
+  } finally {
+    await clearReleaseRequest(deps.stateDir);
+  }
+}
+
+/**
+ * `ghostrail release`: run one release now, in this process. Continues a
+ * request already pending (so it never opens a second row alongside a
+ * dashboard-queued one) rather than always starting fresh.
+ */
+export async function releaseNow(
+  deps: ReleaseDeps,
+  config: ReleaseRunConfig,
+): Promise<ReleaseResult> {
+  const request = await requestRelease(deps.stateDir, deps.events);
+  try {
+    return await runRelease(deps, config, request.runId);
+  } finally {
+    await clearReleaseRequest(deps.stateDir);
+  }
+}

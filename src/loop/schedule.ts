@@ -4,13 +4,22 @@
  */
 
 /** The passes `watch` can run, in the order a tick runs them. */
-export const PASS_ORDER = ["fix", "respond", "triage"] as const;
+export const PASS_ORDER = ["fix", "respond", "triage", "release"] as const;
 export type PassName = (typeof PASS_ORDER)[number];
 
-/** A schedulable pass's interval, in ms. Absent means the pass is not scheduled. */
+/**
+ * A schedulable pass's interval, in ms. Absent means the pass is not scheduled.
+ *
+ * `release` has no interval of its own: it is `true` when wired up (a
+ * `[release]` section is configured) and, unlike `respond`/`triage`, runs on
+ * every tick once wired, since it only ever does real work in response to an
+ * explicit request and checking for one costs nothing on the ticks that have
+ * none.
+ */
 export interface PassIntervals {
   respond?: number;
   triage?: number;
+  release?: true;
 }
 
 /** When each pass last finished, in epoch millis. Absent means it has never run. */
@@ -42,5 +51,6 @@ export function duePasses(input: DuePassesInput): PassName[] {
     const last = input.lastRunAt[pass];
     if (last === undefined || input.now - last >= interval) due.push(pass);
   }
+  if (input.intervals.release === true) due.push("release");
   return due;
 }

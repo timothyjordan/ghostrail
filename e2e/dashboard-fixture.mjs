@@ -207,6 +207,12 @@ const server = createDashboardServer({
     registry = [...next];
   },
   health: async () => "ok",
+  // TJ-1679 made this a required dep that `collectViews` calls for every entry.
+  // This fixture is plain .mjs, so nothing typechecks it and a missing method
+  // surfaced only as a 500 on /api/ghostrails and an empty page. alpha has a
+  // `[release]` section and beta does not, so the page renders both states.
+  releaseEnabled: async (path) => path === "/repos/alpha",
+  releaseTrigger: async () => ({ runId: "release-run-1" }),
   states: async (entries) =>
     new Map(entries.map((e) => [e.path, e.path === "/repos/alpha" ? "active" : "inactive"])),
   stateDir: async (entry) => stateDirs.get(entry.path),

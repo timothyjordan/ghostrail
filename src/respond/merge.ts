@@ -42,6 +42,14 @@ export function renderConflictInstruction(baseBranch: string, files: readonly st
   ].join("\n");
 }
 
+/** The workspace's current commit, or undefined when git cannot report one. */
+async function headSha(backend: Backend, workspace: Workspace): Promise<string | undefined> {
+  const result = await backend.exec(workspace, ["git", "rev-parse", "HEAD"]);
+  if (result.exitCode !== 0) return undefined;
+  const sha = result.stdout.trim();
+  return sha.length > 0 ? sha : undefined;
+}
+
 type MergeOutcome =
   | { status: "up-to-date" }
   | { status: "merged" }
@@ -261,8 +269,15 @@ async function runMerge(
     }
   }
 
+  // Whatever this pass just pushed, so the host can wait for GitHub to answer
+  // about *that* commit rather than the conflicted one it replaced (TJ-1684).
+  // Undefined when the branch was already current: nothing was pushed, so
+  // there is no staleness to wait out.
+  const pushedSha =
+    merge.status === "up-to-date" ? undefined : await headSha(deps.backend, workspace);
+
   try {
-    await deps.host.mergePr(pr.number);
+    await deps.host.mergePr(pr.number, pushedSha);
   } catch (error) {
     // The branch itself is already in the state this feature promises (conflicts
     // resolved and pushed, or already current); only the final `gh pr merge` call

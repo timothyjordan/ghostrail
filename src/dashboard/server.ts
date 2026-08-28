@@ -5,7 +5,7 @@ import { isLoopback, normalizeToken } from "../board/server.js";
 import { resolveStateDir } from "../factory/state.js";
 import type { Ghostrail } from "../global/registry.js";
 import { repoStateDir } from "../global/state-dir.js";
-import { readNextTickAt } from "../loop/next-tick.js";
+import { readTickState } from "../loop/next-tick.js";
 import { readLog } from "../loop/tick-log.js";
 import type { PrStatus } from "../publish/githost.js";
 import type { CiFixQueueStore } from "../respond/ci-fix-queue.js";
@@ -33,6 +33,8 @@ export interface GhostrailView extends Ghostrail {
   health: GhostrailHealth;
   /** Live unit state, e.g. `active`. `unknown` when no manager could be asked. */
   state: string;
+  /** Whether this ghostrail has `[release]` configured, gating the release button. */
+  releaseEnabled: boolean;
   /**
    * Most recent runs from this repo's state, newest first.
    *
@@ -50,6 +52,12 @@ export interface DashboardDeps {
   readRegistry(): Promise<Ghostrail[] | undefined>;
   writeRegistry(entries: readonly Ghostrail[]): Promise<void>;
   health(path: string): Promise<GhostrailHealth>;
+  /**
+   * Whether this ghostrail has `[release]` configured. Required, like
+   * `health`: reading a repo's own config needs no credentials, so there is no
+   * "machine with no gh" case to make this optional for.
+   */
+  releaseEnabled(path: string): Promise<boolean>;
   /** Live unit state per ghostrail path. */
   states(entries: readonly Ghostrail[]): Promise<Map<string, string>>;
   /**
@@ -102,6 +110,13 @@ export interface DashboardDeps {
    * route with 503 rather than failing to start.
    */
   mergeTrigger?(entry: Ghostrail, prNumber: number): Promise<void>;
+  /**
+   * Queue a release for one ghostrail's repo: the local file write plus store
+   * event `requestRelease` does, the way `/api/release` triggers it. Optional
+   * for the same reason `mergeTrigger` is, though the real implementation
+   * never omits it — queuing a request needs no `gh` and no credentials.
+   */
+  releaseTrigger?(entry: Ghostrail): Promise<{ runId: string }>;
 }
 
 export interface DashboardOptions {
@@ -182,7 +197,14 @@ export async function collectViews(
         runs = [];
       }
     }
-    views.push({ ...entry, health, state: states.get(entry.path) ?? "unknown", runs });
+    const releaseEnabled = health === "ok" && (await deps.releaseEnabled(entry.path));
+    views.push({
+      ...entry,
+      health,
+      state: states.get(entry.path) ?? "unknown",
+      releaseEnabled,
+      runs,
+    });
   }
   return views;
 }
@@ -350,8 +372,8 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
         }
         const limit = parseLogLimit(url.searchParams);
         const dir = await deps.stateDir(entry);
-        const [nextTickAt, page] = await Promise.all([readNextTickAt(dir), readLog(dir, limit)]);
-        return sendJson(res, 200, { nextTickAt, ...page });
+        const [tick, page] = await Promise.all([readTickState(dir), readLog(dir, limit)]);
+        return sendJson(res, 200, { ...tick, ...page });
       }
 
       if (route.kind === "merge") {
@@ -387,6 +409,41 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
           // unexpected server error.
           return sendJson(res, 502, {
             posted: false,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+
+      if (route.kind === "release") {
+        if (req.method !== "POST") return sendJson(res, 405, { error: "use POST" });
+        // Same hygiene as /api/merge and /api/watch: a form on any site can
+        // POST here cross-origin, and by inherited board behaviour there is
+        // no token in the way on loopback.
+        if (isCrossOriginWrite(req.headers)) {
+          return sendJson(res, 403, { error: "cross-origin writes are refused" });
+        }
+        const query = parseGhostrailQuery(url.searchParams);
+        if (query === undefined) {
+          return sendJson(res, 400, { error: "expected ?path=<ghostrail path>" });
+        }
+        const entry = entries.find((e) => e.path === query.path);
+        if (entry === undefined) {
+          return sendJson(res, 404, { error: "no registered ghostrail at that path" });
+        }
+        if (!(await deps.releaseEnabled(entry.path))) {
+          return sendJson(res, 404, {
+            error: "no [release] section configured for this ghostrail",
+          });
+        }
+        if (deps.releaseTrigger === undefined) {
+          return sendJson(res, 503, { error: "this dashboard cannot trigger a release" });
+        }
+        try {
+          const { runId } = await deps.releaseTrigger(entry);
+          return sendJson(res, 200, { queued: true, runId });
+        } catch (error) {
+          return sendJson(res, 502, {
+            queued: false,
             error: error instanceof Error ? error.message : String(error),
           });
         }

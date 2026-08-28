@@ -50,3 +50,7 @@ every = "5m"                   # how often `watch` runs it
 prompt = "prompts/triage.md"
 eligible = { state = "Todo", label = "triage", assignee = "unassigned" }
 every = "30m"                  # how often `watch` runs it
+
+[release]                      # `ghostrail release` cuts a release; button on the dashboard
+prompt = "prompts/release.md"  # bumps package.json + CHANGELOG.md, tags, pushes;
+                               # CI publishes to npm on the tag push

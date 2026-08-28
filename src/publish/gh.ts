@@ -59,6 +59,49 @@ export function ghMergePrArgs(prNumber: number): string[] {
   return ["pr", "merge", String(prNumber), "--merge"];
 }
 
+/**
+ * How long to wait for GitHub to report the head we just pushed, and how often
+ * to ask. GitHub recomputes a PR's mergeability asynchronously; until it does,
+ * it answers with whatever it worked out for the previous head, which for the
+ * resolve-conflicts flow is the conflicted state that flow just fixed
+ * (TJ-1684). Seconds in practice, so the cap is generous rather than tuned.
+ */
+export const MERGE_HEAD_TIMEOUT_MS = 60_000;
+export const MERGE_HEAD_POLL_MS = 2_000;
+
+/** What `gh pr view --json headRefOid,mergeable` reports, as far as we use it. */
+export interface PrHead {
+  headRefOid?: string;
+  mergeable?: string;
+}
+
+/** Parse `gh pr view --json headRefOid,mergeable`, tolerating anything unexpected. */
+export function parsePrHead(stdout: string): PrHead {
+  try {
+    const parsed: unknown = JSON.parse(stdout);
+    if (typeof parsed !== "object" || parsed === null) return {};
+    const record = parsed as Record<string, unknown>;
+    const headRefOid = record.headRefOid;
+    const mergeable = record.mergeable;
+    return {
+      ...(typeof headRefOid === "string" ? { headRefOid } : {}),
+      ...(typeof mergeable === "string" ? { mergeable } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Whether the forge has caught up with `expectedHeadSha`: it reports that exact
+ * commit as the PR's head, and has finished working out what merging it would
+ * do. `UNKNOWN` is GitHub still computing, which is a different answer from
+ * "conflicting" and must not be mistaken for one.
+ */
+export function hasCaughtUp(head: PrHead, expectedHeadSha: string): boolean {
+  return head.headRefOid === expectedHeadSha && head.mergeable !== "UNKNOWN";
+}
+
 /** Build `gh pr create` args from a PR spec (one `--label` per label, in order). */
 export function ghOpenPrArgs(spec: PrSpec): string[] {
   const args = [
@@ -182,6 +225,8 @@ function safeJsonArray(text: string): unknown[] {
 export class GhHost implements GitHost {
   private readonly run: GhRunner;
   private readonly repoSlug?: string;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly now: () => number;
 
   /**
    * @param run The `gh` runner.
@@ -189,10 +234,18 @@ export class GhHost implements GitHost {
    * scoped to it with `--repo`, so commands resolve the target repo from the
    * GitHub API rather than a local checkout. Required for the fully-ephemeral
    * flow, where the host has no clone.
+   * @param clock Injected only so the merge wait (TJ-1684) can be tested
+   * without real time passing.
    */
-  constructor(run: GhRunner, repoSlug?: string) {
+  constructor(
+    run: GhRunner,
+    repoSlug?: string,
+    clock: { sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
+  ) {
     this.run = run;
     this.repoSlug = repoSlug;
+    this.sleep = clock.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    this.now = clock.now ?? (() => Date.now());
   }
 
   async openPr(spec: PrSpec): Promise<PrRef> {
@@ -277,8 +330,41 @@ export class GhHost implements GitHost {
     return parsePrStatus(result.stdout);
   }
 
-  async mergePr(prNumber: number): Promise<void> {
+  async mergePr(prNumber: number, expectedHeadSha?: string): Promise<void> {
+    if (expectedHeadSha !== undefined) await this.waitForHead(prNumber, expectedHeadSha);
     await this.exec(ghMergePrArgs(prNumber));
+  }
+
+  /**
+   * Block until GitHub reports `expectedHeadSha` as the PR's head with a
+   * settled mergeability, or the timeout runs out.
+   *
+   * A timeout does not throw. Everything this guards against is GitHub being
+   * slow, and the merge that follows reports its own failure perfectly well;
+   * refusing to even attempt it would turn a slow answer into a worse outcome
+   * than the bug this fixes. A read that fails is treated the same way: keep
+   * waiting, then merge and let the merge speak.
+   */
+  private async waitForHead(prNumber: number, expectedHeadSha: string): Promise<void> {
+    const deadline = this.now() + MERGE_HEAD_TIMEOUT_MS;
+    for (;;) {
+      let head: PrHead = {};
+      try {
+        const result = await this.exec([
+          "pr",
+          "view",
+          String(prNumber),
+          "--json",
+          "headRefOid,mergeable",
+        ]);
+        head = parsePrHead(result.stdout);
+      } catch {
+        // A failed read is not an answer. Fall through to the deadline check.
+      }
+      if (hasCaughtUp(head, expectedHeadSha)) return;
+      if (this.now() >= deadline) return;
+      await this.sleep(MERGE_HEAD_POLL_MS);
+    }
   }
 
   private async exec(args: readonly string[]): Promise<{ stdout: string; stderr: string }> {

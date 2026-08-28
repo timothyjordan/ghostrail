@@ -35,6 +35,7 @@ import {
 import {
   type BuildContext,
   buildLoopDeps,
+  buildReleaseDeps,
   buildRespondDeps,
   buildTriageDeps,
   repoGhRunner,
@@ -91,7 +92,7 @@ import { concurrencyAdvice } from "../loop/advice.js";
 import { fileControl } from "../loop/control.js";
 import { readControl } from "../loop/control.js";
 import { type LoopDeps, runTick } from "../loop/engine.js";
-import { writeNextTickAt } from "../loop/next-tick.js";
+import { clearTickStarted, markTickStarted, writeNextTickAt } from "../loop/next-tick.js";
 import type { Logger } from "../loop/ports.js";
 import {
   type PassIntervals,
@@ -102,6 +103,7 @@ import {
 import { appendLog } from "../loop/tick-log.js";
 import { watchLoop } from "../loop/watch.js";
 import { GhHost, parseRepoSlug } from "../publish/gh.js";
+import { releaseNow, releaseTick, requestRelease } from "../release/release.js";
 import { resolveIgnoredAuthors } from "../respond/authors.js";
 import { FileCiFixQueueStore } from "../respond/ci-fix-queue.js";
 import { respondTick } from "../respond/respond.js";
@@ -341,17 +343,36 @@ interface LoopSetup {
    * instead of redoing the setup (TJ-1664).
    */
   ctx: BuildContext;
+  /**
+   * The very logger `deps` were built with. `watch` narrates through this one
+   * rather than a second logger of its own, so its lines and the engine's land
+   * in the same places (TJ-1682).
+   */
+  logger: Logger;
 }
+
+/**
+ * Builds the logger the loop deps get, given the state directory `prepareLoop`
+ * resolved and the secrets to redact. Only `watch` overrides it, to persist a
+ * copy of every line (see {@link watchLogger}).
+ */
+type LoggerFactory = (stateDir: string, secrets: readonly string[]) => Logger;
 
 /**
  * Shared setup for the run/watch loops: apply secrets, load the merged config,
  * require the Linear key, and assemble the loop deps. Prints errors and returns
  * undefined on failure.
+ *
+ * `loggerFor` is the seam TJ-1682 turned on: the logger the deps are built with
+ * is decided here, because only here is the state directory known, and a caller
+ * that builds its own afterwards cannot reach the engine's narration. Exported
+ * so that invariant can be tested directly rather than inferred from a tick.
  */
-async function prepareLoop(
+export async function prepareLoop(
   flags: CommandFlags,
   streams: CommandStreams,
   env: CommandEnv,
+  loggerFor: LoggerFactory = (_dir, secrets) => makeLogger(streams, secrets),
 ): Promise<LoopSetup | undefined> {
   const secrets = await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
@@ -375,6 +396,9 @@ async function prepareLoop(
   // of one repo running overlapping ticks: while the store lived inside each
   // checkout they took different locks and nothing serialized them.
   const lock = new FileLock(join(state.dir, "lock"), config.guardrails.claimTtlMs);
+  // Keyed on the state dir because that is what a persisting logger needs and
+  // only `prepareLoop` knows it: the caller cannot build this itself (TJ-1682).
+  const logger = loggerFor(state.dir, secrets);
   const ctx: BuildContext = {
     repoPath: flags.repo,
     ...(work.path === undefined ? {} : { workRepoPath: work.path }),
@@ -390,10 +414,10 @@ async function prepareLoop(
     ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
     ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
     ...(repoSlug === undefined ? {} : { repoSlug }),
-    logger: makeLogger(streams, secrets),
+    logger,
   };
   const deps = buildLoopDeps(config, ctx);
-  return { config, deps, secrets, stateDir: state.dir, ctx };
+  return { config, deps, secrets, stateDir: state.dir, ctx, logger };
 }
 
 /** `ghostrail run`: drain eligible work once. */
@@ -475,6 +499,10 @@ function schedulablePasses(
       );
     }
   }
+  if (setup.config.release !== undefined) {
+    const { deps, config: releaseConfig } = buildReleaseDeps(setup.config, setup.ctx);
+    passes.release = () => releaseTick(deps, releaseConfig);
+  }
   return passes;
 }
 
@@ -490,12 +518,17 @@ function intervalsOf(
   if (passes.triage !== undefined && config.triage?.everyMs !== undefined) {
     intervals.triage = config.triage.everyMs;
   }
+  if (passes.release !== undefined) {
+    intervals.release = true;
+  }
   return intervals;
 }
 
-/** The ", plus respond every 5m" tail of the watch banner. */
+/** The ", plus respond and triage" tail of the watch banner. */
 function describeSchedule(passes: Partial<Record<PassName, PassRunner>>): string {
-  const extra = (["respond", "triage"] as const).filter((pass) => passes[pass] !== undefined);
+  const extra = (["respond", "triage", "release"] as const).filter(
+    (pass) => passes[pass] !== undefined,
+  );
   return extra.length === 0 ? "" : `, plus ${extra.join(" and ")}`;
 }
 
@@ -511,14 +544,27 @@ export async function cmdWatch(
     streams.err('invalid --interval (use e.g. "30s", "5m", "1h")\n');
     return 1;
   }
-  const setup = await prepareLoop(flags, streams, env);
+  // The persisting logger has to be the one the loop deps are built with, not a
+  // second one made afterwards: the engine narrates through `ctx.logger`, and a
+  // logger `watch` keeps to itself only ever sees pause, resume, and a thrown
+  // tick, which is why the log stayed empty (TJ-1682).
+  const setup = await prepareLoop(flags, streams, env, (dir, secrets) =>
+    watchLogger(streams, secrets, dir),
+  );
   if (setup === undefined) return 1;
 
   const controller = new AbortController();
   const onSignal = (): void => controller.abort();
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
-  const logger = watchLogger(streams, setup.secrets, setup.stateDir);
+  const logger = setup.logger;
+  // A process killed mid-tick leaves its marker behind; starting up is the one
+  // moment we can be certain no tick of ours is running (TJ-1683).
+  try {
+    await clearTickStarted(setup.stateDir);
+  } catch {
+    // Display state only. Never worth refusing to start over.
+  }
   const passes = schedulablePasses(setup, streams);
   streams.err(
     `watching every ${watch.intervalLabel}${describeSchedule(passes)}; press Ctrl-C to stop\n`,
@@ -535,6 +581,14 @@ export async function cmdWatch(
       isEnabled: async () => (await readControl(controlDir)).enabled,
       ...(watch.maxTicks === undefined ? {} : { maxTicks: watch.maxTicks }),
       tick: async () => {
+        // Best-effort and for display only (specs/dashboard-log.spec.md): a
+        // tick that outlasts the interval is ordinary here, and without this
+        // the countdown reaches zero and has nothing left to say (TJ-1683).
+        try {
+          await markTickStarted(setup.stateDir, Date.now());
+        } catch {
+          // the countdown is a convenience, not something the loop depends on
+        }
         const due = duePasses({
           now: Date.now(),
           intervals: intervalsOf(setup.config, passes),
@@ -545,9 +599,11 @@ export async function cmdWatch(
           if (run === undefined) continue;
           try {
             const result = await run();
-            streams.out(
-              `${pass}: ${redactSecrets(JSON.stringify(result, null, 2), setup.secrets)}\n`,
-            );
+            // Through the logger, not `streams.out`: this is the most useful
+            // line a tick produces, and writing it straight to stdout kept it
+            // out of the log the dashboard shows (TJ-1682). `watchLogger`
+            // redacts, so this no longer redacts a second time.
+            logger.info(`${pass}: ${JSON.stringify(result, null, 2)}`);
           } catch (error) {
             // One broken pass must not disable the other two, and must not
             // kill the loop. It still stamps lastRunAt below: a pass that
@@ -557,7 +613,8 @@ export async function cmdWatch(
               `${pass} pass failed: ${error instanceof Error ? error.message : String(error)}`,
             );
           }
-          if (pass !== "fix") lastRunAt[pass] = Date.now();
+          // `release` has no interval to stamp (see PassIntervals), same as `fix`.
+          if (pass !== "fix" && pass !== "release") lastRunAt[pass] = Date.now();
         }
         // Best-effort and for display only (specs/dashboard-log.spec.md): the
         // dashboard's countdown reads this back, but nothing here depends on
@@ -678,6 +735,49 @@ export async function cmdRespond(
   const results = await respondTick(deps, respondConfig);
   streams.out(`${redactSecrets(JSON.stringify(results, null, 2), secrets)}\n`);
   return results.some((r) => r.state === "failed") ? 1 : 0;
+}
+
+/** `ghostrail release`: cut one release now. What "release" means is entirely [release].prompt's business. */
+export async function cmdRelease(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  cwd = process.cwd(),
+): Promise<number> {
+  const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
+  const secrets = await applySecrets(flags, env);
+  const loaded = await loadConfig(flags, streams, env);
+  if (loaded === undefined) return 1;
+  const { config, promptSourceDir } = loaded;
+  if (config.release === undefined) {
+    streams.err("no [release] section in the config; add one to use `ghostrail release`\n");
+    return 1;
+  }
+
+  const claudeProfileDir = await resolveClaudeProfile(env);
+  const releaseState = await prepareState(flags.repo, config, env, streams);
+  const releaseWork = await resolveWorkRepo({
+    repoPath: flags.repo,
+    stateDir: releaseState.dir,
+    config,
+    env,
+  });
+  if (releaseWork.note !== undefined) streams.err(`${releaseWork.note}\n`);
+  // No LINEAR_API_KEY requirement: a release touches no tracker item.
+  const { deps, config: releaseConfig } = buildReleaseDeps(config, {
+    repoPath: flags.repo,
+    ...(releaseWork.path === undefined ? {} : { workRepoPath: releaseWork.path }),
+    stateDir: releaseState.dir,
+    linearApiKey: env.LINEAR_API_KEY ?? "",
+    lock: { acquire: async () => true, release: async () => {} },
+    ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
+    ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
+    logger: makeLogger(streams, secrets),
+  });
+
+  const result = await releaseNow(deps, releaseConfig);
+  streams.out(`${redactSecrets(JSON.stringify(result, null, 2), secrets)}\n`);
+  return result.state === "failed" ? 1 : 0;
 }
 
 interface BoardFlags {
@@ -885,6 +985,13 @@ function dashboardDeps(env: CommandEnv, manager: ServiceManager): DashboardDeps 
         prNumber,
         MERGE_TRIGGER_COMMENT,
       ),
+    releaseEnabled: (path) => releaseEnabledFor(path),
+    // Queuing a release is a local file write plus a store event, not a `gh`
+    // call, so this never needs the "no credentials" fallback mergeTrigger has.
+    releaseTrigger: async (entry) => {
+      const dir = await defaultStateDir(entry);
+      return requestRelease(dir, new FileStore(dir));
+    },
     readRegistry: () => store.readRegistry(),
     writeRegistry: (entries) => store.writeRegistry(entries),
     health: ghostrailHealth,
@@ -999,6 +1106,24 @@ export type GhostrailHealth = "ok" | "no config" | "missing";
 export async function ghostrailHealth(path: string): Promise<GhostrailHealth> {
   if (!(await pathExists(path))) return "missing";
   return (await resolveConfigPath(path)) !== undefined ? "ok" : "no config";
+}
+
+/**
+ * Whether a registered ghostrail has `[release]` configured — the dashboard's
+ * gate for showing the release button. False for anything that cannot be
+ * read or parsed, the same leniency `ghostrailHealth` already has: a config
+ * problem hides the button rather than erroring the whole listing.
+ */
+export async function releaseEnabledFor(path: string): Promise<boolean> {
+  const configPath = await resolveConfigPath(path);
+  if (configPath === undefined) return false;
+  try {
+    const toml = await readFile(configPath, "utf8");
+    const parsed = parseConfig(toml);
+    return parsed.ok && parsed.value.release !== undefined;
+  } catch {
+    return false;
+  }
 }
 
 /** `ghostrail ls`: the ghostrails this account knows about. */

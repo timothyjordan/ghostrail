@@ -4,6 +4,126 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.22.0] - 2026-08-28
+
+### Added
+
+- **A release button on the dashboard, and a `release` pass behind it.** What a
+  release means differs per repo: for ghostrail it is an npm publish, for
+  another it might be a zip pushed to GitHub artifacts as well. So the button
+  runs a prompt rather than a hard-coded procedure (TJ-1679).
+
+  A new optional `[release]` config section (`prompt` required, absent by
+  default) gates everything. A ghostrail that has one gets a "release" button
+  next to "review" on the dashboard; one that does not is unchanged, with no
+  button and no new route reachable for it.
+
+  Clicking it `POST`s `/api/release`, which queues a request the same way
+  `/api/merge` posts its trigger comment. The dashboard deliberately never runs
+  an agent itself. `requestRelease` mints a run id and emits its `claimed` event
+  immediately, so the run appears as `in-progress` in the ordinary run table
+  right away, and moves to `released`/`blocked`/`noop`/`failed` through the same
+  store every other pass writes to. No new status-polling UI exists, because
+  none was needed.
+
+  `release` joins `PASS_ORDER` as a fourth pass. It never runs on a timer: once
+  `[release]` is configured, `watch` checks for a pending request each base tick
+  and acts only on one. `ghostrail release` runs it immediately.
+
+- **CI failures are visible, and can be handed back to the factory.** A run's PR
+  could pass ghostrail's own gate and then fail GitHub Actions, with nothing on
+  the board or dashboard saying so short of expanding the row (TJ-1670).
+
+  Both views now poll PR status for every collapsed `done` row with an open PR,
+  not just expanded ones, and show `CI failed` in place of `done` once a check
+  is confirmed failing. `hasFailingCheck` is the single shared rule for what
+  counts: a present conclusion that is not `success`.
+
+  A `ci-failed` row gains a "fix CI" button that queues the PR on a small
+  on-disk queue beside the existing watermark file, so no live GitHub or Linear
+  call happens from the board or dashboard process. The next `respond` tick
+  reads that queue, drops entries whose PRs are no longer open or no longer
+  failing without ever running the agent, and for one still failing posts a
+  marked comment on the PR (and the tracker issue, when the branch resolves to
+  one) before attempting anything. Announcing first is the point: it stops a
+  human duplicating work the factory has already picked up.
+
+### Fixed
+
+- **The dashboard log was always empty.** `watch.log` did not exist on disk for
+  any ghostrail, while `next-tick.json` beside it was current, so every expanded
+  log section read "no log yet" (TJ-1682).
+
+  `cmdWatch` built its persisting logger *after* `prepareLoop` had already built
+  the loop deps around a plain one. Everything the loop narrates goes through
+  the deps' logger, so the persisting copy only ever saw the three things
+  `watchLoop` itself logs: a pause, a resume, and a tick that throws. A healthy
+  loop nobody pauses calls it zero times.
+
+  `prepareLoop` now takes an optional logger factory, keyed on the state
+  directory it resolves, since only it knows that path. `watch` is the only
+  caller that passes one. A tick's per-pass result goes through that logger too,
+  rather than straight to stdout past every logger.
+
+- **The countdown froze at "due now" for the whole of a long tick.**
+  `next-tick.json` was only written after a tick finished, and a tick that
+  outlasts the interval is the ordinary case for an agent-backed repo, not an
+  edge case: one real tick ran 62 minutes against a 5m interval, leaving the
+  countdown dead for 57 of them (TJ-1683).
+
+  The file now also carries `tickStartedAt`, written at the top of each tick and
+  cleared when it ends, and the dashboard reads "ticking now" while one is
+  running. `watch` clears a stale marker at startup, the one moment it can be
+  certain no tick of its own is running, so a process killed mid-tick cannot
+  leave it set forever. The paused case is unchanged and still reaches "due now"
+  and stays there: a paused loop never reaches the tick callback.
+
+- **Resolve-conflicts-and-merge failed on a PR it had just fixed.** The flow
+  resolved the conflicts, pushed, and called `gh pr merge` three seconds later.
+  The forge had not recomputed mergeability for that commit yet, so it answered
+  about the head the push had replaced: the conflicted state the flow had that
+  moment finished fixing (TJ-1684).
+
+  `mergePr` now takes the SHA the caller pushed and waits until the forge
+  reports that exact commit as the PR's head with a settled mergeability.
+  Waiting on the SHA rather than on a delay is the point: a sleep only narrows
+  the window, and a stale answer cannot be told from a real one unless you check
+  what it is an answer *about*. A still-computing answer keeps the wait going; a
+  conflicting answer about the new head ends it, and the merge then fails with
+  the forge's own reason. The wait is bounded, and running out does not skip the
+  merge: it attempts it anyway and lets the merge report why, because everything
+  being waited on is the forge being slow. A branch already up to date pushes
+  nothing and waits for nothing.
+
+- **The dashboard e2e fixture never gained the release dep.** `releaseEnabled`
+  landed as a required method that `collectViews` calls for every entry, and
+  `e2e/dashboard-fixture.mjs` was not updated. It is plain `.mjs`, so nothing
+  typechecks it: the missing method was not a build error but a `TypeError` at
+  request time, a 500 on `/api/ghostrails`, and a page that rendered its error
+  paragraph and no rows. Twenty-four dashboard specs failed as a result, not one
+  of them naming the release button.
+
+### Notes
+
+Three bugs in this release were found by using the thing rather than by reading
+the diff, and each had passing tests over the parts it was assembled from.
+
+`appendLog`, `readLog`, and the next-tick readers were all covered in isolation
+and all passed while the log stayed empty, because nothing tested the wiring
+between them and no test anywhere referenced `cmdWatch` or `watchLogger`. The
+release button's unit tests all passed while the fixture 500'd, because the test
+files are TypeScript and the compiler made them supply the dep the `.mjs`
+fixture silently lacked. Both now have the coverage that was missing, including
+`e2e/dashboard-release.spec.ts` for the button itself.
+
+A property suite generated from the spec caught a third bug before it shipped:
+`clearTickStarted` keyed its early return on `nextTickAt`, so a file holding
+only an in-flight marker kept it forever, which is exactly the killed-mid-tick
+case the function exists for. It shrank to `[{"tickStartedAt":0}]`.
+
+Each claim above was checked against `main` rather than against the PR
+description, per the hazard recorded in the 0.16.0 notes.
+
 ## [0.21.0] - 2026-08-25
 
 ### Added
