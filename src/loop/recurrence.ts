@@ -48,6 +48,24 @@ export function parseRecurrence(text: string): Recurrence | undefined {
   return { label: `every-${amount}${unit}`, intervalMs: amount * (UNIT_MS[unit] as number) };
 }
 
+/**
+ * The branch tag for the cycle a recurring item is currently in, derived from
+ * the "next eligible" timestamp that made it due, as `YYYYMMDD-HHMM`.
+ *
+ * A new timestamp is only recorded on a `done` outcome, so this is stable for
+ * a whole cycle: every attempt at that cycle, retries included, builds the
+ * same branch and keeps the publisher's force-push recovery. The next cycle
+ * carries a later timestamp and so gets a branch of its own, which is what
+ * stops it colliding with the PR the previous cycle left open (TJ-1689).
+ *
+ * Minute resolution is enough to keep two cycles apart: the shortest interval
+ * a tag can ask for is an hour.
+ */
+export function cycleTag(scheduledAt: Date): string {
+  const iso = scheduledAt.toISOString();
+  return `${iso.slice(0, 10).replace(/-/g, "")}-${iso.slice(11, 16).replace(":", "")}`;
+}
+
 /** The timestamp a recurring item next becomes eligible, `interval` after `from`. */
 export function nextDueAt(recurrence: Recurrence, from: Date): Date {
   return new Date(from.getTime() + recurrence.intervalMs);

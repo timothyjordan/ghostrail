@@ -37,7 +37,7 @@ function makeConfig(): GhostrailConfig {
       claimTtlMs: 7_200_000,
       concurrency: 1,
     },
-    output: { openPr: true, autoMerge: false },
+    output: { openPr: true, autoMerge: false, branchPrefix: "gr" },
   };
   return config as unknown as GhostrailConfig;
 }
@@ -90,7 +90,16 @@ function makeDeps(opts: DepsOptions = {}) {
 
   return {
     deps,
-    spies: { listEligible, claim, comment, reassignToHuman, reset, listComments, run },
+    spies: {
+      listEligible,
+      claim,
+      comment,
+      reassignToHuman,
+      reset,
+      listComments,
+      run,
+      provision,
+    },
   };
 }
 
@@ -240,5 +249,109 @@ describe("runTick — rescheduling a recurring item on done", () => {
     expect(spies.reset).toHaveBeenCalledTimes(1);
     expect(spies.comment).toHaveBeenCalledTimes(1);
     expect(spies.comment.mock.calls[0]?.[1]).not.toMatch(/ghostrail:recur/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A branch per cycle (specs/recurring-issues.spec.md, "A branch per cycle").
+//
+// The engine always branches fresh from the base and the publisher refuses to
+// force-push over a branch that still has an open PR, so reusing one branch
+// across cycles fails every cycle whose predecessor is unmerged, which is the
+// case the feature exists to serve. A recurring item's branch therefore
+// carries the cycle it belongs to (TJ-1689).
+// ---------------------------------------------------------------------------
+
+/**
+ * The cycle tag the spec calls for, `YYYYMMDD-HHMM` in UTC, derived here from
+ * the spec's wording rather than from the engine, so these assertions do not
+ * inherit the formatting decision they are checking.
+ */
+function expectedTag(at: Date): string {
+  const pad = (n: number, width: number) => String(n).padStart(width, "0");
+  const date = `${at.getUTCFullYear()}${pad(at.getUTCMonth() + 1, 2)}${pad(at.getUTCDate(), 2)}`;
+  return `${date}-${pad(at.getUTCHours(), 2)}${pad(at.getUTCMinutes(), 2)}`;
+}
+
+/** A past "next eligible" marker, i.e. a cycle that has come due. */
+function dueMarker(at: Date): Comment {
+  return {
+    author: "bot",
+    body: recurrenceComment({ label: "weekly", intervalMs: 1 }, at),
+    createdAt: at.toISOString(),
+  };
+}
+
+/** The branch the one provisioned workspace was asked for. */
+function provisionedBranch(provision: { mock: { calls: unknown[][] } }): string {
+  expect(provision.mock.calls).toHaveLength(1);
+  return (provision.mock.calls[0]?.[0] as { branch: string }).branch;
+}
+
+describe("runTick — a recurring item gets a branch per cycle", () => {
+  it("a due recurring item's branch carries the cycle that made it due", async () => {
+    const past = new Date(Date.now() - 3 * 24 * 3_600_000);
+    const { deps, spies } = makeDeps({
+      eligible: [item("A", "Weekly report #weekly")],
+      commentsByItem: { A: [dueMarker(past)] },
+    });
+
+    await runTick(deps, makeConfig());
+
+    expect(provisionedBranch(spies.provision)).toBe(
+      `gr/a-weekly-report-weekly-${expectedTag(past)}`,
+    );
+  });
+
+  it("two cycles of one item ask for two different branches", async () => {
+    // Both already past, so both cycles are due; a week apart, so they are
+    // different cycles.
+    const first = new Date(Date.now() - 14 * 24 * 3_600_000);
+    const second = new Date(Date.now() - 7 * 24 * 3_600_000);
+
+    const runCycle = async (markerAt: Date): Promise<string> => {
+      const { deps, spies } = makeDeps({
+        eligible: [item("A", "Weekly report #weekly")],
+        commentsByItem: { A: [dueMarker(markerAt)] },
+      });
+      await runTick(deps, makeConfig());
+      return provisionedBranch(spies.provision);
+    };
+
+    // The whole point: cycle 2 must not land on the branch cycle 1 left an
+    // open PR on.
+    expect(await runCycle(first)).not.toBe(await runCycle(second));
+  });
+
+  it("every attempt at one cycle asks for the same branch, so a retry still recovers", async () => {
+    // One past marker, read twice: the same cycle, attempted twice.
+    const markerAt = new Date(Date.now() - 7 * 24 * 3_600_000);
+
+    const runCycle = async (): Promise<string> => {
+      const { deps, spies } = makeDeps({
+        eligible: [item("A", "Weekly report #weekly")],
+        commentsByItem: { A: [dueMarker(markerAt)] },
+      });
+      await runTick(deps, makeConfig());
+      return provisionedBranch(spies.provision);
+    };
+
+    expect(await runCycle()).toBe(await runCycle());
+  });
+
+  it("a recurring item's first cycle keeps the untagged branch name", async () => {
+    const { deps, spies } = makeDeps({ eligible: [item("A", "Weekly report #weekly")] });
+
+    await runTick(deps, makeConfig());
+
+    expect(provisionedBranch(spies.provision)).toBe("gr/a-weekly-report-weekly");
+  });
+
+  it("a non-recurring item's branch is untouched by any of this", async () => {
+    const { deps, spies } = makeDeps({ eligible: [item("A", "Fix the bug")] });
+
+    await runTick(deps, makeConfig());
+
+    expect(provisionedBranch(spies.provision)).toBe("gr/a-fix-the-bug");
   });
 });

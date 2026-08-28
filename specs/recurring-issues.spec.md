@@ -43,6 +43,20 @@ manually resetting the issue by hand each time.
   immediately, exactly like a non-recurring item. Fetching comments to check
   this only happens for items that parse as recurring, so a non-recurring
   factory's discovery cost is unchanged.
+- **A branch per cycle.** A branch name is derived from the item id and
+  title, so without help every cycle of a recurring item would reuse one
+  branch. The engine always branches fresh from the base, so cycle 2 would
+  diverge from what cycle 1 pushed, and the publisher refuses to force-push
+  over a branch that still has an open PR. That would fail every cycle whose
+  predecessor is unmerged, which is precisely the case this feature exists to
+  serve. So a recurring item's branch carries a tag naming its cycle, taken
+  from the "next eligible" timestamp that made the item due and formatted
+  `YYYYMMDD-HHMM`. That timestamp only changes on a `done` outcome, so every
+  attempt at one cycle (retries included) shares a branch and keeps the
+  existing force-push recovery, while the next cycle gets a branch of its own.
+  A non-recurring item, and a recurring item's first cycle (no marker yet),
+  carry no tag and keep exactly the branch name they have today.
+
 - **Recording the schedule.** The "next eligible" timestamp is carried as a
   machine-readable marker (`<!-- ghostrail:recur next=<ISO-8601> -->`)
   inside the comment body, the same hidden-marker technique

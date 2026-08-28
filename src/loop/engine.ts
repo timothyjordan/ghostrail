@@ -22,6 +22,7 @@ import type {
 } from "./ports.js";
 import type { RunResult, TickResult } from "./record.js";
 import {
+  cycleTag,
   isDue,
   issueText,
   lastScheduledAt,
@@ -106,23 +107,45 @@ async function recordResult(
   });
 }
 
+/** The eligible items that are due to run, and the branch tag for each one's cycle. */
+interface DueItems {
+  items: WorkItem[];
+  /**
+   * Branch tag per item id, carried only for a recurring item that has already
+   * completed a cycle. A non-recurring item, and a recurring item's first
+   * cycle, are absent here and so keep the branch name they have always had.
+   */
+  cycleTags: Map<string, string>;
+}
+
 /**
  * Drop eligible items that carry a recurrence tag (`#weekly`, `#every-3d`, ...)
  * but already ran within their interval. An item with no recurrence tag always
  * passes through unchanged, and pays no `listComments` call: only tagged items
  * need one to find their last "next eligible" marker.
+ *
+ * The marker that made a recurring item due also names its cycle, so the same
+ * read yields the branch tag that keeps this cycle off the previous cycle's
+ * branch (TJ-1689).
  */
-async function filterDue(source: Source, items: WorkItem[]): Promise<WorkItem[]> {
+async function filterDue(source: Source, items: WorkItem[]): Promise<DueItems> {
   const now = new Date();
-  const due = await Promise.all(
+  const checked = await Promise.all(
     items.map(async (item) => {
       const recurrence = parseRecurrence(issueText(item));
-      if (recurrence === undefined) return true;
-      const comments = await source.listComments(item);
-      return isDue(lastScheduledAt(comments), now);
+      if (recurrence === undefined) return { item, due: true, scheduledAt: undefined };
+      const scheduledAt = lastScheduledAt(await source.listComments(item));
+      return { item, due: isDue(scheduledAt, now), scheduledAt };
     }),
   );
-  return items.filter((_, index) => due[index]);
+
+  const cycleTags = new Map<string, string>();
+  for (const row of checked) {
+    if (row.due && row.scheduledAt !== undefined) {
+      cycleTags.set(row.item.id, cycleTag(row.scheduledAt));
+    }
+  }
+  return { items: checked.filter((row) => row.due).map((row) => row.item), cycleTags };
 }
 
 /**
@@ -192,7 +215,7 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
   let results: RunResult[] = [];
   try {
     const eligible = await deps.source.listEligible();
-    const due = await filterDue(deps.source, eligible);
+    const { items: due, cycleTags } = await filterDue(deps.source, eligible);
     if (due.length < eligible.length) {
       logger.info(`${eligible.length - due.length} recurring item(s) not yet due, skipping`);
     }
@@ -249,7 +272,7 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
     results = [
       ...givenUp,
       ...(await mapWithConcurrency(items, concurrency, (item) =>
-        runItem(deps, config, item, logger, budget),
+        runItem(deps, config, item, logger, budget, cycleTags.get(item.id)),
       )),
     ];
 
@@ -325,6 +348,8 @@ async function runItem(
   item: WorkItem,
   logger: Logger,
   budget: RunBudget,
+  /** The branch tag for a recurring item's current cycle; absent for every other item. */
+  cycle?: string,
 ): Promise<RunResult> {
   let workspace: Workspace | undefined;
   const runId = randomUUID();
@@ -359,7 +384,7 @@ async function runItem(
     workspace = await deps.backend.provision({
       repoPath: source ?? deps.repoPath,
       baseBranch: config.factory.baseBranch,
-      branch: branchName(config.output.branchPrefix, item.id, item.title),
+      branch: branchName(config.output.branchPrefix, item.id, item.title, cycle),
       ...(source === undefined ? {} : { clone: true }),
       ...(config.backend.image === undefined ? {} : { image: config.backend.image }),
       ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
