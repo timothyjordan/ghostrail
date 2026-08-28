@@ -4,6 +4,26 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **The collapsed-twirl dashboard e2e test read a detached node and always
+  failed.** `e2e/dashboard-state.spec.ts` captured its collapsed reference from
+  the control twirl immediately after `page.goto("/")`. The dashboard re-renders
+  on its first poll, so the node the locator had resolved was already detached
+  when `evaluate` ran, and `getComputedStyle` on a detached node reports every
+  property as `""`. A `?? ""` fallback dressed that failed read up as a real
+  style, so the reference became `""` while the final poll correctly read the
+  attached twirl as `"none"`. The two could never match. It failed on every run
+  including both CI retries, on `main` as well as on branches, so it was
+  blocking every PR's CI (TJ-1688).
+
+  The transform is now read only off a node that is still connected, a failed
+  read reports as undefined rather than `""`, and the target and the control are
+  compared in one pass inside the poll so a re-render between the two reads
+  cannot measure a stale look against a fresh one. The oracle is unchanged.
+
 ## [0.22.0] - 2026-08-28
 
 ### Added
