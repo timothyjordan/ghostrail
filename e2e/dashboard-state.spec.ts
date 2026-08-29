@@ -39,6 +39,34 @@ function twirl(page: Page, title: string): Locator {
   return runRow(page, title).getByRole("button");
 }
 
+/**
+ * A twirl's rendered `transform`, or undefined when it could not be read off a
+ * node that is still in the document.
+ *
+ * The page re-renders on its own poll, which detaches the node a locator has
+ * already resolved. `getComputedStyle` on a detached node reports every
+ * property as "", a value no attached twirl ever has. Reading one as if it
+ * were a real style is what made this file's collapsed reference "" and left
+ * it comparing unequal to every later read (TJ-1688). Report the failed read
+ * instead of dressing it up as "", so the caller can poll again.
+ */
+async function twirlLook(twirl: Locator): Promise<string | undefined> {
+  return twirl.evaluate((node) =>
+    node.isConnected ? node.ownerDocument.defaultView?.getComputedStyle(node).transform : undefined,
+  );
+}
+
+/**
+ * Whether `target` currently looks like `control`, reading both in one pass so
+ * a re-render between the reads cannot measure a stale look against a fresh
+ * one. Undefined when either read raced a re-render, which polls again.
+ */
+async function looksAlike(target: Locator, control: Locator): Promise<boolean | undefined> {
+  const [targetLook, controlLook] = await Promise.all([twirlLook(target), twirlLook(control)]);
+  if (targetLook === undefined || controlLook === undefined) return undefined;
+  return targetLook === controlLook;
+}
+
 /** Set a ghostrail's watch flag to `want` through the page, and confirm it. */
 async function setWatch(page: Page, name: "alpha" | "beta", want: boolean): Promise<void> {
   const box = watchBox(page, name);
@@ -251,9 +279,6 @@ test("a collapsed row shows no detail panel and no twirl that still looks open",
   const target = twirl(page, "Ship the merged one");
   // A twirl on a row that is never touched, used as the collapsed reference.
   const control = twirl(page, "Nothing to do");
-  const collapsedLook = await control.evaluate(
-    (node) => node.ownerDocument.defaultView?.getComputedStyle(node).transform ?? "",
-  );
 
   await target.click();
   await expect(target).toHaveAttribute("aria-expanded", "true");
@@ -261,11 +286,7 @@ test("a collapsed row shows no detail panel and no twirl that still looks open",
   await expect(page.getByText("Rewired the thing and added a regression test.")).toBeVisible();
   await expect(page.getByText("$0.4211")).toBeVisible();
   // While it is open the twirl does not look like the untouched one.
-  expect(
-    await target.evaluate(
-      (node) => node.ownerDocument.defaultView?.getComputedStyle(node).transform ?? "",
-    ),
-  ).not.toBe(collapsedLook);
+  await expect.poll(() => looksAlike(target, control)).toBe(false);
 
   await target.click();
 
@@ -278,13 +299,7 @@ test("a collapsed row shows no detail panel and no twirl that still looks open",
   // itself as collapsed, and it looks the same as a twirl that was never
   // opened.
   await expect(target).toHaveAttribute("aria-expanded", "false");
-  await expect
-    .poll(async () =>
-      target.evaluate(
-        (node) => node.ownerDocument.defaultView?.getComputedStyle(node).transform ?? "",
-      ),
-    )
-    .toBe(collapsedLook);
+  await expect.poll(() => looksAlike(target, control)).toBe(true);
 });
 
 test("a failed run shows why it failed without expanding it (TJ-1676)", async ({ page }) => {
