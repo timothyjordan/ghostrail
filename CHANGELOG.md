@@ -6,6 +6,35 @@ All notable changes to ghostrail are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Recurring issues, tagged with a hashtag.** An issue whose title or
+  description carries `#daily`, `#weekly`, `#monthly`, or `#every-<n><h|d|w>`
+  (e.g. `#every-3d`) re-runs on that interval instead of running once, so a
+  standing task such as a weekly research report keeps going without a human
+  resetting it by hand. On a `done` outcome the item posts the time it is next
+  eligible and returns to the pool; on the next tick a recurring item whose
+  recorded time is still in the future is dropped before the item cap. Only
+  tagged items pay a tracker read for the check, and `noop`, `blocked`,
+  `failed`, and untagged items behave exactly as before (TJ-1599).
+
+- **A branch per cycle for a recurring item.** A branch name is derived from
+  the item id and title, so every cycle of a recurring item would reuse one
+  branch. The engine always branches fresh from the base, so the second cycle
+  diverged from what the first pushed, and the publisher refuses to force-push
+  over a branch that still has an open PR. The second cycle therefore failed
+  outright whenever its predecessor was unmerged, which is exactly the case
+  recurrence exists to serve, and because the next-due marker is only written on
+  a `done` outcome the item stayed due and burned a full agent run per retry
+  until the transient allowance abandoned it (TJ-1689).
+
+  A recurring item's branch now carries a tag naming its cycle, taken from the
+  "next eligible" timestamp that made it due. That timestamp only changes on a
+  `done` outcome, so every attempt at one cycle shares a branch and keeps the
+  existing force-push recovery, while the next cycle gets a branch of its own.
+  A non-recurring item, and a recurring item's first cycle, keep exactly the
+  branch name they had.
+
 ### Fixed
 
 - **The collapsed-twirl dashboard e2e test read a detached node and always

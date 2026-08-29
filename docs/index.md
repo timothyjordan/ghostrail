@@ -66,6 +66,17 @@ For exactly what a tick does end to end, and how the `[guardrails]` levers
 interact (including combinations that quietly do nothing), see
 [how a tick works](ticks.md).
 
+### Recurring issues
+
+Tag an issue's title or description with `#daily`, `#weekly`, or `#monthly`
+to have it run again on that cadence, independent of whether anyone merges
+its PR — useful for a standing report or a periodic pull of external data
+where the prompt never changes but the data does. For anything those three
+don't cover, `#every-3d` (or any `<n><h|d|w>`) gives cron-like flexibility.
+On a `done` outcome, a tagged item posts a comment recording when it is next
+eligible and returns to the pool instead of staying claimed; a tick skips it
+until that time passes. No config is needed — the tag lives on the issue.
+
 ## Driving it from your coding agent
 
 `ghostrail skill` installs a `/ghostrail` agent skill into the coding agents you
