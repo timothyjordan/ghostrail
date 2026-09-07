@@ -37,6 +37,22 @@ All notable changes to ghostrail are documented here. The format follows
 
 ### Fixed
 
+- **The board's `twirlLooksOpen` helper could report a detached node as open.**
+  The same defect as the dashboard one below, in `e2e/board-detail.spec.ts`, and
+  hardened the same way before it could start failing. The helper read
+  `getComputedStyle(el).transform` with no check that the element was still in
+  the document. The board rebuilds its table on its poll, which detaches the
+  node a locator has already resolved, and a detached node reports every
+  property as `""`. That is neither `"none"` nor the identity matrix, so a raced
+  read counted as a rotation and called a collapsed twirl open.
+
+  Only false failures were possible, never a missed regression: both call sites
+  assert the helper returns `false`. A read that races a re-render now reports
+  as undefined rather than letting `""` masquerade as a rotation, and the one
+  snapshot call site retries past that case only. Assertion strength is
+  unchanged, and it was verified to still fail when a twirl is genuinely left
+  looking open (TJ-1698).
+
 - **The collapsed-twirl dashboard e2e test read a detached node and always
   failed.** `e2e/dashboard-state.spec.ts` captured its collapsed reference from
   the control twirl immediately after `page.goto("/")`. The dashboard re-renders

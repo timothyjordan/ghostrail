@@ -65,10 +65,20 @@ async function cell(page: Page, title: string, header: string): Promise<Locator>
 
 /**
  * Whether a twirl still *looks* open: it is marked open, reports itself
- * expanded, or is still rotated away from its collapsed rendering.
+ * expanded, or is still rotated away from its collapsed rendering. Undefined
+ * when the read raced a re-render.
+ *
+ * The board rebuilds its table on its poll, which detaches the node a locator
+ * has already resolved, and `getComputedStyle` on a detached node reports every
+ * property as "". That is neither "none" nor the identity matrix, so left
+ * alone it reads as a rotation and reports a collapsed twirl as open. Say "could
+ * not tell" instead of guessing, and let the caller look again.
  */
-async function twirlLooksOpen(twirl: Locator): Promise<boolean> {
+async function twirlLooksOpen(twirl: Locator): Promise<boolean | undefined> {
   return twirl.evaluate((el) => {
+    // Off the document there is no rendering to read, only "" for every
+    // property. Anything computed from that would be fiction.
+    if (!el.isConnected) return undefined;
     const marked = el.className.split(/\s+/).includes("open");
     const expanded = el.getAttribute("aria-expanded") === "true";
     // `getComputedStyle` is a browser global; this callback runs in the page.
@@ -79,6 +89,28 @@ async function twirlLooksOpen(twirl: Locator): Promise<boolean> {
     const rotated = transform !== "none" && transform !== "matrix(1, 0, 0, 1, 0, 0)";
     return marked || expanded || rotated;
   });
+}
+
+/**
+ * `twirlLooksOpen`, retried past reads that raced a re-render.
+ *
+ * Only the unreadable case is retried: the value this returns is a real
+ * reading of an attached node, so a caller can still snapshot it and assert on
+ * it exactly as before.
+ */
+async function settledTwirlLook(twirl: Locator): Promise<boolean> {
+  let look: boolean | undefined;
+  await expect
+    .poll(
+      async () => {
+        look = await twirlLooksOpen(twirl);
+        return look !== undefined;
+      },
+      { message: "the twirl was read off a node still in the document" },
+    )
+    .toBe(true);
+  // The poll returns only once `look` came off an attached node.
+  return look as boolean;
 }
 
 /**
@@ -255,7 +287,7 @@ test("a row that has not been expanded shows no detail panel", async ({ page }) 
 test("a collapsed row does not leave its twirl looking open", async ({ page }) => {
   for (const title of ALL_TITLES) {
     const twirl = twirlFor(page, title);
-    expect(await twirlLooksOpen(twirl), `${title} twirl starts closed`).toBe(false);
+    expect(await settledTwirlLook(twirl), `${title} twirl starts closed`).toBe(false);
     await twirl.click();
     await expect(panelFor(page, title)).toBeVisible();
     await twirl.click();
