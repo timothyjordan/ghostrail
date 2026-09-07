@@ -51,7 +51,7 @@ All notable changes to ghostrail are documented here. The format follows
   as undefined rather than letting `""` masquerade as a rotation, and the one
   snapshot call site retries past that case only. Assertion strength is
   unchanged, and it was verified to still fail when a twirl is genuinely left
-  looking open.
+  looking open (TJ-1698).
 
 - **The collapsed-twirl dashboard e2e test read a detached node and always
   failed.** `e2e/dashboard-state.spec.ts` captured its collapsed reference from
