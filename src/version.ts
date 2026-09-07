@@ -19,3 +19,11 @@ function readVersion(): string {
 
 /** The resolved ghostrail version string. */
 export const VERSION: string = readVersion();
+
+/**
+ * The one sentence that says this is not finished software. Defined once and
+ * reused everywhere it is said (`install`, `init`, the board, the dashboard),
+ * so the wording never drifts between surfaces.
+ */
+export const STABILITY_NOTICE: string =
+  "ghostrail is pre-alpha: it is under active testing and can break, including breaking itself.";

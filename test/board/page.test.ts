@@ -3,10 +3,18 @@ import { describe, expect, it } from "vitest";
 import { PAGE_HTML } from "../../src/board/page.js";
 import type { RunRow } from "../../src/store/events.js";
 import { IN_PROGRESS_STATE } from "../../src/store/index.js";
+import { STABILITY_NOTICE } from "../../src/version.js";
 
 describe("PAGE_HTML", () => {
   it("falls back to the shared in-progress label for a run with no state", () => {
     expect(PAGE_HTML).toContain(`r.state || ${JSON.stringify(IN_PROGRESS_STATE)}`);
+  });
+});
+
+/** Contract: specs/stability-notice.spec.md, "The board carries it." */
+describe("PAGE_HTML: the stability notice", () => {
+  it("renders the stability notice", () => {
+    expect(PAGE_HTML).toContain(STABILITY_NOTICE);
   });
 });
 
