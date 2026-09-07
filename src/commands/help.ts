@@ -113,8 +113,10 @@ export const COMMANDS: readonly CommandHelp[] = [
     usage: "ghostrail watch [options]",
     options: [
       ...REPO_FLAGS,
-      "  -i, --interval <dur>  Poll interval, e.g. 30s, 5m, 1h (default: 60s)",
-      "      --max-ticks <n>   Stop after n ticks (default: run until interrupted)",
+      "  -i, --interval <dur>       Poll interval, e.g. 30s, 5m, 1h (default: 60s)",
+      "      --max-ticks <n>        Stop after n ticks (default: run until interrupted)",
+      "      --self-update-restart  Between ticks, update and relaunch with the same",
+      "                             flags when a newer ghostrail is published",
     ],
   },
   {
