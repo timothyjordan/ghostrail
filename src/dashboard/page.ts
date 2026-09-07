@@ -15,6 +15,8 @@ import { VERSION } from "../version.js";
  * And every request that names a run or an artifact carries the ghostrail's
  * `path`, since nothing here is scoped to a single repo.
  */
+import { STABILITY_NOTICE } from "../version.js";
+
 export const DASHBOARD_PAGE_HTML = `<!doctype html>
 <meta charset="utf-8">
 <title>ghostrails</title>
@@ -32,6 +34,7 @@ export const DASHBOARD_PAGE_HTML = `<!doctype html>
   .none { opacity: .55; font-size: .9em; margin: .6rem 0 0; }
   label { display: inline-flex; align-items: center; gap: .4rem; cursor: pointer; }
   .err { color: #b00; }
+  footer.notice { margin-top: 2rem; opacity: .55; font-size: .85em; }
   table.runs { border-collapse: collapse; width: 100%; margin: .6rem 0 0; font-size: .9em; }
   table.runs th, table.runs td { text-align: left; padding: .3rem .5rem; border-bottom: 1px solid color-mix(in oklab, currentColor 15%, transparent); }
   table.runs th { font-weight: 600; opacity: .7; font-size: .85em; }
@@ -74,6 +77,7 @@ export const DASHBOARD_PAGE_HTML = `<!doctype html>
 <h1>ghostrails <span class="ver">v${VERSION}</span></h1>
 <p class="sub">The checkbox is what <code>ghostrail start</code> should bring up. The pill beside it is what is running right now.</p>
 <div id="list">loading…</div>
+<footer class="notice">${STABILITY_NOTICE}</footer>
 <script>
 const tok = new URLSearchParams(location.search).get("token");
 const api = (p) => p + (tok ? (p.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(tok) : "");

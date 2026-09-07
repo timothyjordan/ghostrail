@@ -142,7 +142,7 @@ import {
 import { FileStore } from "../store/file-store.js";
 import { triageTick } from "../triage/engine.js";
 import type { Scope } from "../vendor/skilltend/paths.js";
-import { VERSION } from "../version.js";
+import { STABILITY_NOTICE, VERSION } from "../version.js";
 import { type Asker, askOnTerminal, parseInstallOffers } from "./prompt.js";
 import { describeStalledUpdate } from "./update-diagnosis.js";
 
@@ -440,15 +440,19 @@ interface WatchFlags {
   intervalMs: number;
   intervalLabel: string;
   maxTicks?: number;
+  /** Present (true) only when --self-update-restart was given. */
+  selfUpdateRestart?: boolean;
 }
 
 /**
- * Parse `ghostrail watch` options: `--interval`/`-i <duration>` (default `60s`)
- * and an optional `--max-ticks <n>`. Returns undefined for a malformed interval.
+ * Parse `ghostrail watch` options: `--interval`/`-i <duration>` (default `60s`),
+ * an optional `--max-ticks <n>`, and `--self-update-restart`. Returns undefined
+ * for a malformed interval.
  */
 export function parseWatchFlags(argv: readonly string[]): WatchFlags | undefined {
   let intervalLabel = "60s";
   let maxTicks: number | undefined;
+  let selfUpdateRestart = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = argv[i + 1];
@@ -459,13 +463,68 @@ export function parseWatchFlags(argv: readonly string[]): WatchFlags | undefined
       const n = Number(next);
       if (Number.isSafeInteger(n) && n > 0) maxTicks = n;
       i++;
+    } else if (arg === "--self-update-restart") {
+      selfUpdateRestart = true;
     }
   }
   const intervalMs = parseDuration(intervalLabel);
   if (intervalMs === null) return undefined;
-  return maxTicks === undefined
-    ? { intervalMs, intervalLabel }
-    : { intervalMs, intervalLabel, maxTicks };
+  return {
+    intervalMs,
+    intervalLabel,
+    ...(maxTicks === undefined ? {} : { maxTicks }),
+    ...(selfUpdateRestart ? { selfUpdateRestart: true } : {}),
+  };
+}
+
+/** Injectables so self-update-restart can be tested without npm or a real process. */
+export interface SelfUpdateRestartDeps {
+  currentVersion?: string;
+  /** The version the registry publishes as `latest`, or undefined if unreachable. */
+  latestVersion?: () => Promise<string | undefined>;
+  selfUpdate?: (argv: readonly string[], streams: CommandStreams) => Promise<number>;
+  /** Relaunches with the same `watch` argv `watch` was originally given. */
+  restart?: (watchArgv: readonly string[]) => void;
+}
+
+/** Detached so the relaunch survives this process exiting right after. */
+function defaultRestart(watchArgv: readonly string[]): void {
+  spawn("ghostrail", ["watch", ...watchArgv], { stdio: "inherit", detached: true }).unref();
+}
+
+/**
+ * `--self-update-restart`'s whole behavior: called between ticks (never
+ * mid-tick, since `watchLoop` awaits `tick()` to completion first). Checks
+ * whether a newer ghostrail is published; if not, this is a no-op — refusing
+ * to start an update *is* the "pause ticks" the feature asks for, since the
+ * caller simply lets the loop continue. If a newer version exists, updates the
+ * same way `ghostrail self-update` does and, only on success, relaunches a
+ * detached process with the exact argv `watch` was given. A failed update is
+ * reported and left running on the current version rather than restarted.
+ */
+export async function maybeSelfUpdateAndRestart(
+  watchArgv: readonly string[],
+  streams: CommandStreams,
+  deps: SelfUpdateRestartDeps = {},
+): Promise<boolean> {
+  const current = deps.currentVersion ?? VERSION;
+  const latestVersion = deps.latestVersion ?? registryLatestVersion;
+  const selfUpdate = deps.selfUpdate ?? cmdSelfUpdate;
+  const restart = deps.restart ?? defaultRestart;
+
+  const latest = await latestVersion();
+  if (latest === undefined || latest === current) return false;
+
+  streams.err(`self-update-restart: ${current} -> ${latest} available; updating\n`);
+  const code = await selfUpdate([], streams);
+  if (code !== 0) {
+    streams.err("self-update-restart: update failed; staying on the running version\n");
+    return false;
+  }
+
+  streams.err(`self-update-restart: restarting: ghostrail watch ${watchArgv.join(" ")}\n`);
+  restart(watchArgv);
+  return true;
 }
 
 /** `ghostrail watch`: run ticks on an interval until interrupted (no cron needed). */
@@ -569,6 +628,7 @@ export async function cmdWatch(
   streams.err(
     `watching every ${watch.intervalLabel}${describeSchedule(passes)}; press Ctrl-C to stop\n`,
   );
+  let restarting = false;
   try {
     const controlDir = setup.stateDir;
     // In memory, for the life of this process: a restart re-runs every pass
@@ -624,9 +684,18 @@ export async function cmdWatch(
         } catch {
           // the countdown is a convenience, not something the loop depends on
         }
+        // Checked once per tick, never mid-tick: `watchLoop` awaits this whole
+        // callback before starting the next one, so this only ever runs
+        // between ticks (specs/self-update-restart.spec.md).
+        if (watch.selfUpdateRestart === true) {
+          restarting = await maybeSelfUpdateAndRestart(argv, streams);
+          if (restarting) controller.abort();
+        }
       },
     });
-    streams.err(`stopped after ${ticks} tick(s)\n`);
+    streams.err(
+      restarting ? "stopped for self-update-restart\n" : `stopped after ${ticks} tick(s)\n`,
+    );
     return 0;
   } finally {
     process.removeListener("SIGINT", onSignal);
@@ -2298,6 +2367,7 @@ export async function cmdInit(
 
   await registerGhostrail(repo, env, streams, { repoint, forceRegister: register });
   streams.out(await initNextStepsHint(env, cwd));
+  streams.out(`${STABILITY_NOTICE}\n`);
   return 0;
 }
 
@@ -2464,6 +2534,7 @@ export async function cmdInstall(
   cwd = process.cwd(),
   deps: InstallDeps = {},
 ): Promise<number> {
+  streams.out(`${STABILITY_NOTICE}\n`);
   streams.out(`installing ghostrail@${VERSION} globally...\n`);
   const code = await npmInstallGlobal(VERSION);
   if (code !== 0) {

@@ -109,4 +109,29 @@ describe("parseWatchFlags", () => {
       maxTicks: 4,
     });
   });
+
+  it("leaves selfUpdateRestart absent by default", () => {
+    const result = parseWatchFlags([]);
+    expect(result).toEqual({ intervalMs: 60000, intervalLabel: "60s" });
+    expect(result?.selfUpdateRestart).toBeUndefined();
+  });
+
+  it("sets selfUpdateRestart to true when --self-update-restart is given", () => {
+    expect(parseWatchFlags(["--self-update-restart"])).toEqual({
+      intervalMs: 60000,
+      intervalLabel: "60s",
+      selfUpdateRestart: true,
+    });
+  });
+
+  it("combines --self-update-restart with --interval and --max-ticks", () => {
+    expect(
+      parseWatchFlags(["--interval", "5m", "--self-update-restart", "--max-ticks", "4"]),
+    ).toEqual({
+      intervalMs: 300000,
+      intervalLabel: "5m",
+      maxTicks: 4,
+      selfUpdateRestart: true,
+    });
+  });
 });

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { DASHBOARD_PAGE_HTML } from "../../src/dashboard/page.js";
 import type { RunRow } from "../../src/store/events.js";
 import { IN_PROGRESS_STATE } from "../../src/store/index.js";
-import { VERSION } from "../../src/version.js";
+import { STABILITY_NOTICE, VERSION } from "../../src/version.js";
 
 /**
  * The dashboard page's script, run in a vm over a DOM stub.
@@ -625,5 +625,12 @@ describe("the dashboard page's version label", () => {
     expect(DASHBOARD_PAGE_HTML).toContain(
       `<h1>ghostrails <span class="ver">v${VERSION}</span></h1>`,
     );
+  });
+});
+
+/** Contract: specs/stability-notice.spec.md, "The cross-repo dashboard carries it too." */
+describe("DASHBOARD_PAGE_HTML: the stability notice", () => {
+  it("renders the stability notice", () => {
+    expect(DASHBOARD_PAGE_HTML).toContain(STABILITY_NOTICE);
   });
 });
