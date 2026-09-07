@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { DASHBOARD_PAGE_HTML } from "../../src/dashboard/page.js";
 import type { RunRow } from "../../src/store/events.js";
 import { IN_PROGRESS_STATE } from "../../src/store/index.js";
+import { STABILITY_NOTICE, VERSION } from "../../src/version.js";
 
 /**
  * The dashboard page's script, run in a vm over a DOM stub.
@@ -20,30 +21,71 @@ import { IN_PROGRESS_STATE } from "../../src/store/index.js";
 interface PageContext {
   render(ghostrails: unknown[]): void;
   toggle(path: string, runId: string, buttonId: string): void;
+  toggleLog(path: string, buttonId: string): void;
+  loadMoreLog(path: string): void;
+  fmtCountdown(nextTickAt: number | undefined, tickStartedAt?: number | undefined): string;
+  refreshLogs(): Promise<void>;
+  fetch(url: string): Promise<{ ok: boolean; json(): Promise<unknown> }>;
 }
 
-function loadPage(): { ctx: PageContext & vm.Context; html: () => string } {
+type WatchResponse = {
+  ok: boolean;
+  statusText?: string;
+  json: () => Promise<{ ghostrails?: unknown[]; error?: string }>;
+};
+
+function loadPage(
+  opts: { watchResponse?: (body: { path: string; watch: boolean }) => Promise<WatchResponse> } = {},
+): {
+  ctx: PageContext & vm.Context;
+  html: () => string;
+  alerts: string[];
+  fireChange: (target: unknown) => unknown;
+} {
   const script = /<script>([\s\S]*?)<\/script>/.exec(DASHBOARD_PAGE_HTML)?.[1];
   if (script === undefined) throw new Error("the page has no script block");
 
   // Only what the script touches. `focus` matters: the page moves focus back to
   // the twirl it re-rendered away, and a stub without it throws.
-  const listEl = { innerHTML: "", addEventListener: () => {}, focus: () => {} };
+  const listeners: Record<string, (e: { target: unknown }) => unknown> = {};
+  const listEl = {
+    innerHTML: "",
+    addEventListener: (type: string, fn: (e: { target: unknown }) => unknown) => {
+      listeners[type] = fn;
+    },
+    focus: () => {},
+  };
+  const alerts: string[] = [];
+  const fetchImpl = async (url: string, init?: { body?: string }) => {
+    if (url.startsWith("/api/watch")) {
+      if (opts.watchResponse) {
+        return opts.watchResponse(JSON.parse(init?.body ?? "{}"));
+      }
+      return { ok: true, json: async () => ({ ghostrails: [] }) };
+    }
+    return { ok: true, json: async () => ({ ghostrails: [] }) };
+  };
   const ctx = vm.createContext({
     location: { search: "" },
     URLSearchParams,
     document: { getElementById: () => listEl },
-    // The page loads on script end; answer with an empty registry so the
-    // constructed state under test is only what the test renders.
-    fetch: async () => ({ ok: true, json: async () => ({ ghostrails: [] }) }),
+    fetch: fetchImpl,
     setInterval: () => {},
-    alert: () => {},
+    alert: (msg: string) => alerts.push(msg),
   });
   vm.runInContext(script, ctx);
-  return { ctx: ctx as PageContext & vm.Context, html: () => listEl.innerHTML };
+  return {
+    ctx: ctx as PageContext & vm.Context,
+    html: () => listEl.innerHTML,
+    alerts,
+    fireChange: (target) => listeners.change?.({ target }),
+  };
 }
 
 const HASH = "a".repeat(64);
+// What every link the dashboard renders carries, so it opens in a new tab
+// without handing the opened page a `window.opener` back to this one.
+const NEW_TAB = " target='_blank' rel='noopener noreferrer'";
 
 function row(partial: Partial<RunRow> = {}): RunRow {
   return {
@@ -74,7 +116,7 @@ function row(partial: Partial<RunRow> = {}): RunRow {
   };
 }
 
-function ghostrail(runs: RunRow[]) {
+function ghostrail(runs: RunRow[], over: Record<string, unknown> = {}) {
   return {
     name: "demo",
     path: "/repos/demo",
@@ -82,7 +124,9 @@ function ghostrail(runs: RunRow[]) {
     added: "2026-01-01",
     health: "ok",
     state: "active",
+    releaseEnabled: false,
     runs,
+    ...over,
   };
 }
 
@@ -120,13 +164,87 @@ describe("the dashboard page", () => {
     expect(html).toContain("https://github.com/o/r/pull/7");
   });
 
+  it("links each ghostrail's header line to review mode scoped to that ghostrail", () => {
+    page.ctx.render([ghostrail([row()])]);
+    const html = page.html();
+    expect(html).toContain("<a class='review' href='review?path=%2Frepos%2Fdemo'>review</a>");
+  });
+
+  it("shows a release button next to review when releaseEnabled is true", () => {
+    page.ctx.render([ghostrail([row()], { releaseEnabled: true })]);
+    const html = page.html();
+    expect(html).toContain("class='release-btn'");
+    expect(html).toContain("data-path='/repos/demo'");
+    expect(html.indexOf("class='review'")).toBeLessThan(html.indexOf("class='release-btn'"));
+  });
+
+  it("shows no release button when releaseEnabled is false", () => {
+    page.ctx.render([ghostrail([row()], { releaseEnabled: false })]);
+    expect(page.html()).not.toContain("release-btn");
+  });
+
+  it("shows a resolve-conflicts-and-merge button in the detail panel when the run has a PR", () => {
+    page.ctx.render([ghostrail([row()])]);
+    page.ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
+    const html = page.html();
+    expect(html).toContain("class='merge-btn'");
+    expect(html).toContain("resolve conflicts and merge");
+    expect(html).toContain("data-run='abcdef1234567890'");
+  });
+
+  it("shows no merge button when the run never opened a PR", () => {
+    page.ctx.render([ghostrail([row({ prNumber: undefined, prUrl: undefined })])]);
+    page.ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
+    expect(page.html()).not.toContain("merge-btn");
+  });
+
   it("links an artifact at the ghostrail it belongs to", () => {
     page.ctx.render([ghostrail([row()])]);
     page.ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
     // `&` is escaped for the attribute, as it must be in HTML.
     expect(page.html()).toContain(
-      `<a href='/api/artifact?path=%2Frepos%2Fdemo&amp;hash=${HASH}'>transcript.txt</a>`,
+      `<a href='/api/artifact?path=%2Frepos%2Fdemo&amp;hash=${HASH}'${NEW_TAB}>transcript.txt</a>`,
     );
+  });
+
+  it("links the item to the run's url, in the summary row and the detail (TJ-1653)", () => {
+    page.ctx.render([ghostrail([row({ url: "https://linear.app/x/issue/TJ-9" })])]);
+    page.ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
+    const html = page.html();
+    expect(html).toContain(`<a href='https://linear.app/x/issue/TJ-9'${NEW_TAB}>Fix the thing</a>`);
+    expect(html).toContain(`<a href='https://linear.app/x/issue/TJ-9'${NEW_TAB}>TJ-9</a>`);
+  });
+
+  it("leaves the item as plain text when the run has no url", () => {
+    page.ctx.render([ghostrail([row({ url: undefined })])]);
+    const html = page.html();
+    // Not an exact cell match: a failed row also carries its error on the
+    // summary line (TJ-1676). The claim is that the item is not a link.
+    expect(html).toContain("<td>Fix the thing<");
+    expect(html).not.toContain(">Fix the thing</a>");
+  });
+
+  it("opens every link that leaves the dashboard in a new tab (TJ-1653)", () => {
+    page.ctx.render([ghostrail([row({ url: "https://linear.app/x/issue/TJ-9" })])]);
+    page.ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
+    // The review link is the one anchor that stays inside the dashboard, so
+    // it is the one anchor that keeps the tab (TJ-1657); it has its own claim
+    // below. Everything else here points off the dashboard.
+    const anchors = (page.html().match(/<a [^>]*>/g) ?? []).filter(
+      (a) => !a.includes("class='review'"),
+    );
+    expect(anchors.length).toBeGreaterThan(0);
+    for (const a of anchors) {
+      expect(a).toContain("target='_blank'");
+      expect(a).toContain("rel='noopener noreferrer'");
+    }
+  });
+
+  it("keeps the tab for the review link, which stays inside the dashboard (TJ-1657)", () => {
+    page.ctx.render([ghostrail([row()])]);
+    const review = /<a class='review'[^>]*>/.exec(page.html())?.[0];
+    expect(review).toBeDefined();
+    expect(review).not.toContain("target='_blank'");
   });
 
   it("escapes run text rather than rendering it as markup", () => {
@@ -163,7 +281,7 @@ describe("the dashboard page", () => {
 
     expect(html).toContain("detail-cell");
     expect(html).toContain("merged");
-    expect(html).toContain("<a href='https://ci/1'>build</a>");
+    expect(html).toContain(`<a href='https://ci/1'${NEW_TAB}>build</a>`);
     expect(html).toContain("success");
     // A check with no conclusion yet reports its status instead.
     expect(html).toContain("in_progress");
@@ -179,6 +297,22 @@ describe("the dashboard page", () => {
     });
     page.ctx.render([ghostrail([row()])]);
     expect(page.html()).toContain("PR status unknown: gh: command not found");
+  });
+
+  it("says when a finished run finished", () => {
+    page.ctx.render([ghostrail([row()])]);
+    page.ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
+    const html = page.html();
+    expect(html).toContain(", finished ");
+    expect(html).not.toContain(", still running");
+  });
+
+  it("says a run with no finish time is still running, not a dangling 'finished' (TJ-1650)", () => {
+    page.ctx.render([ghostrail([row({ finishedAt: undefined })])]);
+    page.ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
+    const html = page.html();
+    expect(html).toContain(", still running");
+    expect(html).not.toContain(", finished");
   });
 
   it("collapses an expanded row again", () => {
@@ -197,6 +331,181 @@ describe("the dashboard page", () => {
 });
 
 /**
+ * The log section (specs/dashboard-log.spec.md): a collapsed-by-default
+ * twirl-down with an always-visible countdown, and a scrollable log panel
+ * with a "load more" affordance once expanded.
+ */
+describe("the dashboard page's log section", () => {
+  let page: ReturnType<typeof loadPage>;
+
+  beforeEach(() => {
+    page = loadPage();
+  });
+
+  function setLogData(path: string, data: unknown): void {
+    const logData = vm.runInContext("logData", page.ctx) as Map<string, unknown>;
+    logData.set(path, data);
+  }
+
+  it("renders collapsed by default, with no log panel", () => {
+    page.ctx.render([ghostrail([])]);
+    const html = page.html();
+    expect(html).toContain("class='log-head'");
+    expect(html).toContain("class='twirl log-twirl'");
+    expect(html).not.toContain("log-panel");
+  });
+
+  it("shows an unknown countdown before any data has arrived", () => {
+    page.ctx.render([ghostrail([])]);
+    expect(page.html()).toContain("next tick: unknown");
+  });
+
+  it("shows the countdown even while collapsed, once data is known", () => {
+    page.ctx.render([ghostrail([])]);
+    setLogData("/repos/demo", { nextTickAt: Date.now() + 90_000, lines: [], total: 0 });
+    page.ctx.render([ghostrail([])]);
+    const html = page.html();
+    expect(html).toContain("next tick in 1m");
+    expect(html).not.toContain("log-panel");
+  });
+
+  it("says ticking now in the section header while a tick runs (TJ-1683)", () => {
+    page.ctx.render([ghostrail([])]);
+    setLogData("/repos/demo", {
+      // A countdown that has already run out, which is exactly the state a long
+      // tick leaves behind and the state that used to read a dead "due now".
+      nextTickAt: Date.now() - 600_000,
+      tickStartedAt: Date.now() - 300_000,
+      lines: [],
+      total: 0,
+    });
+    page.ctx.render([ghostrail([])]);
+    const html = page.html();
+    expect(html).toContain("ticking now");
+    expect(html).not.toContain("due now");
+  });
+
+  it("expands into a log panel on twirl, and rotates the button", () => {
+    page.ctx.render([ghostrail([])]);
+    page.ctx.toggleLog("/repos/demo", "lt-0");
+    const html = page.html();
+    expect(html).toContain("twirl log-twirl open");
+    expect(html).toContain("log-panel");
+  });
+
+  it("says there is no log yet before any lines have arrived", () => {
+    page.ctx.render([ghostrail([])]);
+    page.ctx.toggleLog("/repos/demo", "lt-0");
+    expect(page.html()).toContain("no log yet");
+  });
+
+  it("renders fetched lines, oldest first, inside the scrollable panel", () => {
+    page.ctx.render([ghostrail([])]);
+    page.ctx.toggleLog("/repos/demo", "lt-0");
+    setLogData("/repos/demo", {
+      nextTickAt: undefined,
+      lines: ["2026-01-01T00:00:00.000Z first", "2026-01-01T00:00:01.000Z second"],
+      total: 2,
+    });
+    page.ctx.render([ghostrail([])]);
+    const html = page.html();
+    const panel = /<div class='log-panel'><pre>([\s\S]*?)<\/pre><\/div>/.exec(html)?.[1];
+    expect(panel).toBeDefined();
+    expect(panel?.indexOf("first")).toBeGreaterThanOrEqual(0);
+    expect(panel?.indexOf("first") ?? -1).toBeLessThan(panel?.indexOf("second") ?? -1);
+  });
+
+  it("escapes log content rather than rendering it as markup", () => {
+    page.ctx.render([ghostrail([])]);
+    page.ctx.toggleLog("/repos/demo", "lt-0");
+    setLogData("/repos/demo", { lines: ["<img src=x onerror=alert(1)>"], total: 1 });
+    page.ctx.render([ghostrail([])]);
+    const html = page.html();
+    expect(html).not.toContain("<img src=x");
+    expect(html).toContain("&lt;img src=x");
+  });
+
+  it("shows load more exactly when more lines exist than are shown", () => {
+    page.ctx.render([ghostrail([])]);
+    page.ctx.toggleLog("/repos/demo", "lt-0");
+    setLogData("/repos/demo", { lines: ["a", "b"], total: 5 });
+    page.ctx.render([ghostrail([])]);
+    expect(page.html()).toContain("load more");
+  });
+
+  it("hides load more once every line is shown", () => {
+    page.ctx.render([ghostrail([])]);
+    page.ctx.toggleLog("/repos/demo", "lt-0");
+    setLogData("/repos/demo", { lines: ["a", "b"], total: 2 });
+    page.ctx.render([ghostrail([])]);
+    expect(page.html()).not.toContain("load more");
+  });
+
+  it("raises the requested limit each time load more is clicked", () => {
+    page.ctx.render([ghostrail([])]);
+    page.ctx.toggleLog("/repos/demo", "lt-0");
+    page.ctx.loadMoreLog("/repos/demo");
+    page.ctx.loadMoreLog("/repos/demo");
+    const logLimit = vm.runInContext("logLimit", page.ctx) as Map<string, number>;
+    expect(logLimit.get("/repos/demo")).toBe(300);
+  });
+
+  it("does not cache a non-ok /api/log response", async () => {
+    page.ctx.render([ghostrail([])]);
+    page.ctx.fetch = async () => ({ ok: false, json: async () => ({ error: "internal error" }) });
+    await page.ctx.refreshLogs();
+    const logData = vm.runInContext("logData", page.ctx) as Map<string, unknown>;
+    expect(logData.has("/repos/demo")).toBe(false);
+  });
+
+  it("collapses an expanded log section again", () => {
+    page.ctx.render([ghostrail([])]);
+    page.ctx.toggleLog("/repos/demo", "lt-0");
+    page.ctx.toggleLog("/repos/demo", "lt-0");
+    expect(page.html()).not.toContain("log-panel");
+  });
+
+  describe("fmtCountdown", () => {
+    it("reads unknown when there is no timestamp", () => {
+      expect(page.ctx.fmtCountdown(undefined)).toBe("next tick: unknown");
+    });
+
+    it("reads due now once the countdown reaches or passes zero", () => {
+      expect(page.ctx.fmtCountdown(Date.now() - 1000)).toBe("next tick: due now");
+      expect(page.ctx.fmtCountdown(Date.now())).toBe("next tick: due now");
+    });
+
+    it("counts down in minutes and seconds", () => {
+      const text = page.ctx.fmtCountdown(Date.now() + 125_000);
+      expect(text).toMatch(/^next tick in 2m \d+s$/);
+    });
+
+    it("omits the minutes part once under a minute remains", () => {
+      const text = page.ctx.fmtCountdown(Date.now() + 30_000);
+      expect(text).toMatch(/^next tick in \d+s$/);
+    });
+
+    /**
+     * TJ-1683. A tick that outlasts the interval is the ordinary case for an
+     * agent-backed repo, not an edge case: the countdown hits zero and then has
+     * nothing left to say for the rest of the run. A running tick therefore
+     * overrides whatever the countdown would have said, in every direction.
+     */
+    it("reads ticking now while a tick is in flight, whatever the countdown says", () => {
+      const started = Date.now() - 60_000;
+      expect(page.ctx.fmtCountdown(Date.now() + 90_000, started)).toBe("ticking now");
+      expect(page.ctx.fmtCountdown(Date.now() - 90_000, started)).toBe("ticking now");
+      expect(page.ctx.fmtCountdown(undefined, started)).toBe("ticking now");
+    });
+
+    it("goes back to the countdown once no tick is in flight", () => {
+      expect(page.ctx.fmtCountdown(Date.now() + 90_000, undefined)).toMatch(/^next tick in 1m/);
+      expect(page.ctx.fmtCountdown(Date.now() - 1000, undefined)).toBe("next tick: due now");
+    });
+  });
+});
+
+/**
  * The in-progress label, kept from TJ-1568.
  *
  * These read the page source rather than driving it, because the claim is about
@@ -210,5 +519,118 @@ describe("the dashboard page's in-progress label", () => {
 
   it("never falls back to a bare '?' for a run's state", () => {
     expect(DASHBOARD_PAGE_HTML).not.toContain('r.state || "?"');
+  });
+});
+
+/**
+ * The watch checkbox's `change` handler.
+ *
+ * Claims come from `specs/checkbox-toggle-confirmed-only.spec.md`, not from
+ * reading the script: the native flip must never stand past the handler that
+ * observed it, the box reads `indeterminate` and `disabled` while the write
+ * is outstanding, and it only ever settles on a value the server confirmed
+ * (or the value it held before the click, on failure).
+ */
+function watchCheckbox(path: string, checked: boolean) {
+  return {
+    matches: (sel: string) => sel === "input[type=checkbox]",
+    checked,
+    disabled: false,
+    indeterminate: false,
+    dataset: { path },
+  };
+}
+
+describe("the watch checkbox", () => {
+  it("undoes the native flip synchronously, before the request settles", () => {
+    const page = loadPage();
+    // Simulate the browser's own click: it flips `checked` before `change` fires.
+    const box = watchCheckbox("/repos/demo", true);
+
+    const settle = page.fireChange(box);
+
+    // Still inside the same synchronous turn as the click: the handler must
+    // already have undone the flip, marked the box pending, and disabled it,
+    // all before the network request has had any chance to resolve.
+    expect(box.checked).toBe(false);
+    expect(box.indeterminate).toBe(true);
+    expect(box.disabled).toBe(true);
+
+    return settle;
+  });
+
+  it("settles on the server's confirmed state once the write succeeds", async () => {
+    const page = loadPage({
+      watchResponse: async () => ({
+        ok: true,
+        json: async () => ({ ghostrails: [ghostrail([])] }),
+      }),
+    });
+    const box = watchCheckbox("/repos/demo", true);
+
+    await page.fireChange(box);
+
+    // A successful write re-renders the whole list from the confirmed data,
+    // so the stale stub element is no longer in the tree; the rendered
+    // checkbox is what carries the confirmed value.
+    expect(page.html()).toContain("checked");
+    expect(page.alerts).toEqual([]);
+  });
+
+  it("reverts to the pre-click value on a failed write, never showing the clicked value", async () => {
+    const page = loadPage({
+      watchResponse: async () => ({
+        ok: false,
+        statusText: "Internal Server Error",
+        json: async () => ({ error: "disk full" }),
+      }),
+    });
+    const box = watchCheckbox("/repos/demo", true);
+
+    await page.fireChange(box);
+
+    expect(box.checked).toBe(false);
+    expect(box.indeterminate).toBe(false);
+    expect(box.disabled).toBe(false);
+    expect(page.alerts).toEqual(["could not update: disk full"]);
+  });
+
+  it("reverts to the pre-click value when the request itself throws", async () => {
+    const page = loadPage({
+      watchResponse: async () => {
+        throw new Error("network error");
+      },
+    });
+    const box = watchCheckbox("/repos/demo", false);
+
+    await page.fireChange(box);
+
+    expect(box.checked).toBe(true);
+    expect(box.indeterminate).toBe(false);
+    expect(box.disabled).toBe(false);
+    expect(page.alerts).toEqual(["could not update: network error"]);
+  });
+});
+
+/**
+ * The version label (TJ-1673), spec'd in
+ * `specs/dashboard-version-label.spec.md`.
+ *
+ * This reads the page source rather than driving it: the claim is that the
+ * running ghostrail's own version is baked into the static markup, not
+ * something the page's client-side script computes.
+ */
+describe("the dashboard page's version label", () => {
+  it("renders the ghostrail version next to the heading", () => {
+    expect(DASHBOARD_PAGE_HTML).toContain(
+      `<h1>ghostrails <span class="ver">v${VERSION}</span></h1>`,
+    );
+  });
+});
+
+/** Contract: specs/stability-notice.spec.md, "The cross-repo dashboard carries it too." */
+describe("DASHBOARD_PAGE_HTML: the stability notice", () => {
+  it("renders the stability notice", () => {
+    expect(DASHBOARD_PAGE_HTML).toContain(STABILITY_NOTICE);
   });
 });

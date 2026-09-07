@@ -44,6 +44,11 @@ describe("the example config's guardrails block", () => {
 
 /** `maxItemsPerRun` -> `max_items_per_run`, with the two duration keys named. */
 function toTomlKey(key: string): string {
-  const durations: Record<string, string> = { timeoutMs: "timeout", claimTtlMs: "claim_ttl" };
+  const durations: Record<string, string> = {
+    timeoutMs: "timeout",
+    claimTtlMs: "claim_ttl",
+    retryBackoffMs: "retry_backoff",
+    retryBackoffCapMs: "retry_backoff_cap",
+  };
   return durations[key] ?? key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
 }

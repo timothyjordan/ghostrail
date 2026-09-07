@@ -426,14 +426,14 @@ export type LinearProbeResult =
   | { kind: "ok" }
   | { kind: "unauthorized" }
   | { kind: "error"; message: string }
-  | { kind: "not-run" };
+  | { kind: "not-run"; reason: string };
 
 export function checkLinearProbe(result: LinearProbeResult): DoctorCheck {
   const id = "probe:linear-auth";
   const label = "probe (linear auth)";
   switch (result.kind) {
     case "not-run":
-      return { id, label, status: "warn", detail: "not run: LINEAR_API_KEY is not usable" };
+      return { id, label, status: "warn", detail: `not run: ${result.reason}` };
     case "skipped":
       return { id, label, status: "warn", detail: "skipped (--quick)" };
     case "ok":
@@ -457,6 +457,64 @@ export function checkLinearProbe(result: LinearProbeResult): DoctorCheck {
 }
 
 const HISTORY_SAMPLE = 5;
+
+export interface IgnoredAuthorsFacts {
+  /** The resolved ignore list (built-ins + config + env), already lowercased. */
+  ignored: readonly string[];
+  /** True when the configured source kind has built-in bots to ignore. */
+  sourceHasKnownBot: boolean;
+  /**
+   * Distinct comment authors seen on open factory PRs that the pass would act
+   * on: neither ignored nor carrying the ghostrail marker. Empty when the
+   * probe did not run (`--quick`, or no GitHub credential).
+   */
+  unfilteredAuthors: readonly string[];
+}
+
+/**
+ * Whether the respond pass is filtering the bots that comment on its PRs.
+ *
+ * The failure this catches is quiet and expensive: an unfiltered bot comment
+ * is read as human feedback, so the agent is handed a linkback (the issue's
+ * own description) as a review, once per open PR. See
+ * specs/respond-comment-filtering.spec.md.
+ */
+export function checkRespondIgnoreAuthors(facts: IgnoredAuthorsFacts): DoctorCheck {
+  const id = "respond:ignore-authors";
+  const label = "respond comment filter";
+  if (facts.ignored.length > 0) {
+    return {
+      id,
+      label,
+      status: "pass",
+      detail: `ignoring comments from ${facts.ignored.join(", ")}`,
+    };
+  }
+  if (facts.sourceHasKnownBot) {
+    return {
+      id,
+      label,
+      status: "warn",
+      detail: "this source's bot comments on every factory PR, and nothing is being ignored",
+      fix: 'set [respond].ignore_authors in ghostrail.toml, e.g. ignore_authors = ["linear"]',
+    };
+  }
+  if (facts.unfilteredAuthors.length > 0) {
+    return {
+      id,
+      label,
+      status: "warn",
+      detail: `open factory PRs carry comments from ${facts.unfilteredAuthors.join(", ")}, and respond would act on all of them`,
+      fix: `add any bot among them to [respond].ignore_authors, e.g. ignore_authors = ["${facts.unfilteredAuthors[0]}"]`,
+    };
+  }
+  return {
+    id,
+    label,
+    status: "pass",
+    detail: "no comment authors to filter",
+  };
+}
 
 export function checkHistory(rows: readonly RunRow[]): DoctorCheck {
   const id = "history";

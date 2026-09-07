@@ -14,12 +14,19 @@ import {
   DEFAULT_COMMIT_TYPE,
   DEFAULT_GUARDRAILS,
   DEFAULT_MANAGED_CHECKOUT,
+  DEFAULT_MAX_FAILURES,
+  DEFAULT_MAX_TRANSIENT_FAILURES,
+  DEFAULT_RESPOND_EVERY_MS,
+  DEFAULT_RETRY_BACKOFF_CAP_MS,
+  DEFAULT_RETRY_BACKOFF_MS,
+  DEFAULT_TRIAGE_EVERY_MS,
   type EligibleFilter,
   type FactoryConfig,
   type GateConfig,
   type GhostrailConfig,
   type Guardrails,
   type OutputConfig,
+  type ReleaseConfig,
   type RespondConfigSection,
   SOURCE_KINDS,
   type SourceConfig,
@@ -306,6 +313,20 @@ function validateGuardrails(ctx: Ctx, root: Record<string, unknown>): Guardrails
       "guardrails",
       DEFAULT_GUARDRAILS.concurrency,
     ),
+    maxFailures: ctx.positiveNumber(table, "max_failures", "guardrails", DEFAULT_MAX_FAILURES),
+    maxTransientFailures: ctx.positiveNumber(
+      table,
+      "max_transient_failures",
+      "guardrails",
+      DEFAULT_MAX_TRANSIENT_FAILURES,
+    ),
+    retryBackoffMs: ctx.durationMs(table, "retry_backoff", "guardrails", DEFAULT_RETRY_BACKOFF_MS),
+    retryBackoffCapMs: ctx.durationMs(
+      table,
+      "retry_backoff_cap",
+      "guardrails",
+      DEFAULT_RETRY_BACKOFF_CAP_MS,
+    ),
   };
 }
 
@@ -375,7 +396,24 @@ export function validateConfigObject(root: Record<string, unknown>): Result<Ghos
   if (respond !== undefined) config.respond = respond;
   const triage = validateTriage(ctx, root);
   if (triage !== undefined) config.triage = triage;
+  const release = validateRelease(ctx, root);
+  if (release !== undefined) config.release = release;
   return ctx.errors.length > 0 ? err(ctx.errors) : ok(config);
+}
+
+/**
+ * A stage's `every`: how often `watch` runs it. A duration string, or the
+ * literal `"off"` to leave the stage out of the watch loop entirely (the
+ * command still works by hand). Undefined means off.
+ */
+function validateEvery(
+  ctx: Ctx,
+  table: Record<string, unknown>,
+  path: string,
+  fallbackMs: number,
+): number | undefined {
+  if (table.every === "off") return undefined;
+  return ctx.durationMs(table, "every", path, fallbackMs);
 }
 
 /** Validate the optional `[respond]` block; undefined when absent. */
@@ -390,7 +428,9 @@ function validateRespond(
     return undefined;
   }
   const prompt = ctx.requiredString(table, "prompt", "respond") ?? "";
-  return { prompt };
+  const ignoreAuthors = ctx.stringArray(table, "ignore_authors", "respond") ?? [];
+  const everyMs = validateEvery(ctx, table, "respond", DEFAULT_RESPOND_EVERY_MS);
+  return everyMs === undefined ? { prompt, ignoreAuthors } : { prompt, ignoreAuthors, everyMs };
 }
 
 /** Validate the optional `[triage]` block; undefined when absent. */
@@ -403,7 +443,24 @@ function validateTriage(ctx: Ctx, root: Record<string, unknown>): TriageConfig |
   }
   const prompt = ctx.requiredString(table, "prompt", "triage") ?? "";
   const eligible = validateEligible(ctx, table);
-  return { prompt, eligible };
+  const everyMs = validateEvery(ctx, table, "triage", DEFAULT_TRIAGE_EVERY_MS);
+  return everyMs === undefined ? { prompt, eligible } : { prompt, eligible, everyMs };
+}
+
+/**
+ * Validate the optional `[release]` block; undefined when absent. No
+ * `eligible` (there is no tracker queue behind a release) and no `every` (a
+ * release only ever runs on an explicit request, never on a schedule).
+ */
+function validateRelease(ctx: Ctx, root: Record<string, unknown>): ReleaseConfig | undefined {
+  const table = root.release;
+  if (table === undefined) return undefined;
+  if (!isTable(table)) {
+    ctx.add("release", "must be a table");
+    return undefined;
+  }
+  const prompt = ctx.requiredString(table, "prompt", "release") ?? "";
+  return { prompt };
 }
 
 /**

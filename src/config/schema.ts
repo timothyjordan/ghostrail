@@ -90,6 +90,30 @@ export interface GateConfig {
 export interface RespondConfigSection {
   /** Prompt file for the respond agent (reads `.ghostrail/feedback.md`). */
   prompt: string;
+  /**
+   * Comment authors the respond pass ignores, on top of the source kind's
+   * built-in defaults and `GHOSTRAIL_SELF_LOGINS`. Bot logins, not
+   * credentials, so they live in the config rather than the secrets file.
+   */
+  ignoreAuthors: string[];
+  /**
+   * How often `watch` runs this pass, in milliseconds. Undefined when
+   * `every = "off"`, which keeps `ghostrail respond` working by hand while
+   * leaving it out of the watch loop.
+   */
+  everyMs?: number;
+}
+
+/**
+ * Optional release stage: what "cut a release" means for this repo. Its
+ * prompt owns every repo-specific step (bump the version, write the
+ * changelog, publish, whatever else), so this section is small on purpose.
+ */
+export interface ReleaseConfig {
+  /** Prompt file for the release agent. Unlike the other prompts, it is
+   * expected to use git itself: committing the version bump and pushing the
+   * tag *is* the release. */
+  prompt: string;
 }
 
 /** Optional triage stage: decompose large issues into ordered sub-issues. */
@@ -98,6 +122,12 @@ export interface TriageConfig {
   prompt: string;
   /** Which issues form the triage queue (typically a `triage` label + assignee). */
   eligible: EligibleFilter;
+  /**
+   * How often `watch` runs this pass, in milliseconds. Undefined when
+   * `every = "off"`, which keeps `ghostrail triage` working by hand while
+   * leaving it out of the watch loop.
+   */
+  everyMs?: number;
 }
 
 /**
@@ -121,6 +151,30 @@ export interface Guardrails {
    * concurrently; the per-tick total is still bounded by `maxItemsPerRun`.
    */
   concurrency: number;
+  /**
+   * How many consecutive "persistent" failures (a red gate, or the agent
+   * itself reporting failure) an item may accrue before the factory stops
+   * claiming it and hands it to a human. Optional so ad hoc `Guardrails`
+   * literals built before this field existed keep compiling; a missing value
+   * falls back to {@link DEFAULT_MAX_FAILURES} wherever retry decisions are made.
+   */
+  maxFailures?: number;
+  /**
+   * Same allowance as {@link Guardrails.maxFailures}, but for "transient"
+   * failures (a provisioning error, an agent timeout) — counted separately so
+   * a flake does not spend down the allowance a real dead end needs, and does
+   * not give up too early on it either. Falls back to
+   * {@link DEFAULT_MAX_TRANSIENT_FAILURES} when unset.
+   */
+  maxTransientFailures?: number;
+  /**
+   * Base delay, in milliseconds, of the exponential backoff applied after a
+   * failed attempt: `retryBackoffMs * 2^(failures - 1)`, capped at
+   * `retryBackoffCapMs`. Falls back to {@link DEFAULT_RETRY_BACKOFF_MS}.
+   */
+  retryBackoffMs?: number;
+  /** Cap on the backoff computed from {@link Guardrails.retryBackoffMs}. Falls back to {@link DEFAULT_RETRY_BACKOFF_CAP_MS}. */
+  retryBackoffCapMs?: number;
 }
 
 export interface OutputConfig {
@@ -153,6 +207,8 @@ export interface GhostrailConfig {
   respond?: RespondConfigSection;
   /** Optional triage stage config; `ghostrail triage` requires it. */
   triage?: TriageConfig;
+  /** Optional release stage config; `ghostrail release` requires it. */
+  release?: ReleaseConfig;
 }
 
 /** Default agent tool allowlist: read + write files and run shell/search only. */
@@ -165,6 +221,15 @@ export const DEFAULT_ALLOWED_TOOLS: readonly string[] = [
   "Glob",
 ];
 
+/** See {@link Guardrails.maxFailures}. */
+export const DEFAULT_MAX_FAILURES = 3;
+/** See {@link Guardrails.maxTransientFailures}. */
+export const DEFAULT_MAX_TRANSIENT_FAILURES = 5;
+/** See {@link Guardrails.retryBackoffMs}. */
+export const DEFAULT_RETRY_BACKOFF_MS = 10 * 60_000;
+/** See {@link Guardrails.retryBackoffCapMs}. */
+export const DEFAULT_RETRY_BACKOFF_CAP_MS = 4 * 3_600_000;
+
 /** Guardrail defaults, carried over from the reference factory. */
 export const DEFAULT_GUARDRAILS: Guardrails = {
   maxItemsPerRun: 3,
@@ -173,7 +238,19 @@ export const DEFAULT_GUARDRAILS: Guardrails = {
   maxCostUsdPerRun: 5,
   claimTtlMs: 2 * 3_600_000,
   concurrency: 1,
+  maxFailures: DEFAULT_MAX_FAILURES,
+  maxTransientFailures: DEFAULT_MAX_TRANSIENT_FAILURES,
+  retryBackoffMs: DEFAULT_RETRY_BACKOFF_MS,
+  retryBackoffCapMs: DEFAULT_RETRY_BACKOFF_CAP_MS,
 };
+
+/**
+ * How often `watch` runs each schedulable pass when its section sets no
+ * `every`. Respond answers a human who is waiting, so it runs often; triage
+ * costs an agent run and decomposing an issue is never urgent, so it does not.
+ */
+export const DEFAULT_RESPOND_EVERY_MS = 5 * 60_000;
+export const DEFAULT_TRIAGE_EVERY_MS = 30 * 60_000;
 
 export const DEFAULT_BASE_BRANCH = "main";
 export const DEFAULT_BACKEND_KIND: BackendKind = "local-worktree";

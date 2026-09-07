@@ -1,4 +1,5 @@
 import { IN_PROGRESS_STATE } from "../store/events.js";
+import { VERSION } from "../version.js";
 
 /**
  * The dashboard page. Inline, like the board's, so the package ships one file
@@ -14,6 +15,8 @@ import { IN_PROGRESS_STATE } from "../store/events.js";
  * And every request that names a run or an artifact carries the ghostrail's
  * `path`, since nothing here is scoped to a single repo.
  */
+import { STABILITY_NOTICE } from "../version.js";
+
 export const DASHBOARD_PAGE_HTML = `<!doctype html>
 <meta charset="utf-8">
 <title>ghostrails</title>
@@ -22,6 +25,7 @@ export const DASHBOARD_PAGE_HTML = `<!doctype html>
   body { font: 15px/1.5 ui-sans-serif, system-ui, sans-serif; margin: 2rem auto; max-width: 72rem; padding: 0 1rem; }
   h1 { font-size: 1.3rem; margin: 0 0 .25rem; }
   .sub { opacity: .7; margin: 0 0 1.5rem; }
+  .ver { opacity: .5; font-size: .6em; font-weight: 400; margin-left: .5rem; }
   .gr { border: 1px solid color-mix(in oklab, currentColor 20%, transparent); border-radius: 8px; padding: .9rem 1rem; margin-bottom: .75rem; }
   .top { display: flex; align-items: baseline; gap: .6rem; flex-wrap: wrap; }
   .name { font-weight: 600; }
@@ -30,13 +34,22 @@ export const DASHBOARD_PAGE_HTML = `<!doctype html>
   .none { opacity: .55; font-size: .9em; margin: .6rem 0 0; }
   label { display: inline-flex; align-items: center; gap: .4rem; cursor: pointer; }
   .err { color: #b00; }
+  footer.notice { margin-top: 2rem; opacity: .55; font-size: .85em; }
   table.runs { border-collapse: collapse; width: 100%; margin: .6rem 0 0; font-size: .9em; }
   table.runs th, table.runs td { text-align: left; padding: .3rem .5rem; border-bottom: 1px solid color-mix(in oklab, currentColor 15%, transparent); }
   table.runs th { font-weight: 600; opacity: .7; font-size: .85em; }
   a { color: inherit; }
   .state { font-weight: 600; }
-  .done { color: #2a9d3a; } .failed { color: #d33; } .blocked { color: #d90; }
+  .hist-entry { margin: 6px 0 0 0; padding-left: 8px; border-left: 2px solid #ddd; }
+  .row-err { font-size: 12px; color: #b3261e; margin-top: 2px; overflow-wrap: anywhere; }
+  .done { color: #2a9d3a; } .failed { color: #d33; } .blocked, .abandoned { color: #d90; }
   .noop, .skipped { opacity: .6; } .muted { opacity: .6; }
+  .ci-failed { color: #d33; }
+  .fix-ci {
+    font: inherit; font-size: .8em; margin-left: .4rem; padding: .05rem .4rem;
+    border-radius: 4px; border: 1px solid currentColor; background: none; cursor: pointer;
+  }
+  .fix-ci:disabled { cursor: default; opacity: .6; }
   .twirl {
     background: none; border: none; cursor: pointer; font: inherit; padding: 0 .3rem;
     color: inherit; display: inline-block; transition: transform .15s ease;
@@ -48,27 +61,106 @@ export const DASHBOARD_PAGE_HTML = `<!doctype html>
   .detail-cell ul { margin: .25rem 0 0; padding-left: 1.2rem; }
   .subtable { border-collapse: collapse; margin-top: .25rem; }
   .subtable td { padding: .15rem .5rem .15rem 0; border-bottom: none; }
+  .review { margin-left: auto; font-size: .85em; }
+  .merge-row { display: flex; align-items: center; gap: .5rem; }
+  .merge-btn { font: inherit; }
+  .merge-status { font-size: .85em; opacity: .8; }
+  .release-btn { font: inherit; font-size: .85em; }
+  .release-status { font-size: .85em; opacity: .8; }
+  .log-section { margin-top: .6rem; }
+  .log-head { display: flex; align-items: center; gap: .5rem; }
+  .countdown { opacity: .7; font-size: .85em; }
+  .log-panel { margin-top: .4rem; max-height: 30rem; overflow-y: auto; border-radius: 6px; padding: .5rem .75rem; background: color-mix(in oklab, currentColor 6%, transparent); }
+  .log-panel pre { white-space: pre-wrap; word-break: break-word; margin: 0; font: .85em/1.4 ui-monospace, monospace; }
+  .load-more { display: inline-block; margin-top: .4rem; font-size: .85em; cursor: pointer; background: none; border: none; color: inherit; text-decoration: underline; padding: 0; }
 </style>
-<h1>ghostrails</h1>
+<h1>ghostrails <span class="ver">v${VERSION}</span></h1>
 <p class="sub">The checkbox is what <code>ghostrail start</code> should bring up. The pill beside it is what is running right now.</p>
 <div id="list">loading…</div>
+<footer class="notice">${STABILITY_NOTICE}</footer>
 <script>
 const tok = new URLSearchParams(location.search).get("token");
 const api = (p) => p + (tok ? (p.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(tok) : "");
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const enc = encodeURIComponent;
+// Every link the dashboard renders leaves the page, so it opens in a new tab.
+// \`rel\` goes with it: without it the opened page's script can reach back
+// through \`window.opener\` and repoint the dashboard's own tab.
+const NEWTAB = " target='_blank' rel='noopener noreferrer'";
+// The item's label, linked to whatever the run's \`url\` points at (the tracker
+// issue for a fix-loop run, the PR for a respond pass) when the row has one.
+const itemLink = (r, label) =>
+  r.url ? "<a href='" + esc(r.url) + "'" + NEWTAB + ">" + esc(label) + "</a>" : esc(label);
 
 // Expanded rows and fetched PR status outlive a re-render, so the 10s poll does
 // not collapse what the operator opened. Keyed on ghostrail path plus run id,
 // which is stable across renders; DOM ids are positional and are not.
 const expanded = new Set();
 const prStatus = new Map();
+const queuedCi = new Set();
 const rowKey = (path, runId) => JSON.stringify([path, runId]);
 let latest = [];
 
+// The log section's own state, keyed by ghostrail path (there is one section
+// per ghostrail, not per run). Kept outside render() for the same reason
+// \`expanded\` and \`prStatus\` are: it must survive the 10s poll's re-render.
+const logOpen = new Set();
+const logLimit = new Map();
+const logData = new Map();
+const LOG_PAGE = 100;
+
 function fmtWhen(ts) {
   return ts ? new Date(ts).toLocaleString() : "";
+}
+
+// Same rule as publish/githost.ts's hasFailingCheck: at least one check has
+// concluded and did not succeed. Restated here because this inline script
+// cannot import that module.
+function ciFailed(status) {
+  return !!(
+    status && status.available && status.state === "open" &&
+    (status.checks || []).some((c) => c.conclusion && c.conclusion !== "success")
+  );
+}
+
+// A "done" row with a still-open PR shows "ci-failed" once its live status
+// confirms a failing check; every other row keeps its stored/fallback state.
+function deriveState(path, r) {
+  if (r.state === "done" && r.prNumber !== undefined && ciFailed(prStatus.get(rowKey(path, r.runId)))) {
+    return "ci-failed";
+  }
+  return r.state || ${JSON.stringify(IN_PROGRESS_STATE)};
+}
+
+async function queueCiFix(path, runId, btn) {
+  const k = rowKey(path, runId);
+  if (queuedCi.has(k)) return;
+  btn.disabled = true;
+  try {
+    const res = await fetch(api("/api/queue-ci-fix?path=" + enc(path) + "&run=" + enc(runId)), {
+      method: "POST",
+    });
+    if (!res.ok) throw new Error("queue failed");
+    queuedCi.add(k);
+    render(latest);
+  } catch {
+    btn.disabled = false;
+  }
+}
+
+// \`tickStartedAt\` wins over any countdown: a tick that outlasts the interval is
+// ordinary for an agent-backed repo, and the countdown has nothing left to say
+// once it hits zero (\`specs/dashboard-log.spec.md\`, TJ-1683).
+function fmtCountdown(nextTickAt, tickStartedAt) {
+  if (tickStartedAt !== undefined) return "ticking now";
+  if (nextTickAt === undefined) return "next tick: unknown";
+  const ms = nextTickAt - Date.now();
+  if (ms <= 0) return "next tick: due now";
+  const totalSeconds = Math.round(ms / 1000);
+  const m = Math.floor(totalSeconds / 60);
+  const s = totalSeconds % 60;
+  return "next tick in " + (m > 0 ? m + "m " : "") + s + "s";
 }
 
 function gateStepsHtml(gate) {
@@ -85,7 +177,7 @@ function artifactsHtml(path, artifacts) {
   if (!artifacts || artifacts.length === 0) return "";
   const items = artifacts.map((a) => {
     const href = api("/api/artifact?path=" + enc(path) + "&hash=" + enc(a.hash));
-    return "<li><a href='" + esc(href) + "'>" + esc(a.name) + "</a></li>";
+    return "<li><a href='" + esc(href) + "'" + NEWTAB + ">" + esc(a.name) + "</a></li>";
   }).join("");
   return "<div><b>Artifacts</b><ul>" + items + "</ul></div>";
 }
@@ -93,7 +185,9 @@ function artifactsHtml(path, artifacts) {
 function checkLineHtml(c) {
   const label = c.conclusion || c.status;
   const cls = c.conclusion === "success" ? "done" : c.conclusion ? "failed" : "muted";
-  const name = c.url ? "<a href='" + esc(c.url) + "'>" + esc(c.name) + "</a>" : esc(c.name);
+  const name = c.url
+    ? "<a href='" + esc(c.url) + "'" + NEWTAB + ">" + esc(c.name) + "</a>"
+    : esc(c.name);
   return "<li>" + name + ": <span class='" + cls + "'>" + esc(label) + "</span></li>";
 }
 
@@ -115,9 +209,40 @@ function prStatusHtml(status) {
   return parts.join("");
 }
 
+function mergeButtonHtml(path, r) {
+  if (r.prNumber === undefined) return "";
+  return "<div class='merge-row'><button class='merge-btn' type='button' data-path='" + esc(path) +
+    "' data-run='" + esc(r.runId) + "'>resolve conflicts and merge</button>" +
+    "<span class='merge-status'></span></div>";
+}
+
+/**
+ * What earlier passes said, once a later one has superseded them. The row's own
+ * Error and Comment above are always the latest pass's; this is the record of
+ * the ones before it, so a comment posted on the PR two passes ago is still
+ * readable here (TJ-1676).
+ */
+function outcomeHistoryHtml(row) {
+  const all = row.outcomes || [];
+  if (all.length < 2) return "";
+  const earlier = all.slice(0, -1).reverse();
+  const items = earlier.map((o) => {
+    const said = o.error || o.summary || "";
+    return "<div class=hist-entry>" +
+      "<span class='state " + esc(o.state) + "'>" + esc(o.state) + "</span> " +
+      "<span class=muted>" + esc(fmtWhen(o.ts)) + "</span>" +
+      (said ? "<pre>" + esc(said) + "</pre>" : "") +
+      "</div>";
+  }).join("");
+  return "<div><b>Earlier passes</b>" + items + "</div>";
+}
+
 function detailHtml(path, r) {
   const parts = [];
-  parts.push("<div><b>Item</b> " + esc(r.itemId || "") + (r.kind ? " (" + esc(r.kind) + ")" : "") + "</div>");
+  parts.push(
+    "<div><b>Item</b> " + itemLink(r, r.itemId || "") +
+    (r.kind ? " (" + esc(r.kind) + ")" : "") + "</div>",
+  );
   if (r.branch) parts.push("<div><b>Branch</b> " + esc(r.branch) + "</div>");
   if (r.backend) parts.push("<div><b>Backend</b> " + esc(r.backend) + "</div>");
   if (r.costUsd !== undefined) {
@@ -129,16 +254,29 @@ function detailHtml(path, r) {
   parts.push("<div><b>Gate</b>" + gateStepsHtml(r.gate) + "</div>");
   if (r.error) parts.push("<div><b>Error</b><pre class=failed>" + esc(r.error) + "</pre></div>");
   if (r.summary) parts.push("<div><b>Comment</b><pre>" + esc(r.summary) + "</pre></div>");
+  parts.push(outcomeHistoryHtml(r));
   if (r.prUrl) {
-    parts.push("<div><b>PR</b> <a href='" + esc(r.prUrl) + "'>" + esc(r.prUrl) + "</a></div>");
+    parts.push(
+      "<div><b>PR</b> <a href='" + esc(r.prUrl) + "'" + NEWTAB + ">" + esc(r.prUrl) + "</a></div>",
+    );
   }
+  parts.push(mergeButtonHtml(path, r));
   parts.push(artifactsHtml(path, r.artifacts));
   if (r.prNumber !== undefined) parts.push(prStatusHtml(prStatus.get(rowKey(path, r.runId))));
   parts.push(
     "<div class=muted>started " + esc(fmtWhen(r.startedAt)) +
-    ", finished " + esc(fmtWhen(r.finishedAt)) + "</div>",
+    (r.finishedAt ? ", finished " + esc(fmtWhen(r.finishedAt)) : ", still running") +
+    "</div>",
   );
   return parts.join("");
+}
+
+/** A failed row's reason on the summary line, truncated, full text on hover (TJ-1676). */
+function errLine(r) {
+  if (!r.error) return "";
+  const oneLine = String(r.error).replace(/\\s+/g, " ").trim();
+  const short = oneLine.length > 120 ? oneLine.slice(0, 119) + "…" : oneLine;
+  return "<div class='row-err' title='" + esc(oneLine) + "'>" + esc(short) + "</div>";
 }
 
 function runsHtml(g, gi) {
@@ -148,15 +286,23 @@ function runsHtml(g, gi) {
   const body = g.runs.map((r, ri) => {
     const open = expanded.has(rowKey(g.path, r.runId));
     const gate = (r.gate || []).map((s) => (s.exitCode === 0 ? "✓" : "✗")).join("");
-    const pr = r.prUrl ? "<a href='" + esc(r.prUrl) + "'>#" + esc(r.prNumber) + "</a>" : "";
-    const state = esc(r.state || ${JSON.stringify(IN_PROGRESS_STATE)});
+    const pr = r.prUrl
+      ? "<a href='" + esc(r.prUrl) + "'" + NEWTAB + ">#" + esc(r.prNumber) + "</a>"
+      : "";
+    const state = deriveState(g.path, r);
+    const stateLabel = state === "ci-failed" ? "CI failed" : state;
+    const queued = queuedCi.has(rowKey(g.path, r.runId));
+    const fixCi = state === "ci-failed"
+      ? "<button class='fix-ci' data-path='" + esc(g.path) + "' data-run='" + esc(r.runId) + "'" +
+        (queued ? " disabled" : "") + ">" + (queued ? "queued" : "fix CI") + "</button>"
+      : "";
     const main = "<tr>" +
       "<td><button class='twirl" + (open ? " open" : "") + "' id='t-" + gi + "-" + ri + "'" +
       " aria-expanded='" + open + "' data-path='" + esc(g.path) + "' data-run='" + esc(r.runId) + "'" +
       " title='show detail'>▶</button></td>" +
       "<td class=muted>" + esc(r.runId.slice(0, 8)) + "</td>" +
-      "<td>" + esc(r.title || r.itemId || "") + "</td>" +
-      "<td class='state " + state + "'>" + state + "</td>" +
+      "<td>" + itemLink(r, r.title || r.itemId || "") + errLine(r) + "</td>" +
+      "<td class='state " + esc(state) + "'>" + esc(stateLabel) + fixCi + "</td>" +
       "<td>" + esc(r.backend || "") + "</td>" +
       "<td>" + gate + "</td>" +
       "<td>" + pr + "</td>" +
@@ -167,6 +313,34 @@ function runsHtml(g, gi) {
   return "<table class=runs><thead><tr><th></th><th>Run</th><th>Item</th><th>State</th>" +
     "<th>Backend</th><th>Gate</th><th>PR</th><th>When</th></tr></thead><tbody>" +
     body + "</tbody></table>";
+}
+
+// The log section: collapsed by default (\`specs/dashboard-log.spec.md\`). The
+// countdown in its header is always visible, open or not; the log lines only
+// render once it's expanded.
+function logSectionHtml(g, gi) {
+  const open = logOpen.has(g.path);
+  const data = logData.get(g.path);
+  const nextTickAt = data ? data.nextTickAt : undefined;
+  const tickStartedAt = data ? data.tickStartedAt : undefined;
+  const head = "<div class='log-head'>" +
+    "<button class='twirl log-twirl" + (open ? " open" : "") + "' id='lt-" + gi + "'" +
+    " aria-expanded='" + open + "' data-path='" + esc(g.path) + "' title='show log'>▶</button>" +
+    "<span>log</span>" +
+    "<span class='countdown' data-next='" + esc(nextTickAt === undefined ? "" : nextTickAt) +
+    "' data-ticking='" + esc(tickStartedAt === undefined ? "" : tickStartedAt) + "'>" +
+    fmtCountdown(nextTickAt, tickStartedAt) + "</span></div>";
+  if (!open) return "<div class='log-section'>" + head + "</div>";
+
+  const lines = data ? data.lines : [];
+  const total = data ? data.total : 0;
+  const body = lines.length
+    ? "<div class='log-panel'><pre>" + esc(lines.join("\\n")) + "</pre></div>"
+    : "<div class='log-panel muted'>no log yet</div>";
+  const more = total > lines.length
+    ? "<button class='load-more' type='button' data-path='" + esc(g.path) + "'>load more</button>"
+    : "";
+  return "<div class='log-section'>" + head + body + more + "</div>";
 }
 
 function render(ghostrails) {
@@ -182,17 +356,27 @@ function render(ghostrails) {
     "<span class='name'>" + esc(g.name) + "</span>" +
     "<span class='pill'>" + esc(g.state) + "</span>" +
     "<span class='path'>" + esc(g.path) + "</span>" +
-    "</div>" + runsHtml(g, gi) + "</div>"
+    "<a class='review' href='" + esc(api("review?path=" + enc(g.path))) + "'>review</a>" +
+    (g.releaseEnabled
+      ? "<button class='release-btn' type='button' data-path='" + esc(g.path) +
+        "'>release</button><span class='release-status'></span>"
+      : "") +
+    "</div>" + runsHtml(g, gi) + logSectionHtml(g, gi) + "</div>"
   ).join("");
 }
 
-/** Fetch PR status for every expanded run that has a PR, then repaint. */
+/**
+ * Fetch PR status for every expanded run with a PR, plus every collapsed
+ * "done" run with a PR (so "CI failed" can show up in the summary row without
+ * expanding anything), then repaint.
+ */
 async function refreshPrStatus() {
   const wanted = [];
   for (const g of latest) {
     for (const r of g.runs) {
       const k = rowKey(g.path, r.runId);
-      if (r.prNumber !== undefined && expanded.has(k)) wanted.push([k, g.path, r.runId]);
+      if (r.prNumber === undefined) continue;
+      if (expanded.has(k) || r.state === "done") wanted.push([k, g.path, r.runId]);
     }
   }
   if (!wanted.length) return;
@@ -200,6 +384,25 @@ async function refreshPrStatus() {
     try {
       const res = await fetch(api("/api/pr-status?path=" + enc(path) + "&run=" + enc(runId)));
       prStatus.set(k, await res.json());
+    } catch {
+      // Leave whatever was last known. A dropped poll is not new information.
+    }
+  }));
+  render(latest);
+}
+
+/**
+ * Fetch the countdown (and, for an expanded section, the log lines) for every
+ * ghostrail on the page. A collapsed section asks for \`limit=0\`, so a
+ * ghostrail nobody has expanded costs a small JSON reply, not a log dump.
+ */
+async function refreshLogs() {
+  if (!latest.length) return;
+  await Promise.all(latest.map(async (g) => {
+    const limit = logOpen.has(g.path) ? (logLimit.get(g.path) ?? LOG_PAGE) : 0;
+    try {
+      const res = await fetch(api("/api/log?path=" + enc(g.path) + "&limit=" + limit));
+      if (res.ok) logData.set(g.path, await res.json());
     } catch {
       // Leave whatever was last known. A dropped poll is not new information.
     }
@@ -219,26 +422,115 @@ function toggle(path, runId, buttonId) {
   if (expanded.has(k)) refreshPrStatus();
 }
 
+function toggleLog(path, buttonId) {
+  if (logOpen.has(path)) {
+    logOpen.delete(path);
+  } else {
+    logOpen.add(path);
+    if (!logLimit.has(path)) logLimit.set(path, LOG_PAGE);
+  }
+  render(latest);
+  const btn = document.getElementById(buttonId);
+  if (btn) btn.focus();
+  if (logOpen.has(path)) refreshLogs();
+}
+
+function loadMoreLog(path) {
+  logLimit.set(path, (logLimit.get(path) ?? LOG_PAGE) + LOG_PAGE);
+  refreshLogs();
+}
+
+async function postMerge(path, runId, button) {
+  const status = button.parentElement.querySelector(".merge-status");
+  button.disabled = true;
+  if (status) status.textContent = "posting…";
+  try {
+    const res = await fetch(
+      api("/api/merge?path=" + enc(path) + "&run=" + enc(runId)),
+      { method: "POST" },
+    );
+    const data = await res.json();
+    if (!res.ok || data.posted !== true) throw new Error(data.error || res.statusText);
+    if (status) status.textContent = "posted — the next respond pass will pick it up";
+  } catch (err) {
+    if (status) status.textContent = "failed: " + err.message;
+    button.disabled = false;
+  }
+}
+
+async function postRelease(path, button) {
+  const status = button.nextElementSibling;
+  button.disabled = true;
+  if (status) status.textContent = "queuing…";
+  try {
+    const res = await fetch(api("/api/release?path=" + enc(path)), { method: "POST" });
+    const data = await res.json();
+    if (!res.ok || data.queued !== true) throw new Error(data.error || res.statusText);
+    if (status) status.textContent = "queued — the next watch tick will cut it";
+  } catch (err) {
+    if (status) status.textContent = "failed: " + err.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
 const list = document.getElementById("list");
 
 list.addEventListener("click", (e) => {
-  const btn = e.target.closest(".twirl");
-  if (btn) toggle(btn.dataset.path, btn.dataset.run, btn.id);
+  // Checked before the generic \`.twirl\` below: a log section's twirl carries
+  // both classes, and it has no \`data-run\` for \`toggle\` to key on.
+  const logTwirlBtn = e.target.closest(".log-twirl");
+  if (logTwirlBtn) {
+    toggleLog(logTwirlBtn.dataset.path, logTwirlBtn.id);
+    return;
+  }
+  const twirlBtn = e.target.closest(".twirl");
+  if (twirlBtn) {
+    toggle(twirlBtn.dataset.path, twirlBtn.dataset.run, twirlBtn.id);
+    return;
+  }
+  const loadMoreBtn = e.target.closest(".load-more");
+  if (loadMoreBtn) {
+    loadMoreLog(loadMoreBtn.dataset.path);
+    return;
+  }
+  const mergeBtn = e.target.closest(".merge-btn");
+  if (mergeBtn) {
+    postMerge(mergeBtn.dataset.path, mergeBtn.dataset.run, mergeBtn);
+    return;
+  }
+  const releaseBtn = e.target.closest(".release-btn");
+  if (releaseBtn) {
+    postRelease(releaseBtn.dataset.path, releaseBtn);
+    return;
+  }
+  const fixCi = e.target.closest(".fix-ci");
+  if (fixCi) queueCiFix(fixCi.dataset.path, fixCi.dataset.run, fixCi);
 });
 
 list.addEventListener("change", async (e) => {
   const t = e.target;
   if (!t.matches("input[type=checkbox]")) return;
+  const wanted = t.checked;
+  const before = !wanted;
+  // Undo the browser's own flip before anything else runs: nothing is true
+  // until the server confirms it, so the box shows the old value, not the
+  // clicked one, for the whole width of the request.
+  t.checked = before;
+  t.indeterminate = true;
+  t.disabled = true;
   try {
     const res = await fetch(api("/api/watch"), {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ path: t.dataset.path, watch: t.checked }),
+      body: JSON.stringify({ path: t.dataset.path, watch: wanted }),
     });
     if (!res.ok) throw new Error((await res.json()).error || res.statusText);
     render((await res.json()).ghostrails);
   } catch (err) {
-    t.checked = !t.checked;
+    t.indeterminate = false;
+    t.disabled = false;
+    t.checked = before;
     alert("could not update: " + err.message);
   }
 });
@@ -249,11 +541,26 @@ async function load() {
     if (!res.ok) throw new Error((await res.json()).error || res.statusText);
     render((await res.json()).ghostrails);
     await refreshPrStatus();
+    await refreshLogs();
   } catch (err) {
     document.getElementById("list").innerHTML = '<p class="err">' + esc(err.message) + "</p>";
   }
 }
 load();
 setInterval(load, 10000);
+// Ticks every countdown down by one second between polls, without touching
+// anything else on the page (no re-fetch, no re-render of the log or run
+// tables, so an open log panel's scroll position and an in-flight "load
+// more" are both left alone).
+setInterval(() => {
+  for (const el of document.querySelectorAll(".countdown")) {
+    const raw = el.getAttribute("data-next");
+    const ticking = el.getAttribute("data-ticking");
+    el.textContent = fmtCountdown(
+      raw ? Number(raw) : undefined,
+      ticking ? Number(ticking) : undefined,
+    );
+  }
+}, 1000);
 </script>
 `;

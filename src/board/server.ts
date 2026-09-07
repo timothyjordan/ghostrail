@@ -1,6 +1,7 @@
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
 import type { RunControl } from "../loop/control.js";
 import type { PrStatus } from "../publish/githost.js";
+import type { CiFixQueueStore } from "../respond/ci-fix-queue.js";
 import { type RunFilter, type RunStore, isArtifactHash } from "../store/port.js";
 import { PAGE_HTML } from "./page.js";
 import { computeStats } from "./stats.js";
@@ -11,6 +12,7 @@ export type Route =
   | { kind: "run"; id: string }
   | { kind: "events"; id: string }
   | { kind: "prStatus"; id: string }
+  | { kind: "queueCiFix"; id: string }
   | { kind: "stats" }
   | { kind: "artifact"; hash: string }
   | { kind: "control" }
@@ -28,6 +30,7 @@ export function parseRoute(pathname: string): Route {
     if (parts.length === 3) return { kind: "run", id };
     if (parts.length === 4 && parts[3] === "events") return { kind: "events", id };
     if (parts.length === 4 && parts[3] === "pr-status") return { kind: "prStatus", id };
+    if (parts.length === 4 && parts[3] === "queue-ci-fix") return { kind: "queueCiFix", id };
     return { kind: "notfound" };
   }
   if (parts[1] === "stats" && parts.length === 2) return { kind: "stats" };
@@ -89,6 +92,12 @@ export interface BoardOptions {
    * say so rather than claim a pause it did not perform.
    */
   control?: RunControl;
+  /**
+   * Where a "Fix CI" click queues a PR number for the next respond tick.
+   * Without it, `/api/runs/:id/queue-ci-fix` refuses the request rather than
+   * claiming a request it cannot actually queue.
+   */
+  ciFixQueue?: CiFixQueueStore;
 }
 
 /** True for an address only this machine can reach, where a token is optional. */
@@ -212,6 +221,28 @@ async function handle(
           error: error instanceof Error ? error.message : String(error),
         });
       }
+      return;
+    }
+    case "queueCiFix": {
+      if (req.method !== "POST") {
+        sendJson(res, 405, { error: "use POST" });
+        return;
+      }
+      const row = await store.getRun(route.id);
+      if (row === undefined) {
+        sendJson(res, 404, { error: "not found" });
+        return;
+      }
+      if (row.prNumber === undefined) {
+        sendJson(res, 404, { error: "no pull request for this run" });
+        return;
+      }
+      if (options.ciFixQueue === undefined) {
+        sendJson(res, 503, { error: "this board cannot queue a CI fix" });
+        return;
+      }
+      await options.ciFixQueue.add(row.prNumber);
+      sendJson(res, 200, { queued: true });
       return;
     }
     case "stats":

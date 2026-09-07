@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cmdArtifacts, cmdInit } from "../../src/cli/commands.js";
+import { STABILITY_NOTICE } from "../../src/version.js";
 
 function capture() {
   const out: string[] = [];
@@ -33,10 +34,22 @@ describe("cmdInit", () => {
     );
   });
 
+  it("prints the stability notice on a successful scaffold", async () => {
+    const { streams, out } = capture();
+    expect(await cmdInit(["code"], streams, repo)).toBe(0);
+    expect(out.join("")).toContain(STABILITY_NOTICE);
+  });
+
   it("rejects an unknown template", async () => {
     const { streams, err } = capture();
     expect(await cmdInit(["nope"], streams, repo)).toBe(1);
     expect(err.join("")).toContain("templates:");
+  });
+
+  it("does not print the stability notice when the template is unknown", async () => {
+    const { streams, out, err } = capture();
+    expect(await cmdInit(["nope"], streams, repo)).toBe(1);
+    expect(out.join("") + err.join("")).not.toContain(STABILITY_NOTICE);
   });
 
   it("requires a template name", async () => {

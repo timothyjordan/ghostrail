@@ -27,7 +27,7 @@ export const COMMANDS: readonly CommandHelp[] = [
     name: "init",
     summary: "Scaffold a repo from a template (code, content)",
     detail:
-      "Writes ghostrail.toml and the prompts into a repo, skipping anything that already exists. Pick code for a code repo gated by CI, or content for a writing repo with no code gate. Afterwards, run /ghostrail customize in your coding agent to tailor the prompts and gate commands to the codebase. Later, when a ghostrail release improves a template, `--update` carries what it can into your repo: files you never edited, plus the managed regions inside prompts you did edit, leaving your own wording alone. Whatever it cannot merge, it names.",
+      "Writes ghostrail.toml and the prompts into a repo, skipping anything that already exists. Pick code for a code repo gated by CI, or content for a writing repo with no code gate. Afterwards, run /ghostrail customize in your coding agent to tailor the prompts and gate commands to the codebase. Later, when a ghostrail release improves a template, `--update` carries what it can into your repo: files you never edited, plus the managed regions inside prompts you did edit, leaving your own wording alone. Whatever it cannot merge, it names. `--greenroom` scaffolds into a directory outside the repo instead, for a repo whose config and prompts should never end up in its own (possibly public) git history; run it again on a repo already set up the plain way to move it there.",
     usage: "ghostrail init <template> [options]",
     options: [
       "  -C, --repo <path>     Repo to scaffold into (default: cwd)",
@@ -36,6 +36,11 @@ export const COMMANDS: readonly CommandHelp[] = [
       "                        managed regions of prompts you did, and name the",
       "                        rest",
       "      --force           Overwrite existing files (destroys your edits)",
+      "      --greenroom [path]  Scaffold outside the repo (default: a per-repo",
+      "                        directory in your global config dir)",
+      "      --repoint         Move an already-registered ghostrail's entry to",
+      "                        this checkout (default: report the mismatch and",
+      "                        leave the registry alone)",
     ],
   },
   {
@@ -104,7 +109,7 @@ export const COMMANDS: readonly CommandHelp[] = [
     name: "watch",
     summary: "Run ticks on an interval until interrupted (no cron needed)",
     detail:
-      "Runs the same tick as `run` on a loop until interrupted, the built-in alternative to cron. It ticks the fix queue only: respond and triage still need their own schedule. A throwing tick is logged rather than fatal.",
+      'Runs the same tick as `run` on a loop until interrupted, the built-in alternative to cron. It also runs respond and triage when their config sections are present, each on its own interval (`[respond].every`, default 5m; `[triage].every`, default 30m; either can be `"off"`). A throwing pass is logged rather than fatal, and never stops the others.',
     usage: "ghostrail watch [options]",
     options: [
       ...REPO_FLAGS,
@@ -128,6 +133,14 @@ export const COMMANDS: readonly CommandHelp[] = [
     detail:
       "Folds new human comments, from the pull request and from its tracker issue, back into the existing factory branch. Hidden markers plus a per-PR watermark mean it acts only on new comments and never on its own.",
     usage: "ghostrail respond [options]",
+    options: REPO_FLAGS,
+  },
+  {
+    name: "release",
+    summary: "Cut a release now",
+    detail:
+      "Runs the [release] prompt attached directly to the base branch. What a release concretely does (version bump, changelog, npm publish, an extra artifact, whatever) is entirely the prompt's business; the factory just provisions the workspace and runs it. Requires a [release] section in the config. Never scheduled by watch on a timer — it only ever runs on an explicit request, from this command or the dashboard's release button.",
+    usage: "ghostrail release [options]",
     options: REPO_FLAGS,
   },
   {
@@ -160,7 +173,7 @@ export const COMMANDS: readonly CommandHelp[] = [
     name: "start",
     summary: "Start ghostrails as user services, choosing which ones",
     detail:
-      "Offers each registered ghostrail, pre-answered from its watch flag, records your answers back to the registry, then installs and starts a user service for each one you chose and stops the ones you did not. The watch flag is the single record of what should be running, shared with `stop`, `status`, and the dashboard. Note that `watch` ticks the fix queue only: `respond` and `triage` still need their own schedule.",
+      "Offers each registered ghostrail, pre-answered from its watch flag, records your answers back to the registry, then installs and starts a user service for each one you chose and stops the ones you did not. The watch flag is the single record of what should be running, shared with `stop`, `status`, and the dashboard. The service runs `watch`, which ticks the fix queue every interval and runs respond and triage on their own (`[respond].every`, `[triage].every`).",
     usage: "ghostrail start [options]",
     options: [
       "  -a, --all             Start every registered ghostrail",

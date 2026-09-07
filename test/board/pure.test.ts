@@ -146,6 +146,13 @@ describe("parseRoute", () => {
     });
   });
 
+  it("maps '/api/runs/<id>/queue-ci-fix' to the queueCiFix route", () => {
+    expect(parseRoute("/api/runs/abc/queue-ci-fix")).toEqual({
+      kind: "queueCiFix",
+      id: "abc",
+    });
+  });
+
   it("maps '/api/stats' to the stats route", () => {
     expect(parseRoute("/api/stats")).toEqual({ kind: "stats" });
   });

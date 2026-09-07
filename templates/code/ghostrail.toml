@@ -42,7 +42,14 @@ auto_merge = false             # a human owns every merge
 
 [respond]                      # `ghostrail respond` folds PR + tracker comments back in
 prompt = "prompts/respond.md"
+# Comment authors respond ignores. The Linear integration posts a linkback
+# comment on every PR, and without this it reads as human feedback.
+ignore_authors = ["linear"]
+every = "5m"                   # how often `watch` runs respond; "off" to exclude
 
 [triage]                       # `ghostrail triage` splits large issues into sub-issues
 prompt = "prompts/triage.md"
 eligible = { state = "Todo", label = "triage", assignee = "unassigned" }
+
+# [release]                    # uncomment for a "release" button on the dashboard
+# prompt = "prompts/release.md"  # customize it to say what a release means here

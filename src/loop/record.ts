@@ -1,3 +1,4 @@
+import type { FailureKind } from "../store/events.js";
 import type { GateResult } from "./ports.js";
 
 /**
@@ -7,8 +8,10 @@ import type { GateResult } from "./ports.js";
  * - `failed` — the agent failed, the gate went red, or an error was thrown.
  * - `noop` — the agent made no change.
  * - `skipped` — the claim was lost to another run; nothing was done.
+ * - `abandoned` — too many prior failures (see `loop/retry.ts`); the item was
+ *   not retried and was handed to a human instead of the agent running again.
  */
-export type RunState = "done" | "blocked" | "failed" | "noop" | "skipped";
+export type RunState = "done" | "blocked" | "failed" | "noop" | "skipped" | "abandoned";
 
 /** What happened to one work item during a tick. */
 export interface RunResult {
@@ -18,6 +21,8 @@ export interface RunResult {
   gate?: GateResult;
   summary?: string;
   error?: string;
+  /** Set only when `state` is "failed"; see {@link FailureKind}. */
+  failureKind?: FailureKind;
 }
 
 /** The result of a whole tick. */

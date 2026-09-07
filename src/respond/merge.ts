@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { writeWorkspaceFile } from "../backend/fs.js";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentOutcome, Logger, WorkItem } from "../loop/ports.js";
 import type { OpenPr, PrComment } from "../publish/githost.js";
+import { emitEvent } from "../store/events.js";
 import {
   FEEDBACK_PATH,
   type RespondConfig,
@@ -10,6 +12,7 @@ import {
   commitAndPush,
   markedComment,
 } from "./respond.js";
+import { findExistingRunId } from "./run-id.js";
 import { latestTimestamp } from "./select.js";
 
 /**
@@ -37,6 +40,14 @@ export function renderConflictInstruction(baseBranch: string, files: readonly st
     "sides' intent, then stage the resolution. Do not address anything else —",
     "no other feedback, no unrelated cleanup.",
   ].join("\n");
+}
+
+/** The workspace's current commit, or undefined when git cannot report one. */
+async function headSha(backend: Backend, workspace: Workspace): Promise<string | undefined> {
+  const result = await backend.exec(workspace, ["git", "rev-parse", "HEAD"]);
+  if (result.exitCode !== 0) return undefined;
+  const sha = result.stdout.trim();
+  return sha.length > 0 ? sha : undefined;
 }
 
 type MergeOutcome =
@@ -142,17 +153,58 @@ async function resolveConflictsAndMerge(
   fresh: readonly PrComment[],
   logger: Logger,
 ): Promise<RespondResult> {
+  // This is a respond pass like any other: it provisions a workspace and runs
+  // an agent, so it belongs on the board and the dashboard while it runs and
+  // once it lands (TJ-1653). Like the comment-answering pass it continues the
+  // row the item already has rather than opening one beside it (TJ-1665):
+  // resolving conflicts and merging is the last thing that happens to that
+  // item, not a separate item.
+  const existingRunId = await findExistingRunId(deps, pr, logger);
+  const runId = existingRunId ?? randomUUID();
   let workspace: Workspace | undefined;
   try {
+    if (existingRunId === undefined) {
+      await emitEvent(deps.events, {
+        type: "claimed",
+        runId,
+        ts: Date.now(),
+        itemId: `PR-${pr.number}-merge`,
+        title: `resolve conflicts with ${deps.baseBranch} for PR #${pr.number}`,
+        url: pr.url,
+      });
+      await emitEvent(deps.events, {
+        type: "pr_opened",
+        runId,
+        ts: Date.now(),
+        prNumber: pr.number,
+        prUrl: pr.url,
+      });
+    }
+
     workspace = await deps.backend.provision({
       repoPath: deps.repoPath,
       baseBranch: pr.headBranch,
       branch: pr.headBranch,
       mode: "attach",
+      // The configured image, not the backend's default: this pass runs git
+      // inside the workspace and the default has none (TJ-1680).
+      ...(deps.image === undefined ? {} : { image: deps.image }),
       ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
     });
 
     const result = await runMerge(deps, config, pr, workspace, logger);
+    await emitEvent(deps.events, {
+      type: "outcome",
+      runId,
+      ts: Date.now(),
+      state: result.state,
+      ...(result.state === "failed" && result.summary !== undefined
+        ? { error: result.summary }
+        : {}),
+      ...(result.state !== "failed" && result.summary !== undefined
+        ? { summary: result.summary }
+        : {}),
+    });
 
     const mark = latestTimestamp(fresh);
     if (mark !== undefined) await deps.watermarks.set(pr.number, mark);
@@ -160,6 +212,13 @@ async function resolveConflictsAndMerge(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn(`merge #${pr.number}: errored: ${message}`);
+    await emitEvent(deps.events, {
+      type: "outcome",
+      runId,
+      ts: Date.now(),
+      state: "failed",
+      error: message,
+    });
     return { prNumber: pr.number, state: "failed", summary: message };
   } finally {
     if (workspace !== undefined) {
@@ -210,8 +269,15 @@ async function runMerge(
     }
   }
 
+  // Whatever this pass just pushed, so the host can wait for GitHub to answer
+  // about *that* commit rather than the conflicted one it replaced (TJ-1684).
+  // Undefined when the branch was already current: nothing was pushed, so
+  // there is no staleness to wait out.
+  const pushedSha =
+    merge.status === "up-to-date" ? undefined : await headSha(deps.backend, workspace);
+
   try {
-    await deps.host.mergePr(pr.number);
+    await deps.host.mergePr(pr.number, pushedSha);
   } catch (error) {
     // The branch itself is already in the state this feature promises (conflicts
     // resolved and pushed, or already current); only the final `gh pr merge` call

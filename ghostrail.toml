@@ -17,7 +17,8 @@ kind = "claude-code"
 prompt = "prompts/resolve-issue.md"
 
 [backend]
-kind = "local-worktree"
+kind = "container"
+image = "ghostrail-factory:local"
 
 [gate]                         # ghostrail's own CI, mirrored
 commands = [
@@ -41,7 +42,15 @@ auto_merge = false             # a human owns every merge
 
 [respond]                      # `ghostrail respond` folds PR + tracker comments back in
 prompt = "prompts/respond.md"
+ignore_authors = ["linear"]    # the Linear linkback comment is the issue
+                               # description, not review feedback
+every = "5m"                   # how often `watch` runs it
 
 [triage]                       # `ghostrail triage` decomposes large issues
 prompt = "prompts/triage.md"
 eligible = { state = "Todo", label = "triage", assignee = "unassigned" }
+every = "30m"                  # how often `watch` runs it
+
+[release]                      # `ghostrail release` cuts a release; button on the dashboard
+prompt = "prompts/release.md"  # bumps package.json + CHANGELOG.md, tags, pushes;
+                               # CI publishes to npm on the tag push

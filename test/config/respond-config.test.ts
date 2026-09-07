@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseConfig } from "../../src/config/index.js";
+import { DEFAULT_RESPOND_EVERY_MS, parseConfig } from "../../src/config/index.js";
 
 /**
  * A valid baseline config with NO `[respond]` block. Mirrors the shape of
@@ -62,7 +62,11 @@ describe("the optional [respond] config table", () => {
     const result = parseConfig(withRespond("prompts/respond.md"));
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.value.respond).toEqual({ prompt: "prompts/respond.md" });
+    expect(result.value.respond).toEqual({
+      prompt: "prompts/respond.md",
+      ignoreAuthors: [],
+      everyMs: DEFAULT_RESPOND_EVERY_MS,
+    });
     expect(result.value.respond?.prompt).toBe("prompts/respond.md");
   });
 
@@ -71,5 +75,48 @@ describe("the optional [respond] config table", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.errors.some((e) => e.path === "respond.prompt")).toBe(true);
+  });
+});
+
+/**
+ * Oracle: specs/respond-comment-filtering.spec.md (TJ-1667), "Config surface".
+ */
+describe("[respond].ignore_authors", () => {
+  const withIgnoreAuthors = (literal: string): string =>
+    `${BASELINE}\n[respond]\nprompt = "prompts/respond.md"\nignore_authors = ${literal}\n`;
+
+  it("defaults to an empty list when the key is absent", () => {
+    const result = parseConfig(withRespond("prompts/respond.md"));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.respond?.ignoreAuthors).toEqual([]);
+  });
+
+  it("parses a list of logins", () => {
+    const result = parseConfig(withIgnoreAuthors('["linear", "dependabot"]'));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.respond?.ignoreAuthors).toEqual(["linear", "dependabot"]);
+  });
+
+  it("reports a non-array value as a config error at respond.ignore_authors", () => {
+    const result = parseConfig(withIgnoreAuthors('"linear"'));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors.some((error) => error.path === "respond.ignore_authors")).toBe(true);
+  });
+
+  it("reports an array holding a non-string rather than silently ignoring it", () => {
+    const result = parseConfig(withIgnoreAuthors('["linear", 7]'));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors.some((error) => error.path === "respond.ignore_authors")).toBe(true);
+  });
+
+  it("does not make prompt any less required", () => {
+    const result = parseConfig(`${BASELINE}\n[respond]\nignore_authors = ["linear"]\n`);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors.some((error) => error.path === "respond.prompt")).toBe(true);
   });
 });

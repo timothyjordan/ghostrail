@@ -176,6 +176,10 @@ function buildWorld(specs: EntrySpec[]): World {
       const spec = byPath.get(path);
       return (spec?.health ?? "missing") as Health;
     },
+    // Not under test here; always off.
+    async releaseEnabled() {
+      return false;
+    },
     async states() {
       const map = new Map<string, string>();
       for (const [index, spec] of specs.entries()) {

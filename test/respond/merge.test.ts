@@ -16,6 +16,7 @@ import {
   renderConflictInstruction,
   respondTick,
 } from "../../src/respond/index.js";
+import { type RunEvent, type RunRow, emptyRow } from "../../src/store/index.js";
 
 const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false };
 
@@ -48,6 +49,8 @@ function fakeBackend(execImpl?: (cmd: readonly string[]) => ExecResult) {
 function fakeHost(comments: PrComment[], prs: OpenPr[], opts: { mergeError?: string } = {}) {
   const posted: { prNumber: number; body: string }[] = [];
   const merged: number[] = [];
+  // TJ-1684: what the flow told the host it had just pushed.
+  const mergeHeads: (string | undefined)[] = [];
   const host: GitHost = {
     openPr: vi.fn(async () => ({ number: 0, url: "" })),
     listOpenPrs: vi.fn(async () => prs),
@@ -57,12 +60,13 @@ function fakeHost(comments: PrComment[], prs: OpenPr[], opts: { mergeError?: str
       posted.push({ prNumber, body });
     }),
     getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
-    mergePr: vi.fn(async (prNumber: number) => {
+    mergePr: vi.fn(async (prNumber: number, expectedHeadSha?: string) => {
+      mergeHeads.push(expectedHeadSha);
       if (opts.mergeError !== undefined) throw new Error(opts.mergeError);
       merged.push(prNumber);
     }),
   };
-  return { host, posted, merged };
+  return { host, posted, merged, mergeHeads };
 }
 
 const PR: OpenPr = { number: 7, url: "http://x/7", headBranch: "fix/x" };
@@ -104,6 +108,17 @@ function deps(
     baseBranch: "main",
   };
   return { deps: d, agent };
+}
+
+/** `deps`, plus the run events the pass emitted, in order. */
+function depsWithEvents(
+  host: GitHost,
+  backend: Backend,
+  agentOutcome: AgentOutcome,
+): { deps: RespondDeps; events: RunEvent[] } {
+  const events: RunEvent[] = [];
+  const { deps: d } = deps(host, backend, agentOutcome);
+  return { deps: { ...d, events: { emit: async (e) => void events.push(e) } }, events };
 }
 
 describe("parseUnmergedPaths", () => {
@@ -195,6 +210,44 @@ describe("respondTick: resolve conflicts and merge", () => {
     expect(calls.some((c) => c.join(" ") === "git push origin fix/x")).toBe(true);
     expect(merged).toEqual([7]);
     expect(posted[0]?.body).toContain("Resolved conflicts with `main` and merged.");
+  });
+
+  /**
+   * TJ-1684. The host cannot wait for GitHub to catch up unless it is told what
+   * to wait for. On #134 the merge was attempted three seconds after the push
+   * and got GitHub's settled answer about the head the push had replaced.
+   */
+  it("tells the host which commit it just pushed, so the merge is not asked too early", async () => {
+    const RESOLVED = "c0ffee".padEnd(40, "0");
+    const { host, mergeHeads, merged } = fakeHost([trigger()], [PR]);
+    const { backend } = fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
+      if (cmd[0] === "git" && cmd[1] === "diff") return { ...ok, stdout: "src/a.ts\n" };
+      if (cmd[0] === "git" && cmd[1] === "rev-parse") return { ...ok, stdout: `${RESOLVED}\n` };
+      return ok;
+    });
+    const { deps: d } = deps(host, backend, { status: "done", summary: "resolved" });
+
+    await respondTick(d, config);
+
+    expect(merged).toEqual([7]);
+    // The resolution commit, not the base and not undefined.
+    expect(mergeHeads).toEqual([RESOLVED]);
+  });
+
+  it("asks for no wait when it pushed nothing, because there is no staleness to outlast", async () => {
+    const { host, mergeHeads, merged } = fakeHost([trigger()], [PR]);
+    // `git merge` succeeds and leaves HEAD where it was: already up to date.
+    const { backend } = fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "rev-parse") return { ...ok, stdout: "same\n" };
+      return ok;
+    });
+    const { deps: d } = deps(host, backend, { status: "done", summary: "resolved" });
+
+    await respondTick(d, config);
+
+    expect(merged).toEqual([7]);
+    expect(mergeHeads).toEqual([undefined]);
   });
 
   it("stops and posts the questions when the agent is blocked on the conflict, without merging", async () => {
@@ -337,5 +390,158 @@ describe("respondTick: resolve conflicts and merge", () => {
     await respondTick(d, highConcurrencyConfig);
 
     expect(maxInFlight).toBe(1);
+  });
+});
+
+/**
+ * The merge pass writes to the run store like every other respond pass, so an
+ * operator can see it on the board and the dashboard while it runs and once it
+ * lands (TJ-1653). Claims come from `specs/dashboard-updates.spec.md`'s
+ * "the respond pass writes to the run store" section, applied to the pass main
+ * added after that spec was written.
+ */
+describe("respondTick: the merge pass writes to the run store", () => {
+  it("emits claimed, pr_opened, and a responded outcome for a merge that lands", async () => {
+    const { host } = fakeHost([trigger()], [PR]);
+    const { backend } = fakeBackend();
+    const { deps: d, events } = depsWithEvents(host, backend, { status: "done", summary: "x" });
+
+    const results = await respondTick(d, config);
+
+    expect(results[0]).toMatchObject({ state: "responded" });
+    expect(events.map((e) => e.type)).toEqual(["claimed", "pr_opened", "outcome"]);
+    expect(events[0]).toMatchObject({
+      itemId: "PR-7-merge",
+      title: "resolve conflicts with main for PR #7",
+      url: PR.url,
+    });
+    expect(events[1]).toMatchObject({ prNumber: 7, prUrl: PR.url });
+    expect(events[2]).toMatchObject({ state: "responded" });
+    // One runId across all three, so the store folds them into one row.
+    expect(new Set(events.map((e) => e.runId)).size).toBe(1);
+  });
+
+  it("gives the merge pass its own itemId, distinct from the comment pass on the same PR", async () => {
+    const { host } = fakeHost([trigger()], [PR]);
+    const { backend } = fakeBackend();
+    const { deps: d, events } = depsWithEvents(host, backend, { status: "done", summary: "x" });
+
+    await respondTick(d, config);
+
+    const claimed = events.find((e) => e.type === "claimed");
+    expect(claimed && "itemId" in claimed ? claimed.itemId : undefined).not.toBe("PR-7");
+  });
+
+  it("puts a failed merge's reason on the outcome event as error, not summary", async () => {
+    const { host } = fakeHost([trigger()], [PR], { mergeError: "checks are still running" });
+    const { backend } = fakeBackend();
+    const { deps: d, events } = depsWithEvents(host, backend, { status: "done", summary: "x" });
+
+    await respondTick(d, config);
+
+    const outcome = events.find((e) => e.type === "outcome");
+    expect(outcome).toMatchObject({ state: "failed", error: "checks are still running" });
+    expect(outcome && "summary" in outcome ? outcome.summary : undefined).toBeUndefined();
+  });
+
+  it("emits a failed outcome when provisioning throws", async () => {
+    const { host } = fakeHost([trigger()], [PR]);
+    const backend: Backend = {
+      kind: "fake",
+      provision: vi.fn(async () => {
+        throw new Error("no space left on device");
+      }),
+      exec: vi.fn(async () => ok),
+      stream: vi.fn(async () => ok),
+      teardown: vi.fn(async () => {}),
+    };
+    const { deps: d, events } = depsWithEvents(host, backend, { status: "done", summary: "x" });
+
+    const results = await respondTick(d, config);
+
+    expect(results[0]).toMatchObject({ state: "failed", summary: "no space left on device" });
+    expect(events.map((e) => e.type)).toEqual(["claimed", "pr_opened", "outcome"]);
+    expect(events[2]).toMatchObject({ state: "failed", error: "no space left on device" });
+  });
+
+  it("records nothing, and still merges, when no events sink is wired in", async () => {
+    const { host, merged } = fakeHost([trigger()], [PR]);
+    const { backend } = fakeBackend();
+    const { deps: d } = deps(host, backend, { status: "done", summary: "x" });
+
+    const results = await respondTick(d, config);
+
+    expect(results[0]).toMatchObject({ state: "responded" });
+    expect(merged).toEqual([7]);
+  });
+});
+
+/**
+ * Oracle: specs/respond-continues-its-run-row.spec.md (TJ-1665), "The
+ * conflict-resolving merge pass".
+ */
+describe("the merge pass continues the row its item already has", () => {
+  const priorRow = (): RunRow => ({
+    ...emptyRow("run-that-opened-the-pr"),
+    itemId: "TJ-42",
+    title: "the original issue",
+    prNumber: 7,
+    prUrl: "http://x/7",
+    state: "done",
+    startedAt: 1000,
+    finishedAt: 2000,
+  });
+
+  function withStore(rows: readonly RunRow[]): { deps: RespondDeps; events: RunEvent[] } {
+    const { host } = fakeHost([trigger()], [PR]);
+    // Same HEAD before and after: nothing to merge, so the pass goes straight
+    // to merging the PR and the events are the ones under test.
+    const { backend } = fakeBackend((cmd) =>
+      cmd[0] === "git" && cmd[1] === "rev-parse" ? { ...ok, stdout: "abc123" } : ok,
+    );
+    const { deps: d, events } = depsWithEvents(host, backend, { status: "noop" });
+    return { deps: { ...d, runs: { listRuns: async () => [...rows] } }, events };
+  }
+
+  it("reuses the run id of the row that opened the PR", async () => {
+    const { deps: d, events } = withStore([priorRow()]);
+    await respondTick(d, config);
+
+    expect(events.length).toBeGreaterThan(0);
+    for (const event of events) expect(event.runId).toBe("run-that-opened-the-pr");
+  });
+
+  it("does not re-emit claimed onto a row that already has one", async () => {
+    const { deps: d, events } = withStore([priorRow()]);
+    await respondTick(d, config);
+
+    expect(events.some((e) => e.type === "claimed")).toBe(false);
+    expect(events.some((e) => e.type === "outcome")).toBe(true);
+  });
+
+  it("still opens its own labelled row when the PR has none", async () => {
+    const { deps: d, events } = withStore([]);
+    await respondTick(d, config);
+
+    const claimed = events.find((e) => e.type === "claimed");
+    expect(claimed && "itemId" in claimed ? claimed.itemId : undefined).toBe("PR-7-merge");
+  });
+});
+
+/**
+ * Oracle: TJ-1680. The merge pass runs git inside the workspace, so it is the
+ * flow that broke loudest when the image defaulted to one without git.
+ */
+describe("the merge pass provisions with the configured image", () => {
+  it("puts the image in the spec", async () => {
+    const { host } = fakeHost([trigger()], [PR]);
+    const { backend, provisions } = fakeBackend((cmd) =>
+      cmd[0] === "git" && cmd[1] === "rev-parse" ? { ...ok, stdout: "abc123" } : ok,
+    );
+    const { deps: d } = deps(host, backend, { status: "noop" });
+    await respondTick({ ...d, image: "factory:local" }, config);
+
+    expect(provisions).toHaveLength(1);
+    expect(provisions[0]).toMatchObject({ image: "factory:local", mode: "attach" });
   });
 });

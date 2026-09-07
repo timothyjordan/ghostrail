@@ -72,6 +72,24 @@ For a PR whose fresh comments include the command:
    distinct from a conflict-resolution failure: the branch was already brought
    up to date and pushed, and the comment says so rather than reporting a bare
    failure with nothing to show for it.
+   - The merge waits for the forge to have seen the commit this pass pushed,
+     identified by that SHA rather than by a fixed delay. A forge computes
+     mergeability asynchronously and answers about the previous head until it
+     finishes, so merging immediately after the push gets a settled, confident
+     answer about the conflicted state this pass just fixed. That is exactly
+     how TJ-1684 failed: three seconds after pushing the resolution, GitHub
+     still reported the PR as conflicting, and the flow gave up on a PR that
+     was by then mergeable.
+   - Waiting ends when the forge reports that SHA as the head *and* has a
+     settled answer for it. A still-computing answer (GitHub's `UNKNOWN`) is
+     not settled; a conflicting answer about the new head is, and the merge
+     then fails with the forge's own reason.
+   - The wait is bounded, and running out of time does not skip the merge: it
+     attempts it anyway and lets the merge report why it failed. Everything
+     being waited on is the forge being slow, and refusing to try would turn a
+     slow answer into a worse outcome than the bug being fixed.
+   - Nothing pushed means nothing to wait for. A branch already up to date with
+     the base merges without a wait.
 5. Post one marked PR comment naming the outcome (merged with conflicts
    resolved, merged cleanly, resolved-and-pushed-but-not-merged, or why it
    stopped before getting that far).

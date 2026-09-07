@@ -2,10 +2,10 @@
 name: ghostrail
 description: Drive ghostrail (the software factory) from inside this repo. Use when the user types /ghostrail, or asks to set up, customize, check, or run a ghostrail factory — scaffolding ghostrail.toml and prompts, tailoring the scaffolded prompts and gate commands to this codebase, carrying a later template improvement into prompts you have customized, diagnosing a broken setup, or kicking off a run/respond/triage tick.
 user-invocable: true
-argument-hint: "[customize | init | update | doctor | status | run | respond | triage]"
+argument-hint: "[customize | init | update | doctor | status | run | respond | triage | release]"
 license: Apache-2.0
 metadata:
-  version: 0.7.0
+  version: 0.8.0
 allowed-tools:
   - Read
   - Write
@@ -63,6 +63,13 @@ this tailors them to *this* repo. Never guess: read before proposing.
      the agent should run. Keep the `.ghostrail/result.json` contract intact.
    - `prompts/respond.md` — same context; keep it reading `.ghostrail/feedback.md`.
    - `prompts/triage.md` — what a right-sized issue looks like in this codebase.
+   - `prompts/release.md` and `[release]` — only if the user wants a "release"
+     button on the dashboard (off by default: no `[release]` section means no
+     button). If they do, work out what a release concretely means for *this*
+     repo — an npm publish, a build artifact uploaded somewhere, both — from
+     its actual CI/release workflow, not a guess, and write that into the
+     prompt. `[release]` has no `every`: it never runs on a schedule, only from
+     `ghostrail release` or the dashboard button.
    - `[gate].commands` — mirroring CI exactly.
    - `[source]` — the team/project/label/assignee filters, if you can tell what
      they should be. Ask rather than invent tracker identifiers.
@@ -260,7 +267,7 @@ view, suggest `<GR> board`.
 
 ---
 
-## run · respond · triage
+## run · respond · triage · release
 
 Passthroughs. Before executing, state what will happen and confirm, because these
 act on real tracker items and can open real pull requests. This confirmation is
@@ -272,6 +279,10 @@ real execution, not a no-op you were entitled to skip asking about.
   a real PR.** Suggest a dry run first (`open_pr = false`) for a new setup.
 - `respond` — folds new PR and tracker comments into existing factory branches.
 - `triage` — decomposes large issues into sub-issues (creates real tracker items).
+- `release` — cuts a real release right now, per `[release].prompt` (requires
+  a `[release]` section). Whatever that prompt does — a version bump, a tag
+  push, a publish — happens for real; confirm even more deliberately than for
+  `run`, since a release is usually the hardest of these to undo.
 
 Run `<GR> <command>` and summarize the resulting JSON: per item, the state
 (`done` / `blocked` / `failed` / `noop` / `skipped`), the gate steps if present,
@@ -283,7 +294,7 @@ and any PR URL. On failure, quote the actual error rather than paraphrasing.
 
 - **Never** set `auto_merge = true` or merge a factory PR. A human owns merges.
 - **Never** print or commit a secret. Report credentials as set/unset only.
-- **Never** run `run`, `triage`, or `respond` without asking first, including
+- **Never** run `run`, `triage`, `respond`, or `release` without asking first, including
   from inside **customize**, **init**, **update**, or **doctor** — verifying
   that a config or prompt change is well-formed is never a reason to skip the
   confirmation those commands require.
