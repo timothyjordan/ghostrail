@@ -73,6 +73,11 @@ export const DASHBOARD_PAGE_HTML = `<!doctype html>
   .log-panel { margin-top: .4rem; max-height: 30rem; overflow-y: auto; border-radius: 6px; padding: .5rem .75rem; background: color-mix(in oklab, currentColor 6%, transparent); }
   .log-panel pre { white-space: pre-wrap; word-break: break-word; margin: 0; font: .85em/1.4 ui-monospace, monospace; }
   .load-more { display: inline-block; margin-top: .4rem; font-size: .85em; cursor: pointer; background: none; border: none; color: inherit; text-decoration: underline; padding: 0; }
+  .pager { display: flex; align-items: center; gap: .5rem; margin-top: .5rem; font-size: .85em; }
+  .pager button { font: inherit; padding: .1rem .5rem; background: none; border: 1px solid currentColor; border-radius: 4px; cursor: pointer; color: inherit; }
+  .pager button:disabled { opacity: .4; cursor: default; }
+  .pager .pos { opacity: .7; }
+  .pager select { font: inherit; }
 </style>
 <h1>ghostrails <span class="ver">v${VERSION}</span></h1>
 <p class="sub">The checkbox is what <code>ghostrail start</code> should bring up. The pill beside it is what is running right now.</p>
@@ -109,6 +114,18 @@ const logOpen = new Set();
 const logLimit = new Map();
 const logData = new Map();
 const LOG_PAGE = 100;
+
+// The run table's pagination state, keyed by ghostrail path, same reason as
+// \`logOpen\`/\`logLimit\`: it must survive the 10s poll's re-render. \`runsData\`
+// holds the last page of runs fetched from /api/runs for that ghostrail, plus
+// its total count; until it arrives, the table falls back to the five most
+// recent runs /api/ghostrails already returned, matching the default page
+// size below.
+const RUN_PAGE_SIZES = [5, 10, 15, 20, 25, 30];
+const DEFAULT_RUN_PAGE_SIZE = RUN_PAGE_SIZES[0];
+const runPage = new Map();
+const runPageSize = new Map();
+const runsData = new Map();
 
 function fmtWhen(ts) {
   return ts ? new Date(ts).toLocaleString() : "";
@@ -279,11 +296,47 @@ function errLine(r) {
   return "<div class='row-err' title='" + esc(oneLine) + "'>" + esc(short) + "</div>";
 }
 
+/**
+ * The pagination bar below a ghostrail's run table: first/prev/next/last and
+ * a page-size dropdown, one independent set of controls per ghostrail
+ * (TJ-1697).
+ *
+ * \`data\` is the last /api/runs response fetched for this ghostrail, or
+ * undefined before the first one resolves. Until it arrives the total run
+ * count is unknown, so the position reads "page N" with no "of M", and
+ * next/last stay enabled rather than guessing there is nowhere further to go.
+ */
+function pagerHtml(g, data) {
+  const pageSize = runPageSize.get(g.path) ?? DEFAULT_RUN_PAGE_SIZE;
+  const page = runPage.get(g.path) ?? 1;
+  const totalPages = data ? Math.max(1, Math.ceil(data.total / pageSize)) : undefined;
+  const atStart = page <= 1;
+  const atEnd = totalPages !== undefined && page >= totalPages;
+  const pos = "page " + page + (totalPages !== undefined ? " of " + totalPages : "");
+  const options = RUN_PAGE_SIZES.map((n) =>
+    "<option value='" + n + "'" + (n === pageSize ? " selected" : "") + ">" + n + "</option>"
+  ).join("");
+  return "<div class='pager'>" +
+    "<button class='pg-first' type='button' data-path='" + esc(g.path) + "'" +
+    (atStart ? " disabled" : "") + " title='first page'>&laquo;</button>" +
+    "<button class='pg-prev' type='button' data-path='" + esc(g.path) + "'" +
+    (atStart ? " disabled" : "") + " title='previous page'>&lsaquo; prev</button>" +
+    "<span class='pos'>" + esc(pos) + "</span>" +
+    "<button class='pg-next' type='button' data-path='" + esc(g.path) + "'" +
+    (atEnd ? " disabled" : "") + " title='next page'>next &rsaquo;</button>" +
+    "<button class='pg-last' type='button' data-path='" + esc(g.path) + "'" +
+    (atEnd ? " disabled" : "") + " title='last page'>&raquo;</button>" +
+    "<label>show <select class='pg-size' data-path='" + esc(g.path) + "'>" + options +
+    "</select> per page</label></div>";
+}
+
 function runsHtml(g, gi) {
-  if (!g.runs.length) {
+  const data = runsData.get(g.path);
+  const rows = data ? data.runs : g.runs;
+  if (!rows.length) {
     return "<p class='none'>" + (g.health === "ok" ? "no runs yet" : esc(g.health)) + "</p>";
   }
-  const body = g.runs.map((r, ri) => {
+  const body = rows.map((r, ri) => {
     const open = expanded.has(rowKey(g.path, r.runId));
     const gate = (r.gate || []).map((s) => (s.exitCode === 0 ? "✓" : "✗")).join("");
     const pr = r.prUrl
@@ -312,7 +365,7 @@ function runsHtml(g, gi) {
   }).join("");
   return "<table class=runs><thead><tr><th></th><th>Run</th><th>Item</th><th>State</th>" +
     "<th>Backend</th><th>Gate</th><th>PR</th><th>When</th></tr></thead><tbody>" +
-    body + "</tbody></table>";
+    body + "</tbody></table>" + pagerHtml(g, data);
 }
 
 // The log section: collapsed by default (\`specs/dashboard-log.spec.md\`). The
@@ -365,6 +418,12 @@ function render(ghostrails) {
   ).join("");
 }
 
+/** The rows a ghostrail's table is showing right now: its fetched page of runs once one has arrived, else the five most recent /api/ghostrails already returned. */
+function currentRuns(g) {
+  const data = runsData.get(g.path);
+  return data ? data.runs : g.runs;
+}
+
 /**
  * Fetch PR status for every expanded run with a PR, plus every collapsed
  * "done" run with a PR (so "CI failed" can show up in the summary row without
@@ -373,7 +432,7 @@ function render(ghostrails) {
 async function refreshPrStatus() {
   const wanted = [];
   for (const g of latest) {
-    for (const r of g.runs) {
+    for (const r of currentRuns(g)) {
       const k = rowKey(g.path, r.runId);
       if (r.prNumber === undefined) continue;
       if (expanded.has(k) || r.state === "done") wanted.push([k, g.path, r.runId]);
@@ -408,6 +467,89 @@ async function refreshLogs() {
     }
   }));
   render(latest);
+}
+
+/** One /api/runs request for one ghostrail's page, or undefined on any failure. */
+async function fetchRunsPage(path, page, pageSize) {
+  try {
+    const res = await fetch(
+      api("/api/runs?path=" + enc(path) + "&page=" + page + "&pageSize=" + pageSize),
+    );
+    if (!res.ok) return undefined;
+    return await res.json();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Refetches every ghostrail's current page of runs (TJ-1697), keyed by
+ * \`runPage\`/\`runPageSize\`, then repaints.
+ *
+ * A page left stranded past the real end — the page size grew past what is
+ * left, or the run that anchored it was pruned — is clamped back onto the
+ * real last page and refetched once, so the pager never sits on an empty page
+ * while still claiming there is more.
+ */
+async function refreshRuns() {
+  if (!latest.length) return;
+  await Promise.all(latest.map(async (g) => {
+    const pageSize = runPageSize.get(g.path) ?? DEFAULT_RUN_PAGE_SIZE;
+    const page = runPage.get(g.path) ?? 1;
+    let data = await fetchRunsPage(g.path, page, pageSize);
+    if (data === undefined) return;
+    const totalPages = Math.max(1, Math.ceil(data.total / pageSize));
+    if (page > totalPages) {
+      runPage.set(g.path, totalPages);
+      data = await fetchRunsPage(g.path, totalPages, pageSize);
+      if (data === undefined) return;
+    }
+    runsData.set(g.path, data);
+  }));
+  render(latest);
+}
+
+function firstRunPage(path) {
+  if ((runPage.get(path) ?? 1) <= 1) return Promise.resolve();
+  runPage.set(path, 1);
+  return refreshRuns();
+}
+
+function prevRunPage(path) {
+  const page = runPage.get(path) ?? 1;
+  if (page <= 1) return Promise.resolve();
+  runPage.set(path, page - 1);
+  return refreshRuns();
+}
+
+function nextRunPage(path) {
+  const data = runsData.get(path);
+  if (data !== undefined) {
+    const pageSize = runPageSize.get(path) ?? DEFAULT_RUN_PAGE_SIZE;
+    const page = runPage.get(path) ?? 1;
+    if (page >= Math.max(1, Math.ceil(data.total / pageSize))) return Promise.resolve();
+  }
+  runPage.set(path, (runPage.get(path) ?? 1) + 1);
+  return refreshRuns();
+}
+
+/** Jumps to the last page, fetching once first if the total isn't known yet. */
+async function lastRunPage(path) {
+  let data = runsData.get(path);
+  if (data === undefined) {
+    await refreshRuns();
+    data = runsData.get(path);
+    if (data === undefined) return;
+  }
+  const pageSize = runPageSize.get(path) ?? DEFAULT_RUN_PAGE_SIZE;
+  runPage.set(path, Math.max(1, Math.ceil(data.total / pageSize)));
+  await refreshRuns();
+}
+
+function changeRunPageSize(path, size) {
+  runPageSize.set(path, size);
+  runPage.set(path, 1);
+  return refreshRuns();
 }
 
 function toggle(path, runId, buttonId) {
@@ -505,11 +647,35 @@ list.addEventListener("click", (e) => {
     return;
   }
   const fixCi = e.target.closest(".fix-ci");
-  if (fixCi) queueCiFix(fixCi.dataset.path, fixCi.dataset.run, fixCi);
+  if (fixCi) {
+    queueCiFix(fixCi.dataset.path, fixCi.dataset.run, fixCi);
+    return;
+  }
+  const pgFirst = e.target.closest(".pg-first");
+  if (pgFirst) {
+    firstRunPage(pgFirst.dataset.path);
+    return;
+  }
+  const pgPrev = e.target.closest(".pg-prev");
+  if (pgPrev) {
+    prevRunPage(pgPrev.dataset.path);
+    return;
+  }
+  const pgNext = e.target.closest(".pg-next");
+  if (pgNext) {
+    nextRunPage(pgNext.dataset.path);
+    return;
+  }
+  const pgLast = e.target.closest(".pg-last");
+  if (pgLast) lastRunPage(pgLast.dataset.path);
 });
 
 list.addEventListener("change", async (e) => {
   const t = e.target;
+  if (t.matches("select.pg-size")) {
+    changeRunPageSize(t.dataset.path, Number(t.value));
+    return;
+  }
   if (!t.matches("input[type=checkbox]")) return;
   const wanted = t.checked;
   const before = !wanted;
@@ -540,6 +706,7 @@ async function load() {
     const res = await fetch(api("/api/ghostrails"));
     if (!res.ok) throw new Error((await res.json()).error || res.statusText);
     render((await res.json()).ghostrails);
+    await refreshRuns();
     await refreshPrStatus();
     await refreshLogs();
   } catch (err) {

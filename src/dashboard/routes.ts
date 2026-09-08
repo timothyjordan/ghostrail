@@ -105,6 +105,52 @@ export function parseArtifactHash(params: URLSearchParams): string | undefined {
 /** The most `/api/log` will ever return in one request, whatever `limit` asks for. */
 export const MAX_LOG_LIMIT = 2000;
 
+/** `/api/runs`'s page size when the request names none. Matches the run table's old, unpaginated cap. */
+export const DEFAULT_RUN_PAGE_SIZE = 5;
+
+/**
+ * The largest `pageSize` `/api/runs` will honor, whatever a request asks for.
+ * The dashboard's own dropdown never offers more than 30; this is headroom
+ * above that, not a value meant to be reached in practice, so a malformed or
+ * hostile `pageSize` can't force an unbounded slice.
+ */
+export const MAX_RUN_PAGE_SIZE = 500;
+
+/** A parsed, defaulted `page`/`pageSize` pair for `/api/runs`. */
+export interface RunPageQuery {
+  page: number;
+  pageSize: number;
+}
+
+/** A positive integer parsed from a query value, or undefined for anything else (missing, non-numeric, zero, negative, non-integer). */
+function positiveInt(raw: string | null): number | undefined {
+  if (raw === null) return undefined;
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : undefined;
+}
+
+/**
+ * `/api/runs`'s `page`/`pageSize` query parameters, or undefined when neither
+ * is present at all.
+ *
+ * Undefined is a distinct answer from "defaults", because the route reads it
+ * that way: no pagination parameters at all means the caller (the review
+ * page) wants the whole, unsliced run history, exactly as `/api/runs` has
+ * always returned it. Supplying either parameter opts into paging, and each
+ * one that is missing, non-numeric, non-integer, or non-positive falls back
+ * to its own default rather than failing the request — the same forgiving
+ * rule `parseLogLimit` already applies to `/api/log`'s `limit`.
+ */
+export function parseRunPageQuery(params: URLSearchParams): RunPageQuery | undefined {
+  if (params.get("page") === null && params.get("pageSize") === null) return undefined;
+  const page = positiveInt(params.get("page")) ?? 1;
+  const pageSize = Math.min(
+    positiveInt(params.get("pageSize")) ?? DEFAULT_RUN_PAGE_SIZE,
+    MAX_RUN_PAGE_SIZE,
+  );
+  return { page, pageSize };
+}
+
 /**
  * The `limit` query param for `/api/log`: how many of the most recent log
  * lines to return, oldest first. Absent, non-numeric, negative, or
