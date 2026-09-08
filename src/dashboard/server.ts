@@ -22,6 +22,7 @@ import {
   parseDetailQuery,
   parseGhostrailQuery,
   parseLogLimit,
+  parseRunPageQuery,
   parseWatchUpdate,
 } from "./routes.js";
 
@@ -354,10 +355,18 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
         if (entry === undefined) {
           return sendJson(res, 404, { error: "no registered ghostrail at that path" });
         }
-        // Unsliced, unlike /api/ghostrails: the review page pages through a
-        // ghostrail's whole history, not the five-row fleet overview.
-        const runs = await (await storeFor(deps, entry)).listRuns({});
-        return sendJson(res, 200, { name: entry.name, path: entry.path, runs });
+        // Unsliced by default, unlike /api/ghostrails: the review page pages
+        // through a ghostrail's whole history, not the five-row fleet
+        // overview, and never sends `page`/`pageSize`. The run table's own
+        // pagination (specs/dashboard-run-pagination.spec.md) opts into a
+        // slice by sending either.
+        const all = await (await storeFor(deps, entry)).listRuns({});
+        const paging = parseRunPageQuery(url.searchParams);
+        const runs =
+          paging === undefined
+            ? all
+            : all.slice((paging.page - 1) * paging.pageSize, paging.page * paging.pageSize);
+        return sendJson(res, 200, { name: entry.name, path: entry.path, runs, total: all.length });
       }
 
       if (route.kind === "log") {

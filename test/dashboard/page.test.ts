@@ -25,6 +25,12 @@ interface PageContext {
   loadMoreLog(path: string): void;
   fmtCountdown(nextTickAt: number | undefined, tickStartedAt?: number | undefined): string;
   refreshLogs(): Promise<void>;
+  refreshRuns(): Promise<void>;
+  firstRunPage(path: string): void;
+  prevRunPage(path: string): void;
+  nextRunPage(path: string): void;
+  lastRunPage(path: string): Promise<void>;
+  changeRunPageSize(path: string, size: number): void;
   fetch(url: string): Promise<{ ok: boolean; json(): Promise<unknown> }>;
 }
 
@@ -502,6 +508,221 @@ describe("the dashboard page's log section", () => {
       expect(page.ctx.fmtCountdown(Date.now() + 90_000, undefined)).toMatch(/^next tick in 1m/);
       expect(page.ctx.fmtCountdown(Date.now() - 1000, undefined)).toBe("next tick: due now");
     });
+  });
+});
+
+/**
+ * The run table's pagination bar (specs/dashboard-run-pagination.spec.md,
+ * TJ-1697): first/prev/next/last and a page-size dropdown, per ghostrail,
+ * fetched from `GET /api/runs?path=...&page=...&pageSize=...`.
+ */
+describe("the dashboard page's run pagination", () => {
+  let page: ReturnType<typeof loadPage>;
+
+  beforeEach(async () => {
+    page = loadPage();
+    // The script auto-invokes its own `load()` the moment it runs, which ends in
+    // a `render([])` once its own (unstubbed) fetch resolves. Left unresolved,
+    // that trailing render can land after a test's own render calls and clobber
+    // `latest` back to empty right as the test awaits something. A macrotask
+    // tick lets every microtask from that chain — it only ever touches empty
+    // data, so it never does more than this — drain before each test starts.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  /** Stubs `/api/runs` against a full, newest-first run list per ghostrail path, slicing the way the real route does. */
+  function stubRunsFetch(byPath: Record<string, RunRow[]>) {
+    return async (url: string) => {
+      if (!url.startsWith("/api/runs")) return { ok: true, json: async () => ({ ghostrails: [] }) };
+      const query = new URLSearchParams(url.split("?")[1] ?? "");
+      const path = query.get("path") ?? "";
+      const reqPage = Number(query.get("page") ?? "1");
+      const pageSize = Number(query.get("pageSize") ?? "5");
+      const all = byPath[path] ?? [];
+      const runs = all.slice((reqPage - 1) * pageSize, reqPage * pageSize);
+      return { ok: true, json: async () => ({ name: "demo", path, runs, total: all.length }) };
+    };
+  }
+
+  function manyRuns(count: number): RunRow[] {
+    return Array.from({ length: count }, (_, i) =>
+      row({ runId: `run-${i}`, itemId: `TJ-${i}`, title: `Run ${i}` }),
+    );
+  }
+
+  it("shows a pagination bar with first/prev/next/last and a page-size dropdown", () => {
+    page.ctx.render([ghostrail([row()])]);
+    const html = page.html();
+    expect(html).toContain("class='pg-first'");
+    expect(html).toContain("class='pg-prev'");
+    expect(html).toContain("class='pg-next'");
+    expect(html).toContain("class='pg-last'");
+    expect(html).toContain("class='pg-size'");
+    for (const size of [5, 10, 15, 20, 25, 30]) {
+      expect(html).toContain(`<option value='${size}'`);
+    }
+  });
+
+  it("defaults the page-size dropdown to 5", () => {
+    page.ctx.render([ghostrail([row()])]);
+    expect(page.html()).toContain("<option value='5' selected>5</option>");
+  });
+
+  it("shows no pagination bar for a ghostrail with no runs", () => {
+    page.ctx.render([ghostrail([])]);
+    expect(page.html()).not.toContain("class='pager'");
+  });
+
+  it("disables first/prev on page 1 and leaves next/last enabled before the total is known", () => {
+    page.ctx.render([ghostrail([row()])]);
+    const html = page.html();
+    expect(html).toMatch(/class='pg-first' type='button' data-path='[^']*' disabled/);
+    expect(html).toMatch(/class='pg-prev' type='button' data-path='[^']*' disabled/);
+    expect(html).not.toMatch(/class='pg-next'[^>]*disabled/);
+    expect(html).not.toMatch(/class='pg-last'[^>]*disabled/);
+  });
+
+  it("reads 'page N' with no total until the count is known, then 'page N of M'", () => {
+    page.ctx.render([ghostrail([row()])]);
+    expect(page.html()).toContain("<span class='pos'>page 1</span>");
+    const runsData = vm.runInContext("runsData", page.ctx) as Map<string, unknown>;
+    runsData.set("/repos/demo", { runs: [row()], total: 5 });
+    page.ctx.render([ghostrail([row()])]);
+    expect(page.html()).toContain("<span class='pos'>page 1 of 1</span>");
+  });
+
+  it("fetches the next page and renders its rows, then disables next on the last page", async () => {
+    const all = manyRuns(7);
+    page.ctx.fetch = stubRunsFetch({ "/repos/demo": all });
+    page.ctx.render([ghostrail(all.slice(0, 5))]);
+    await page.ctx.refreshRuns();
+    expect(page.html()).toContain("Run 0");
+    expect(page.html()).not.toContain("Run 5");
+
+    await page.ctx.nextRunPage("/repos/demo");
+    const html = page.html();
+    expect(html).toContain("<span class='pos'>page 2 of 2</span>");
+    expect(html).toContain("Run 5");
+    expect(html).toContain("Run 6");
+    expect(html).not.toContain("Run 0");
+    expect(html).toMatch(/class='pg-next'[^>]*disabled/);
+    expect(html).toMatch(/class='pg-last'[^>]*disabled/);
+  });
+
+  it("does nothing when prev or first is clicked on page 1", async () => {
+    const all = manyRuns(3);
+    page.ctx.fetch = stubRunsFetch({ "/repos/demo": all });
+    page.ctx.render([ghostrail(all)]);
+    await page.ctx.refreshRuns();
+
+    let fetchCalls = 0;
+    page.ctx.fetch = async (url: string) => {
+      fetchCalls += 1;
+      return stubRunsFetch({ "/repos/demo": all })(url);
+    };
+    await page.ctx.prevRunPage("/repos/demo");
+    await page.ctx.firstRunPage("/repos/demo");
+    expect(fetchCalls).toBe(0);
+  });
+
+  it("steps back to page 1 with prev, and jumps straight to it with first", async () => {
+    const all = manyRuns(12);
+    page.ctx.fetch = stubRunsFetch({ "/repos/demo": all });
+    page.ctx.render([ghostrail(all.slice(0, 5))]);
+    await page.ctx.refreshRuns();
+    await page.ctx.nextRunPage("/repos/demo");
+    await page.ctx.nextRunPage("/repos/demo");
+    expect(page.html()).toContain("<span class='pos'>page 3 of 3</span>");
+
+    await page.ctx.prevRunPage("/repos/demo");
+    expect(page.html()).toContain("<span class='pos'>page 2 of 3</span>");
+
+    await page.ctx.firstRunPage("/repos/demo");
+    expect(page.html()).toContain("<span class='pos'>page 1 of 3</span>");
+    expect(page.html()).toContain("Run 0");
+  });
+
+  it("jumps to the real last page even when the total isn't known yet", async () => {
+    const all = manyRuns(13);
+    page.ctx.fetch = stubRunsFetch({ "/repos/demo": all });
+    page.ctx.render([ghostrail(all.slice(0, 5))]);
+
+    await page.ctx.lastRunPage("/repos/demo");
+    const html = page.html();
+    // 13 runs at 5 per page: 3 pages, the last holding runs 10-12.
+    expect(html).toContain("<span class='pos'>page 3 of 3</span>");
+    expect(html).toContain("Run 12");
+    expect(html).not.toContain("Run 0");
+  });
+
+  it("changes the page size, refetches, and returns to page 1", async () => {
+    const all = manyRuns(12);
+    page.ctx.fetch = stubRunsFetch({ "/repos/demo": all });
+    page.ctx.render([ghostrail(all.slice(0, 5))]);
+    await page.ctx.nextRunPage("/repos/demo");
+    expect(page.html()).toContain("<span class='pos'>page 2");
+
+    await page.ctx.changeRunPageSize("/repos/demo", 10);
+    const html = page.html();
+    expect(html).toContain("<span class='pos'>page 1 of 2</span>");
+    expect(html).toContain("Run 0");
+    expect(html).toContain("Run 9");
+    expect(html).not.toContain("Run 10");
+    expect(html).toContain("<option value='10' selected>10</option>");
+  });
+
+  it("clamps a page stranded past the real end back onto the last real page", async () => {
+    const all = manyRuns(10);
+    page.ctx.fetch = stubRunsFetch({ "/repos/demo": all });
+    page.ctx.render([ghostrail(all.slice(0, 5))]);
+    await page.ctx.nextRunPage("/repos/demo");
+    expect(page.html()).toContain("<span class='pos'>page 2 of 2</span>");
+
+    // The runs that anchored page 2 are pruned out from under it before the
+    // page's next poll — the pager must not get stuck on an empty page 2
+    // while still claiming there is more.
+    all.length = 3;
+    await page.ctx.refreshRuns();
+    const html = page.html();
+    expect(html).toContain("<span class='pos'>page 1 of 1</span>");
+    expect(html).toContain("Run 0");
+    expect(html).toContain("Run 2");
+    expect(html).not.toContain("Run 5");
+  });
+
+  it("paginates two ghostrails independently", async () => {
+    const alphaRuns = manyRuns(8).map((r) => ({
+      ...r,
+      itemId: `A-${r.itemId}`,
+      title: `alpha ${r.title}`,
+    }));
+    const betaRuns = manyRuns(3).map((r) => ({
+      ...r,
+      itemId: `B-${r.itemId}`,
+      title: `beta ${r.title}`,
+    }));
+    page.ctx.fetch = stubRunsFetch({ "/repos/alpha": alphaRuns, "/repos/beta": betaRuns });
+    page.ctx.render([
+      ghostrail(alphaRuns.slice(0, 5), { name: "alpha", path: "/repos/alpha" }),
+      ghostrail(betaRuns, { name: "beta", path: "/repos/beta" }),
+    ]);
+    await page.ctx.refreshRuns();
+    await page.ctx.nextRunPage("/repos/alpha");
+
+    const html = page.html();
+    expect(html).toContain("alpha Run 5");
+    expect(html).not.toContain("alpha Run 0");
+    // beta has only 3 runs on its one page: untouched by alpha's navigation.
+    expect(html).toContain("beta Run 0");
+    expect(html).toContain("beta Run 2");
+  });
+
+  it("does not cache a non-ok /api/runs response, and clamps nothing on it", async () => {
+    page.ctx.render([ghostrail([row()])]);
+    page.ctx.fetch = async () => ({ ok: false, json: async () => ({ error: "internal error" }) });
+    await page.ctx.refreshRuns();
+    const runsData = vm.runInContext("runsData", page.ctx) as Map<string, unknown>;
+    expect(runsData.has("/repos/demo")).toBe(false);
   });
 });
 
