@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { constants } from "node:os";
 import process from "node:process";
 import type { ExecOptions, ExecResult, LogLine } from "./types.js";
 
@@ -19,11 +20,32 @@ export function splitStream(pending: string, chunk: string): { lines: string[]; 
   return { lines, pending: rest };
 }
 
+/** Said on stderr when a signal killed the command, which otherwise says nothing. */
+export const KILLED_BY_SIGNAL = "process was killed by signal";
+
+/**
+ * The shell's convention for a signal death, `128 + signum`, so a SIGKILL reads
+ * as 137 exactly as `docker exec` and a shell already report it. Falls back to
+ * 128 for a name Node reports but this platform does not number.
+ */
+function exitCodeForSignal(signal: NodeJS.Signals): number {
+  const number = constants.signals[signal];
+  return typeof number === "number" ? 128 + number : 128;
+}
+
 /**
  * Spawn a command, collect its output, and resolve an {@link ExecResult}.
  * Never rejects: a spawn error resolves with a non-zero exit code and the error
  * text on stderr. If `onLog` is given, each complete output line is delivered as
  * it arrives. A `timeoutMs` kills the process and sets `timedOut`.
+ *
+ * A process killed by a signal resolves with the shell's `128 + signum`, the
+ * signal's name in `signal`, and a line saying so on stderr. Reading Node's
+ * `code: null` as a clean 0 made a killed process indistinguishable from one
+ * that exited quietly having printed nothing, which is exactly how a buffered
+ * `claude --output-format json` looks when it dies mid-run: the agent adapter
+ * then classified a dead run as a deliberate noop and parked the item on a
+ * human instead of retrying it (TJ-1700).
  */
 export function spawnCollect(
   command: readonly string[],
@@ -89,7 +111,7 @@ export function spawnCollect(
           }, options.timeoutMs)
         : undefined;
 
-    const finish = (exitCode: number) => {
+    const finish = (exitCode: number, signal?: string) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
@@ -98,13 +120,30 @@ export function spawnCollect(
           if (pending[which].length > 0) options.onLog({ stream: which, text: pending[which] });
         }
       }
-      resolve({ exitCode, stdout, stderr, durationMs: Date.now() - start, timedOut });
+      resolve({
+        exitCode,
+        stdout,
+        stderr,
+        durationMs: Date.now() - start,
+        timedOut,
+        ...(signal === undefined ? {} : { signal }),
+      });
     };
 
     child.on("error", (error) => {
       stderr += `${error instanceof Error ? error.message : String(error)}\n`;
       finish(127);
     });
-    child.on("close", (code) => finish(timedOut ? 124 : (code ?? 0)));
+    child.on("close", (code, signal) => {
+      // A timeout is this function's own kill, and already has its own report.
+      if (timedOut) return finish(124);
+      if (signal !== null) {
+        // Both streams are usually empty here, so without a word on stderr the
+        // failure would be reported with no reason at all.
+        stderr += `${KILLED_BY_SIGNAL} ${signal}\n`;
+        return finish(exitCodeForSignal(signal), signal);
+      }
+      finish(code ?? 0);
+    });
   });
 }

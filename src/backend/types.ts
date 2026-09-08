@@ -83,6 +83,15 @@ export interface ExecResult {
   durationMs: number;
   /** True when the command was killed for exceeding `timeoutMs`. */
   timedOut: boolean;
+  /**
+   * The signal that killed the command, when one did (`"SIGKILL"`, ...).
+   *
+   * A signal death is not a clean exit, and it usually leaves both streams
+   * empty, so without this the caller cannot tell it apart from a command that
+   * exited quietly having printed nothing. Absent on every normal exit,
+   * including a timeout, which reports `timedOut` instead.
+   */
+  signal?: string;
 }
 
 /** One line of streamed command output. */
