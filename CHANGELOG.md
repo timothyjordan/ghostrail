@@ -4,9 +4,28 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.23.0] - 2026-09-07
 
 ### Added
+
+- **`ghostrail watch --self-update-restart`.** A long-running `watch` used to
+  keep running the version it started with until someone noticed it was stale,
+  stopped it by hand, updated, and restarted it with whatever flags the original
+  invocation had. That is easy to forget on an unattended machine and easy to
+  get wrong from memory. With the flag, `watch` checks whether the registry
+  publishes a newer version, and if so updates and relaunches itself with the
+  same `watch` arguments. It never updates mid-tick: killing the process while
+  an agent run, a gate, or a publish is in flight would abandon that work
+  exactly as a crash would (TJ-1655).
+
+- **A pre-alpha notice on the CLI and both boards.** The README has carried a
+  "Status: pre-alpha" callout since the first commit, but npm is public and
+  someone can arrive from a search or an `npx` one-liner without ever opening
+  it. `STABILITY_NOTICE` in `src/version.ts` is now the single source of that
+  one sentence, printed by `ghostrail install` and `ghostrail init` and rendered
+  on the board and the dashboard, so the wording cannot drift between surfaces.
+  Nothing refuses to run and nothing asks for confirmation: it is a notice, not
+  a gate (TJ-1595).
 
 - **Recurring issues, tagged with a hashtag.** An issue whose title or
   description carries `#daily`, `#weekly`, `#monthly`, or `#every-<n><h|d|w>`
