@@ -4,7 +4,23 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.24.0] - 2026-09-08
+
+### Added
+
+- **Pagination for a ghostrail's run table on the dashboard.** Each
+  ghostrail's section on `ghostrail dashboard` was capped at its five most
+  recent runs with no way to see anything older short of the single-run
+  review mode. `GET /api/runs` gains optional `page` and `pageSize` query
+  parameters (1-indexed, defaulting to page 1 and 5 runs per page, clamped to
+  a generous upper bound) and a `total` field reporting the ghostrail's full
+  run count; sent with neither parameter, the route's existing unsliced
+  contract is unchanged, so the review page's own fetches are unaffected.
+  The run table now shows a pagination bar with first/back/forward/last
+  controls, a "page X of Y" readout, and a page-size dropdown (5 through 30),
+  independent per ghostrail, surviving the dashboard's 10-second poll and
+  clamping back onto the real last page if a stale page number runs past the
+  end (TJ-1697).
 
 ### Fixed
 
