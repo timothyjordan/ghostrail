@@ -4,6 +4,33 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A signal-killed agent run was reported as a clean exit, and parked as a
+  noop.** `spawnCollect` read Node's `code: null` on the `close` event as exit
+  0, discarding the `signal` argument beside it. A process killed by a signal
+  was therefore indistinguishable from one that exited quietly having printed
+  nothing, which is exactly how `claude --output-format json` looks when it dies
+  mid-run: it buffers its whole envelope to the end, so the streams are empty.
+  The agent adapter read exit 0 with no result document and no output as a
+  deliberate `noop`, and the noop path hands the item to a human and
+  deliberately does not reset it, so a dead run was parked permanently wearing a
+  message that read like a considered decision (TJ-1700).
+
+  A signal death now reports the shell's `128 + signum`, so a SIGKILL reads as
+  137 exactly as `docker exec` and a shell already report it, names the signal
+  in a new `signal` field on the exec result, and writes a line to stderr saying
+  so, since both streams are otherwise empty and the failure would be reported
+  with no reason at all. The agent counts it against the **transient**
+  allowance, so the item is retried with backoff rather than parked: nothing
+  about the change it was making is known to be wrong. A timeout still reports
+  124 with `timedOut`, and clean and non-zero exits are unchanged.
+
+  Found investigating why a factory item came back as a noop after 153 seconds
+  of real work, having reported no cost.
+
 ## [0.23.0] - 2026-09-07
 
 ### Added

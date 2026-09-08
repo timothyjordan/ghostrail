@@ -164,6 +164,11 @@ export class ClaudeCodeAgent implements Agent {
         ...spend,
         status: "failed",
         error: describeAgentFailure(run.exitCode, run.stdout, run.stderr),
+        // A signal killed the agent from outside: nothing about the change it
+        // was making is known to be wrong, so this counts against the transient
+        // allowance and is retried, not against the one a bad change spends
+        // (TJ-1700).
+        ...(run.signal === undefined ? {} : { transient: true }),
       };
     }
     // A clean exit with no result document. This is still a noop, because
