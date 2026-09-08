@@ -252,6 +252,9 @@ export function buildReleaseDeps(
     baseBranch: config.factory.baseBranch,
     events: new FileStore(ctx.stateDir),
     stateDir: ctx.stateDir,
+    // The same image the fix loop runs in. Omitted, the container backend uses
+    // its own default, which carries no git and no agent (TJ-1711).
+    ...(config.backend.image === undefined ? {} : { image: config.backend.image }),
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
   };
