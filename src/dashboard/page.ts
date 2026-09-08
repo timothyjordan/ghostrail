@@ -52,6 +52,10 @@ export const DASHBOARD_PAGE_HTML = `<!doctype html>
   .merge-row { display: flex; align-items: center; gap: .5rem; }
   .merge-btn { font: inherit; }
   .merge-status { font-size: .85em; opacity: .8; }
+  .pager { display: flex; align-items: center; gap: .5rem; margin-top: .5rem; font-size: .85em; }
+  .pager button { font: inherit; }
+  .pager-pos { opacity: .7; }
+  .page-size { font: inherit; margin-left: auto; }
 </style>
 <h1>ghostrails</h1>
 <p class="sub">The checkbox is what <code>ghostrail start</code> should bring up. The pill beside it is what is running right now.</p>
@@ -78,6 +82,111 @@ const expanded = new Set();
 const prStatus = new Map();
 const rowKey = (path, runId) => JSON.stringify([path, runId]);
 let latest = [];
+
+// Pagination (TJ-1697). One entry per ghostrail path, outside render() so the
+// dashboard's 10s poll does not reset a section's page mid-browse, the same
+// way \`expanded\` and \`prStatus\` already survive it.
+const DEFAULT_PAGE_SIZE = 5;
+const PAGE_SIZES = [5, 10, 15, 20, 25, 30];
+const paging = new Map();
+
+/**
+ * A section's current page: which rows to show, and whether prev/next make
+ * sense. The default page (page 0, page size 5) always reads straight off
+ * the listing's own \`runs\` — never a fetch — so the common case (nobody has
+ * paginated) costs nothing extra and stays live on every poll.
+ */
+function pagerState(g) {
+  const st = paging.get(g.path);
+  if (!st || (st.page === 0 && st.pageSize === DEFAULT_PAGE_SIZE)) {
+    // Still shows the listing's own five rows (never a fetch just to render
+    // the default page), but if an earlier pagination already learned the
+    // real total, use it instead of guessing — otherwise a ghostrail with
+    // exactly five runs would show "next" as perpetually maybe-enabled.
+    const knownTotal = st && st.full ? st.full.length : null;
+    return {
+      rows: g.runs,
+      page: 0,
+      pageSize: DEFAULT_PAGE_SIZE,
+      total: knownTotal,
+      hasPrev: false,
+      // The listing only ever hands back DEFAULT_PAGE_SIZE rows, so a full
+      // page might be hiding more; a short page is provably everything.
+      hasNext: knownTotal !== null ? knownTotal > DEFAULT_PAGE_SIZE : g.runs.length === DEFAULT_PAGE_SIZE,
+    };
+  }
+  const full = st.full || [];
+  const totalPages = Math.max(1, Math.ceil(full.length / st.pageSize));
+  const page = Math.min(st.page, totalPages - 1);
+  const start = page * st.pageSize;
+  return {
+    rows: full.slice(start, start + st.pageSize),
+    page,
+    pageSize: st.pageSize,
+    total: full.length,
+    hasPrev: page > 0,
+    hasNext: page < totalPages - 1,
+  };
+}
+
+/** The one ghostrail's whole run history, fetched once and cached. */
+async function ensureFullRuns(path) {
+  const st = paging.get(path) || { page: 0, pageSize: DEFAULT_PAGE_SIZE, full: null };
+  if (!st.full) {
+    try {
+      const res = await fetch(api("/api/runs?path=" + enc(path)));
+      const data = await res.json();
+      st.full = data.runs || [];
+    } catch {
+      st.full = [];
+    }
+  }
+  paging.set(path, st);
+  return st;
+}
+
+async function goToPage(path, action) {
+  const st = await ensureFullRuns(path);
+  const totalPages = Math.max(1, Math.ceil(st.full.length / st.pageSize));
+  if (action === "first") st.page = 0;
+  else if (action === "prev") st.page = Math.max(0, st.page - 1);
+  else if (action === "next") st.page = Math.min(totalPages - 1, st.page + 1);
+  else if (action === "last") st.page = totalPages - 1;
+  paging.set(path, st);
+  render(latest);
+}
+
+async function setPageSize(path, size) {
+  const st = await ensureFullRuns(path);
+  st.pageSize = size;
+  st.page = 0;
+  paging.set(path, st);
+  render(latest);
+}
+
+function pagerHtml(g) {
+  const s = pagerState(g);
+  const start = s.rows.length === 0 ? 0 : s.page * s.pageSize + 1;
+  const end = start + s.rows.length - 1;
+  const pos = s.total !== null
+    ? esc(start) + "-" + esc(end) + " of " + esc(s.total)
+    : esc(start) + "-" + esc(end);
+  const dis = (disabled) => (disabled ? " disabled" : "");
+  const btn = (action, label, disabled) =>
+    "<button class='pager-btn' type='button' data-path='" + esc(g.path) +
+    "' data-action='" + action + "'" + dis(disabled) + ">" + label + "</button>";
+  return "<div class='pager'>" +
+    btn("first", "«", !s.hasPrev) +
+    btn("prev", "‹", !s.hasPrev) +
+    "<span class='pager-pos'>" + pos + "</span>" +
+    btn("next", "›", !s.hasNext) +
+    btn("last", "»", !s.hasNext) +
+    "<select class='page-size' data-path='" + esc(g.path) + "'>" +
+    PAGE_SIZES.map((n) =>
+      "<option value='" + n + "'" + (n === s.pageSize ? " selected" : "") + ">" + n + "</option>"
+    ).join("") +
+    "</select></div>";
+}
 
 function fmtWhen(ts) {
   return ts ? new Date(ts).toLocaleString() : "";
@@ -173,7 +282,8 @@ function runsHtml(g, gi) {
   if (!g.runs.length) {
     return "<p class='none'>" + (g.health === "ok" ? "no runs yet" : esc(g.health)) + "</p>";
   }
-  const body = g.runs.map((r, ri) => {
+  const rows = pagerState(g).rows;
+  const body = rows.map((r, ri) => {
     const open = expanded.has(rowKey(g.path, r.runId));
     const gate = (r.gate || []).map((s) => (s.exitCode === 0 ? "✓" : "✗")).join("");
     const pr = r.prUrl
@@ -196,7 +306,7 @@ function runsHtml(g, gi) {
   }).join("");
   return "<table class=runs><thead><tr><th></th><th>Run</th><th>Item</th><th>State</th>" +
     "<th>Backend</th><th>Gate</th><th>PR</th><th>When</th></tr></thead><tbody>" +
-    body + "</tbody></table>";
+    body + "</tbody></table>" + pagerHtml(g);
 }
 
 function render(ghostrails) {
@@ -221,7 +331,9 @@ function render(ghostrails) {
 async function refreshPrStatus() {
   const wanted = [];
   for (const g of latest) {
-    for (const r of g.runs) {
+    // The rows currently on screen for this section, not just the listing's
+    // five: a run expanded on a paginated page needs its status polled too.
+    for (const r of pagerState(g).rows) {
       const k = rowKey(g.path, r.runId);
       if (r.prNumber !== undefined && expanded.has(k)) wanted.push([k, g.path, r.runId]);
     }
@@ -277,11 +389,20 @@ list.addEventListener("click", (e) => {
     return;
   }
   const mergeBtn = e.target.closest(".merge-btn");
-  if (mergeBtn) postMerge(mergeBtn.dataset.path, mergeBtn.dataset.run, mergeBtn);
+  if (mergeBtn) {
+    postMerge(mergeBtn.dataset.path, mergeBtn.dataset.run, mergeBtn);
+    return;
+  }
+  const pagerBtn = e.target.closest(".pager-btn");
+  if (pagerBtn && !pagerBtn.disabled) goToPage(pagerBtn.dataset.path, pagerBtn.dataset.action);
 });
 
 list.addEventListener("change", async (e) => {
   const t = e.target;
+  if (t.matches("select.page-size")) {
+    setPageSize(t.dataset.path, Number(t.value));
+    return;
+  }
   if (!t.matches("input[type=checkbox]")) return;
   try {
     const res = await fetch(api("/api/watch"), {

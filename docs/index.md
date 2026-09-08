@@ -126,14 +126,23 @@ trigger comment a human typing that phrase would, so the next `ghostrail
 respond` (or `watch`) tick does the actual conflict resolution and merge; the
 button itself never merges anything.
 
+Each ghostrail section's summary table also has its own pagination controls:
+first page, previous page, next page, last page, and a page-size dropdown (5,
+10, 15, 20, 25, or 30 — 5 is the default, matching what the table shows before
+any of this is touched). The default page costs nothing extra; the first time
+a section pages past it, the dashboard fetches that one ghostrail's whole run
+history once and pages through it in memory from there, the same
+fetch-once-then-step approach review mode below already uses.
+
 ## Review mode
 
 Each ghostrail's header line on the dashboard has a "review" link, which opens
 one ghostrail's runs one at a time (`/review?path=<ghostrail path>`) with Prev
 and Next to step through its whole history, not just the five most recent runs
-the summary table shows. It is scoped to the one ghostrail it was opened from;
-there is no cross-ghostrail review feed. Each run's full detail, including the
-merge button, is the same information the twirl-down panel shows.
+the summary table shows by default. It is scoped to the one ghostrail it was
+opened from; there is no cross-ghostrail review feed. Each run's full detail,
+including the merge button, is the same information the twirl-down panel
+shows.
 
 ## Running the tests
 

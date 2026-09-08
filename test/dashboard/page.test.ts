@@ -20,27 +20,53 @@ import { IN_PROGRESS_STATE } from "../../src/store/index.js";
 interface PageContext {
   render(ghostrails: unknown[]): void;
   toggle(path: string, runId: string, buttonId: string): void;
+  goToPage(path: string, action: "first" | "prev" | "next" | "last"): Promise<void>;
+  setPageSize(path: string, size: number): Promise<void>;
 }
 
-function loadPage(): { ctx: PageContext & vm.Context; html: () => string } {
+/**
+ * `runsByPath` stubs `GET /api/runs?path=<path>`, the fetch pagination makes
+ * the first time a section pages off its default view (TJ-1697). Omitted for
+ * a path, it answers with no runs, matching a ghostrail nothing paginated.
+ */
+function loadPage(runsByPath: Record<string, unknown[]> = {}): {
+  ctx: PageContext & vm.Context;
+  html: () => string;
+  fetchCalls: string[];
+} {
   const script = /<script>([\s\S]*?)<\/script>/.exec(DASHBOARD_PAGE_HTML)?.[1];
   if (script === undefined) throw new Error("the page has no script block");
 
   // Only what the script touches. `focus` matters: the page moves focus back to
   // the twirl it re-rendered away, and a stub without it throws.
   const listEl = { innerHTML: "", addEventListener: () => {}, focus: () => {} };
+  const fetchCalls: string[] = [];
   const ctx = vm.createContext({
     location: { search: "" },
     URLSearchParams,
     document: { getElementById: () => listEl },
     // The page loads on script end; answer with an empty registry so the
     // constructed state under test is only what the test renders.
-    fetch: async () => ({ ok: true, json: async () => ({ ghostrails: [] }) }),
+    fetch: async (url: string) => {
+      fetchCalls.push(url);
+      if (url.startsWith("/api/runs")) {
+        const path = new URL(url, "http://x").searchParams.get("path") ?? "";
+        return { ok: true, json: async () => ({ name: path, path, runs: runsByPath[path] ?? [] }) };
+      }
+      // The script's own load() fires an /api/ghostrails request as soon as
+      // it runs, unprompted by any test. Left resolving with an empty
+      // registry (as before pagination existed), an `await` anywhere in a
+      // test gives that pending promise a turn, and it repaints over
+      // whatever the test just rendered with "No ghostrails registered".
+      // Every test here drives `render`/`goToPage`/`setPageSize` directly, so
+      // nothing needs that request to ever resolve.
+      return new Promise(() => {});
+    },
     setInterval: () => {},
     alert: () => {},
   });
   vm.runInContext(script, ctx);
-  return { ctx: ctx as PageContext & vm.Context, html: () => listEl.innerHTML };
+  return { ctx: ctx as PageContext & vm.Context, html: () => listEl.innerHTML, fetchCalls };
 }
 
 const HASH = "a".repeat(64);
@@ -77,16 +103,21 @@ function row(partial: Partial<RunRow> = {}): RunRow {
   };
 }
 
-function ghostrail(runs: RunRow[]) {
+function ghostrail(runs: RunRow[], path = "/repos/demo") {
   return {
     name: "demo",
-    path: "/repos/demo",
+    path,
     watch: true,
     added: "2026-01-01",
     health: "ok",
     state: "active",
     runs,
   };
+}
+
+/** `count` distinct rows, newest (index 0) first, for pagination fixtures. */
+function manyRuns(count: number): RunRow[] {
+  return Array.from({ length: count }, (_, i) => row({ runId: `run-${i}`, title: `Run ${i}` }));
 }
 
 describe("the dashboard page", () => {
@@ -270,6 +301,173 @@ describe("the dashboard page", () => {
     expect(page.html()).toContain("No ghostrails registered");
     page.ctx.render([ghostrail([])]);
     expect(page.html()).toContain("no runs yet");
+  });
+});
+
+/**
+ * Pagination controls on each ghostrail section (TJ-1697).
+ *
+ * Claims come from `specs/dashboard-run-pagination.spec.md`: the default page
+ * renders from the listing with no fetch, paging off it fetches the whole
+ * history once and caches it, prev/first are disabled on the first page,
+ * next/last are disabled once the section is known to be on its last page
+ * (a heuristic before the fetch, exact after), and paging state survives a
+ * re-render the way `expanded` already does.
+ */
+describe("the dashboard page's pagination", () => {
+  it("shows no pagination controls for a ghostrail with no runs", () => {
+    const page = loadPage();
+    page.ctx.render([ghostrail([])]);
+    expect(page.html()).not.toContain("pager");
+  });
+
+  it("renders a page-size dropdown with 5, 10, 15, 20, 25, 30, defaulting to 5", () => {
+    const page = loadPage();
+    page.ctx.render([ghostrail(manyRuns(5).slice(0, 5))]);
+    const html = page.html();
+    expect(html).toContain("class='page-size'");
+    for (const size of [5, 10, 15, 20, 25, 30]) {
+      expect(html).toContain(`<option value='${size}'`);
+    }
+    expect(html).toContain("<option value='5' selected>");
+  });
+
+  it("disables prev and first on the default page, with no fetch", () => {
+    const page = loadPage();
+    page.ctx.render([ghostrail(manyRuns(5))]);
+    const html = page.html();
+    expect(html).toMatch(/data-action='first' disabled/);
+    expect(html).toMatch(/data-action='prev' disabled/);
+    expect(page.fetchCalls.filter((u) => u.startsWith("/api/runs?path="))).toEqual([]);
+  });
+
+  it("disables next and last when the ghostrail has fewer runs than a full page", () => {
+    const page = loadPage();
+    page.ctx.render([ghostrail(manyRuns(3))]);
+    const html = page.html();
+    expect(html).toMatch(/data-action='next' disabled/);
+    expect(html).toMatch(/data-action='last' disabled/);
+    expect(html).toContain("1-3");
+  });
+
+  it("enables next and last when a full page might be hiding more, before any fetch", () => {
+    const page = loadPage();
+    page.ctx.render([ghostrail(manyRuns(5))]);
+    const html = page.html();
+    expect(html).not.toMatch(/data-action='next' disabled/);
+    expect(html).not.toMatch(/data-action='last' disabled/);
+  });
+
+  it("fetches the whole history once and shows the next page", async () => {
+    const path = "/repos/demo";
+    const all = manyRuns(12);
+    const page = loadPage({ [path]: all });
+    page.ctx.render([ghostrail(all.slice(0, 5), path)]);
+
+    await page.ctx.goToPage(path, "next");
+    const html = page.html();
+
+    expect(page.fetchCalls.some((u) => u.startsWith("/api/runs?path="))).toBe(true);
+    expect(html).toContain("Run 5");
+    expect(html).toContain("Run 9");
+    expect(html).not.toContain("Run 0<");
+    expect(html).toContain("6-10 of 12");
+    // prev/first are live again now that the section knows its history.
+    expect(html).not.toMatch(/data-action='prev' disabled/);
+    expect(html).not.toMatch(/data-action='first' disabled/);
+  });
+
+  it("jumps to the last page, disabling next and last there", async () => {
+    const path = "/repos/demo";
+    const all = manyRuns(12);
+    const page = loadPage({ [path]: all });
+    page.ctx.render([ghostrail(all.slice(0, 5), path)]);
+
+    await page.ctx.goToPage(path, "last");
+    const html = page.html();
+
+    expect(html).toContain("Run 10");
+    expect(html).toContain("Run 11");
+    expect(html).toContain("11-12 of 12");
+    expect(html).toMatch(/data-action='next' disabled/);
+    expect(html).toMatch(/data-action='last' disabled/);
+  });
+
+  it("changes the page size, resetting to the first page of the new size", async () => {
+    const path = "/repos/demo";
+    const all = manyRuns(12);
+    const page = loadPage({ [path]: all });
+    page.ctx.render([ghostrail(all.slice(0, 5), path)]);
+
+    await page.ctx.setPageSize(path, 10);
+    const html = page.html();
+
+    expect(html).toContain("Run 0");
+    expect(html).toContain("Run 9");
+    expect(html).not.toContain("Run 10<");
+    expect(html).toContain("1-10 of 12");
+    expect(html).toContain("<option value='10' selected>");
+  });
+
+  it("fetches only once across several page moves", async () => {
+    const path = "/repos/demo";
+    const all = manyRuns(12);
+    const page = loadPage({ [path]: all });
+    page.ctx.render([ghostrail(all.slice(0, 5), path)]);
+
+    await page.ctx.goToPage(path, "next");
+    await page.ctx.goToPage(path, "next");
+    await page.ctx.goToPage(path, "prev");
+
+    const runsFetches = page.fetchCalls.filter((u) => u.startsWith("/api/runs?path="));
+    expect(runsFetches).toHaveLength(1);
+  });
+
+  it("keeps a section's page across a re-render, the same way expanded rows survive one", async () => {
+    const path = "/repos/demo";
+    const all = manyRuns(12);
+    const page = loadPage({ [path]: all });
+    page.ctx.render([ghostrail(all.slice(0, 5), path)]);
+    await page.ctx.goToPage(path, "next");
+
+    // A poll re-render with a fresh listing snapshot (as the 10s interval sends).
+    page.ctx.render([ghostrail(all.slice(0, 5), path)]);
+    const html = page.html();
+    expect(html).toContain("Run 5");
+    expect(html).toContain("6-10 of 12");
+  });
+
+  it("renders the listing's own runs again once paged back to the default page", async () => {
+    const path = "/repos/demo";
+    const all = manyRuns(12);
+    const page = loadPage({ [path]: all });
+    page.ctx.render([ghostrail(all.slice(0, 5), path)]);
+    await page.ctx.goToPage(path, "next");
+
+    // A newer run has since appeared at the front of the live listing.
+    const freshest = row({ runId: "run-new", title: "Run new" });
+    page.ctx.render([ghostrail([freshest, ...all.slice(0, 4)], path)]);
+    await page.ctx.setPageSize(path, 5);
+    const html = page.html();
+
+    expect(html).toContain("Run new");
+  });
+
+  it("keeps an exact disabled next/last after paging for a ghostrail with exactly a full page", async () => {
+    const path = "/repos/demo";
+    const five = manyRuns(5);
+    const page = loadPage({ [path]: five });
+    page.ctx.render([ghostrail(five, path)]);
+
+    // Clamps back to the one and only page, but the fetch it triggered now
+    // knows the true total, so next/last read as exhausted rather than
+    // reverting to "maybe more".
+    await page.ctx.goToPage(path, "next");
+    const html = page.html();
+
+    expect(html).toContain("1-5 of 5");
+    expect(html).toMatch(/data-action='next' disabled/);
+    expect(html).toMatch(/data-action='last' disabled/);
   });
 });
 
