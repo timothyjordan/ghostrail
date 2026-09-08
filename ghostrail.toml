@@ -5,6 +5,12 @@
 [factory]
 name = "ghostrail"
 base_branch = "main"
+# Clone from GitHub each run rather than from whatever local checkout the
+# service happens to sit in. Without this, `create` mode branches from that
+# checkout's `main`, and a checkout nobody has fetched in a while silently
+# produces PRs against a stale base (TJ-1703). The repo is private; the clone
+# authenticates from the forwarded GH_TOKEN and persists no token in `origin`.
+source = "https://github.com/timothyjordan/ghostrail.git"
 
 [source]
 kind = "linear"
