@@ -66,6 +66,13 @@ export interface ReleaseDeps {
   agent: Agent;
   /** The branch a release lands on directly, e.g. "main". */
   baseBranch: string;
+  /**
+   * The configured container image, carried through to the workspace this pass
+   * provisions. Without it the container backend falls back to its own default
+   * (`alpine:3`), which has no git, no node, and no claude, so every release
+   * run died on the first command it ran (TJ-1711).
+   */
+  image?: string;
   /** Host path to the composed Claude profile, staged into the workspace. */
   claudeProfileDir?: string;
   logger?: Logger;
@@ -126,6 +133,9 @@ async function runRelease(
       baseBranch: deps.baseBranch,
       branch: deps.baseBranch,
       mode: "attach",
+      // The configured image, not the backend's default: this pass runs git and
+      // the agent inside the workspace and the default has neither (TJ-1711).
+      ...(deps.image === undefined ? {} : { image: deps.image }),
       ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
     });
     await emitEvent(deps.events, {

@@ -4,6 +4,29 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Every release run on a container backend died the moment the agent
+  started.** `runRelease` provisioned its workspace without naming an image, so
+  the container backend substituted its own default of `alpine:3`. That image
+  satisfies the backend's contract with a shell alone: it carries no git, no
+  node, and no claude, so the first `docker exec claude ...` exited 127 with
+  `exec: "claude": executable file not found in $PATH` (TJ-1711).
+
+  This is the same defect fixed for the respond pass in TJ-1680. `ReleaseDeps`
+  now carries an `image`, set from `config.backend.image` in
+  `buildReleaseDeps` and passed through to `provision`, so a release runs in
+  the same image the fix loop does. A config that names no image still sends no
+  `image` key at all, leaving a backend that needs none (`local-worktree`) to
+  decide for itself. Release was the last pass provisioning the default; triage
+  and the fix loop already read the configured image.
+
+  Found investigating run `058b519e`, a "cut a release" that failed three
+  minutes in while ordinary factory runs against the same configured image the
+  same day finished green.
+
 ## [0.23.1] - 2026-09-08
 
 ### Fixed
