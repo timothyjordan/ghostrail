@@ -1,0 +1,247 @@
+{
+  "schemaVersion": 1,
+  "reporigVersion": "0.1.3",
+  "updatedAt": "2026-12-04T21:02:25.053Z",
+  "evaluatedUpgrades": [
+    "2026-11-13-decouple-testbotpro",
+    "2026-11-13-neutral-no-em-dashes",
+    "2026-11-13-universal-harnesses",
+    "signal:ci-provider:github-actions",
+    "signal:command:build:pnpm build",
+    "signal:command:install:pnpm install",
+    "signal:command:lint:pnpm lint",
+    "signal:command:testUnit:pnpm test:unit",
+    "signal:command:typecheck:pnpm typecheck",
+    "signal:curated-skill:addyosmani/web-quality-skills",
+    "signal:curated-skill:blader/humanizer",
+    "signal:curated-skill:cloudflare/security-audit-skill",
+    "signal:curated-skill:currents-dev/playwright-best-practices-skill",
+    "signal:curated-skill:timothyjordan/a14y",
+    "signal:curated-skill:trailofbits/skills#appsec",
+    "signal:curated-skill:vercel-labs/agent-skills#writing-guidelines",
+    "signal:playwright-e2e"
+  ],
+  "project": {
+    "name": "ghostrail",
+    "description": "Open source software factory for coding agents. Config-driven loops, pluggable isolation backends, human merge gate.",
+    "packageManager": "pnpm",
+    "commands": {
+      "install": "pnpm install",
+      "dev": null,
+      "build": "pnpm build",
+      "lint": "pnpm lint",
+      "typecheck": "pnpm typecheck",
+      "testUnit": "pnpm test:unit",
+      "testE2e": "pnpm test:e2e"
+    }
+  },
+  "harnesses": [],
+  "customHarnesses": [],
+  "sdlc": {
+    "preset": "adversarial-zero-trust",
+    "intentPlanning": "spec-and-plan",
+    "verificationOracle": "adversarial-spec-oracle",
+    "e2eTool": "playwright",
+    "commitCadence": "per-task",
+    "pushCadence": "when-all-tasks-complete",
+    "prGate": "custom",
+    "prGateCustom": "Push feature branch when automated checks pass, open a PR, monitor CI and roborev, fix any issues that come up, and provide verification and testing steps once CI and roborev are green",
+    "mergeGate": "explicit-user-approval",
+    "issueCadence": "all-work",
+    "autonomy": {
+      "askFirst": [
+        "new-dependencies",
+        "existing-migrations-and-contracts",
+        "ci-and-deploy-configs",
+        "other-repositories"
+      ],
+      "never": [
+        "secrets-and-env-files",
+        "hand-edit-lockfiles-or-generated",
+        "weaken-spec-tests-without-triage",
+        "commit-or-force-push-main"
+      ],
+      "protectedPaths": []
+    },
+    "writingStyle": {
+      "plainEnglish": true,
+      "noEmDashes": true
+    }
+  },
+  "providers": {
+    "source": {
+      "id": "github",
+      "customName": null,
+      "notes": null
+    },
+    "issues": {
+      "id": "linear",
+      "customName": null,
+      "notes": null,
+      "projectHint": "ghostrail",
+      "includeCliFallback": true
+    },
+    "ci": {
+      "id": "github-actions",
+      "customName": null,
+      "notes": null
+    },
+    "specs": {
+      "id": "in-repo",
+      "customName": null,
+      "notes": null,
+      "specsDir": "specs",
+      "plansDir": "docs/superpowers/plans"
+    }
+  },
+  "skills": {
+    "packs": [
+      {
+        "source": "obra/superpowers",
+        "url": "https://github.com/obra/superpowers.git",
+        "kind": "spine",
+        "installedDirs": [
+          "brainstorming",
+          "diagnosing-superpowers",
+          "dispatching-parallel-agents",
+          "executing-plans",
+          "finishing-a-development-branch",
+          "receiving-code-review",
+          "requesting-code-review",
+          "subagent-driven-development",
+          "systematic-debugging",
+          "test-driven-development",
+          "using-git-worktrees",
+          "using-superpowers",
+          "verification-before-completion",
+          "writing-plans",
+          "writing-skills"
+        ],
+        "commitSha": "22f0b463e7a5e579904dd6211a520321035526f7",
+        "installedAt": "2026-12-04T20:41:22.907Z"
+      },
+      {
+        "source": "cloudflare/security-audit-skill",
+        "url": "https://github.com/cloudflare/security-audit-skill.git",
+        "kind": "verification",
+        "installedDirs": [
+          "security-audit"
+        ],
+        "commitSha": "c1c8a8c1471069fb0e188eeaff69b8e8db6564a8",
+        "installedAt": "2026-12-04T20:41:22.907Z"
+      },
+      {
+        "source": "trailofbits/skills#appsec",
+        "url": "https://github.com/trailofbits/skills.git",
+        "kind": "verification",
+        "installedDirs": [
+          "codeql",
+          "differential-review",
+          "fp-check",
+          "property-based-testing",
+          "sarif-parsing",
+          "semgrep",
+          "sharp-edges",
+          "spec-to-code-compliance",
+          "supply-chain-risk-auditor"
+        ],
+        "commitSha": "149d7b21f4067765b82e67029730b42d228ef4b4",
+        "installedAt": "2026-12-04T20:41:22.907Z"
+      },
+      {
+        "source": "blader/humanizer",
+        "url": "https://github.com/blader/humanizer.git",
+        "kind": "craft",
+        "installedDirs": [
+          "humanizer"
+        ],
+        "commitSha": "a32f24407364c74c812b43c15926d638bee1e072",
+        "installedAt": "2026-12-04T20:41:22.907Z"
+      },
+      {
+        "source": "pbakaus/impeccable",
+        "url": "https://github.com/pbakaus/impeccable.git",
+        "kind": "craft",
+        "installedDirs": [
+          "impeccable"
+        ],
+        "commitSha": "160d91b474822861cdc0613f3d5d65738c2d97ac",
+        "installedAt": "2026-12-04T20:41:22.907Z"
+      },
+      {
+        "source": "emilkowalski/skills",
+        "url": "https://github.com/emilkowalski/skills.git",
+        "kind": "craft",
+        "installedDirs": [
+          "animate",
+          "animate-expo",
+          "animation-performance",
+          "animation-vocabulary",
+          "apple-design",
+          "break-ui",
+          "choreograph",
+          "emil-design-eng",
+          "find-animation-opportunities",
+          "fix-layout-shift",
+          "gestures",
+          "improve-animations",
+          "learn-taste",
+          "mobile-native",
+          "pick-ui-library",
+          "prototype",
+          "remove-animations",
+          "review-animations",
+          "write-swift"
+        ],
+        "commitSha": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf",
+        "installedAt": "2026-12-04T20:41:22.907Z"
+      },
+      {
+        "source": "addyosmani/web-quality-skills",
+        "url": "https://github.com/addyosmani/web-quality-skills.git",
+        "kind": "verification",
+        "installedDirs": [
+          "accessibility",
+          "best-practices",
+          "core-web-vitals",
+          "performance",
+          "seo",
+          "web-quality-audit"
+        ],
+        "commitSha": "afa8da942115f2961fdbfa80807ea0b232ff6c00",
+        "installedAt": "2026-12-04T20:41:22.907Z"
+      },
+      {
+        "source": "timothyjordan/a14y",
+        "url": "https://github.com/timothyjordan/a14y.git",
+        "kind": "craft",
+        "installedDirs": [
+          "a14y"
+        ],
+        "commitSha": "5ef40ec923caa520d39c327a40b5ea871840470c",
+        "installedAt": "2026-12-04T20:41:22.907Z"
+      },
+      {
+        "source": "currents-dev/playwright-best-practices-skill",
+        "url": "https://github.com/currents-dev/playwright-best-practices-skill.git",
+        "kind": "verification",
+        "installedDirs": [
+          "playwright-best-practices"
+        ],
+        "commitSha": "0b75b5835a87de1fdd202ba965f3bc5a27738fdf",
+        "installedAt": "2026-12-04T20:41:22.907Z"
+      },
+      {
+        "source": "vercel-labs/agent-skills#writing-guidelines",
+        "url": "https://github.com/vercel-labs/agent-skills.git",
+        "kind": "craft",
+        "installedDirs": [
+          "writing-guidelines"
+        ],
+        "commitSha": "5a37a6329fbad3666c3207392a6a7c0110e92efb",
+        "installedAt": "2026-12-04T20:41:22.907Z"
+      }
+    ],
+    "spinePrecedence": null
+  }
+}
