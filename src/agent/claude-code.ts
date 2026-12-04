@@ -107,17 +107,19 @@ export class ClaudeCodeAgent implements Agent {
     // backend that stages a profile must report where it put it.
     const profileDir = workspace.profilePath ?? this.profileDir;
 
-    const template = await this.readPrompt(backend, workspace, agent.prompt);
+    const promptPath =
+      context.retryContext !== undefined && agent.retryPrompt !== undefined
+        ? agent.retryPrompt
+        : agent.prompt;
+    const template = await this.readPrompt(backend, workspace, promptPath);
     if (template === undefined) {
       const from =
-        this.promptSourceDir === undefined
-          ? agent.prompt
-          : join(this.promptSourceDir, agent.prompt);
+        this.promptSourceDir === undefined ? promptPath : join(this.promptSourceDir, promptPath);
       return { status: "failed", error: `could not read prompt file: ${from}` };
     }
 
     const args = buildClaudeArgs({
-      prompt: renderPrompt(template, item),
+      prompt: renderPrompt(template, item, context.retryContext),
       allowedTools: agent.allowedTools,
       addDir: ".",
       // "unlimited" means no --max-budget-usd flag at all, not a very large one.

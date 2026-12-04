@@ -19,6 +19,7 @@ import type {
   Logger,
   Publisher,
   PullRequestContent,
+  RetryContext,
   Source,
   WorkItem,
 } from "./ports.js";
@@ -32,6 +33,7 @@ import {
   parseRecurrence,
   recurrenceComment,
 } from "./recurrence.js";
+import { buildRetryContext, writeRetryContext } from "./retry-context.js";
 import { type RetryDecision, decideRetry, giveUpReason, resolveRetryGuardrails } from "./retry.js";
 
 /** The adapters and services a tick runs against. */
@@ -256,6 +258,7 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
       deps.history === undefined ? undefined : groupByItem(await deps.history.listRuns());
     const now = Date.now();
     const ready: WorkItem[] = [];
+    const retryContexts = new Map<string, RetryContext>();
     const givingUp: { item: WorkItem; decision: RetryDecision }[] = [];
     let waiting = 0;
     for (const item of due) {
@@ -263,9 +266,13 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
         ready.push(item);
         continue;
       }
-      const decision = decideRetry(rowsByItem.get(item.id) ?? [], now, retryGuardrails);
-      if (decision.action === "ready") ready.push(item);
-      else if (decision.action === "waiting") waiting++;
+      const itemRows = rowsByItem.get(item.id) ?? [];
+      const decision = decideRetry(itemRows, now, retryGuardrails);
+      if (decision.action === "ready") {
+        ready.push(item);
+        const retryContext = buildRetryContext(itemRows);
+        if (retryContext !== undefined) retryContexts.set(item.id, retryContext);
+      } else if (decision.action === "waiting") waiting++;
       else givingUp.push({ item, decision });
     }
 
@@ -299,7 +306,15 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
     results = [
       ...givenUp,
       ...(await mapWithConcurrency(items, concurrency, (item) =>
-        runItem(deps, config, item, logger, budget, cycleTags.get(item.id)),
+        runItem(
+          deps,
+          config,
+          item,
+          logger,
+          budget,
+          cycleTags.get(item.id),
+          retryContexts.get(item.id),
+        ),
       )),
     ];
 
@@ -377,6 +392,8 @@ async function runItem(
   budget: RunBudget,
   /** The branch tag for a recurring item's current cycle; absent for every other item. */
   cycle?: string,
+  /** Prior-attempt failure context for retries; absent on the first attempt. */
+  retryContext?: RetryContext,
 ): Promise<RunResult> {
   let workspace: Workspace | undefined;
   const runId = randomUUID();
@@ -429,6 +446,7 @@ async function runItem(
     }
 
     await writeCommentThread(deps.source, deps.backend, workspace, item, logger);
+    await writeRetryContext(deps.backend, workspace, retryContext, deps.secrets);
 
     const outcome = await deps.agent.run({
       backend: deps.backend,
@@ -436,6 +454,7 @@ async function runItem(
       item,
       agent: config.agent,
       guardrails: config.guardrails,
+      ...(retryContext === undefined ? {} : { retryContext }),
     });
     budget.charge(outcome.costUsd);
     await emitEvent(deps.events, {

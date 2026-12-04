@@ -130,6 +130,31 @@ export type AgentOutcome = AgentSpend &
       }
   );
 
+/** Details of the failing gate step from a prior attempt. */
+export interface RetryFailedStep {
+  name: string;
+  exitCode: number;
+  stdout?: string;
+  stderr?: string;
+}
+
+/** Summary of one prior failed attempt carried into a retry. */
+export interface RetryAttempt {
+  /** 1-based attempt number in the current failure streak. */
+  attempt: number;
+  error?: string;
+  failureKind?: "transient" | "persistent";
+  failedStep?: RetryFailedStep;
+}
+
+/** Prior-attempt failure context handed to an agent when retrying a failed item. */
+export interface RetryContext {
+  /** 1-based number of the upcoming attempt (2 on the first retry). */
+  attemptNumber: number;
+  /** Prior failed attempts in the current failure streak, oldest first. */
+  priorAttempts: RetryAttempt[];
+}
+
 /** Everything an agent needs to work one item in its provisioned workspace. */
 export interface AgentContext {
   backend: Backend;
@@ -137,6 +162,8 @@ export interface AgentContext {
   item: WorkItem;
   agent: AgentConfig;
   guardrails: Guardrails;
+  /** Present on retries after one or more failed attempts; absent on the first attempt. */
+  retryContext?: RetryContext;
 }
 
 /** The inner loop: a coding agent that only ever writes files in the workspace. */
