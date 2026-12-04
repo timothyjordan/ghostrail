@@ -55,7 +55,7 @@
 1. Create `src/agent/connector.ts` with all public interfaces from the spec.
 2. Create `src/agent/runner.ts` implementing `HeadlessAgentRunner`:
    - Reads prompt from workspace or `promptSourceDir`.
-   - Renders prompt via `renderPrompt` (with hook for the unattended precedence preamble from `TJ-2116`).
+   - Renders prompt via `renderPrompt` (with hook for the unattended precedence preamble from `TJ-2116`) and stages it to `.ghostrail/prompt.md` for file-based connectors (such as `muse`).
    - Calls `connector.buildInvocation(...)` and executes through `backend.exec`.
    - Extracts spend once via `connector.parseOutput(...)` and attaches it to every outcome.
    - Reads `.ghostrail/result.json`, handles timeouts (`transient: true`), non-zero exits, and silent noops.
@@ -84,10 +84,10 @@
 - Test: `tests/agent/connectors/muse.test.ts`
 
 **Steps:**
-1. Implement `codexConnector`: `buildInvocation` (`codex exec --sandbox workspace-write --json --cd .`, `--model`, `extraArgs`, prompt on stdin), JSONL `parseOutput`, and read-only `buildProbeInvocation` / `classifyProbeResult`.
-2. Implement `antigravityConnector`: `buildInvocation` (`antigravity run --headless --non-interactive --workspace . --output-format json`, `--model`, `extraArgs`, prompt on stdin), JSON `parseOutput`, and `buildProbeInvocation` / `classifyProbeResult`.
-3. Implement `museConnector`: `buildInvocation` (`muse run --headless --non-interactive --cwd . --json`, `--model`, `extraArgs`, prompt on stdin), JSON `parseOutput`, and `buildProbeInvocation` / `classifyProbeResult`.
-4. Add black-box unit tests for each connector covering deterministic argv construction, `binary` and `extraArgs` overrides, stdout/stderr parsing (cost, spoken reason, error summary), and auth probe classification (`pass`, `warn`, `fail`).
+1. Implement `codexConnector`: `buildInvocation` (`codex exec - --json --sandbox workspace-write --trust --ephemeral`, `--model`, `extraArgs`, prompt on stdin; never `--full-auto`), JSONL `parseOutput` (`item.completed` / `agent_message`, `turn.completed` usage, `turn.failed`, `error`), and read-only `buildProbeInvocation` / `classifyProbeResult`.
+2. Implement `antigravityConnector`: default binary `"agy"`, `buildInvocation` (`agy -p <prompt> --output-format json --sandbox --dangerously-skip-permissions`, optional `--model`, `--print-timeout`, `extraArgs`), JSON envelope `parseOutput` (`status`, `response`, `error`, `usage`), and `buildProbeInvocation` / `classifyProbeResult`.
+3. Implement `museConnector`: default binary `"muse"`, `buildInvocation` (`muse exec --json --prompt-file .ghostrail/prompt.md --trust-workspace --no-session-log`, unattended approval/sandbox flags, optional `--model`, `extraArgs`), JSONL `parseOutput`, and `buildProbeInvocation` / `classifyProbeResult`.
+4. Add black-box unit tests for each connector covering deterministic argv construction (including `--trust` / `--trust-workspace`, `--sandbox`, and absence of deprecated `--full-auto`), `binary` and `extraArgs` overrides, stdout/stderr parsing (`spokenReason`, usage/cost, error summary), and auth probe classification (`pass`, `warn`, `fail`).
 
 ### Task 6: Add connector registry, worktree-first policy, and CLI/doctor wiring
 

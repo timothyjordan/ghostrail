@@ -73,6 +73,8 @@ export interface AgentCapabilities {
 export interface ConnectorInvocationOptions {
   /** Fully rendered prompt text (including unattended-factory preamble). */
   prompt: string;
+  /** Workspace-relative path where the rendered prompt is staged (".ghostrail/prompt.md"). */
+  promptFilePath: string;
   /** Workspace-relative directory to grant access to (always "."). */
   workspaceDir: string;
   /** Agent config section from `ghostrail.toml`. */
@@ -179,8 +181,8 @@ export function checkIsolationPolicy(
 Every connector runs through the same lifecycle so outcomes, guardrails, and failure modes behave identically regardless of which agent is configured:
 
 1. **Read prompt template.** Read `agent.prompt` from `promptSourceDir` (when set, for greenroom configs) or from the provisioned workspace through `backend.exec`. If missing, return `{ status: "failed", error: "could not read prompt file: <path>" }` without invoking the agent.
-2. **Render prompt.** Substitute `WorkItem` fields via `renderPrompt(template, item)` and prepend the unattended-factory precedence preamble (defined in `specs/handheld-setup-and-green-gate.spec.md`) so the agent knows it is running unattended and must write `.ghostrail/result.json`.
-3. **Build invocation.** Call `connector.buildInvocation(...)` with `workspaceDir: "."`, `agent`, `guardrails`, and `profileDir: workspace.profilePath ?? options.profileDir`.
+2. **Render and stage prompt.** Substitute `WorkItem` fields via `renderPrompt(template, item)` and prepend the unattended-factory precedence preamble (defined in `specs/handheld-setup-and-green-gate.spec.md`) so the agent knows it is running unattended and must write `.ghostrail/result.json`. Stage the rendered prompt to `.ghostrail/prompt.md` inside the workspace (excluded from git commits alongside `.ghostrail/result.json`) for connectors that read from a file.
+3. **Build invocation.** Call `connector.buildInvocation(...)` with `prompt`, `promptFilePath: ".ghostrail/prompt.md"`, `workspaceDir: "."`, `agent`, `guardrails`, and `profileDir: workspace.profilePath ?? options.profileDir`.
 4. **Execute in worktree.** Call `backend.exec(workspace, invocation.command, { timeoutMs: guardrails.timeoutMs, env: invocation.env, stdin: invocation.stdin })`. Commands are always spawned directly as an argv array, never interpolated into a shell string.
 5. **Extract spend.** Call `connector.parseOutput(run)` once before returning, and attach `costUsd` (when present) to every outcome (`done`, `blocked`, `failed`, `noop`) so timeouts and failed runs still count against `max_cost_usd_per_run`.
 6. **Handle timeout.** If `run.timedOut` is true, return `{ ...spend, status: "failed", error: "agent timed out", transient: true }`.
@@ -198,25 +200,25 @@ All four connectors share `.ghostrail/result.json` as the completion contract an
    - `parseOutput`: reuses existing `costFromJson`, `spokenReason`, and `describeAgentFailure`.
    - `buildProbeInvocation` / `classifyProbeResult`: preserves existing `claude -p` auth probe behavior, including `401 Invalid bearer token` detection.
 
-2. **`codex` (`src/agent/connectors/codex.ts`)**
+2. **`codex` (`src/agent/connectors/codex.ts`, official docs: `https://learn.chatgpt.com/docs/non-interactive-mode`)**
    - `capabilities`: `selfSandboxed: true`, `supportsBudgetUsd: false`, `supportsAllowedTools: false`, `supportsModel: true`, `defaultBinary: "codex"`, `authEnvVars: ["OPENAI_API_KEY"]`.
-   - `buildInvocation`: invokes `<binary> exec --sandbox workspace-write --json --cd .` (plus `--model <model>` when configured, plus `extraArgs`), passing the rendered prompt via `stdin` (or `-` argument) so long prompts never hit OS `ARG_MAX` limits.
-   - `parseOutput`: parses Codex JSONL events on stdout to extract the final assistant message (for `spokenReason`), usage/cost metadata when present, and error events when exiting non-zero.
-   - `buildProbeInvocation`: runs a minimal read-only `codex exec --sandbox read-only --json` check (or `--version` when `--quick` is used) and classifies `401` / invalid API key / missing login distinctly.
+   - `buildInvocation`: invokes `<binary> exec - --json --sandbox workspace-write --trust --ephemeral` (plus `--model <model>` when configured, plus `extraArgs`), delivering the rendered prompt via `stdin` (bound by the `-` positional argument). `--trust` is required so project `AGENTS.md` loads inside a fresh worktree; `--ephemeral` avoids polluting interactive session history. Note: `--full-auto` is deprecated/unsupported and must NOT be passed.
+   - `parseOutput`: parses Codex JSONL events on `stdout` (`thread.started`, `turn.started`, `item.completed` where `item.type === "agent_message"` for `spokenReason`, `turn.completed` with `usage: { input_tokens, cached_input_tokens, output_tokens, reasoning_output_tokens }`, `turn.failed`, and `error`).
+   - `buildProbeInvocation`: runs a minimal read-only `codex exec - --json --sandbox read-only --ephemeral` check (or `--version` when `--quick` is used) and classifies `401` / invalid API key / missing login distinctly.
 
-3. **`antigravity` (`src/agent/connectors/antigravity.ts`)**
-   - `capabilities`: `selfSandboxed: true`, `supportsBudgetUsd: false`, `supportsAllowedTools: false`, `supportsModel: true`, `defaultBinary: "antigravity"`, `authEnvVars: ["ANTIGRAVITY_API_KEY"]`.
-   - `buildInvocation`: invokes `<binary> run --headless --non-interactive --workspace . --output-format json` (plus `--model <model>` when configured, plus `extraArgs`), delivering the rendered prompt via `stdin`.
-   - `parseOutput`: parses JSON output envelope for cost/usage, final message (`spokenReason`), and structured error fields.
-   - `buildProbeInvocation`: runs a minimal read-only headless auth check and classifies auth failures vs missing binary vs network errors.
+3. **`antigravity` (`src/agent/connectors/antigravity.ts`, official docs: `https://antigravity.google/docs/cli/headless/`)**
+   - `capabilities`: `selfSandboxed: true`, `supportsBudgetUsd: false`, `supportsAllowedTools: false`, `supportsModel: true`, `defaultBinary: "agy"`, `authEnvVars: ["ANTIGRAVITY_API_KEY"]`.
+   - `buildInvocation`: invokes `<binary> -p <prompt> --output-format json --sandbox --dangerously-skip-permissions` (or scoped `permissions.allow` / `--mode auto` when configured, plus `--model <slug>`, optional `--print-timeout <dur>` derived from `guardrails.timeoutMs`, and `extraArgs` such as `--effort <level>`). `--sandbox` enables Antigravity's built-in terminal sandbox.
+   - `parseOutput`: parses the clean JSON envelope on `stdout` (`conversation_id`, `status`: `"SUCCESS" | "ERROR" | "CANCELED" | "INTERRUPTED" | "INVALID" | "WAITING" | "RUNNING"`, `response` for `spokenReason`, `error` for `failureSummary`, `duration_seconds`, `num_turns`, and `usage`: `{ input_tokens, output_tokens, thinking_tokens, cache_read_tokens, total_tokens }`). Diagnostics on `stderr` are kept separate and used only as fallback context on failure.
+   - `buildProbeInvocation`: runs a minimal read-only `agy -p "ok" --output-format json --sandbox` check and classifies `status === "SUCCESS"` as `pass`, auth/credential errors as `fail`, and missing binary distinctly.
 
-4. **`muse` (`src/agent/connectors/muse.ts`)**
+4. **`muse` (`src/agent/connectors/muse.ts`, official docs: `https://dev.meta.ai/docs/muse-code/configuration`)**
    - `capabilities`: `selfSandboxed: true`, `supportsBudgetUsd: false`, `supportsAllowedTools: false`, `supportsModel: true`, `defaultBinary: "muse"`, `authEnvVars: ["MUSE_API_KEY"]`.
-   - `buildInvocation`: invokes `<binary> run --headless --non-interactive --cwd . --json` (plus `--model <model>` when configured, plus `extraArgs`), delivering the rendered prompt via `stdin`.
-   - `parseOutput`: parses JSON output envelope for cost/usage, final message (`spokenReason`), and structured error fields.
-   - `buildProbeInvocation`: runs a minimal read-only headless auth check and classifies auth failures vs missing binary vs network errors.
+   - `buildInvocation`: invokes `<binary> exec --json --prompt-file .ghostrail/prompt.md --trust-workspace --no-session-log` with unattended approval/sandbox flags (e.g. `--approval-mode` / `--yolo` / `--sandbox-network` as appropriate for unattended runs, plus `--model <id>` when configured, and `extraArgs` such as `--reasoning-effort <level>` or `--max-model-steps <n>`). `--trust-workspace` is required so project `AGENTS.md` loads in a fresh worktree.
+   - `parseOutput`: parses Muse Code JSONL events on `stdout` to extract the final assistant response (`spokenReason`), usage/token metadata when emitted, and error events when exiting non-zero.
+   - `buildProbeInvocation`: runs a minimal read-only `muse exec --json --no-session-log` auth check and classifies auth failures vs missing binary vs network errors.
 
-Note on CLI flag stability: Because headless CLI flags for `antigravity` and `muse` are isolated inside each connector's `buildInvocation` and `parseOutput` functions, updating a flag spelling touches only that connector file. Operators can also override `binary` and append `extra_args` in `ghostrail.toml` without waiting for a Ghostrail release.
+All connector-specific CLI flags remain isolated inside each connector's `buildInvocation` and `parseOutput` functions, and operators can override `binary` or append `extra_args` in `ghostrail.toml` without waiting for a Ghostrail release.
 
 ### Config validation and error handling
 

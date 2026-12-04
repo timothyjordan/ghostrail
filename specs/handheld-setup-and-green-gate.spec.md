@@ -56,7 +56,7 @@ export interface ReviewGateConfig {
 }
 ```
 
-Added as an optional `[review]` section on `GhostrailConfig` (`review?: ReviewGateConfig`), with defaults applied when `[review]` is present or in newly scaffolded `ghostrail.toml` files:
+Added as an optional `[review]` section on `GhostrailConfig` (`review?: ReviewGateConfig`). Newly scaffolded `code` repos include `[review]` with `open_as_draft_until_green = true` by default; existing repos without a `[review]` section keep their current behavior unchanged until they opt in by adding `[review]`:
 
 ```toml
 [review]
@@ -212,7 +212,7 @@ Missing optional components (`ci`, `pr-review`, `workflow`) always report `warn`
 
 ### Part 2: Handheld setup in `ghostrail init` (TJ-2115)
 
-1. **Inspect before prompting.** `ghostrail init` runs `inspectRepoReadiness(repoPath)` to discover available agent CLIs (`claude`, `antigravity`, `muse`, `codex`), existing `AGENTS.md` / `.agents/reporig.json`, CI workflows, automated review workflows, and `package.json` scripts (`lint`, `typecheck`, `test:unit`, `build`).
+1. **Inspect before prompting.** `ghostrail init` runs `inspectRepoReadiness(repoPath)` to discover available agent CLIs (`claude`, `agy`, `muse`, `codex`), existing `AGENTS.md` / `.agents/reporig.json`, CI workflows, automated review workflows, and `package.json` scripts (`lint`, `typecheck`, `test:unit`, `build`).
 2. **Guided component walkthrough (interactive TTY).** When running in an interactive terminal without `--yes` / `--no-interactive`, `init` walks through:
    - Selecting the coding agent connector (pre-selecting an installed binary if found).
    - Confirming the issue tracker configuration (team/project/eligible filter).
