@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "reporigVersion": "0.1.3",
-  "updatedAt": "2026-12-04T20:41:23.648Z",
+  "updatedAt": "2026-12-04T21:02:25.053Z",
   "evaluatedUpgrades": [
     "2026-11-13-decouple-testbotpro",
     "2026-11-13-neutral-no-em-dashes",
@@ -90,7 +90,7 @@
       "id": "in-repo",
       "customName": null,
       "notes": null,
-      "specsDir": "docs/superpowers/specs",
+      "specsDir": "specs",
       "plansDir": "docs/superpowers/plans"
     }
   },
