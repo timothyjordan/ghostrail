@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { access, mkdir, readFile, readdir, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { spawnCollect } from "../backend/proc.js";
@@ -82,9 +82,11 @@ import {
   type FileStatus,
   MANIFEST_FILE,
   classify,
+  defaultFactoryName,
   hashContent,
   mergeManifest,
   readManifest,
+  renderTemplateConfig,
   writeManifest,
 } from "../init/template.js";
 import { FileLock } from "../lock/file-lock.js";
@@ -1701,6 +1703,16 @@ const STATUS_LABEL: Record<FileStatus, string> = {
 };
 
 /**
+ * Render one template file for `repo`. `ghostrail.toml` gets the repo's
+ * derived directory name as `[factory].name`; every other file is verbatim.
+ */
+function renderTemplateFile(key: string, rawTemplate: string, repo: string): string {
+  return key === "ghostrail.toml"
+    ? renderTemplateConfig(rawTemplate, defaultFactoryName(repo))
+    : rawTemplate;
+}
+
+/**
  * `ghostrail init <template> --diff`: report how each scaffolded file stands
  * against the template shipped with this CLI. Strictly read-only, including the
  * manifest, so it is safe to run at any time.
@@ -1718,7 +1730,11 @@ async function reportTemplateDiff(
   let known = 0;
   for (const rel of rels) {
     const key = manifestKey(rel);
-    const templateContent = await readFile(join(srcDir, rel), "utf8");
+    const templateContent = renderTemplateFile(
+      key,
+      await readFile(join(srcDir, rel), "utf8"),
+      repo,
+    );
     const current = await readIfPresent(join(repo, rel));
     const baseline = manifest?.files[key];
     if (baseline !== undefined) known++;
@@ -1782,7 +1798,7 @@ async function ghostrailName(repo: string): Promise<string> {
     const parsed = parseConfig(raw);
     if (parsed.ok && parsed.value.factory.name.length > 0) return parsed.value.factory.name;
   }
-  return basename(repo);
+  return defaultFactoryName(repo);
 }
 
 /**
@@ -2004,7 +2020,11 @@ async function applyTemplateUpdate(
       streams.out(`  ${key}\n    not configured in this repo, skipped\n`);
       continue;
     }
-    const templateContent = await readFile(join(srcDir, rel), "utf8");
+    const templateContent = renderTemplateFile(
+      key,
+      await readFile(join(srcDir, rel), "utf8"),
+      repo,
+    );
     const current = await readIfPresent(join(repo, repoRel));
     const status = classify(
       current === undefined ? undefined : hashContent(current),
@@ -2310,20 +2330,26 @@ export async function cmdInit(
     for (const rel of rels) {
       const key = manifestKey(rel);
       const to = join(configRoot, rel);
-      const content = await readFile(join(srcDir, rel), "utf8");
+      const rawContent = await readFile(join(srcDir, rel), "utf8");
+      const content = renderTemplateFile(key, rawContent, repo);
       const templateHash = hashContent(content);
+      const rawHash = hashContent(rawContent);
 
       if (!force && (await pathExists(to))) {
         skipped.push(rel);
         // One case where a skipped file's baseline is not a guess: it already
-        // matches the template byte for byte, so it provably is what init
-        // writes. That is what makes adoption work for a repo scaffolded before
-        // provenance existed. Never overwrite a baseline already recorded.
+        // matches the template byte for byte (either the rendered config or the
+        // pre-TJ-1577 raw template), so it provably is what init writes. That
+        // is what makes adoption work for a repo scaffolded before provenance
+        // existed. Never overwrite a baseline already recorded.
         if (existing?.files[key] === undefined) {
           const current = await readIfPresent(to);
-          if (current !== undefined && hashContent(current) === templateHash) {
-            baselines[key] = templateHash;
-            recordRegions(key, content);
+          if (current !== undefined) {
+            const currentHash = hashContent(current);
+            if (currentHash === templateHash || currentHash === rawHash) {
+              baselines[key] = currentHash;
+              recordRegions(key, current);
+            }
           }
         }
         continue;
