@@ -148,6 +148,10 @@ export interface GateStepResult {
   name: string;
   exitCode: number;
   durationMs: number;
+  /** Bounded, redacted stdout captured when the step fails. Omitted on passing steps or when empty. */
+  stdout?: string;
+  /** Bounded, redacted stderr captured when the step fails. Omitted on passing steps or when empty. */
+  stderr?: string;
 }
 
 export interface GateResult {
@@ -162,6 +166,8 @@ export interface GateContext {
   commands: readonly string[];
   /** Per-command wall-clock cap. */
   timeoutMs?: number;
+  /** Secret values to redact from captured failure output before returning it. */
+  secrets?: readonly string[];
 }
 
 /** The oracle: runs the CI-mirror commands in the workspace, in order. */

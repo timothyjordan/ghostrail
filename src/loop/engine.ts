@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { GhostrailConfig } from "../config/schema.js";
+import { formatGateStepOutput } from "../gate/gate.js";
 import { stageArtifacts } from "../global/stage.js";
 import type { GlobalStore } from "../global/store.js";
+import { redactSecrets } from "../secrets/redact.js";
 import { type EventSink, type RunEvent, type RunRow, emitEvent } from "../store/events.js";
 import type { RunStore } from "../store/port.js";
 import { branchName } from "./branch.js";
@@ -57,6 +59,8 @@ export interface LoopDeps {
   globalStore?: GlobalStore;
   /** Host path to the composed Claude profile, staged into each workspace. */
   claudeProfileDir?: string;
+  /** Secret values to redact from persisted or posted gate failure output. */
+  secrets?: readonly string[];
 }
 
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
@@ -80,11 +84,34 @@ async function recordResult(
   sink: EventSink | undefined,
   runId: string,
   result: RunResult,
+  secrets?: readonly string[],
 ): Promise<void> {
   if (sink === undefined) return;
   const ts = Date.now();
+  const hasSecrets = secrets !== undefined && secrets.length > 0;
   for (const step of result.gate?.steps ?? []) {
-    await emitEvent(sink, { type: "gate_step", runId, ts, ...step });
+    const stdout =
+      step.stdout === undefined
+        ? undefined
+        : hasSecrets
+          ? redactSecrets(step.stdout, secrets)
+          : step.stdout;
+    const stderr =
+      step.stderr === undefined
+        ? undefined
+        : hasSecrets
+          ? redactSecrets(step.stderr, secrets)
+          : step.stderr;
+    await emitEvent(sink, {
+      type: "gate_step",
+      runId,
+      ts,
+      name: step.name,
+      exitCode: step.exitCode,
+      durationMs: step.durationMs,
+      ...(stdout === undefined ? {} : { stdout }),
+      ...(stderr === undefined ? {} : { stderr }),
+    });
   }
   if (result.prUrl !== undefined) {
     const match = result.prUrl.match(/\/pull\/(\d+)/);
@@ -423,7 +450,7 @@ async function runItem(
     if (result.state === "done") {
       await rescheduleIfRecurring(deps, item, logger);
     }
-    await recordResult(deps.events, runId, result);
+    await recordResult(deps.events, runId, result, deps.secrets);
     return result;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -534,12 +561,21 @@ async function routeDone(
       workspace,
       commands: config.gate.commands,
       timeoutMs: config.guardrails.timeoutMs,
+      ...(deps.secrets === undefined ? {} : { secrets: deps.secrets }),
     });
     if (!gate.passed) {
       const failed = gate.steps.find((step) => step.exitCode !== 0);
       const reason = failed ? `gate failed at step "${failed.name}"` : "gate failed";
+      const rawOutput = failed === undefined ? undefined : formatGateStepOutput(failed);
+      const output =
+        rawOutput === undefined
+          ? undefined
+          : deps.secrets === undefined || deps.secrets.length === 0
+            ? rawOutput
+            : redactSecrets(rawOutput, deps.secrets);
+      const comment = output === undefined ? reason : `${reason}\n\n\`\`\`\n${output}\n\`\`\``;
       logger.info(`${item.id}: ${reason}, resetting`);
-      await deps.source.comment(item, reason);
+      await deps.source.comment(item, comment);
       await deps.source.reset(item);
       // A red gate means the agent's own change was wrong, not that anything
       // around it misbehaved: it counts against the persistent allowance.

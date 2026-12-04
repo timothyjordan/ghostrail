@@ -107,11 +107,18 @@ async function queueCiFix(runId, btn) {
 
 function gateStepsHtml(gate) {
   if (!gate || gate.length === 0) return "<div class=muted>no gate steps</div>";
-  const rows = gate.map((s) =>
-    "<tr><td>" + esc(s.name) + "</td><td class='" + (s.exitCode === 0 ? "done" : "failed") + "'>" +
-    (s.exitCode === 0 ? "passed" : "failed (exit " + esc(s.exitCode) + ")") + "</td><td class=muted>" +
-    esc(s.durationMs) + "ms</td></tr>"
-  ).join("");
+  const rows = gate.map((s) => {
+    const out = [s.stdout ? "stdout:\n" + s.stdout : "", s.stderr ? "stderr:\n" + s.stderr : ""]
+      .filter(Boolean)
+      .join("\n\n");
+    const detail = out
+      ? "<tr><td colspan=3><details><summary class=muted>output</summary><pre class=comment>" +
+        esc(out) + "</pre></details></td></tr>"
+      : "";
+    return "<tr><td>" + esc(s.name) + "</td><td class='" + (s.exitCode === 0 ? "done" : "failed") + "'>" +
+      (s.exitCode === 0 ? "passed" : "failed (exit " + esc(s.exitCode) + ")") + "</td><td class=muted>" +
+      esc(s.durationMs) + "ms</td></tr>" + detail;
+  }).join("");
   return "<table class=subtable>" + rows + "</table>";
 }
 
