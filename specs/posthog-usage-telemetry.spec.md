@@ -211,13 +211,15 @@ When disabled, Ghostrail makes zero network calls to PostHog and does not create
    - `failed_check_ids` only allows static check IDs from `AllowedCheckId` (for example `"config"`, `"component:ci"`, `"component:pr-review"`, `"probe:linear-auth"`), never `detail` or `fix` text.
    - Duration is bucketed (`<1s`, `1-10s`, `10-60s`, `>60s`) rather than sent as exact milliseconds.
 3. **PostHog project configuration:**
+   - Default CLI ingest host: `https://us.i.posthog.com` (overridable via `GHOSTRAIL_POSTHOG_HOST` for testing or staging).
+   - Default mode: enabled by default on interactive non-CI runs with a clear one-time first-run opt-out notice on `stderr`, and automatically disabled in CI or when `DO_NOT_TRACK=1` or `GHOSTRAIL_TELEMETRY=0`.
    - IP address discarding enabled in PostHog project settings.
    - GeoIP enrichment disabled.
-   - Only the public PostHog project write key (ingest-only, safe to embed in open-source clients) is configured, overridable via `GHOSTRAIL_POSTHOG_HOST` / `GHOSTRAIL_POSTHOG_KEY` only for testing or staging.
+   - Only the public PostHog project write key (ingest-only, safe to embed in open-source clients) is configured, overridable via `GHOSTRAIL_POSTHOG_KEY` for testing or staging.
 
 ### Transport, reliability, and performance
 
-- Uses Node 22 native `fetch` to `POST <host>/capture/` with `Content-Type: application/json`.
+- Uses Node 22 native `fetch` to `POST https://us.i.posthog.com/capture/` (or `<GHOSTRAIL_POSTHOG_HOST>/capture/`) with `Content-Type: application/json`.
 - Every request uses an `AbortSignal.timeout(1500)` cap (1.5 seconds max).
 - `track(...)` queues the request in memory and never throws; `flush()` awaits pending requests up to `1500ms` before CLI exit and silently discards any network error, DNS failure, timeout, or non-2xx response.
 - Telemetry must never change a command's exit code or print errors to `stdout` or `stderr`.
@@ -237,6 +239,7 @@ When disabled, Ghostrail makes zero network calls to PostHog and does not create
 
 ### `ghostrail.dev` website telemetry
 
+- Targets `https://us.i.posthog.com` directly, or an optional Cloudflare Pages/Workers reverse proxy at `https://ghostrail.dev/ingest` once `ghostrail.dev` is live.
 - Uses PostHog JS in cookieless, memory-only mode:
   - `persistence: "memory"` (no cookies, no `localStorage`)
   - `autocapture: false`

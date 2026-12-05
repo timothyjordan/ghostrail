@@ -50,8 +50,8 @@
 - Test: `tests/telemetry/client.test.ts`
 
 **Steps:**
-1. Implement `PostHogTelemetryClient` using injectable `fetch` (defaulting to global `fetch`) posting to `<host>/capture/` with `AbortSignal.timeout(1500)`.
-2. Implement `NoopTelemetryClient` returned whenever `resolveTelemetryEnabled` is false.
+1. Implement `PostHogTelemetryClient` using injectable `fetch` (defaulting to global `fetch`) posting to `https://us.i.posthog.com/capture/` (overridable via `GHOSTRAIL_POSTHOG_HOST`) with `AbortSignal.timeout(1500)`.
+2. Implement `NoopTelemetryClient` returned whenever `resolveTelemetryEnabled` is false (auto-disabled in CI, `DO_NOT_TRACK=1`, `GHOSTRAIL_TELEMETRY=0`, or config opt-out; enabled by default otherwise with a one-time `stderr` notice).
 3. Ensure `track()` and `flush()` never throw, never log errors, and resolve cleanly on timeout, offline failure, or non-2xx HTTP status.
 4. Add unit tests with stubbed `fetch` verifying payload shape, timeout abort handling, offline resilience, and zero network calls when disabled.
 
@@ -74,7 +74,7 @@
 **Files:**
 - Create: `docs/privacy.md`
 - Modify: `README.md` (add concise Telemetry & Privacy section linking to `docs/privacy.md`)
-- Note: Website repo (`ghostrail.dev`) receives the cookieless PostHog snippet (`persistence: "memory"`, `autocapture: false`, `disable_session_recording: true`, `respect_dnt: true`) and serves `docs/privacy.md` at `/privacy` as a follow-up in the website repository (respecting the AGENTS.md boundary against modifying external repositories without explicit approval).
+- Note: Website repo (`ghostrail.dev`) receives the cookieless PostHog snippet (`persistence: "memory"`, `autocapture: false`, `disable_session_recording: true`, `respect_dnt: true`, using `https://us.i.posthog.com` or an optional Cloudflare Pages/Workers reverse proxy at `https://ghostrail.dev/ingest`) and serves `docs/privacy.md` at `/privacy` as a follow-up in the website repository (respecting the AGENTS.md boundary against modifying external repositories without explicit approval).
 
 **Steps:**
 1. Author `docs/privacy.md` in plain, direct English with the full event table, zero-PII guarantees, opt-out instructions, and distinction from Phase 3 OpenTelemetry (`TJ-1400`).
