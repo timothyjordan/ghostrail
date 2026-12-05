@@ -4,7 +4,7 @@
  * fake for tests — nothing here is ever exercised by the test suite for real.
  */
 
-import { readFile } from "node:fs/promises";
+import { constants, access, readFile, readdir } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { describeAgentFailure } from "../agent/failure.js";
 import { ContainerBackend } from "../backend/container.js";
@@ -20,7 +20,13 @@ import {
   buildIssueFilter,
   createFetchRequester,
 } from "../source/linear.js";
-import type { ClaudeProbeResult, LinearProbeResult } from "./checks.js";
+import {
+  type AgentsMdFacts,
+  type ClaudeProbeResult,
+  type LinearProbeResult,
+  type VcsFacts,
+  classifyCredential,
+} from "./checks.js";
 
 /** Whether `relPath` is present in the repo's `HEAD` tree (not merely on disk). */
 export async function isCommitted(repoPath: string, relPath: string): Promise<boolean> {
@@ -206,4 +212,172 @@ export async function probePrCommentAuthors(options: {
     return [];
   }
   return [...authors];
+}
+
+/** Check git availability, origin remote, repo writability, and GitHub auth. */
+export async function probeVcs(options: {
+  repoPath: string;
+  env: Record<string, string | undefined>;
+  quick: boolean;
+}): Promise<Omit<VcsFacts, "openPr">> {
+  const gitVer = await spawnCollect(["git", "--version"]);
+  const gitAvailable = gitVer.exitCode === 0;
+  let hasOriginRemote = false;
+  if (gitAvailable) {
+    const remote = await spawnCollect([
+      "git",
+      "-C",
+      options.repoPath,
+      "remote",
+      "get-url",
+      "origin",
+    ]);
+    hasOriginRemote = remote.exitCode === 0 && remote.stdout.trim().length > 0;
+  }
+  let worktreeDirWritable = false;
+  try {
+    await access(options.repoPath, constants.W_OK);
+    worktreeDirWritable = true;
+  } catch {
+    worktreeDirWritable = false;
+  }
+  const hasTokenEnv =
+    classifyCredential(options.env.GH_TOKEN) === "set" ||
+    classifyCredential(options.env.GITHUB_TOKEN) === "set";
+  let githubAuthAvailable = hasTokenEnv;
+  if (!githubAuthAvailable && !options.quick) {
+    const auth = await spawnCollect(["gh", "auth", "status"], { cwd: options.repoPath });
+    githubAuthAvailable = auth.exitCode === 0;
+  }
+  return {
+    gitAvailable,
+    hasOriginRemote,
+    worktreeDirWritable,
+    githubAuthAvailable,
+  };
+}
+
+/** Discover CI workflow definition files on disk. */
+export async function probeCiWorkflows(repoPath: string): Promise<string[]> {
+  const found: string[] = [];
+  const workflowsDir = join(repoPath, ".github", "workflows");
+  try {
+    const entries = await readdir(workflowsDir);
+    for (const entry of entries.sort()) {
+      if (entry.endsWith(".yml") || entry.endsWith(".yaml")) {
+        found.push(`.github/workflows/${entry}`);
+      }
+    }
+  } catch {
+    // no .github/workflows directory
+  }
+  for (const single of [".gitlab-ci.yml", ".circleci/config.yml"]) {
+    try {
+      await access(join(repoPath, single));
+      found.push(single);
+    } catch {
+      // absent
+    }
+  }
+  return found;
+}
+
+/** Best-effort check for recent CI check runs on the repo's default branch. */
+export async function probeRecentCheckRuns(options: {
+  repoPath: string;
+  baseBranch: string;
+}): Promise<boolean> {
+  try {
+    const result = await spawnCollect(
+      ["gh", "run", "list", "--branch", options.baseBranch, "--limit", "1", "--json", "databaseId"],
+      { cwd: options.repoPath },
+    );
+    if (result.exitCode !== 0) return false;
+    const parsed = JSON.parse(result.stdout) as unknown;
+    return Array.isArray(parsed) && parsed.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+const KNOWN_REVIEWER_PATTERNS: readonly { name: string; pattern: RegExp }[] = [
+  { name: "roborev", pattern: /\broborev\b/i },
+  { name: "coderabbitai[bot]", pattern: /\bcoderabbit/i },
+  { name: "copilot", pattern: /\bcopilot[- ]?(?:code[- ]?)?review/i },
+  { name: "greptile", pattern: /\bgreptile\b/i },
+  { name: "sourcery", pattern: /\bsourcery\b/i },
+  { name: "qodo", pattern: /\b(?:qodo|pr-agent)\b/i },
+];
+
+/**
+ * Detect automated PR reviewers referenced in workflow files or seen on recent
+ * PR reviews (when not `--quick` and GitHub auth is available).
+ */
+export async function probePrReviewers(options: {
+  repoPath: string;
+  quick: boolean;
+  githubAuthAvailable: boolean;
+}): Promise<string[]> {
+  const detected = new Set<string>();
+  const workflows = await probeCiWorkflows(options.repoPath);
+  for (const rel of workflows) {
+    try {
+      const text = await readFile(join(options.repoPath, rel), "utf8");
+      for (const { name, pattern } of KNOWN_REVIEWER_PATTERNS) {
+        if (pattern.test(text)) detected.add(name);
+      }
+    } catch {
+      // ignore unreadable workflow file
+    }
+  }
+
+  if (!options.quick && options.githubAuthAvailable) {
+    try {
+      const result = await spawnCollect(
+        ["gh", "pr", "list", "--state", "all", "--limit", "5", "--json", "reviews"],
+        { cwd: options.repoPath },
+      );
+      if (result.exitCode === 0) {
+        const prs = JSON.parse(result.stdout) as unknown;
+        if (Array.isArray(prs)) {
+          for (const pr of prs) {
+            const reviews = (pr as { reviews?: unknown } | null)?.reviews;
+            if (!Array.isArray(reviews)) continue;
+            for (const review of reviews) {
+              const login = (review as { author?: { login?: unknown } } | null)?.author?.login;
+              if (typeof login !== "string") continue;
+              for (const { name, pattern } of KNOWN_REVIEWER_PATTERNS) {
+                if (pattern.test(login)) detected.add(name);
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // best-effort
+    }
+  }
+
+  return [...detected];
+}
+
+/** Check for AGENTS.md, .agents/reporig.json, and unattended precedence wording. */
+export async function probeAgentsMd(repoPath: string): Promise<AgentsMdFacts> {
+  let hasAgentsMd = false;
+  let hasPrecedenceNote = false;
+  try {
+    const content = await readFile(join(repoPath, "AGENTS.md"), "utf8");
+    hasAgentsMd = true;
+    hasPrecedenceNote = /unattended\s+.*ghostrail|ghostrail\s+factory/i.test(content);
+  } catch {
+    hasAgentsMd = false;
+  }
+  let hasReporig = false;
+  try {
+    await access(join(repoPath, ".agents", "reporig.json"));
+    hasReporig = true;
+  } catch {
+    hasReporig = false;
+  }
+  return { hasAgentsMd, hasReporig, hasPrecedenceNote };
 }
