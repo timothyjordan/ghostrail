@@ -1,20 +1,53 @@
+import process from "node:process";
+import { CLONE_TOKEN_ENV, cloneCredentialArgs } from "./git-credentials.js";
 import { spawnCollect } from "./proc.js";
-import type { ExecResult } from "./types.js";
+import type { ExecOptions, ExecResult } from "./types.js";
 
 /**
- * Checking out an existing branch in a fresh clone.
+ * Checking out an existing branch or creating one off the current remote base
+ * in a fresh clone (or local worktree).
  *
  * `git clone <local-path>` copies the source's `refs/heads/*` and nothing else:
- * a branch the source knows only as `refs/remotes/origin/<branch>` is simply
- * absent from the clone, so `git checkout <branch>` fails with "pathspec ...
- * did not match any file(s) known to git". That is every factory PR branch on
- * a machine that did not open it, which is the common case as soon as more
- * than one clone or machine is involved (TJ-1675).
+ * a branch the source knows only as `refs/remotes/origin/<branch>` is absent
+ * from the clone (TJ-1675), and a stale local checkout's `main` is copied
+ * verbatim so `create` mode silently branches from an outdated base (TJ-1703).
  *
- * The fix is to fetch the branch from the real remote before checking it out,
- * rather than hoping a local ref survived the clone. Pure arg builders here so
- * the sequence is testable without a repo, a network, or a container.
+ * The fix for both modes is to fetch the target branch from the real `origin`
+ * before checking out, using the same token-free credential helper as `clone`
+ * so private GitHub repos work without persisting a token in `origin`. Pure
+ * arg builders live here so the sequence is testable without a repo, network,
+ * or container.
  */
+
+/** Options for fetching a branch from `origin` with optional GitHub HTTPS auth. */
+export interface FetchBranchOptions {
+  /** The `origin` URL, used to decide whether GitHub HTTPS credentials apply. */
+  originUrl?: string;
+  /** GitHub token for private HTTPS repos, passed via env to the inline helper. */
+  token?: string;
+}
+
+/** Options for fetching a base branch before branching from it. */
+export interface FetchBaseOptions extends FetchBranchOptions {
+  /** Called when the fetch fails and provisioning falls back to the local base. */
+  onWarn?: (message: string) => void;
+}
+
+/** Options for creating a new branch in a fresh clone. */
+export interface CreateBranchOptions extends FetchBaseOptions {
+  /**
+   * When true, fetch `baseBranch` from `origin` before branching, falling back
+   * to local `baseBranch` with a warning if the fetch fails. Set to false when
+   * the clone was already made directly from a remote URL or when the source
+   * repo has no `origin` remote.
+   */
+  fetchFromOrigin?: boolean;
+}
+
+/** Default warning sink when no logger callback is provided. */
+export function defaultWarn(message: string): void {
+  process.stderr.write(`[warn] ${message}\n`);
+}
 
 /** Read the origin URL of the repo being cloned from. */
 export function originUrlArgs(repoPath: string): string[] {
@@ -30,10 +63,47 @@ export function setOriginArgs(dir: string, url: string): string[] {
  * Fetch one branch from `origin` into `FETCH_HEAD`.
  *
  * A single named branch rather than a full fetch: the pass needs exactly one,
- * and a factory repo can carry hundreds of stale branches.
+ * and a factory repo can carry hundreds of stale branches. Optional `credArgs`
+ * (from {@link cloneCredentialArgs}) are placed before `-C` as top-level `git`
+ * config flags so private GitHub HTTPS remotes authenticate without writing a
+ * token into the repository config.
  */
-export function fetchBranchArgs(dir: string, branch: string): string[] {
-  return ["git", "-C", dir, "fetch", "--quiet", "origin", branch];
+export function fetchBranchArgs(
+  dir: string,
+  branch: string,
+  credArgs: readonly string[] = [],
+): string[] {
+  return ["git", ...credArgs, "-C", dir, "fetch", "--quiet", "origin", branch];
+}
+
+/**
+ * Exec options for a non-interactive `git fetch`: disables terminal credential
+ * prompts so an unreachable or unauthorized remote fails fast, and passes the
+ * token via {@link CLONE_TOKEN_ENV} when present.
+ */
+export function fetchBranchExecOptions(token?: string): ExecOptions {
+  return {
+    env: {
+      GIT_TERMINAL_PROMPT: "0",
+      ...(token === undefined ? {} : { [CLONE_TOKEN_ENV]: token }),
+    },
+  };
+}
+
+/** Fetch one named branch from `origin` into `FETCH_HEAD`. */
+export async function fetchBranch(
+  dir: string,
+  branch: string,
+  options: FetchBranchOptions = {},
+): Promise<ExecResult> {
+  const credArgs =
+    options.originUrl === undefined
+      ? []
+      : cloneCredentialArgs(options.originUrl, options.token !== undefined);
+  return spawnCollect(
+    fetchBranchArgs(dir, branch, credArgs),
+    fetchBranchExecOptions(options.token),
+  );
 }
 
 /**
@@ -61,8 +131,12 @@ export function checkoutLocalArgs(dir: string, branch: string): string[] {
  * survive the clone, that still works, and if it did not, the checkout's own
  * error is the one worth reporting.
  */
-export async function attachToBranch(dir: string, branch: string): Promise<ExecResult> {
-  const fetched = await spawnCollect(fetchBranchArgs(dir, branch));
+export async function attachToBranch(
+  dir: string,
+  branch: string,
+  options: FetchBranchOptions = {},
+): Promise<ExecResult> {
+  const fetched = await fetchBranch(dir, branch, options);
   return fetched.exitCode === 0
     ? await spawnCollect(checkoutFetchedArgs(dir, branch))
     : await spawnCollect(checkoutLocalArgs(dir, branch));
@@ -71,4 +145,43 @@ export async function attachToBranch(dir: string, branch: string): Promise<ExecR
 /** Create `branch` off `baseBranch`, for `mode: "create"`. */
 export function checkoutNewArgs(dir: string, branch: string, baseBranch: string): string[] {
   return ["git", "-C", dir, "checkout", "-B", branch, baseBranch];
+}
+
+/**
+ * Fetch `baseBranch` from `origin` and return `"FETCH_HEAD"` when it succeeds.
+ * When the fetch fails (offline host, unreachable remote, missing ref), warn
+ * clearly and return `baseBranch` so the caller falls back to the local ref
+ * instead of failing or proceeding silently (TJ-1703).
+ */
+export async function resolveFetchedBase(
+  dir: string,
+  baseBranch: string,
+  options: FetchBaseOptions = {},
+): Promise<string> {
+  const fetched = await fetchBranch(dir, baseBranch, options);
+  if (fetched.exitCode === 0) return "FETCH_HEAD";
+  const reason = fetched.stderr.trim() || fetched.stdout.trim() || `exit ${fetched.exitCode}`;
+  const warn = options.onWarn ?? defaultWarn;
+  warn(
+    `could not fetch base branch "${baseBranch}" from origin (${reason}); branching from local "${baseBranch}" instead`,
+  );
+  return baseBranch;
+}
+
+/**
+ * Create `branch` off `baseBranch` in a fresh clone. When `fetchFromOrigin` is
+ * true, fetches `baseBranch` from `origin` first so the new branch starts at
+ * the current remote tip rather than a stale local checkout (TJ-1703).
+ */
+export async function createBranch(
+  dir: string,
+  branch: string,
+  baseBranch: string,
+  options: CreateBranchOptions = {},
+): Promise<ExecResult> {
+  const startPoint =
+    options.fetchFromOrigin === true
+      ? await resolveFetchedBase(dir, baseBranch, options)
+      : baseBranch;
+  return spawnCollect(checkoutNewArgs(dir, branch, startPoint));
 }

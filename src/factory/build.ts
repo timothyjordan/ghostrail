@@ -76,12 +76,16 @@ export interface BuildContext {
 }
 
 /** Construct the isolation backend named by the config. */
-export function buildBackend(config: GhostrailConfig): Backend {
+export function buildBackend(config: GhostrailConfig, logger?: Logger): Backend {
+  const onWarn = logger === undefined ? undefined : (message: string) => logger.warn(message);
   switch (config.backend.kind) {
     case "local-worktree":
-      return new LocalWorktreeBackend();
+      return new LocalWorktreeBackend(onWarn === undefined ? {} : { onWarn });
     case "container":
-      return new ContainerBackend({ forwardEnv: DEFAULT_FORWARD_ENV });
+      return new ContainerBackend({
+        forwardEnv: DEFAULT_FORWARD_ENV,
+        ...(onWarn === undefined ? {} : { onWarn }),
+      });
     default:
       throw new Error(
         `backend "${config.backend.kind}" is not available yet (Phase 0 ships local-worktree and container)`,
@@ -132,7 +136,7 @@ export async function resolveRepoSlug(
 
 /** Assemble the loop dependencies for `ghostrail run`. */
 export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopDeps {
-  const backend = buildBackend(config);
+  const backend = buildBackend(config, ctx.logger);
   const host = new GhHost(ctx.ghRunner ?? repoGhRunner(ctx.repoPath), ctx.repoSlug);
   const publisher = new GitHubPublisher(backend, host, {
     baseBranch: config.factory.baseBranch,
@@ -183,7 +187,7 @@ export function buildTriageDeps(config: GhostrailConfig, ctx: BuildContext): Tri
   return {
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
     source,
-    backend: buildBackend(config),
+    backend: buildBackend(config, ctx.logger),
     agent: new ClaudeCodeAgent(ctx.claudeProfileDir, ctx.promptSourceDir),
     lock: ctx.lock,
     // Same store the fix loop writes to, so a triage pass shows up on the
@@ -200,7 +204,7 @@ export function buildRespondDeps(
   config: GhostrailConfig,
   ctx: BuildContext,
 ): { deps: RespondDeps; config: RespondConfig } {
-  const backend = buildBackend(config);
+  const backend = buildBackend(config, ctx.logger);
   const host = new GhHost(ctx.ghRunner ?? repoGhRunner(ctx.repoPath), ctx.repoSlug);
   const respondStore = new FileStore(ctx.stateDir);
   const deps: RespondDeps = {
@@ -247,7 +251,7 @@ export function buildReleaseDeps(
   }
   const deps: ReleaseDeps = {
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
-    backend: buildBackend(config),
+    backend: buildBackend(config, ctx.logger),
     agent: new ClaudeCodeAgent(ctx.claudeProfileDir, ctx.promptSourceDir),
     baseBranch: config.factory.baseBranch,
     events: new FileStore(ctx.stateDir),
