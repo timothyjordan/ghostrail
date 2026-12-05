@@ -2,7 +2,9 @@ import { TomlError, parse as parseToml } from "smol-toml";
 import { parseDuration } from "./duration.js";
 import { type ConfigError, type Result, err, ok } from "./result.js";
 import {
+  AGENT_KINDS,
   type AgentConfig,
+  type AgentKind,
   BACKEND_KINDS,
   type BackendConfig,
   type BackendKind,
@@ -33,6 +35,7 @@ import {
   SOURCE_KINDS,
   type SourceConfig,
   type SourceKind,
+  type TelemetryProjectConfig,
   type TriageConfig,
 } from "./schema.js";
 
@@ -239,9 +242,15 @@ function validateSource(ctx: Ctx, root: Record<string, unknown>): SourceConfig {
       ? ctx.requiredString(table, "team", "source")
       : ctx.optionalString(table, "team", "source")) ?? "";
   const project = ctx.optionalString(table, "project", "source");
+  const repo = ctx.optionalString(table, "repo", "source");
   const eligible = validateEligible(ctx, table);
-  const base: SourceConfig = { kind, team, eligible };
-  return project === undefined ? base : { ...base, project };
+  return {
+    kind,
+    team,
+    eligible,
+    ...(project === undefined ? {} : { project }),
+    ...(repo === undefined ? {} : { repo }),
+  };
 }
 
 function validateAgent(ctx: Ctx, root: Record<string, unknown>): AgentConfig {
@@ -250,12 +259,44 @@ function validateAgent(ctx: Ctx, root: Record<string, unknown>): AgentConfig {
     ctx.add("agent", "is required");
     return { kind: "claude-code", prompt: "", allowedTools: [...DEFAULT_ALLOWED_TOOLS] };
   }
-  const kind = ctx.requiredString(table, "kind", "agent") ?? "claude-code";
+  const kindRaw = ctx.requiredString(table, "kind", "agent");
+  let kind: AgentKind = "claude-code";
+  if (kindRaw !== undefined) {
+    if ((AGENT_KINDS as readonly string[]).includes(kindRaw)) {
+      kind = kindRaw as AgentKind;
+    } else {
+      ctx.add("agent.kind", `expected one of ${AGENT_KINDS.join(", ")}`);
+    }
+  }
   const prompt = ctx.requiredString(table, "prompt", "agent") ?? "";
+  const retryPrompt = ctx.optionalString(table, "retry_prompt", "agent");
   const allowedTools = ctx.stringArray(table, "allowed_tools", "agent") ?? [
     ...DEFAULT_ALLOWED_TOOLS,
   ];
-  return { kind, prompt, allowedTools };
+  const model = ctx.optionalString(table, "model", "agent");
+  let binary = ctx.optionalString(table, "binary", "agent");
+  if (binary?.includes("\0")) {
+    ctx.add("agent.binary", "must not contain NUL bytes");
+    binary = undefined;
+  }
+  let extraArgs: string[] | undefined;
+  const rawExtraArgs = table.extra_args;
+  if (rawExtraArgs !== undefined) {
+    if (Array.isArray(rawExtraArgs) && rawExtraArgs.every((v) => typeof v === "string")) {
+      extraArgs = rawExtraArgs as string[];
+    } else {
+      ctx.add("agent.extra_args", "must be an array of strings");
+    }
+  }
+  return {
+    kind,
+    prompt,
+    ...(retryPrompt === undefined ? {} : { retryPrompt }),
+    allowedTools,
+    ...(model === undefined ? {} : { model }),
+    ...(binary === undefined ? {} : { binary }),
+    ...(extraArgs === undefined ? {} : { extraArgs }),
+  };
 }
 
 function validateBackend(ctx: Ctx, root: Record<string, unknown>): BackendConfig {
@@ -418,6 +459,8 @@ export function validateConfigObject(root: Record<string, unknown>): Result<Ghos
   if (release !== undefined) config.release = release;
   const review = validateReview(ctx, root);
   if (review !== undefined) config.review = review;
+  const telemetry = validateTelemetry(ctx, root);
+  if (telemetry !== undefined) config.telemetry = telemetry;
   return ctx.errors.length > 0 ? err(ctx.errors) : ok(config);
 }
 
@@ -522,6 +565,21 @@ function validateReview(ctx: Ctx, root: Record<string, unknown>): ReviewGateConf
     settleWindowMs,
     ...(notifyAssignee === undefined ? {} : { notifyAssignee }),
   };
+}
+
+/** Validate the optional `[telemetry]` block; undefined when absent. */
+function validateTelemetry(
+  ctx: Ctx,
+  root: Record<string, unknown>,
+): TelemetryProjectConfig | undefined {
+  const table = root.telemetry;
+  if (table === undefined) return undefined;
+  if (!isTable(table)) {
+    ctx.add("telemetry", "must be a table");
+    return undefined;
+  }
+  const enabled = ctx.optionalBool(table, "enabled", "telemetry", true);
+  return { enabled };
 }
 
 /**

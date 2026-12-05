@@ -54,15 +54,32 @@ export interface SourceConfig {
   team: string;
   /** Optional project within the team to scope eligibility to (Linear project name). */
   project?: string;
+  /**
+   * Optional `owner/repo` slug for `github-issues` when issues live in a
+   * different repository than the checkout's origin remote.
+   */
+  repo?: string;
   eligible: EligibleFilter;
 }
 
+export const AGENT_KINDS = ["claude-code", "antigravity", "muse", "codex"] as const;
+export type AgentKind = (typeof AGENT_KINDS)[number];
+
 export interface AgentConfig {
-  /** `claude-code` today; `strands`, `acp`, or `pty:<cmd>` in later phases. */
-  kind: string;
+  /** Which headless coding agent connector to invoke. */
+  kind: AgentKind;
   /** Path to the prompt file, relative to the config file. */
   prompt: string;
+  /** Optional prompt file used on retries after a prior failed attempt. */
+  retryPrompt?: string;
+  /** Tool allowlist forwarded to connectors that support it. */
   allowedTools: string[];
+  /** Optional model identifier forwarded to connectors that support it. */
+  model?: string;
+  /** Optional override for the agent CLI binary name or absolute path. */
+  binary?: string;
+  /** Optional extra CLI flags appended verbatim after connector-managed flags. */
+  extraArgs?: string[];
 }
 
 export interface BackendConfig {
@@ -236,6 +253,12 @@ export const DEFAULT_REVIEW_GATE: ReviewGateConfig = {
   settleWindowMs: 60_000,
 };
 
+/** Optional per-repository telemetry override (`[telemetry]` in `ghostrail.toml`). */
+export interface TelemetryProjectConfig {
+  /** Set false to disable CLI usage telemetry for this repository. Defaults to true. */
+  enabled: boolean;
+}
+
 export interface GhostrailConfig {
   factory: FactoryConfig;
   source: SourceConfig;
@@ -254,6 +277,8 @@ export interface GhostrailConfig {
   release?: ReleaseConfig;
   /** Optional green-gate PR review config; when set, PRs wait for CI and automated reviewers. */
   review?: ReviewGateConfig;
+  /** Optional telemetry opt-out config for this repository. */
+  telemetry?: TelemetryProjectConfig;
 }
 
 /** Default agent tool allowlist: read + write files and run shell/search only. */

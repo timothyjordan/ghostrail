@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import process from "node:process";
@@ -138,6 +138,15 @@ export async function unitStates(units: readonly string[]): Promise<Map<string, 
   return parseUnitStates(result.out);
 }
 
+/** List unit file names present in the user's systemd unit directory. */
+export async function listUserUnits(env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+  try {
+    return await readdir(systemdUnitDir(env));
+  } catch {
+    return [];
+  }
+}
+
 /**
  * The service manager, behind a seam.
  *
@@ -162,6 +171,8 @@ export interface ServiceManager {
   /** Delete a unit file. Absent is success: the goal is that it is not there. */
   remove(unit: string): Promise<void>;
   states(units: readonly string[]): Promise<Map<string, string>>;
+  /** Optional: list unit file names currently installed, so renamed units can be retired. */
+  listUnits?(): Promise<string[]>;
 }
 
 /** The real one: systemd through `systemctl --user`. */
@@ -177,5 +188,6 @@ export function systemdManager(env: NodeJS.ProcessEnv = process.env): ServiceMan
     disable: disableAndStop,
     remove: (unit) => removeUnit(unit, env),
     states: unitStates,
+    listUnits: () => listUserUnits(env),
   };
 }

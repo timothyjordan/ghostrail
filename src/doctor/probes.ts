@@ -6,12 +6,13 @@
 
 import { constants, access, readFile, readdir } from "node:fs/promises";
 import { join, sep } from "node:path";
+import type { AgentConnector, AuthProbeResult } from "../agent/connector.js";
 import { describeAgentFailure } from "../agent/failure.js";
 import { ContainerBackend } from "../backend/container.js";
 import { DEFAULT_CONTAINER_IMAGE } from "../backend/docker.js";
 import { spawnCollect } from "../backend/proc.js";
 import type { ExecOptions, ExecResult } from "../backend/types.js";
-import type { BackendKind, EligibleFilter } from "../config/schema.js";
+import type { AgentConfig, BackendKind, EligibleFilter } from "../config/schema.js";
 import { GhHost } from "../publish/gh.js";
 import { GHOSTRAIL_MARKER } from "../publish/githost.js";
 import {
@@ -137,6 +138,69 @@ export function interpretClaudeProbe(result: ExecResult): ClaudeProbeResult {
     kind: "error",
     message: describeAgentFailure(result.exitCode, result.stdout, result.stderr),
   };
+}
+
+export interface AgentAuthProbeOptions {
+  connector: AgentConnector;
+  agent: AgentConfig;
+  backendKind: BackendKind;
+  /** The configured (or default) container image; ignored for a non-container backend. */
+  image?: string;
+  /** Environment to forward connector authEnvVars from. */
+  env: Record<string, string | undefined>;
+  profileDir?: string;
+  timeoutMs?: number;
+}
+
+/** Build the command and ExecOptions for a connector's headless auth probe. Pure. */
+export function agentProbeInvocation(options: AgentAuthProbeOptions): {
+  command: string[];
+  execOptions: ExecOptions;
+} {
+  const inv = options.connector.buildProbeInvocation(
+    options.agent,
+    options.backendKind === "container" ? undefined : options.profileDir,
+  );
+  const forwarded: Record<string, string> = {};
+  for (const key of options.connector.capabilities.authEnvVars) {
+    const value = options.env[key];
+    if (value !== undefined && value.trim().length > 0) forwarded[key] = value;
+  }
+  const mergedEnv = { ...forwarded, ...inv.env };
+  const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+
+  if (options.backendKind === "container") {
+    const dockerArgs = ["docker", "run", "--rm"];
+    if (inv.stdin !== undefined) dockerArgs.push("-i");
+    dockerArgs.push(
+      ...dockerEnvFlags(mergedEnv),
+      options.image ?? DEFAULT_CONTAINER_IMAGE,
+      ...inv.command,
+    );
+    return {
+      command: dockerArgs,
+      execOptions: {
+        timeoutMs,
+        ...(inv.stdin === undefined ? {} : { stdin: inv.stdin }),
+      },
+    };
+  }
+
+  return {
+    command: inv.command,
+    execOptions: {
+      ...(Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
+      timeoutMs,
+      ...(inv.stdin === undefined ? {} : { stdin: inv.stdin }),
+    },
+  };
+}
+
+/** Run the active connector's probe invocation and classify the result. */
+export async function probeAgentAuth(options: AgentAuthProbeOptions): Promise<AuthProbeResult> {
+  const { command, execOptions } = agentProbeInvocation(options);
+  const result = await spawnCollect(command, execOptions);
+  return options.connector.classifyProbeResult(result);
 }
 
 export interface LinearProbeOptions {

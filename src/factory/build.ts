@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { ClaudeCodeAgent } from "../agent/claude-code.js";
+import { createAgent, getAgentConnector } from "../agent/registry.js";
 import { ContainerBackend } from "../backend/container.js";
 import { LocalWorktreeBackend } from "../backend/local-worktree.js";
 import { spawnCollect } from "../backend/proc.js";
@@ -17,6 +17,7 @@ import { FileGreenGateStore } from "../respond/green-gate-store.js";
 import type { RespondConfig, RespondDeps } from "../respond/respond.js";
 import { FileWatermarkStore } from "../respond/store.js";
 import { DEFAULT_FORWARD_ENV } from "../secrets/known.js";
+import { GitHubIssuesSource } from "../source/github.js";
 import { LinearSource, createFetchRequester } from "../source/linear.js";
 import { FileStore } from "../store/file-store.js";
 import type { TriageDeps } from "../triage/engine.js";
@@ -71,18 +72,29 @@ export interface BuildContext {
    * checkout (fully-ephemeral runs) or the branch was pushed from a container.
    */
   repoSlug?: string;
+  /** Secret values to redact from persisted or posted failure output. */
+  secrets?: readonly string[];
   logger?: Logger;
   fetchImpl?: typeof fetch;
   ghRunner?: GhRunner;
 }
 
 /** Construct the isolation backend named by the config. */
-export function buildBackend(config: GhostrailConfig): Backend {
+export function buildBackend(config: GhostrailConfig, logger?: Logger): Backend {
+  const onWarn = logger === undefined ? undefined : (message: string) => logger.warn(message);
   switch (config.backend.kind) {
     case "local-worktree":
-      return new LocalWorktreeBackend();
-    case "container":
-      return new ContainerBackend({ forwardEnv: DEFAULT_FORWARD_ENV });
+      return new LocalWorktreeBackend(onWarn === undefined ? {} : { onWarn });
+    case "container": {
+      const connector = getAgentConnector(config.agent.kind);
+      const forwardEnv = Array.from(
+        new Set([...DEFAULT_FORWARD_ENV, ...(connector?.capabilities.authEnvVars ?? [])]),
+      );
+      return new ContainerBackend({
+        forwardEnv,
+        ...(onWarn === undefined ? {} : { onWarn }),
+      });
+    }
     default:
       throw new Error(
         `backend "${config.backend.kind}" is not available yet (Phase 0 ships local-worktree and container)`,
@@ -90,21 +102,39 @@ export function buildBackend(config: GhostrailConfig): Backend {
   }
 }
 
-/** Construct the tracker source named by the config (Linear only in Phase 0). */
-export function buildSource(config: GhostrailConfig, ctx: BuildContext): Source {
-  if (config.source.kind !== "linear") {
-    throw new Error(`source "${config.source.kind}" is not available yet (Phase 0 ships linear)`);
-  }
-  if (config.source.team.length === 0) {
-    throw new Error('source.team is required for the Linear source (the team key, e.g. "TJ")');
-  }
-  const requester = createFetchRequester(ctx.linearApiKey, undefined, ctx.fetchImpl ?? fetch);
-  return new LinearSource(requester, {
-    team: config.source.team,
-    ...(config.source.project === undefined ? {} : { project: config.source.project }),
-    eligible: config.source.eligible,
-    maxItems: config.guardrails.maxItemsPerRun,
+function buildAgent(config: GhostrailConfig, ctx: BuildContext) {
+  return createAgent(config.agent, {
+    ...(ctx.claudeProfileDir === undefined ? {} : { profileDir: ctx.claudeProfileDir }),
+    ...(ctx.promptSourceDir === undefined ? {} : { promptSourceDir: ctx.promptSourceDir }),
+    ...(ctx.logger === undefined ? {} : { onWarning: (message) => ctx.logger?.warn(message) }),
   });
+}
+
+/** Construct the tracker source named by the config. */
+export function buildSource(config: GhostrailConfig, ctx: BuildContext): Source {
+  if (config.source.kind === "linear") {
+    if (config.source.team.length === 0) {
+      throw new Error('source.team is required for the Linear source (the team key, e.g. "TJ")');
+    }
+    const requester = createFetchRequester(ctx.linearApiKey, undefined, ctx.fetchImpl ?? fetch);
+    return new LinearSource(requester, {
+      team: config.source.team,
+      ...(config.source.project === undefined ? {} : { project: config.source.project }),
+      eligible: config.source.eligible,
+      maxItems: config.guardrails.maxItemsPerRun,
+    });
+  }
+  if (config.source.kind === "github-issues") {
+    const repoSlug = config.source.repo ?? ctx.repoSlug;
+    return new GitHubIssuesSource(ctx.ghRunner ?? repoGhRunner(ctx.repoPath), {
+      ...(repoSlug === undefined ? {} : { repo: repoSlug }),
+      eligible: config.source.eligible,
+      maxItems: config.guardrails.maxItemsPerRun,
+    });
+  }
+  throw new Error(
+    `source "${config.source.kind}" is not available yet (supported: linear, github-issues)`,
+  );
 }
 
 /** A gh runner that shells out to `gh` in the repo directory. */
@@ -133,7 +163,7 @@ export async function resolveRepoSlug(
 
 /** Assemble the loop dependencies for `ghostrail run`. */
 export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopDeps {
-  const backend = buildBackend(config);
+  const backend = buildBackend(config, ctx.logger);
   const host = new GhHost(ctx.ghRunner ?? repoGhRunner(ctx.repoPath), ctx.repoSlug);
   const publisher = new GitHubPublisher(backend, host, {
     baseBranch: config.factory.baseBranch,
@@ -148,12 +178,13 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
     source: buildSource(config, ctx),
     backend,
-    agent: new ClaudeCodeAgent(ctx.claudeProfileDir, ctx.promptSourceDir),
-    gate: new CommandGate(),
+    agent: buildAgent(config, ctx),
+    gate: new CommandGate(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),
     publisher,
     lock: ctx.lock,
     events: store,
     history: store,
+    ...(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),
     ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
@@ -184,8 +215,8 @@ export function buildTriageDeps(config: GhostrailConfig, ctx: BuildContext): Tri
   return {
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
     source,
-    backend: buildBackend(config),
-    agent: new ClaudeCodeAgent(ctx.claudeProfileDir, ctx.promptSourceDir),
+    backend: buildBackend(config, ctx.logger),
+    agent: buildAgent(config, ctx),
     lock: ctx.lock,
     // Same store the fix loop writes to, so a triage pass shows up on the
     // board and the dashboard alongside the runs (TJ-1666).
@@ -201,14 +232,14 @@ export function buildRespondDeps(
   config: GhostrailConfig,
   ctx: BuildContext,
 ): { deps: RespondDeps; config: RespondConfig } {
-  const backend = buildBackend(config);
+  const backend = buildBackend(config, ctx.logger);
   const host = new GhHost(ctx.ghRunner ?? repoGhRunner(ctx.repoPath), ctx.repoSlug);
   const respondStore = new FileStore(ctx.stateDir);
   const deps: RespondDeps = {
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
     host,
     backend,
-    agent: new ClaudeCodeAgent(ctx.claudeProfileDir, ctx.promptSourceDir),
+    agent: buildAgent(config, ctx),
     watermarks: new FileWatermarkStore(join(ctx.stateDir, "watermarks.json")),
     ciFixQueue: new FileCiFixQueueStore(join(ctx.stateDir, "ci-fix-queue.json")),
     greenGateStore: new FileGreenGateStore(join(ctx.stateDir, "green-gate.json")),
@@ -252,8 +283,8 @@ export function buildReleaseDeps(
   }
   const deps: ReleaseDeps = {
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
-    backend: buildBackend(config),
-    agent: new ClaudeCodeAgent(ctx.claudeProfileDir, ctx.promptSourceDir),
+    backend: buildBackend(config, ctx.logger),
+    agent: buildAgent(config, ctx),
     baseBranch: config.factory.baseBranch,
     events: new FileStore(ctx.stateDir),
     stateDir: ctx.stateDir,

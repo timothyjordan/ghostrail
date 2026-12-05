@@ -6,15 +6,21 @@
 
 import { access } from "node:fs/promises";
 import { join } from "node:path";
+import type { AgentConnector } from "../agent/connector.js";
+import { getAgentConnector } from "../agent/registry.js";
+import { checkIsolationPolicy } from "../backend/policy.js";
 import { DEFAULT_CLAUDE_PINS, buildProposal } from "../claude-profile/index.js";
 import type { ConfigError } from "../config/result.js";
 import type { BackendKind, GhostrailConfig } from "../config/schema.js";
 import { BUILT_IN_IGNORED_AUTHORS, resolveIgnoredAuthors } from "../respond/authors.js";
 import type { RunRow } from "../store/events.js";
 import {
+  type AgentProbeOutcome,
   type ClaudeProbeResult,
   type LinearProbeResult,
   type PromptField,
+  checkAgentAuthCredential,
+  checkAgentProbe,
   checkAgentsMd,
   checkBackend,
   checkCi,
@@ -25,6 +31,7 @@ import {
   checkGate,
   checkGithubCredential,
   checkHistory,
+  checkIsolationAdvisory,
   checkLinearCredential,
   checkLinearProbe,
   checkPrReview,
@@ -37,6 +44,7 @@ import {
   isCommitted,
   isDockerAvailable,
   isImagePresent,
+  probeAgentAuth,
   probeAgentsMd,
   probeCiWorkflows,
   probeClaudeAuth,
@@ -74,6 +82,7 @@ export interface DoctorDeps {
   readPackageScripts?: typeof readPackageScripts;
   isDockerAvailable?: typeof isDockerAvailable;
   isImagePresent?: typeof isImagePresent;
+  probeAgentAuth?: typeof probeAgentAuth;
   probeClaudeAuth?: typeof probeClaudeAuth;
   probeLinearAuth?: typeof probeLinearAuth;
   probePrCommentAuthors?: typeof probePrCommentAuthors;
@@ -106,6 +115,7 @@ export async function runDoctor(
   const readScripts = deps.readPackageScripts ?? readPackageScripts;
   const dockerAvailableFn = deps.isDockerAvailable ?? isDockerAvailable;
   const imagePresentFn = deps.isImagePresent ?? isImagePresent;
+  const agentProbeFn = deps.probeAgentAuth ?? probeAgentAuth;
   const claudeProbeFn = deps.probeClaudeAuth ?? probeClaudeAuth;
   const linearProbeFn = deps.probeLinearAuth ?? probeLinearAuth;
   const prAuthorsFn = deps.probePrCommentAuthors ?? probePrCommentAuthors;
@@ -120,11 +130,13 @@ export async function runDoctor(
 
   let backendKind: BackendKind = "local-worktree";
   let backendImage: string | undefined;
+  let activeConnector: AgentConnector | undefined;
 
   if (options.config.ok) {
     const config = options.config.value;
     backendKind = config.backend.kind;
     backendImage = config.backend.image;
+    activeConnector = getAgentConnector(config.agent.kind);
 
     const promptFields: { field: PromptField; path: string | undefined }[] = [
       { field: "agent.prompt", path: config.agent.prompt },
@@ -184,37 +196,69 @@ export async function runDoctor(
         imagePresent,
       }),
     );
+
+    if (activeConnector !== undefined) {
+      const advisory = checkIsolationPolicy(config.backend, activeConnector);
+      if (advisory.level === "warn") {
+        checks.push(checkIsolationAdvisory(config.backend, activeConnector));
+      }
+    }
   }
 
-  let missingPins: string[] = [];
-  if (options.claudeProfileDir !== undefined) {
-    const pins = options.claudePins ?? DEFAULT_CLAUDE_PINS;
-    const proposal = await proposalFn(options.claudeSourceHome, options.claudeProfileDir, pins);
-    missingPins = proposal.missingPins;
+  if (activeConnector === undefined || activeConnector.kind === "claude-code") {
+    let missingPins: string[] = [];
+    if (options.claudeProfileDir !== undefined) {
+      const pins = options.claudePins ?? DEFAULT_CLAUDE_PINS;
+      const proposal = await proposalFn(options.claudeSourceHome, options.claudeProfileDir, pins);
+      missingPins = proposal.missingPins;
+    }
+    checks.push(
+      checkClaudeProfile({ present: options.claudeProfileDir !== undefined, missingPins }),
+    );
   }
-  checks.push(checkClaudeProfile({ present: options.claudeProfileDir !== undefined, missingPins }));
 
   const anthropicApiKey = options.env.ANTHROPIC_API_KEY;
   const oauthToken = options.env.CLAUDE_CODE_OAUTH_TOKEN;
-  checks.push(checkClaudeAuthCredential(anthropicApiKey, oauthToken));
+  if (activeConnector === undefined || activeConnector.kind === "claude-code") {
+    checks.push(checkClaudeAuthCredential(anthropicApiKey, oauthToken));
+  } else {
+    checks.push(checkAgentAuthCredential(activeConnector, options.env));
+  }
   checks.push(checkLinearCredential(options.env.LINEAR_API_KEY));
   checks.push(checkGithubCredential(options.env.GH_TOKEN, options.env.GITHUB_TOKEN));
 
-  const claudeAuthUsable =
-    classifyCredential(anthropicApiKey) === "set" || classifyCredential(oauthToken) === "set";
-  let claudeProbeResult: ClaudeProbeResult;
-  if (!claudeAuthUsable) {
-    claudeProbeResult = { kind: "not-run" };
-  } else if (options.quick) {
-    claudeProbeResult = { kind: "skipped" };
-  } else {
-    claudeProbeResult = await claudeProbeFn({
-      backendKind,
-      image: backendImage,
-      env: options.env,
-    });
+  if (activeConnector === undefined || activeConnector.kind === "claude-code") {
+    const claudeAuthUsable =
+      classifyCredential(anthropicApiKey) === "set" || classifyCredential(oauthToken) === "set";
+    let claudeProbeResult: ClaudeProbeResult;
+    if (!claudeAuthUsable) {
+      claudeProbeResult = { kind: "not-run" };
+    } else if (options.quick) {
+      claudeProbeResult = { kind: "skipped" };
+    } else {
+      claudeProbeResult = await claudeProbeFn({
+        backendKind,
+        image: backendImage,
+        env: options.env,
+      });
+    }
+    checks.push(checkClaudeProbe(claudeProbeResult, backendKind));
+  } else if (options.config.ok) {
+    let agentProbeOutcome: AgentProbeOutcome;
+    if (options.quick) {
+      agentProbeOutcome = { kind: "skipped" };
+    } else {
+      const result = await agentProbeFn({
+        connector: activeConnector,
+        agent: options.config.value.agent,
+        backendKind,
+        image: backendImage,
+        env: options.env,
+      });
+      agentProbeOutcome = { kind: "result", result };
+    }
+    checks.push(checkAgentProbe(activeConnector, agentProbeOutcome, backendKind));
   }
-  checks.push(checkClaudeProbe(claudeProbeResult, backendKind));
 
   const linearKeyUsable = classifyCredential(options.env.LINEAR_API_KEY) === "set";
   let linearProbeResult: LinearProbeResult;
