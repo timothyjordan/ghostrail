@@ -1,5 +1,15 @@
 export {
+  type AgentsMdFacts,
+  type CiFacts,
+  type ClaudeProbeResult,
+  type CredentialShape,
+  type LinearProbeResult,
+  type PrReviewFacts,
+  type PromptField,
+  type VcsFacts,
+  checkAgentsMd,
   checkBackend,
+  checkCi,
   checkClaudeAuthCredential,
   checkClaudeProbe,
   checkClaudeProfile,
@@ -9,25 +19,28 @@ export {
   checkHistory,
   checkLinearCredential,
   checkLinearProbe,
+  checkPrReview,
   checkPrompt,
-  type ClaudeProbeResult,
+  checkVcs,
   classifyCredential,
-  type CredentialShape,
-  type LinearProbeResult,
-  type PromptField,
   scriptNameOf,
   unresolvedGateCommands,
 } from "./checks.js";
 export {
   claudeProbeInvocation,
+  interpretClaudeProbe,
   isCommitted,
   isDockerAvailable,
   isImagePresent,
-  interpretClaudeProbe,
+  probeAgentsMd,
+  probeCiWorkflows,
   probeClaudeAuth,
   probeLinearAuth,
+  probePrReviewers,
+  probeRecentCheckRuns,
+  probeVcs,
   readPackageScripts,
 } from "./probes.js";
 export { hasFailure, orderedFixes, renderDoctorJson, renderDoctorText } from "./report.js";
 export { type DoctorDeps, type DoctorRunOptions, runDoctor } from "./run.js";
-export type { DoctorCheck, DoctorReport, DoctorStatus } from "./types.js";
+export type { DoctorCheck, DoctorReport, DoctorStatus, FactoryComponent } from "./types.js";

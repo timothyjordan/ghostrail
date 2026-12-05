@@ -13,6 +13,7 @@ import { GhHost, type GhRunner, parseRepoSlug } from "../publish/gh.js";
 import { GitHubPublisher } from "../publish/github-publisher.js";
 import type { ReleaseDeps, ReleaseRunConfig } from "../release/release.js";
 import { FileCiFixQueueStore } from "../respond/ci-fix-queue.js";
+import { FileGreenGateStore } from "../respond/green-gate-store.js";
 import type { RespondConfig, RespondDeps } from "../respond/respond.js";
 import { FileWatermarkStore } from "../respond/store.js";
 import { DEFAULT_FORWARD_ENV } from "../secrets/known.js";
@@ -166,7 +167,7 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
   const host = new GhHost(ctx.ghRunner ?? repoGhRunner(ctx.repoPath), ctx.repoSlug);
   const publisher = new GitHubPublisher(backend, host, {
     baseBranch: config.factory.baseBranch,
-    draft: config.output.draft,
+    draft: config.output.draft || (config.review?.openAsDraftUntilGreen ?? false),
     commitType: config.output.commitType,
   });
   // One store instance for both the write side (events) and the read side
@@ -241,6 +242,8 @@ export function buildRespondDeps(
     agent: buildAgent(config, ctx),
     watermarks: new FileWatermarkStore(join(ctx.stateDir, "watermarks.json")),
     ciFixQueue: new FileCiFixQueueStore(join(ctx.stateDir, "ci-fix-queue.json")),
+    greenGateStore: new FileGreenGateStore(join(ctx.stateDir, "green-gate.json")),
+    gate: new CommandGate(),
     baseBranch: config.factory.baseBranch,
     // The same image the fix loop runs in. Omitted, the container backend uses
     // its own default, which carries no git and no agent (TJ-1680).
@@ -264,6 +267,8 @@ export function buildRespondDeps(
         ? config.agent
         : { ...config.agent, prompt: config.respond.prompt },
     guardrails: config.guardrails,
+    ...(config.review === undefined ? {} : { review: config.review }),
+    gateCommands: config.gate.commands,
   };
   return { deps, config: respondConfig };
 }

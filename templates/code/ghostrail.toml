@@ -40,6 +40,12 @@ concurrency = 1                # items worked at once; raise it (with
 open_pr = true
 auto_merge = false             # a human owns every merge
 
+[review]                       # green-gate PR loop: wait for CI and automated reviewers
+wait_for_ci = true
+reviewers = []                 # add external reviewer checks/bots, e.g. ["roborev"]
+max_fix_attempts = 3
+open_as_draft_until_green = true
+
 [respond]                      # `ghostrail respond` folds PR + tracker comments back in
 prompt = "prompts/respond.md"
 # Comment authors respond ignores. The Linear integration posts a linkback

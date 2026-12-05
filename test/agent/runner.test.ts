@@ -293,7 +293,9 @@ describe("HeadlessAgentRunner", () => {
     }).run(makeCtx(backend));
     expect(outcome).toEqual({ status: "done", summary: "ok" });
     const agentCall = calls.find((c) => c.command[0] === "fake-agent");
-    expect(agentCall?.options?.stdin).toBe("greenroom TJ-42");
+    expect(agentCall?.options?.stdin).toContain("Unattended Ghostrail factory run instructions:");
+    expect(agentCall?.options?.stdin).toContain("greenroom TJ-42");
+    expect(agentCall?.options?.stdin).not.toContain("workspace TJ-42");
   });
 
   it("emits a single budget warning when connector lacks supportsBudgetUsd and budget is finite", async () => {

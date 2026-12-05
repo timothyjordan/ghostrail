@@ -21,7 +21,9 @@ import {
   type PromptField,
   checkAgentAuthCredential,
   checkAgentProbe,
+  checkAgentsMd,
   checkBackend,
+  checkCi,
   checkClaudeAuthCredential,
   checkClaudeProbe,
   checkClaudeProfile,
@@ -32,8 +34,10 @@ import {
   checkIsolationAdvisory,
   checkLinearCredential,
   checkLinearProbe,
+  checkPrReview,
   checkPrompt,
   checkRespondIgnoreAuthors,
+  checkVcs,
   classifyCredential,
 } from "./checks.js";
 import {
@@ -41,9 +45,14 @@ import {
   isDockerAvailable,
   isImagePresent,
   probeAgentAuth,
+  probeAgentsMd,
+  probeCiWorkflows,
   probeClaudeAuth,
   probeLinearAuth,
   probePrCommentAuthors,
+  probePrReviewers,
+  probeRecentCheckRuns,
+  probeVcs,
   readPackageScripts,
 } from "./probes.js";
 import type { DoctorCheck, DoctorReport } from "./types.js";
@@ -77,6 +86,11 @@ export interface DoctorDeps {
   probeClaudeAuth?: typeof probeClaudeAuth;
   probeLinearAuth?: typeof probeLinearAuth;
   probePrCommentAuthors?: typeof probePrCommentAuthors;
+  probeVcs?: typeof probeVcs;
+  probeCiWorkflows?: typeof probeCiWorkflows;
+  probeRecentCheckRuns?: typeof probeRecentCheckRuns;
+  probePrReviewers?: typeof probePrReviewers;
+  probeAgentsMd?: typeof probeAgentsMd;
   buildClaudeProposal?: (
     sourceHome: string,
     profileDir: string,
@@ -105,6 +119,11 @@ export async function runDoctor(
   const claudeProbeFn = deps.probeClaudeAuth ?? probeClaudeAuth;
   const linearProbeFn = deps.probeLinearAuth ?? probeLinearAuth;
   const prAuthorsFn = deps.probePrCommentAuthors ?? probePrCommentAuthors;
+  const vcsProbeFn = deps.probeVcs ?? probeVcs;
+  const ciWorkflowsFn = deps.probeCiWorkflows ?? probeCiWorkflows;
+  const recentCheckRunsFn = deps.probeRecentCheckRuns ?? probeRecentCheckRuns;
+  const prReviewersFn = deps.probePrReviewers ?? probePrReviewers;
+  const agentsMdFn = deps.probeAgentsMd ?? probeAgentsMd;
   const proposalFn = deps.buildClaudeProposal ?? buildProposal;
 
   const checks: DoctorCheck[] = [checkConfig(options.config)];
@@ -265,6 +284,36 @@ export async function runDoctor(
     });
   }
   checks.push(checkLinearProbe(linearProbeResult));
+
+  const openPr = options.config.ok ? options.config.value.output.openPr : true;
+  const baseBranch = options.config.ok ? options.config.value.factory.baseBranch : "main";
+  const configuredReviewers = options.config.ok
+    ? (options.config.value.review?.reviewers ?? [])
+    : [];
+
+  const vcsFacts = await vcsProbeFn({
+    repoPath: options.repoPath,
+    env: options.env,
+    quick: options.quick,
+  });
+  checks.push(checkVcs({ ...vcsFacts, openPr, quick: options.quick }));
+
+  const workflows = await ciWorkflowsFn(options.repoPath);
+  const hasRecentCheckRuns =
+    workflows.length === 0 && !options.quick && vcsFacts.githubAuthAvailable
+      ? await recentCheckRunsFn({ repoPath: options.repoPath, baseBranch })
+      : false;
+  checks.push(checkCi({ workflows, hasRecentCheckRuns }));
+
+  const detectedReviewers = await prReviewersFn({
+    repoPath: options.repoPath,
+    quick: options.quick,
+    githubAuthAvailable: vcsFacts.githubAuthAvailable,
+  });
+  checks.push(checkPrReview({ configuredReviewers, detectedReviewers }));
+
+  const agentsMdFacts = await agentsMdFn(options.repoPath);
+  checks.push(checkAgentsMd(agentsMdFacts));
 
   checks.push(checkHistory(options.historyRows));
 

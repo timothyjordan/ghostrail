@@ -5,6 +5,7 @@ export {
   ghOpenPrArgs,
   parseCommentList,
   parseOpenPrList,
+  parsePrReviewList,
   parsePrStatus,
 } from "./gh.js";
 export {
@@ -16,6 +17,7 @@ export {
   type OpenPr,
   type PrComment,
   type PrRef,
+  type PrReviewFinding,
   type PrSpec,
   type PrStatus,
   parsePrUrl,

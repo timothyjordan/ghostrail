@@ -5,6 +5,7 @@ import type { Backend, Workspace } from "../backend/types.js";
 import type { Agent, AgentContext, AgentOutcome, AgentSpend } from "../loop/ports.js";
 import type { AgentConnector } from "./connector.js";
 import { describeAgentFailure, describeSilentRun } from "./failure.js";
+import { buildUnattendedPreamble } from "./preamble.js";
 import { renderPrompt } from "./prompt.js";
 import { parseAgentResult } from "./result.js";
 
@@ -73,11 +74,17 @@ export class HeadlessAgentRunner implements Agent {
       return { status: "failed", error: `could not read prompt file: ${from}` };
     }
 
+    let preamble = this.options.promptPreamble;
+    if (preamble === undefined) {
+      const agentsMdCheck = await backend.exec(workspace, ["test", "-f", "AGENTS.md"]);
+      preamble = buildUnattendedPreamble({
+        passKind: context.passKind ?? "resolve",
+        resultPath: RESULT_PATH,
+        hasAgentsMd: agentsMdCheck.exitCode === 0,
+      });
+    }
     const rendered = renderPrompt(template, item, context.retryContext);
-    const prompt =
-      this.options.promptPreamble === undefined || this.options.promptPreamble.length === 0
-        ? rendered
-        : `${this.options.promptPreamble}\n\n${rendered}`;
+    const prompt = preamble.length === 0 ? rendered : `${preamble}\n\n${rendered}`;
 
     await writeWorkspaceFile(backend, workspace, PROMPT_PATH, prompt);
 

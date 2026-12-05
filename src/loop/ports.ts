@@ -162,6 +162,8 @@ export interface AgentContext {
   item: WorkItem;
   agent: AgentConfig;
   guardrails: Guardrails;
+  /** Which factory pass is invoking the agent. Defaults to "resolve". */
+  passKind?: "resolve" | "respond" | "triage" | "release";
   /** Present on retries after one or more failed attempts; absent on the first attempt. */
   retryContext?: RetryContext;
 }

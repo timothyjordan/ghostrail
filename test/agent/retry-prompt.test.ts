@@ -98,7 +98,8 @@ describe("ClaudeCodeAgent retry prompt selection (TJ-1575)", () => {
       },
       guardrails: DEFAULT_GUARDRAILS,
     });
-    expect(getPrompt()).toBe("FIRST_TEMPLATE TJ-1575");
+    expect(getPrompt()).toContain("FIRST_TEMPLATE TJ-1575");
+    expect(getPrompt()).not.toContain("RETRY_TEMPLATE");
   });
 
   it("uses agent.retryPrompt on retry when configured", async () => {

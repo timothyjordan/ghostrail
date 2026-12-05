@@ -16,6 +16,11 @@ export { antigravityConnector } from "./connectors/antigravity.js";
 export { claudeCodeConnector } from "./connectors/claude-code.js";
 export { codexConnector } from "./connectors/codex.js";
 export { museConnector } from "./connectors/muse.js";
+export {
+  buildUnattendedPreamble,
+  type PassKind,
+  type PreambleOptions,
+} from "./preamble.js";
 export { NO_DESCRIPTION, renderPrompt } from "./prompt.js";
 export { createAgent, getAgentConnector, listAgentConnectors } from "./registry.js";
 export { parseAgentResult } from "./result.js";

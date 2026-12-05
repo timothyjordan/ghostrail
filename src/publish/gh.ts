@@ -1,4 +1,13 @@
-import type { CheckRun, GitHost, OpenPr, PrComment, PrRef, PrSpec, PrStatus } from "./githost.js";
+import type {
+  CheckRun,
+  GitHost,
+  OpenPr,
+  PrComment,
+  PrRef,
+  PrReviewFinding,
+  PrSpec,
+  PrStatus,
+} from "./githost.js";
 import { parsePrUrl } from "./githost.js";
 
 /** Runs `gh` with the given args (in the repo) and resolves its result. */
@@ -195,7 +204,46 @@ function parseCheckRun(row: unknown): CheckRun | undefined {
   return undefined;
 }
 
-/** Parse `gh pr view --json state,mergedAt,url,statusCheckRollup` output into a {@link PrStatus}. */
+/** Parse `gh pr view --json reviews` output into formal PR reviews. */
+export function parsePrReviewList(stdout: string): PrReviewFinding[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return [];
+  }
+  const reviews = (parsed as { reviews?: unknown } | null)?.reviews;
+  if (!Array.isArray(reviews)) return [];
+
+  const result: PrReviewFinding[] = [];
+  for (const row of reviews) {
+    if (row === null || typeof row !== "object") continue;
+    const record = row as Record<string, unknown>;
+    const author = (record.author as { login?: unknown } | undefined)?.login;
+    const body = typeof record.body === "string" ? record.body : "";
+    const createdAt =
+      typeof record.submittedAt === "string"
+        ? record.submittedAt
+        : typeof record.createdAt === "string"
+          ? record.createdAt
+          : undefined;
+    if (typeof author !== "string" || createdAt === undefined) continue;
+    const rawState = typeof record.state === "string" ? record.state.toUpperCase() : "";
+    let state: PrReviewFinding["state"];
+    if (rawState === "CHANGES_REQUESTED") state = "changes_requested";
+    else if (rawState === "APPROVED") state = "approved";
+    else if (rawState === "COMMENTED") state = "commented";
+    result.push({
+      author,
+      body,
+      createdAt,
+      ...(state === undefined ? {} : { state }),
+    });
+  }
+  return result;
+}
+
+/** Parse `gh pr view --json state,mergedAt,url,statusCheckRollup,isDraft` output into a {@link PrStatus}. */
 export function parsePrStatus(stdout: string): PrStatus {
   const parsed = JSON.parse(stdout) as unknown;
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -209,6 +257,7 @@ export function parsePrStatus(stdout: string): PrStatus {
     ...(typeof record.mergedAt === "string" ? { mergedAt: record.mergedAt } : {}),
     url: typeof record.url === "string" ? record.url : "",
     checks: rollup.map(parseCheckRun).filter((check): check is CheckRun => check !== undefined),
+    ...(typeof record.isDraft === "boolean" ? { isDraft: record.isDraft } : {}),
   };
 }
 
@@ -325,7 +374,7 @@ export class GhHost implements GitHost {
       "view",
       String(prNumber),
       "--json",
-      "state,mergedAt,url,statusCheckRollup",
+      "state,mergedAt,url,statusCheckRollup,isDraft",
     ]);
     return parsePrStatus(result.stdout);
   }
@@ -333,6 +382,27 @@ export class GhHost implements GitHost {
   async mergePr(prNumber: number, expectedHeadSha?: string): Promise<void> {
     if (expectedHeadSha !== undefined) await this.waitForHead(prNumber, expectedHeadSha);
     await this.exec(ghMergePrArgs(prNumber));
+  }
+
+  async listPrReviews(prNumber: number): Promise<PrReviewFinding[]> {
+    const result = await this.exec(["pr", "view", String(prNumber), "--json", "reviews"]);
+    return parsePrReviewList(result.stdout);
+  }
+
+  async markPrReady(prNumber: number): Promise<void> {
+    const args = ["pr", "ready", String(prNumber)];
+    const scoped = this.repoSlug === undefined ? args : [...args, "--repo", this.repoSlug];
+    const result = await this.run(scoped);
+    if (result.exitCode === 0) return;
+    const output = `${result.stderr}\n${result.stdout}`;
+    if (/already.*ready|not a draft/i.test(output)) return;
+    throw new Error(`gh ${scoped.join(" ")} failed: ${output.trim()}`);
+  }
+
+  async requestReviewers(prNumber: number, logins: readonly string[]): Promise<void> {
+    const cleaned = logins.map((l) => l.trim()).filter((l) => l.length > 0);
+    if (cleaned.length === 0) return;
+    await this.exec(["pr", "edit", String(prNumber), "--add-reviewer", cleaned.join(",")]);
   }
 
   /**

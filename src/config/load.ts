@@ -21,6 +21,7 @@ import {
   DEFAULT_RESPOND_EVERY_MS,
   DEFAULT_RETRY_BACKOFF_CAP_MS,
   DEFAULT_RETRY_BACKOFF_MS,
+  DEFAULT_REVIEW_GATE,
   DEFAULT_TRIAGE_EVERY_MS,
   type EligibleFilter,
   type FactoryConfig,
@@ -30,6 +31,7 @@ import {
   type OutputConfig,
   type ReleaseConfig,
   type RespondConfigSection,
+  type ReviewGateConfig,
   SOURCE_KINDS,
   type SourceConfig,
   type SourceKind,
@@ -104,6 +106,22 @@ class Ctx {
     if (value === undefined) return fallback;
     if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
       this.add(join(path, key), "must be a number greater than 0");
+      return fallback;
+    }
+    return value;
+  }
+
+  /** Read a positive integer; records an error and returns the fallback otherwise. */
+  positiveInteger(
+    table: Record<string, unknown>,
+    key: string,
+    path: string,
+    fallback: number,
+  ): number {
+    const value = table[key];
+    if (value === undefined) return fallback;
+    if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
+      this.add(join(path, key), "must be a positive integer");
       return fallback;
     }
     return value;
@@ -439,6 +457,8 @@ export function validateConfigObject(root: Record<string, unknown>): Result<Ghos
   if (triage !== undefined) config.triage = triage;
   const release = validateRelease(ctx, root);
   if (release !== undefined) config.release = release;
+  const review = validateReview(ctx, root);
+  if (review !== undefined) config.review = review;
   const telemetry = validateTelemetry(ctx, root);
   if (telemetry !== undefined) config.telemetry = telemetry;
   return ctx.errors.length > 0 ? err(ctx.errors) : ok(config);
@@ -504,6 +524,47 @@ function validateRelease(ctx: Ctx, root: Record<string, unknown>): ReleaseConfig
   }
   const prompt = ctx.requiredString(table, "prompt", "release") ?? "";
   return { prompt };
+}
+
+/** Validate the optional `[review]` green-gate PR block; undefined when absent. */
+function validateReview(ctx: Ctx, root: Record<string, unknown>): ReviewGateConfig | undefined {
+  const table = root.review;
+  if (table === undefined) return undefined;
+  if (!isTable(table)) {
+    ctx.add("review", "must be a table");
+    return undefined;
+  }
+  const waitForCi = ctx.optionalBool(table, "wait_for_ci", "review", DEFAULT_REVIEW_GATE.waitForCi);
+  const reviewers = ctx.stringArray(table, "reviewers", "review") ?? [
+    ...DEFAULT_REVIEW_GATE.reviewers,
+  ];
+  const maxFixAttempts = ctx.positiveInteger(
+    table,
+    "max_fix_attempts",
+    "review",
+    DEFAULT_REVIEW_GATE.maxFixAttempts,
+  );
+  const openAsDraftUntilGreen = ctx.optionalBool(
+    table,
+    "open_as_draft_until_green",
+    "review",
+    DEFAULT_REVIEW_GATE.openAsDraftUntilGreen,
+  );
+  const notifyAssignee = ctx.optionalString(table, "notify_assignee", "review");
+  const settleWindowMs = ctx.durationMs(
+    table,
+    "settle_window",
+    "review",
+    DEFAULT_REVIEW_GATE.settleWindowMs,
+  );
+  return {
+    waitForCi,
+    reviewers,
+    maxFixAttempts,
+    openAsDraftUntilGreen,
+    settleWindowMs,
+    ...(notifyAssignee === undefined ? {} : { notifyAssignee }),
+  };
 }
 
 /** Validate the optional `[telemetry]` block; undefined when absent. */
