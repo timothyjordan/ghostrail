@@ -94,9 +94,9 @@ function fmtWhen(ts) {
 function gateStepsHtml(gate) {
   if (!gate || gate.length === 0) return "<div class=muted>no gate steps</div>";
   const rows = gate.map((s) => {
-    const out = [s.stdout ? "stdout:\n" + s.stdout : "", s.stderr ? "stderr:\n" + s.stderr : ""]
+    const out = [s.stdout ? "stdout:\\n" + s.stdout : "", s.stderr ? "stderr:\\n" + s.stderr : ""]
       .filter(Boolean)
-      .join("\n\n");
+      .join("\\n\\n");
     const detail = out
       ? "<tr><td colspan=3><details><summary class=muted>output</summary><pre class=comment>" +
         esc(out) + "</pre></details></td></tr>"
