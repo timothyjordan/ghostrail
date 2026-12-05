@@ -193,6 +193,12 @@ export interface OutputConfig {
 export const DEFAULT_BRANCH_PREFIX = "ghostrail";
 export const DEFAULT_COMMIT_TYPE = "chore";
 
+/** Optional per-repository telemetry override (`[telemetry]` in `ghostrail.toml`). */
+export interface TelemetryProjectConfig {
+  /** Set false to disable CLI usage telemetry for this repository. Defaults to true. */
+  enabled: boolean;
+}
+
 export interface GhostrailConfig {
   factory: FactoryConfig;
   source: SourceConfig;
@@ -209,6 +215,8 @@ export interface GhostrailConfig {
   triage?: TriageConfig;
   /** Optional release stage config; `ghostrail release` requires it. */
   release?: ReleaseConfig;
+  /** Optional telemetry opt-out config for this repository. */
+  telemetry?: TelemetryProjectConfig;
 }
 
 /** Default agent tool allowlist: read + write files and run shell/search only. */
