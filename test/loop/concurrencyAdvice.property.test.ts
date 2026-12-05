@@ -53,7 +53,7 @@ function makeConfigArb(parts: fc.Arbitrary<ConfigParts>): fc.Arbitrary<Config> {
         eligible: eligibleArb,
       }),
       fc.record({
-        kind: fc.constantFrom("claude-code", "strands", "acp"),
+        kind: fc.constantFrom("claude-code", "antigravity", "muse", "codex"),
         prompt: fc.constantFrom("prompts/run.md", "run.md"),
         allowedTools: fc.array(fc.constantFrom("Bash", "Read", "Write"), { maxLength: 3 }),
       }),
