@@ -28,30 +28,32 @@ export interface IgnoredAuthorsInput {
   sourceKind?: SourceKind;
   /** `[respond].ignore_authors` from the config. */
   configured?: readonly string[];
+  /** `[review].reviewers` handled by the green-gate loop rather than human comments. */
+  reviewers?: readonly string[];
   /** Raw `GHOSTRAIL_SELF_LOGINS` value, comma-separated. */
   env?: string;
 }
 
 /**
- * The author logins the respond pass ignores: the union of the source kind's
- * built-in defaults, `[respond].ignore_authors`, and `GHOSTRAIL_SELF_LOGINS`,
- * in that order.
+ * The author logins the respond pass ignores as human comments: the union of
+ * the source kind's built-in defaults, `[respond].ignore_authors`,
+ * `[review].reviewers` (handled separately by the green-gate loop), and
+ * `GHOSTRAIL_SELF_LOGINS`, in that order.
  *
  * Union rather than override, so no source can un-ignore what another added.
- * The one entry that matters most (`linear`) is the one nobody should have to
- * know about, and a comment that is a copy of the issue description is never
- * the review feedback the pass exists to act on.
- *
  * Entries are trimmed, lowercased, and deduped, preserving first-seen order.
- * `selectNewComments` already matches case-insensitively; lowercasing here is
- * what makes the dedupe agree with that match.
  */
 export function resolveIgnoredAuthors(input: IgnoredAuthorsInput): string[] {
   const builtIn =
     input.sourceKind === undefined ? [] : (BUILT_IN_IGNORED_AUTHORS[input.sourceKind] ?? []);
   const seen = new Set<string>();
   const authors: string[] = [];
-  for (const raw of [...builtIn, ...(input.configured ?? []), ...parseAuthorList(input.env)]) {
+  for (const raw of [
+    ...builtIn,
+    ...(input.configured ?? []),
+    ...(input.reviewers ?? []),
+    ...parseAuthorList(input.env),
+  ]) {
     const author = raw.trim().toLowerCase();
     if (author.length === 0 || seen.has(author)) continue;
     seen.add(author);

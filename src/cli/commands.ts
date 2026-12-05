@@ -77,6 +77,7 @@ import {
   parseGreenroomPointer,
   resolveGreenroomDir,
 } from "../init/greenroom.js";
+import type { KnownAgentKind } from "../init/inspect.js";
 import { mergeRegions, parseRegions, regionHashes } from "../init/regions.js";
 import {
   type FileStatus,
@@ -87,6 +88,7 @@ import {
   readManifest,
   writeManifest,
 } from "../init/template.js";
+import { renderReadinessSummary, runInitWizard } from "../init/wizard.js";
 import { FileLock } from "../lock/file-lock.js";
 import { concurrencyAdvice } from "../loop/advice.js";
 import { fileControl } from "../loop/control.js";
@@ -409,6 +411,7 @@ export async function prepareLoop(
     selfLogins: resolveIgnoredAuthors({
       sourceKind: config.source.kind,
       ...(config.respond === undefined ? {} : { configured: config.respond.ignoreAuthors }),
+      ...(config.review === undefined ? {} : { reviewers: config.review.reviewers }),
       ...(env.GHOSTRAIL_SELF_LOGINS === undefined ? {} : { env: env.GHOSTRAIL_SELF_LOGINS }),
     }),
     ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
@@ -773,6 +776,7 @@ export async function cmdRespond(
   const selfLogins = resolveIgnoredAuthors({
     sourceKind: config.source.kind,
     ...(config.respond === undefined ? {} : { configured: config.respond.ignoreAuthors }),
+    ...(config.review === undefined ? {} : { reviewers: config.review.reviewers }),
     ...(env.GHOSTRAIL_SELF_LOGINS === undefined ? {} : { env: env.GHOSTRAIL_SELF_LOGINS }),
   });
 
@@ -2202,6 +2206,9 @@ export async function cmdInit(
   let register = false;
   let greenroom = false;
   let greenroomPath: string | undefined;
+  let nonInteractive = false;
+  let fullDoctor = false;
+  let agentKindOverride: KnownAgentKind | undefined;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = argv[i + 1];
@@ -2218,6 +2225,15 @@ export async function cmdInit(
       repoint = true;
     } else if (arg === "--register") {
       register = true;
+    } else if (arg === "--yes" || arg === "-y" || arg === "--no-interactive") {
+      nonInteractive = true;
+    } else if (arg === "--full-doctor") {
+      fullDoctor = true;
+    } else if (arg === "--agent" && next !== undefined) {
+      if (next === "claude-code" || next === "antigravity" || next === "muse" || next === "codex") {
+        agentKindOverride = next;
+      }
+      i++;
     } else if (arg === "--greenroom") {
       greenroom = true;
       if (next !== undefined && !next.startsWith("-")) {
@@ -2365,7 +2381,43 @@ export async function cmdInit(
     );
   }
 
+  if (agentKindOverride !== undefined) {
+    const configFilePath = join(configRoot, "ghostrail.toml");
+    const currentToml = await readIfPresent(configFilePath);
+    if (currentToml !== undefined) {
+      const updated = currentToml.replace(
+        /^(\[agent\][\s\S]*?^kind\s*=\s*)"[^"]*"/m,
+        `$1"${agentKindOverride}"`,
+      );
+      if (updated !== currentToml) {
+        await writeFile(configFilePath, updated, "utf8");
+      }
+    }
+  }
+
   await registerGhostrail(repo, env, streams, { repoint, forceRegister: register });
+  try {
+    const wizard = await runInitWizard({
+      repoPath: repo,
+      interactive: !nonInteractive && Boolean(process.stdin.isTTY),
+      ...(agentKindOverride === undefined ? {} : { agentKind: agentKindOverride }),
+      template: template === "content" ? "content" : "code",
+      quickDoctor: !fullDoctor,
+    });
+    const configPath = join(configRoot, "ghostrail.toml");
+    const parsedConfig = await loadDoctorConfig(configPath, env);
+    const report = await runDoctor({
+      repoPath: repo,
+      config: parsedConfig,
+      env,
+      quick: !fullDoctor,
+      claudeSourceHome: env.HOME ?? homedir(),
+      historyRows: [],
+    });
+    streams.out(renderReadinessSummary(wizard.inspection, report));
+  } catch {
+    // Readiness summary is best-effort; never fail init after scaffolding succeeded.
+  }
   streams.out(await initNextStepsHint(env, cwd));
   streams.out(`${STABILITY_NOTICE}\n`);
   return 0;
