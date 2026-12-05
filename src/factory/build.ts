@@ -70,6 +70,8 @@ export interface BuildContext {
    * checkout (fully-ephemeral runs) or the branch was pushed from a container.
    */
   repoSlug?: string;
+  /** Secret values to redact from persisted or posted failure output. */
+  secrets?: readonly string[];
   logger?: Logger;
   fetchImpl?: typeof fetch;
   ghRunner?: GhRunner;
@@ -152,11 +154,12 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
     source: buildSource(config, ctx),
     backend,
     agent: new ClaudeCodeAgent(ctx.claudeProfileDir, ctx.promptSourceDir),
-    gate: new CommandGate(),
+    gate: new CommandGate(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),
     publisher,
     lock: ctx.lock,
     events: store,
     history: store,
+    ...(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),
     ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),

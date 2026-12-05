@@ -14,6 +14,12 @@ export {
   type RetryAction,
   type RetryDecision,
 } from "./retry.js";
+export {
+  RETRY_CONTEXT_PATH,
+  buildRetryContext,
+  renderRetryContext,
+  writeRetryContext,
+} from "./retry-context.js";
 export { interruptibleSleep, type Sleep, watchLoop, type WatchOptions } from "./watch.js";
 export type {
   Agent,
@@ -27,6 +33,9 @@ export type {
   Lock,
   Publisher,
   PullRequest,
+  RetryAttempt,
+  RetryContext,
+  RetryFailedStep,
   Source,
   WorkItem,
 } from "./ports.js";

@@ -62,6 +62,8 @@ export interface AgentConfig {
   kind: string;
   /** Path to the prompt file, relative to the config file. */
   prompt: string;
+  /** Optional prompt file used on retries after a prior failed attempt. */
+  retryPrompt?: string;
   allowedTools: string[];
 }
 

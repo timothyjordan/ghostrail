@@ -417,6 +417,7 @@ export async function prepareLoop(
     ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
     ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
     ...(repoSlug === undefined ? {} : { repoSlug }),
+    secrets,
     logger,
   };
   const deps = buildLoopDeps(config, ctx);

@@ -234,10 +234,13 @@ function validateAgent(ctx: Ctx, root: Record<string, unknown>): AgentConfig {
   }
   const kind = ctx.requiredString(table, "kind", "agent") ?? "claude-code";
   const prompt = ctx.requiredString(table, "prompt", "agent") ?? "";
+  const retryPrompt = ctx.optionalString(table, "retry_prompt", "agent");
   const allowedTools = ctx.stringArray(table, "allowed_tools", "agent") ?? [
     ...DEFAULT_ALLOWED_TOOLS,
   ];
-  return { kind, prompt, allowedTools };
+  return retryPrompt === undefined
+    ? { kind, prompt, allowedTools }
+    : { kind, prompt, retryPrompt, allowedTools };
 }
 
 function validateBackend(ctx: Ctx, root: Record<string, unknown>): BackendConfig {
