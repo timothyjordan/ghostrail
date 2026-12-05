@@ -19,8 +19,7 @@ export type PruneSkipReason =
   | "no-pr"
   | "closed-unmerged"
   | "within-retention"
-  | "unmerged-commits"
-  | "host-error";
+  | "unmerged-commits";
 
 export interface PrunedBranch {
   branch: string;
@@ -47,7 +46,7 @@ export interface PruneReport {
   wouldDelete: PrunedBranch[];
   /** Factory branches examined and kept, with the safety rule that kept each one. */
   skipped: SkippedBranch[];
-  /** Branches that passed all safety checks but failed `git branch -D`. */
+  /** Host lookup or `git branch -D` failures that prevented pruning. */
   errors: PruneError[];
 }
 
@@ -55,7 +54,7 @@ export interface PruneBranchesOptions {
   repoPath: string;
   baseBranch: string;
   branchPrefix: string;
-  host: Pick<GitHost, "listPrsByBranch">;
+  host: Pick<GitHost, "listAllPrs" | "listPrsByBranch">;
   /** List what would be deleted without deleting anything. */
   dryRun?: boolean;
   /** Also prune branches whose PR was closed without merging (default: false). */
@@ -163,7 +162,10 @@ export async function pruneFactoryBranches(options: PruneBranchesOptions): Promi
   };
 
   const prefix = normalizeBranchPrefix(options.branchPrefix);
-  if (prefix.length === 0 || options.host.listPrsByBranch === undefined) {
+  if (
+    prefix.length === 0 ||
+    (options.host.listAllPrs === undefined && options.host.listPrsByBranch === undefined)
+  ) {
     return report;
   }
 
@@ -189,6 +191,9 @@ export async function pruneFactoryBranches(options: PruneBranchesOptions): Promi
     if (current.length > 0) checkedOut.add(current);
   }
 
+  // Filter out local-only skips before hitting the forge so a repo whose only
+  // factory branches are checked out makes zero network calls.
+  const eligibleForLookup: LocalBranch[] = [];
   for (const branch of candidates) {
     if (branch.name === options.baseBranch) {
       report.skipped.push({ branch: branch.name, reason: "base-branch" });
@@ -198,17 +203,48 @@ export async function pruneFactoryBranches(options: PruneBranchesOptions): Promi
       report.skipped.push({ branch: branch.name, reason: "checked-out" });
       continue;
     }
+    eligibleForLookup.push(branch);
+  }
+  if (eligibleForLookup.length === 0) return report;
 
-    let prs: BranchPrSummary[];
+  // Fetch all PRs in one batched request when the host supports it so pruning
+  // stays O(1) API calls regardless of how many branches exist.
+  let prsByBranch: Map<string, BranchPrSummary[]> | undefined;
+  if (options.host.listAllPrs !== undefined) {
     try {
-      prs = await options.host.listPrsByBranch(branch.name);
+      const allPrs = await options.host.listAllPrs();
+      prsByBranch = new Map();
+      for (const pr of allPrs) {
+        const list = prsByBranch.get(pr.headBranch);
+        if (list === undefined) {
+          prsByBranch.set(pr.headBranch, [pr]);
+        } else {
+          list.push(pr);
+        }
+      }
     } catch (error) {
-      report.skipped.push({
-        branch: branch.name,
-        reason: "host-error",
-        detail: error instanceof Error ? error.message : String(error),
+      report.errors.push({
+        branch: "*",
+        error: error instanceof Error ? error.message : String(error),
       });
-      continue;
+      return report;
+    }
+  }
+
+  for (const branch of eligibleForLookup) {
+    let prs: BranchPrSummary[];
+    if (prsByBranch !== undefined) {
+      prs = prsByBranch.get(branch.name) ?? [];
+    } else {
+      try {
+        prs = (await options.host.listPrsByBranch?.(branch.name)) ?? [];
+      } catch (error) {
+        report.errors.push({
+          branch: branch.name,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        continue;
+      }
     }
 
     if (prs.some((pr) => pr.state === "open")) {
@@ -295,26 +331,28 @@ export async function pruneFactoryBranches(options: PruneBranchesOptions): Promi
 export function formatPruneReport(report: PruneReport): string {
   const lines: string[] = [];
   if (report.dryRun) {
-    if (report.wouldDelete.length === 0) {
-      lines.push("dry-run: no factory branches to prune.");
-    } else {
+    if (report.wouldDelete.length > 0) {
       lines.push(`dry-run: would delete ${report.wouldDelete.length} branch(es):`);
       for (const item of report.wouldDelete) {
         lines.push(`  - ${item.branch} (PR #${item.prNumber}, ${item.prState})`);
       }
+    } else if (report.errors.length === 0) {
+      lines.push("dry-run: no factory branches to prune.");
     }
   } else {
-    if (report.deleted.length === 0) {
-      lines.push("no factory branches to prune.");
-    } else {
+    if (report.deleted.length > 0) {
       lines.push(`deleted ${report.deleted.length} branch(es):`);
       for (const item of report.deleted) {
         lines.push(`  - ${item.branch} (PR #${item.prNumber}, ${item.prState})`);
       }
+    } else if (report.errors.length === 0) {
+      lines.push("no factory branches to prune.");
     }
   }
   for (const err of report.errors) {
-    lines.push(`error deleting ${err.branch}: ${err.error}`);
+    lines.push(
+      err.branch === "*" ? `error: ${err.error}` : `error pruning ${err.branch}: ${err.error}`,
+    );
   }
   return lines.join("\n");
 }

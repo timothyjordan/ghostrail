@@ -440,6 +440,20 @@ export class GhHost implements GitHost {
     return parseBranchPrList(result.stdout);
   }
 
+  async listAllPrs(limit = 200): Promise<BranchPrSummary[]> {
+    const result = await this.exec([
+      "pr",
+      "list",
+      "--state",
+      "all",
+      "--limit",
+      String(limit),
+      "--json",
+      "number,state,headRefName,headRefOid,mergedAt",
+    ]);
+    return parseBranchPrList(result.stdout);
+  }
+
   /**
    * Block until GitHub reports `expectedHeadSha` as the PR's head with a
    * settled mergeability, or the timeout runs out.

@@ -30,8 +30,6 @@ export interface RetentionPolicy {
   retainArtifactsMs?: number;
   /** Cap total artifact bytes; oldest are removed first when over. */
   maxArtifactBytes?: number;
-  /** Grace period (ms) after merge before a factory branch is pruned. */
-  retainMergedBranchesMs?: number;
 }
 
 /**

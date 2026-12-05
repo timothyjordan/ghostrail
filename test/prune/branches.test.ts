@@ -415,4 +415,142 @@ describe("pruneFactoryBranches (real git repo)", () => {
       { branch: "ghostrail/tj-cli", prNumber: 55, prState: "merged" },
     ]);
   });
+
+  it("batches PR lookups into one listAllPrs call and surfaces host failures as errors", async () => {
+    const repo = await initTempRepo();
+    tempDirs.push(repo);
+    const sha1 = await createCommitBranch(repo, "ghostrail/tj-batch-1", "b1.txt", "1\n");
+    const sha2 = await createCommitBranch(repo, "ghostrail/tj-batch-2", "b2.txt", "2\n");
+
+    let listAllCalls = 0;
+    const batchHost = {
+      listAllPrs: async () => {
+        listAllCalls++;
+        return [
+          {
+            number: 60,
+            state: "merged" as const,
+            headBranch: "ghostrail/tj-batch-1",
+            headSha: sha1,
+          },
+          { number: 61, state: "open" as const, headBranch: "ghostrail/tj-batch-2", headSha: sha2 },
+        ];
+      },
+    };
+    const report = await pruneFactoryBranches({
+      repoPath: repo,
+      baseBranch: "main",
+      branchPrefix: "ghostrail",
+      host: batchHost,
+      dryRun: true,
+    });
+    expect(listAllCalls).toBe(1);
+    expect(report.wouldDelete).toEqual([
+      { branch: "ghostrail/tj-batch-1", prNumber: 60, prState: "merged" },
+    ]);
+    expect(report.skipped).toEqual([{ branch: "ghostrail/tj-batch-2", reason: "open-pr" }]);
+
+    // Host failure must surface in report.errors and never claim "no factory branches to prune."
+    const failingHost = {
+      listAllPrs: async () => {
+        throw new Error("gh auth required");
+      },
+    };
+    const errReport = await pruneFactoryBranches({
+      repoPath: repo,
+      baseBranch: "main",
+      branchPrefix: "ghostrail",
+      host: failingHost,
+    });
+    expect(errReport.errors).toEqual([{ branch: "*", error: "gh auth required" }]);
+    const formatted = formatPruneReport(errReport);
+    expect(formatted).toContain("error: gh auth required");
+    expect(formatted).not.toContain("no factory branches to prune");
+  });
+
+  it("prunes merged branches inside the managed bare checkout under stateDir", async () => {
+    const repo = await initTempRepo();
+    const xdgData = await mkdtemp(join(tmpdir(), "ghostrail-prune-xdg-"));
+    tempDirs.push(repo, xdgData);
+
+    await writeFile(
+      join(repo, "ghostrail.toml"),
+      [
+        "[factory]",
+        'name = "demo"',
+        'base_branch = "main"',
+        "",
+        "[source]",
+        'kind = "github-issues"',
+        'repo = "owner/demo"',
+        'eligible = { state = "open", label = "factory" }',
+        "",
+        "[agent]",
+        'kind = "claude-code"',
+        'prompt = "prompts/resolve-issue.md"',
+        "",
+        "[gate]",
+        'commands = ["true"]',
+        "",
+        "[guardrails]",
+        "max_items_per_run = 1",
+        "budget_usd_per_item = 1",
+        'timeout = "5m"',
+        "",
+        "[output]",
+        'branch_prefix = "ghostrail"',
+      ].join("\n"),
+      "utf8",
+    );
+
+    // Resolve where ghostrail puts the managed bare checkout for this repo,
+    // create a bare clone there with a merged factory branch, while `repo` itself
+    // has NO ghostrail/* branches.
+    const { stateDirFor } = await import("../../src/factory/state.js");
+    const { managedCheckoutPath } = await import("../../src/factory/checkout.js");
+    const { parseConfig } = await import("../../src/config/load.js");
+    const { readFile } = await import("node:fs/promises");
+    const parsedCfg = parseConfig(await readFile(join(repo, "ghostrail.toml"), "utf8"));
+    if (!parsedCfg.ok) throw new Error("unexpected config parse error");
+    const env = { GHOSTRAIL_HOME: xdgData };
+    const state = await stateDirFor(repo, parsedCfg.value, env);
+    const managedDir = managedCheckoutPath(state.dir);
+    await gitIn(repo, ["clone", "--bare", repo, managedDir]);
+    const mainSha = await gitIn(managedDir, ["rev-parse", "main"]);
+    await gitIn(managedDir, ["branch", "ghostrail/tj-managed", mainSha]);
+
+    let out = "";
+    let err = "";
+    const code = await cmdPrune(
+      ["--repo", repo, "--dry-run", "--json"],
+      {
+        out: (t) => {
+          out += t;
+        },
+        err: (t) => {
+          err += t;
+        },
+      },
+      env,
+      repo,
+      {
+        host: {
+          listAllPrs: async () => [
+            {
+              number: 77,
+              state: "merged",
+              headBranch: "ghostrail/tj-managed",
+              headSha: mainSha,
+            },
+          ],
+        },
+      },
+    );
+    expect(err).toBe("");
+    expect(code).toBe(0);
+    const parsed = JSON.parse(out) as { wouldDelete: unknown[] };
+    expect(parsed.wouldDelete).toEqual([
+      { branch: "ghostrail/tj-managed", prNumber: 77, prState: "merged" },
+    ]);
+  });
 });

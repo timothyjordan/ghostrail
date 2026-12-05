@@ -156,6 +156,8 @@ export interface GitHost {
   requestReviewers?(prNumber: number, logins: readonly string[]): Promise<void>;
   /** List PRs (open, closed, or merged) whose head is `headBranch`. */
   listPrsByBranch?(headBranch: string): Promise<BranchPrSummary[]>;
+  /** List recent PRs across all states in one request (for batched branch pruning). */
+  listAllPrs?(limit?: number): Promise<BranchPrSummary[]>;
 }
 
 /** Summary of a PR associated with a head branch, used for branch pruning. */

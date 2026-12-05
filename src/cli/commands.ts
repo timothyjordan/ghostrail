@@ -41,6 +41,7 @@ import {
   repoGhRunner,
   resolveRepoSlug,
 } from "../factory/build.js";
+import { managedCheckoutPath } from "../factory/checkout.js";
 import {
   describeMigration,
   migrateLegacyStore,
@@ -732,7 +733,7 @@ export async function cmdWatch(
           // `release` has no interval to stamp (see PassIntervals), same as `fix`.
           if (pass !== "fix" && pass !== "release") lastRunAt[pass] = Date.now();
         }
-        await pruneMergedBranchesAfterTick(setup);
+        if (due.length > 0) await pruneMergedBranchesAfterTick(setup);
         // Best-effort and for display only (specs/dashboard-log.spec.md): the
         // dashboard's countdown reads this back, but nothing here depends on
         // it, so a write failure must not touch the loop.
@@ -3589,14 +3590,44 @@ export function parsePruneFlags(argv: readonly string[]): PruneFlags {
 }
 
 export interface PruneCommandDeps {
-  host?: Pick<GitHost, "listPrsByBranch">;
+  host?: Pick<GitHost, "listAllPrs" | "listPrsByBranch">;
   git?: GitRunner;
   now?: number;
+}
+
+async function isExistingDir(dir: string): Promise<boolean> {
+  try {
+    return (await stat(dir)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Merge multiple PruneReports (e.g. managed bare clone + local checkout) into one. */
+function mergePruneReports(dryRun: boolean, reports: readonly PruneReport[]): PruneReport {
+  const merged: PruneReport = {
+    dryRun,
+    deleted: [],
+    wouldDelete: [],
+    skipped: [],
+    errors: [],
+  };
+  for (const r of reports) {
+    merged.deleted.push(...r.deleted);
+    merged.wouldDelete.push(...r.wouldDelete);
+    merged.skipped.push(...r.skipped);
+    merged.errors.push(...r.errors);
+  }
+  return merged;
 }
 
 /**
  * `ghostrail prune`: delete local factory branches under `[output].branch_prefix`
  * whose pull request has merged (or closed with `--include-closed`).
+ *
+ * Targets the managed bare checkout under the repo's state dir when one exists
+ * (matching `prepareLoop`), as well as `flags.repo` when it is a distinct local
+ * checkout.
  */
 export async function cmdPrune(
   argv: readonly string[],
@@ -3607,6 +3638,7 @@ export async function cmdPrune(
 ): Promise<number> {
   const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
   const pruneFlags = parsePruneFlags(argv);
+  await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return 1;
 
@@ -3614,18 +3646,41 @@ export async function cmdPrune(
   const repoSlug = await resolveRepoSlug(config, flags.repo);
   const host = deps.host ?? new GhHost(repoGhRunner(flags.repo), repoSlug);
 
+  const targets: string[] = [];
+  if (config.backend.managedCheckout && config.backend.kind === "local-worktree") {
+    try {
+      const state = await stateDirFor(flags.repo, config, env);
+      const managed = managedCheckoutPath(state.dir);
+      if (await isExistingDir(managed)) {
+        targets.push(managed);
+      }
+    } catch {
+      // Fall back to pruning the local checkout directly.
+    }
+  }
+  const resolvedRepo = resolve(flags.repo);
+  if (!isRemoteRepoTarget(flags.repo) && !targets.some((t) => resolve(t) === resolvedRepo)) {
+    targets.push(flags.repo);
+  }
+
   let report: PruneReport;
   try {
-    report = await pruneFactoryBranches({
-      repoPath: flags.repo,
-      baseBranch: config.factory.baseBranch,
-      branchPrefix: config.output.branchPrefix,
-      host,
-      dryRun: pruneFlags.dryRun,
-      includeClosed: pruneFlags.includeClosed,
-      ...(deps.git === undefined ? {} : { git: deps.git }),
-      ...(deps.now === undefined ? {} : { now: deps.now }),
-    });
+    const reports: PruneReport[] = [];
+    for (const targetRepo of targets) {
+      reports.push(
+        await pruneFactoryBranches({
+          repoPath: targetRepo,
+          baseBranch: config.factory.baseBranch,
+          branchPrefix: config.output.branchPrefix,
+          host,
+          dryRun: pruneFlags.dryRun,
+          includeClosed: pruneFlags.includeClosed,
+          ...(deps.git === undefined ? {} : { git: deps.git }),
+          ...(deps.now === undefined ? {} : { now: deps.now }),
+        }),
+      );
+    }
+    report = mergePruneReports(pruneFlags.dryRun, reports);
   } catch (error) {
     streams.err(`ghostrail prune: ${error instanceof Error ? error.message : String(error)}\n`);
     return 1;
