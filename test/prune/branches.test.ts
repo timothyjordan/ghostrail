@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { spawnCollect } from "../../src/backend/proc.js";
-import { cmdPrune, pruneMergedBranchesAfterTick } from "../../src/cli/commands.js";
+import {
+  PRUNE_WATCH_INTERVAL_MS,
+  cmdPrune,
+  pruneMergedBranchesAfterTick,
+  shouldPruneOnWatchTick,
+} from "../../src/cli/commands.js";
 import {
   formatPruneReport,
   normalizeBranchPrefix,
@@ -554,31 +559,72 @@ describe("pruneFactoryBranches (real git repo)", () => {
     ]);
   });
 
-  it("falls back to listPrsByBranch when a merged branch is absent from listAllPrs batch", async () => {
+  it("only falls back to listPrsByBranch when listAllPrs batch is truncated", async () => {
     const repo = await initTempRepo();
     tempDirs.push(repo);
     const oldSha = await createCommitBranch(repo, "ghostrail/tj-older", "old.txt", "old\n");
 
-    const fallbackLookups: string[] = [];
-    const report = await pruneFactoryBranches({
+    // 1. Complete (non-truncated) batch: 0 items < batchLimit=2, so no-pr branch makes zero fallback calls.
+    const nonTruncatedCalls: string[] = [];
+    const completeReport = await pruneFactoryBranches({
       repoPath: repo,
       baseBranch: "main",
       branchPrefix: "ghostrail",
+      batchLimit: 2,
       host: {
-        // Batch omits ghostrail/tj-older (simulating a repo with >200 PRs).
         listAllPrs: async () => [],
         listPrsByBranch: async (branch) => {
-          fallbackLookups.push(branch);
+          nonTruncatedCalls.push(branch);
+          return [];
+        },
+      },
+    });
+    expect(nonTruncatedCalls).toEqual([]);
+    expect(completeReport.skipped).toEqual([{ branch: "ghostrail/tj-older", reason: "no-pr" }]);
+
+    // 2. Truncated batch: returns batchLimit=1 unrelated PR, so missing branch falls back to listPrsByBranch and is deleted.
+    const truncatedCalls: string[] = [];
+    const truncatedReport = await pruneFactoryBranches({
+      repoPath: repo,
+      baseBranch: "main",
+      branchPrefix: "ghostrail",
+      batchLimit: 1,
+      host: {
+        listAllPrs: async () => [
+          { number: 201, state: "merged", headBranch: "ghostrail/tj-newer", headSha: "deadbeef" },
+        ],
+        listPrsByBranch: async (branch) => {
+          truncatedCalls.push(branch);
           return branch === "ghostrail/tj-older"
             ? [{ number: 3, state: "merged", headBranch: branch, headSha: oldSha }]
             : [];
         },
       },
     });
-    expect(fallbackLookups).toEqual(["ghostrail/tj-older"]);
-    expect(report.deleted).toEqual([
+    expect(truncatedCalls).toEqual(["ghostrail/tj-older"]);
+    expect(truncatedReport.deleted).toEqual([
       { branch: "ghostrail/tj-older", prNumber: 3, prState: "merged" },
     ]);
+  });
+
+  it("shouldPruneOnWatchTick skips idle ticks within interval and runs on work or after interval", () => {
+    const start = 1_000_000;
+    // Idle tick 60s later: no prune.
+    expect(
+      shouldPruneOnWatchTick({ now: start + 60_000, lastPruneAt: start, didWork: false }),
+    ).toBe(false);
+    // Non-idle tick 60s later (respond/triage ran or fix processed items): prune.
+    expect(shouldPruneOnWatchTick({ now: start + 60_000, lastPruneAt: start, didWork: true })).toBe(
+      true,
+    );
+    // Idle tick after 15m interval: prune.
+    expect(
+      shouldPruneOnWatchTick({
+        now: start + PRUNE_WATCH_INTERVAL_MS,
+        lastPruneAt: start,
+        didWork: false,
+      }),
+    ).toBe(true);
   });
 
   it("reads [output].retain_merged_branches in ghostrail.toml and enforces grace period in cmdPrune", async () => {

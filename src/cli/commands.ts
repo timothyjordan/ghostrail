@@ -691,6 +691,7 @@ export async function cmdWatch(
     // In memory, for the life of this process: a restart re-runs every pass
     // once, which is what someone restarting a daemon expects to happen.
     const lastRunAt: PassLastRun = {};
+    let lastPruneAt = Date.now();
     const ticks = await watchLoop({
       intervalMs: watch.intervalMs,
       signal: controller.signal,
@@ -711,11 +712,22 @@ export async function cmdWatch(
           intervals: intervalsOf(setup.config, passes),
           lastRunAt,
         });
+        let didWork = false;
         for (const pass of due) {
           const run = passes[pass];
           if (run === undefined) continue;
           try {
             const result = await run();
+            if (pass !== "fix") {
+              didWork = true;
+            } else if (
+              typeof result === "object" &&
+              result !== null &&
+              Array.isArray((result as { results?: unknown }).results) &&
+              (result as { results: unknown[] }).results.length > 0
+            ) {
+              didWork = true;
+            }
             // Through the logger, not `streams.out`: this is the most useful
             // line a tick produces, and writing it straight to stdout kept it
             // out of the log the dashboard shows (TJ-1682). `watchLogger`
@@ -733,7 +745,11 @@ export async function cmdWatch(
           // `release` has no interval to stamp (see PassIntervals), same as `fix`.
           if (pass !== "fix" && pass !== "release") lastRunAt[pass] = Date.now();
         }
-        if (due.length > 0) await pruneMergedBranchesAfterTick(setup);
+        const pruneNow = Date.now();
+        if (shouldPruneOnWatchTick({ now: pruneNow, lastPruneAt, didWork })) {
+          await pruneMergedBranchesAfterTick(setup);
+          lastPruneAt = pruneNow;
+        }
         // Best-effort and for display only (specs/dashboard-log.spec.md): the
         // dashboard's countdown reads this back, but nothing here depends on
         // it, so a write failure must not touch the loop.
@@ -3543,6 +3559,26 @@ export async function cmdTelemetry(
 /** True when a repo location looks like a remote URL rather than a local directory. */
 function isRemoteRepoTarget(target: string): boolean {
   return /^[a-z][a-z0-9+.-]*:\/\//i.test(target) || /^[^@\s]+@[^:\s]+:/i.test(target);
+}
+
+/** Minimum cadence for periodic branch pruning during idle `watch` loops (15 minutes). */
+export const PRUNE_WATCH_INTERVAL_MS = 15 * 60 * 1000;
+
+/**
+ * Decide whether an automatic branch prune should run at the end of a `watch`
+ * tick: run immediately when a non-`fix` pass ran or `fix` processed items,
+ * or once every `intervalMs` during idle ticks so idle loops do not burn GitHub
+ * API quota every minute.
+ */
+export function shouldPruneOnWatchTick(params: {
+  now: number;
+  lastPruneAt: number;
+  didWork: boolean;
+  intervalMs?: number;
+}): boolean {
+  if (params.didWork) return true;
+  const interval = params.intervalMs ?? PRUNE_WATCH_INTERVAL_MS;
+  return params.now - params.lastPruneAt >= interval;
 }
 
 /**

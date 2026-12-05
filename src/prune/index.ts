@@ -6,6 +6,7 @@ export {
   normalizeBranchPrefix,
   parseLocalBranches,
   parseWorktreeBranches,
+  PRUNE_BATCH_LIMIT,
   type PruneBranchesOptions,
   type PruneError,
   type PruneReport,

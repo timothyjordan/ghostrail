@@ -50,6 +50,9 @@ export interface PruneReport {
   errors: PruneError[];
 }
 
+/** Default `--limit` passed to `GitHost.listAllPrs` during batched branch pruning. */
+export const PRUNE_BATCH_LIMIT = 200;
+
 export interface PruneBranchesOptions {
   repoPath: string;
   baseBranch: string;
@@ -61,6 +64,8 @@ export interface PruneBranchesOptions {
   includeClosed?: boolean;
   /** Grace period (ms) after merge before deleting a merged branch (default: 0). */
   retainMergedMs?: number;
+  /** Batch size for `host.listAllPrs`; fallback per-branch lookup only runs if the batch hits this cap. */
+  batchLimit?: number;
   /** Clock override for deterministic testing. */
   now?: number;
   /** Injectable git runner for tests; defaults to real `git` in `repoPath`. */
@@ -208,11 +213,17 @@ export async function pruneFactoryBranches(options: PruneBranchesOptions): Promi
   if (eligibleForLookup.length === 0) return report;
 
   // Fetch all PRs in one batched request when the host supports it so pruning
-  // stays O(1) API calls regardless of how many branches exist.
+  // stays O(1) API calls regardless of how many branches exist. Only fall back
+  // to per-branch lookups when the batch hit `batchLimit` (meaning older PRs
+  // may have been truncated); otherwise a missing branch has no PR and costs
+  // zero extra calls.
+  const batchLimit = Math.max(1, options.batchLimit ?? PRUNE_BATCH_LIMIT);
   let prsByBranch: Map<string, BranchPrSummary[]> | undefined;
+  let batchTruncated = false;
   if (options.host.listAllPrs !== undefined) {
     try {
-      const allPrs = await options.host.listAllPrs();
+      const allPrs = await options.host.listAllPrs(batchLimit);
+      batchTruncated = allPrs.length >= batchLimit;
       prsByBranch = new Map();
       for (const pr of allPrs) {
         const list = prsByBranch.get(pr.headBranch);
@@ -233,9 +244,23 @@ export async function pruneFactoryBranches(options: PruneBranchesOptions): Promi
 
   for (const branch of eligibleForLookup) {
     let prs: BranchPrSummary[];
-    const batched = prsByBranch?.get(branch.name);
-    if (batched !== undefined) {
-      prs = batched;
+    if (prsByBranch !== undefined) {
+      const batched = prsByBranch.get(branch.name);
+      if (batched !== undefined) {
+        prs = batched;
+      } else if (batchTruncated && options.host.listPrsByBranch !== undefined) {
+        try {
+          prs = await options.host.listPrsByBranch(branch.name);
+        } catch (error) {
+          report.errors.push({
+            branch: branch.name,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          continue;
+        }
+      } else {
+        prs = [];
+      }
     } else if (options.host.listPrsByBranch !== undefined) {
       try {
         prs = await options.host.listPrsByBranch(branch.name);
