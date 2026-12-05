@@ -233,11 +233,12 @@ export async function pruneFactoryBranches(options: PruneBranchesOptions): Promi
 
   for (const branch of eligibleForLookup) {
     let prs: BranchPrSummary[];
-    if (prsByBranch !== undefined) {
-      prs = prsByBranch.get(branch.name) ?? [];
-    } else {
+    const batched = prsByBranch?.get(branch.name);
+    if (batched !== undefined) {
+      prs = batched;
+    } else if (options.host.listPrsByBranch !== undefined) {
       try {
-        prs = (await options.host.listPrsByBranch?.(branch.name)) ?? [];
+        prs = await options.host.listPrsByBranch(branch.name);
       } catch (error) {
         report.errors.push({
           branch: branch.name,
@@ -245,6 +246,8 @@ export async function pruneFactoryBranches(options: PruneBranchesOptions): Promi
         });
         continue;
       }
+    } else {
+      prs = [];
     }
 
     if (prs.some((pr) => pr.state === "open")) {

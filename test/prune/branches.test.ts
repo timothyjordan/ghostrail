@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { spawnCollect } from "../../src/backend/proc.js";
-import { cmdPrune } from "../../src/cli/commands.js";
+import { cmdPrune, pruneMergedBranchesAfterTick } from "../../src/cli/commands.js";
 import {
   formatPruneReport,
   normalizeBranchPrefix,
@@ -552,5 +552,213 @@ describe("pruneFactoryBranches (real git repo)", () => {
     expect(parsed.wouldDelete).toEqual([
       { branch: "ghostrail/tj-managed", prNumber: 77, prState: "merged" },
     ]);
+  });
+
+  it("falls back to listPrsByBranch when a merged branch is absent from listAllPrs batch", async () => {
+    const repo = await initTempRepo();
+    tempDirs.push(repo);
+    const oldSha = await createCommitBranch(repo, "ghostrail/tj-older", "old.txt", "old\n");
+
+    const fallbackLookups: string[] = [];
+    const report = await pruneFactoryBranches({
+      repoPath: repo,
+      baseBranch: "main",
+      branchPrefix: "ghostrail",
+      host: {
+        // Batch omits ghostrail/tj-older (simulating a repo with >200 PRs).
+        listAllPrs: async () => [],
+        listPrsByBranch: async (branch) => {
+          fallbackLookups.push(branch);
+          return branch === "ghostrail/tj-older"
+            ? [{ number: 3, state: "merged", headBranch: branch, headSha: oldSha }]
+            : [];
+        },
+      },
+    });
+    expect(fallbackLookups).toEqual(["ghostrail/tj-older"]);
+    expect(report.deleted).toEqual([
+      { branch: "ghostrail/tj-older", prNumber: 3, prState: "merged" },
+    ]);
+  });
+
+  it("reads [output].retain_merged_branches in ghostrail.toml and enforces grace period in cmdPrune", async () => {
+    const repo = await initTempRepo();
+    tempDirs.push(repo);
+    const sha = await createCommitBranch(repo, "ghostrail/tj-grace", "g.txt", "g\n");
+    await writeFile(
+      join(repo, "ghostrail.toml"),
+      [
+        "[factory]",
+        'name = "demo"',
+        'base_branch = "main"',
+        "",
+        "[source]",
+        'kind = "github-issues"',
+        'repo = "owner/demo"',
+        'eligible = { state = "open", label = "factory" }',
+        "",
+        "[agent]",
+        'kind = "claude-code"',
+        'prompt = "prompts/resolve-issue.md"',
+        "",
+        "[gate]",
+        'commands = ["true"]',
+        "",
+        "[guardrails]",
+        "max_items_per_run = 1",
+        "budget_usd_per_item = 1",
+        'timeout = "5m"',
+        "",
+        "[output]",
+        'branch_prefix = "ghostrail"',
+        'retain_merged_branches = "24h"',
+      ].join("\n"),
+      "utf8",
+    );
+
+    const host = {
+      listAllPrs: async () => [
+        {
+          number: 88,
+          state: "merged" as const,
+          headBranch: "ghostrail/tj-grace",
+          headSha: sha,
+          mergedAt: "2026-08-24T12:00:00Z",
+        },
+      ],
+    };
+
+    let out = "";
+    const code = await cmdPrune(
+      ["--repo", repo, "--json"],
+      {
+        out: (t) => {
+          out += t;
+        },
+        err: () => {},
+      },
+      {},
+      repo,
+      { host, now: Date.parse("2026-08-24T18:00:00Z") },
+    );
+    expect(code).toBe(0);
+    const parsed = JSON.parse(out) as { deleted: unknown[]; skipped: unknown[] };
+    expect(parsed.deleted).toEqual([]);
+    expect(parsed.skipped).toEqual([{ branch: "ghostrail/tj-grace", reason: "within-retention" }]);
+  });
+
+  it("pruneMergedBranchesAfterTick targets workRepoPath, logs deletions, skips remotes, and warns on gh errors", async () => {
+    const userRepo = await initTempRepo();
+    const managedRepo = await mkdtemp(join(tmpdir(), "ghostrail-prune-managed-"));
+    tempDirs.push(userRepo, managedRepo);
+    await rm(managedRepo, { recursive: true, force: true });
+
+    // Create a branch in the user's checkout that must remain untouched when workRepoPath is set.
+    await createCommitBranch(userRepo, "ghostrail/tj-user", "u.txt", "u\n");
+    await gitIn(userRepo, ["clone", "--bare", userRepo, managedRepo]);
+    const mainSha = await gitIn(managedRepo, ["rev-parse", "main"]);
+    await gitIn(managedRepo, ["branch", "ghostrail/tj-tick", mainSha]);
+
+    const { parseConfig } = await import("../../src/config/load.js");
+    const parsed = parseConfig(
+      [
+        "[factory]",
+        'name = "demo"',
+        'base_branch = "main"',
+        "[source]",
+        'kind = "github-issues"',
+        'repo = "owner/demo"',
+        'eligible = { state = "open", label = "factory" }',
+        "[agent]",
+        'kind = "claude-code"',
+        'prompt = "prompts/resolve-issue.md"',
+        "[gate]",
+        'commands = ["true"]',
+        "[guardrails]",
+        "max_items_per_run = 1",
+        "budget_usd_per_item = 1",
+        'timeout = "5m"',
+        "[output]",
+        'branch_prefix = "ghostrail"',
+      ].join("\n"),
+    );
+    if (!parsed.ok) throw new Error("unexpected config error");
+
+    const infos: string[] = [];
+    const warns: string[] = [];
+    const logger = {
+      info: (msg: string) => infos.push(msg),
+      warn: (msg: string) => warns.push(msg),
+      error: () => {},
+    };
+
+    // 1. Deletes merged branch in managedRepo, leaves userRepo untouched, logs info.
+    await pruneMergedBranchesAfterTick({
+      config: parsed.value,
+      logger,
+      ctx: {
+        repoPath: userRepo,
+        workRepoPath: managedRepo,
+        stateDir: managedRepo,
+        linearApiKey: "",
+        lock: {} as never,
+        ghRunner: async () => ({
+          exitCode: 0,
+          stdout: JSON.stringify([
+            {
+              number: 99,
+              state: "MERGED",
+              headRefName: "ghostrail/tj-tick",
+              headRefOid: mainSha,
+            },
+          ]),
+          stderr: "",
+        }),
+      },
+    });
+    const managedBranches = (
+      await gitIn(managedRepo, ["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+    ).split("\n");
+    const userBranches = (
+      await gitIn(userRepo, ["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+    ).split("\n");
+    expect(managedBranches).not.toContain("ghostrail/tj-tick");
+    expect(userBranches).toContain("ghostrail/tj-user");
+    expect(infos).toContain("pruned branch ghostrail/tj-tick (PR #99, merged)");
+    expect(warns).toEqual([]);
+
+    // 2. Host failure logs a warning without throwing.
+    await gitIn(managedRepo, ["branch", "ghostrail/tj-fail", mainSha]);
+    await pruneMergedBranchesAfterTick({
+      config: parsed.value,
+      logger,
+      ctx: {
+        repoPath: userRepo,
+        workRepoPath: managedRepo,
+        stateDir: managedRepo,
+        linearApiKey: "",
+        lock: {} as never,
+        ghRunner: async () => ({ exitCode: 1, stdout: "", stderr: "gh auth failed" }),
+      },
+    });
+    expect(warns.some((w) => w.includes("gh auth failed"))).toBe(true);
+
+    // 3. Remote URL targets are skipped without calling gh.
+    let ghCalledForRemote = false;
+    await pruneMergedBranchesAfterTick({
+      config: parsed.value,
+      logger,
+      ctx: {
+        repoPath: "https://github.com/owner/demo.git",
+        stateDir: managedRepo,
+        linearApiKey: "",
+        lock: {} as never,
+        ghRunner: async () => {
+          ghCalledForRemote = true;
+          return { exitCode: 0, stdout: "[]", stderr: "" };
+        },
+      },
+    });
+    expect(ghCalledForRemote).toBe(false);
   });
 });

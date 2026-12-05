@@ -3550,7 +3550,10 @@ function isRemoteRepoTarget(target: string): boolean {
  * `watch` tick (TJ-1567). Logs every deleted branch via `setup.logger` so
  * deletions are never silent, and never fails the tick on git or host errors.
  */
-async function pruneMergedBranchesAfterTick(setup: LoopSetup): Promise<void> {
+export async function pruneMergedBranchesAfterTick(
+  setup: Pick<LoopSetup, "config" | "ctx" | "logger">,
+  options: { now?: number } = {},
+): Promise<void> {
   const targetRepo = setup.ctx.workRepoPath ?? setup.ctx.repoPath;
   if (isRemoteRepoTarget(targetRepo)) return;
   try {
@@ -3560,6 +3563,10 @@ async function pruneMergedBranchesAfterTick(setup: LoopSetup): Promise<void> {
       baseBranch: setup.config.factory.baseBranch,
       branchPrefix: setup.config.output.branchPrefix,
       host,
+      ...(setup.config.output.retainMergedBranchesMs === undefined
+        ? {}
+        : { retainMergedMs: setup.config.output.retainMergedBranchesMs }),
+      ...(options.now === undefined ? {} : { now: options.now }),
     });
     for (const item of report.deleted) {
       setup.logger.info(`pruned branch ${item.branch} (PR #${item.prNumber}, ${item.prState})`);
@@ -3675,6 +3682,9 @@ export async function cmdPrune(
           host,
           dryRun: pruneFlags.dryRun,
           includeClosed: pruneFlags.includeClosed,
+          ...(config.output.retainMergedBranchesMs === undefined
+            ? {}
+            : { retainMergedMs: config.output.retainMergedBranchesMs }),
           ...(deps.git === undefined ? {} : { git: deps.git }),
           ...(deps.now === undefined ? {} : { now: deps.now }),
         }),

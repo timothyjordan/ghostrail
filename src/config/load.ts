@@ -403,12 +403,23 @@ function validateOutput(ctx: Ctx, root: Record<string, unknown>): OutputConfig {
     ctx.add("output", "must be a table");
     return defaults;
   }
+  const retainRaw = ctx.optionalString(table, "retain_merged_branches", "output");
+  let retainMergedBranchesMs: number | undefined;
+  if (retainRaw !== undefined) {
+    const parsed = parseDuration(retainRaw);
+    if (parsed === null || parsed < 0) {
+      ctx.add("output.retain_merged_branches", 'expected a duration like "24h" or "7d"');
+    } else {
+      retainMergedBranchesMs = parsed;
+    }
+  }
   return {
     openPr: ctx.optionalBool(table, "open_pr", "output", true),
     draft: ctx.optionalBool(table, "draft", "output", false),
     autoMerge: ctx.optionalBool(table, "auto_merge", "output", false),
     branchPrefix: ctx.optionalString(table, "branch_prefix", "output") ?? DEFAULT_BRANCH_PREFIX,
     commitType: ctx.optionalString(table, "commit_type", "output") ?? DEFAULT_COMMIT_TYPE,
+    ...(retainMergedBranchesMs === undefined ? {} : { retainMergedBranchesMs }),
   };
 }
 
