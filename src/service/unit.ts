@@ -37,6 +37,11 @@ function slug(name: string): string {
   return out.length > 0 ? out : "ghostrail";
 }
 
+/** Short identity hash embedded in a ghostrail's unit file name. */
+export function unitHash(identity: string): string {
+  return createHash("sha256").update(identity, "utf8").digest("hex").slice(0, 8);
+}
+
 /**
  * The unit file name for a ghostrail: `ghostrail-<slug>-<hash>.service`.
  *
@@ -51,8 +56,18 @@ function slug(name: string): string {
  * other for the same items.
  */
 export function unitName(name: string, identity: string): string {
-  const hash = createHash("sha256").update(identity, "utf8").digest("hex").slice(0, 8);
-  return `ghostrail-${slug(name)}-${hash}.service`;
+  return `ghostrail-${slug(name)}-${unitHash(identity)}.service`;
+}
+
+/**
+ * True if `unit` is a ghostrail unit for `identity`, under any display name.
+ *
+ * Renaming `[factory].name` changes the `<slug>` prefix while keeping the
+ * identity hash fixed, so matching by hash lets `start` retire the old unit
+ * even after multiple renames.
+ */
+export function isUnitForIdentity(unit: string, identity: string): boolean {
+  return unit.startsWith("ghostrail-") && unit.endsWith(`-${unitHash(identity)}.service`);
 }
 
 /** Headroom over the agent timeout, in seconds. */

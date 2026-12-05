@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { access, mkdir, readFile, readdir, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { spawnCollect } from "../backend/proc.js";
@@ -82,9 +82,11 @@ import {
   type FileStatus,
   MANIFEST_FILE,
   classify,
+  defaultFactoryName,
   hashContent,
   mergeManifest,
   readManifest,
+  renderTemplateConfig,
   writeManifest,
 } from "../init/template.js";
 import { FileLock } from "../lock/file-lock.js";
@@ -126,6 +128,7 @@ import {
   type ManagerKind,
   type ServiceManager,
   type UnitSpec,
+  isUnitForIdentity,
   renderDashboardUnit,
   servicePath,
   stopTimeoutSeconds,
@@ -1018,7 +1021,7 @@ async function dashboardRepoSlug(entry: Ghostrail): Promise<string | undefined> 
 }
 
 /** Build the dashboard server's dependencies from the real environment. */
-function dashboardDeps(env: CommandEnv, manager: ServiceManager): DashboardDeps {
+export function dashboardDeps(env: CommandEnv, manager: ServiceManager): DashboardDeps {
   const store = globalStoreFor(env);
   // A ghostrail's slug does not change while the dashboard runs, and resolving
   // it can cost a `git` call. The page refetches PR status for every expanded
@@ -1064,13 +1067,46 @@ function dashboardDeps(env: CommandEnv, manager: ServiceManager): DashboardDeps 
     readRegistry: () => store.readRegistry(),
     writeRegistry: (entries) => store.writeRegistry(entries),
     health: ghostrailHealth,
+    displayName: (entry) => resolveDisplayName(entry),
     stateDir: defaultStateDir,
     states: async (entries) => {
       if ((await manager.kind()) !== "systemd") return new Map();
-      const units = entries.map((e) => unitName(e.name, entryKey(e)));
-      const byUnit = await manager.states(units);
+      const resolved = await Promise.all(
+        entries.map(async (e) => {
+          const liveName = await resolveDisplayName(e);
+          const key = entryKey(e);
+          const liveUnit = unitName(liveName, key);
+          const fallbackUnit = e.name === liveName ? undefined : unitName(e.name, key);
+          return { entry: e, liveUnit, fallbackUnit };
+        }),
+      );
+      const queryUnits = [
+        ...new Set(
+          resolved.flatMap((r) =>
+            r.fallbackUnit === undefined ? [r.liveUnit] : [r.liveUnit, r.fallbackUnit],
+          ),
+        ),
+      ];
+      const byUnit = await manager.states(queryUnits);
       // Keyed by path, since that is a ghostrail's identity everywhere else.
-      return new Map(entries.map((e, i) => [e.path, byUnit.get(units[i] as string) ?? "unknown"]));
+      return new Map(
+        resolved.map((r) => {
+          const liveState = byUnit.get(r.liveUnit);
+          if (liveState !== undefined && liveState !== "inactive" && liveState !== "unknown") {
+            return [r.entry.path, liveState];
+          }
+          const fallbackState =
+            r.fallbackUnit === undefined ? undefined : byUnit.get(r.fallbackUnit);
+          if (
+            fallbackState !== undefined &&
+            fallbackState !== "inactive" &&
+            fallbackState !== "unknown"
+          ) {
+            return [r.entry.path, fallbackState];
+          }
+          return [r.entry.path, liveState ?? fallbackState ?? "unknown"];
+        }),
+      );
     },
   };
 }
@@ -1217,14 +1253,18 @@ export async function cmdLs(
   }
 
   const rows = await Promise.all(
-    entries.map(async (entry) => ({ entry, health: await ghostrailHealth(entry.path) })),
+    entries.map(async (entry) => ({
+      entry,
+      name: await resolveDisplayName(entry),
+      health: await ghostrailHealth(entry.path),
+    })),
   );
-  const width = Math.max(...rows.map((row) => row.entry.name.length));
+  const width = Math.max(...rows.map((row) => row.name.length));
   streams.out(`${store.registryPath()}\n\n`);
-  for (const { entry, health } of rows) {
+  for (const { entry, name, health } of rows) {
     const watch = entry.watch ? "watch" : "  off";
     const note = health === "ok" ? "" : `  (${health})`;
-    streams.out(`  ${watch}  ${entry.name.padEnd(width)}  ${entry.path}${note}\n`);
+    streams.out(`  ${watch}  ${name.padEnd(width)}  ${entry.path}${note}\n`);
   }
   if (rows.some((row) => row.health !== "ok")) {
     streams.out("\nsome entries no longer resolve. remove one by deleting its block from\n");
@@ -1340,6 +1380,42 @@ function explainNoManager(kind: ManagerKind, streams: CommandStreams, interval: 
 }
 
 /**
+ * Unit file names this ghostrail may have owned under an earlier identity or
+ * display name, excluding `current`.
+ */
+async function staleUnitCandidates(
+  manager: ServiceManager,
+  entry: Ghostrail,
+  current: string,
+  previousName?: string,
+): Promise<string[]> {
+  const candidates = new Set<string>([
+    unitName(entry.name, entry.path),
+    ...(entry.repo === undefined ? [] : [unitName(entry.name, entry.repo)]),
+  ]);
+  if (previousName !== undefined && previousName !== entry.name) {
+    candidates.add(unitName(previousName, entry.path));
+    if (entry.repo !== undefined) candidates.add(unitName(previousName, entry.repo));
+  }
+  if (manager.listUnits !== undefined) {
+    try {
+      for (const existing of await manager.listUnits()) {
+        if (
+          isUnitForIdentity(existing, entry.path) ||
+          (entry.repo !== undefined && isUnitForIdentity(existing, entry.repo))
+        ) {
+          candidates.add(existing);
+        }
+      }
+    } catch {
+      // Best-effort scan; explicit candidates above still apply.
+    }
+  }
+  candidates.delete(current);
+  return [...candidates];
+}
+
+/**
  * Stop and delete units this ghostrail owned under an earlier name.
  *
  * Two things move a unit's name: adopting a repo identity (the hash stops being
@@ -1352,12 +1428,9 @@ async function retireStaleUnits(
   entry: Ghostrail,
   current: string,
   streams: CommandStreams,
+  previousName?: string,
 ): Promise<void> {
-  const candidates = new Set([
-    unitName(entry.name, entry.path),
-    ...(entry.repo === undefined ? [] : [unitName(entry.name, entry.repo)]),
-  ]);
-  candidates.delete(current);
+  const candidates = await staleUnitCandidates(manager, entry, current, previousName);
   for (const stale of candidates) {
     try {
       await manager.disable(stale);
@@ -1383,9 +1456,14 @@ export async function cmdStart(
 ): Promise<number> {
   const flags = parseSelectFlags(argv);
   const store = globalStoreFor(env);
-  const entries = await loadRegistry(store, streams);
-  if (entries === undefined) return 1;
-  if (entries.length === 0) return 0;
+  const rawEntries = await loadRegistry(store, streams);
+  if (rawEntries === undefined) return 1;
+  if (rawEntries.length === 0) return 0;
+
+  const previousNames = new Map(rawEntries.map((e) => [e.path, e.name]));
+  const entries: Ghostrail[] = await Promise.all(
+    rawEntries.map(async (e) => ({ ...e, name: await resolveDisplayName(e) })),
+  );
 
   // Which ghostrails should be watched after this command.
   let chosen: Ghostrail[];
@@ -1430,7 +1508,7 @@ export async function cmdStart(
     // the display name changes. Left alone, the old unit stays enabled and
     // pointed at the same repo, so two watchers race exactly as they did before
     // any of this. Retire it before installing the new one.
-    await retireStaleUnits(manager, entry, unit, streams);
+    await retireStaleUnits(manager, entry, unit, streams, previousNames.get(entry.path));
     if (!entry.watch) {
       const error = await manager.disable(unit);
       if (error === undefined) streams.out(`  stopped  ${entry.name}\n`);
@@ -1554,15 +1632,24 @@ export async function cmdStop(
 ): Promise<number> {
   const flags = parseSelectFlags(argv);
   const store = globalStoreFor(env);
-  const entries = await loadRegistry(store, streams);
-  if (entries === undefined) return 1;
-  if (entries.length === 0) return 0;
+  const rawEntries = await loadRegistry(store, streams);
+  if (rawEntries === undefined) return 1;
+  if (rawEntries.length === 0) return 0;
+
+  const resolved = await Promise.all(
+    rawEntries.map(async (entry) => ({
+      entry: { ...entry, name: await resolveDisplayName(entry) },
+      previousName: entry.name,
+    })),
+  );
 
   const wanted = new Set(flags.names);
   const targets =
     flags.names.length > 0
-      ? entries.filter((e) => wanted.has(e.name) || wanted.has(e.path))
-      : entries.filter((e) => flags.all || e.watch);
+      ? resolved.filter(
+          (r) => wanted.has(r.entry.name) || wanted.has(r.previousName) || wanted.has(r.entry.path),
+        )
+      : resolved.filter((r) => flags.all || r.entry.watch);
 
   if (targets.length === 0) {
     streams.out("nothing to stop\n");
@@ -1578,8 +1665,12 @@ export async function cmdStop(
   // interrupted, so this can sit for minutes and look hung.
   streams.out("stopping; a ghostrail mid-tick finishes its run first, which can take minutes\n");
   let failed = false;
-  for (const entry of targets) {
-    const error = await manager.disable(unitName(entry.name, entryKey(entry)));
+  for (const { entry, previousName } of targets) {
+    const unit = unitName(entry.name, entryKey(entry));
+    const error = await manager.disable(unit);
+    for (const stale of await staleUnitCandidates(manager, entry, unit, previousName)) {
+      await manager.disable(stale);
+    }
     if (error !== undefined) {
       streams.err(`  failed   ${entry.name}: ${error}\n`);
       failed = true;
@@ -1611,18 +1702,48 @@ export async function cmdStatus(
   manager: ServiceManager = systemdManager(env as NodeJS.ProcessEnv),
 ): Promise<number> {
   const store = globalStoreFor(env);
-  const entries = await loadRegistry(store, streams);
-  if (entries === undefined) return 1;
-  if (entries.length === 0) return 0;
+  const rawEntries = await loadRegistry(store, streams);
+  if (rawEntries === undefined) return 1;
+  if (rawEntries.length === 0) return 0;
+
+  const resolved = await Promise.all(
+    rawEntries.map(async (entry) => {
+      const liveName = await resolveDisplayName(entry);
+      const key = entryKey(entry);
+      const liveUnit = unitName(liveName, key);
+      const fallbackUnit = entry.name === liveName ? undefined : unitName(entry.name, key);
+      return { entry: { ...entry, name: liveName }, liveUnit, fallbackUnit };
+    }),
+  );
 
   const kind = await manager.kind();
-  const units = entries.map((e) => unitName(e.name, entryKey(e)));
-  const states = kind === "systemd" ? await manager.states(units) : new Map<string, string>();
+  const queryUnits = [
+    ...new Set(
+      resolved.flatMap((r) =>
+        r.fallbackUnit === undefined ? [r.liveUnit] : [r.liveUnit, r.fallbackUnit],
+      ),
+    ),
+  ];
+  const states = kind === "systemd" ? await manager.states(queryUnits) : new Map<string, string>();
 
-  const width = Math.max(...entries.map((e) => e.name.length));
-  for (const [i, entry] of entries.entries()) {
-    const unit = units[i] as string;
-    const state = kind === "systemd" ? (states.get(unit) ?? "unknown") : "unknown";
+  const width = Math.max(...resolved.map((r) => r.entry.name.length));
+  for (const { entry, liveUnit, fallbackUnit } of resolved) {
+    let state = "unknown";
+    if (kind === "systemd") {
+      const liveState = states.get(liveUnit);
+      const fallbackState = fallbackUnit === undefined ? undefined : states.get(fallbackUnit);
+      if (liveState !== undefined && liveState !== "inactive" && liveState !== "unknown") {
+        state = liveState;
+      } else if (
+        fallbackState !== undefined &&
+        fallbackState !== "inactive" &&
+        fallbackState !== "unknown"
+      ) {
+        state = fallbackState;
+      } else {
+        state = liveState ?? fallbackState ?? "unknown";
+      }
+    }
     const health = await ghostrailHealth(entry.path);
     const wants = entry.watch ? "watch" : "  off";
     const note = health === "ok" ? "" : `  (${health})`;
@@ -1701,6 +1822,16 @@ const STATUS_LABEL: Record<FileStatus, string> = {
 };
 
 /**
+ * Render one template file for `repo`. `ghostrail.toml` gets the repo's
+ * derived directory name as `[factory].name`; every other file is verbatim.
+ */
+function renderTemplateFile(key: string, rawTemplate: string, repo: string): string {
+  return key === "ghostrail.toml"
+    ? renderTemplateConfig(rawTemplate, defaultFactoryName(repo))
+    : rawTemplate;
+}
+
+/**
  * `ghostrail init <template> --diff`: report how each scaffolded file stands
  * against the template shipped with this CLI. Strictly read-only, including the
  * manifest, so it is safe to run at any time.
@@ -1718,7 +1849,11 @@ async function reportTemplateDiff(
   let known = 0;
   for (const rel of rels) {
     const key = manifestKey(rel);
-    const templateContent = await readFile(join(srcDir, rel), "utf8");
+    const templateContent = renderTemplateFile(
+      key,
+      await readFile(join(srcDir, rel), "utf8"),
+      repo,
+    );
     const current = await readIfPresent(join(repo, rel));
     const baseline = manifest?.files[key];
     if (baseline !== undefined) known++;
@@ -1782,7 +1917,21 @@ async function ghostrailName(repo: string): Promise<string> {
     const parsed = parseConfig(raw);
     if (parsed.ok && parsed.value.factory.name.length > 0) return parsed.value.factory.name;
   }
-  return basename(repo);
+  return defaultFactoryName(repo);
+}
+
+/**
+ * Live display name for a registered ghostrail: `[factory].name` from its
+ * current `ghostrail.toml`, falling back to the registry's recorded `name`
+ * (and finally the directory name) when the config is missing or unparseable.
+ */
+export async function resolveDisplayName(entry: Ghostrail): Promise<string> {
+  const config = await configAt(entry.path);
+  if (config !== undefined && config.factory.name.length > 0) {
+    return config.factory.name;
+  }
+  if (entry.name.length > 0) return entry.name;
+  return defaultFactoryName(entry.path);
 }
 
 /**
@@ -1880,7 +2029,15 @@ async function registerGhostrail(
     const repoId = await resolveRepoId(path);
     const existing = await findForRepoResolving(entries, repoId, path, resolveRepoId);
     if (existing !== undefined) {
-      if (existing.repo === repoId && existing.path === path) return;
+      if (existing.repo === repoId && existing.path === path) {
+        const liveName = await resolveDisplayName(existing);
+        if (liveName !== existing.name) {
+          await store.writeRegistry(
+            replaceEntry(entries, entryKey(existing), { ...existing, name: liveName }),
+          );
+        }
+        return;
+      }
       // An entry that already has an identity, at a *different* path than this
       // checkout, is a deliberate repoint, not a migration. `--update` promises
       // to write only what it can prove is safe everywhere else, and moving the
@@ -2004,7 +2161,11 @@ async function applyTemplateUpdate(
       streams.out(`  ${key}\n    not configured in this repo, skipped\n`);
       continue;
     }
-    const templateContent = await readFile(join(srcDir, rel), "utf8");
+    const templateContent = renderTemplateFile(
+      key,
+      await readFile(join(srcDir, rel), "utf8"),
+      repo,
+    );
     const current = await readIfPresent(join(repo, repoRel));
     const status = classify(
       current === undefined ? undefined : hashContent(current),
@@ -2310,20 +2471,26 @@ export async function cmdInit(
     for (const rel of rels) {
       const key = manifestKey(rel);
       const to = join(configRoot, rel);
-      const content = await readFile(join(srcDir, rel), "utf8");
+      const rawContent = await readFile(join(srcDir, rel), "utf8");
+      const content = renderTemplateFile(key, rawContent, repo);
       const templateHash = hashContent(content);
+      const rawHash = hashContent(rawContent);
 
       if (!force && (await pathExists(to))) {
         skipped.push(rel);
         // One case where a skipped file's baseline is not a guess: it already
-        // matches the template byte for byte, so it provably is what init
-        // writes. That is what makes adoption work for a repo scaffolded before
-        // provenance existed. Never overwrite a baseline already recorded.
+        // matches the template byte for byte (either the rendered config or the
+        // pre-TJ-1577 raw template), so it provably is what init writes. That
+        // is what makes adoption work for a repo scaffolded before provenance
+        // existed. Never overwrite a baseline already recorded.
         if (existing?.files[key] === undefined) {
           const current = await readIfPresent(to);
-          if (current !== undefined && hashContent(current) === templateHash) {
-            baselines[key] = templateHash;
-            recordRegions(key, content);
+          if (current !== undefined) {
+            const currentHash = hashContent(current);
+            if (currentHash === templateHash || currentHash === rawHash) {
+              baselines[key] = currentHash;
+              recordRegions(key, current);
+            }
           }
         }
         continue;
