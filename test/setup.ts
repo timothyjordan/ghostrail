@@ -29,3 +29,9 @@ process.env.GHOSTRAIL_HOME = testHome;
  * at all; this makes the fallback harmless even if one slips through.
  */
 process.env.XDG_CONFIG_HOME = testHome;
+
+/**
+ * Keep usage telemetry disabled during the unit test suite unless a test
+ * explicitly passes its own `env` object to telemetry helpers.
+ */
+process.env.GHOSTRAIL_TELEMETRY = "0";

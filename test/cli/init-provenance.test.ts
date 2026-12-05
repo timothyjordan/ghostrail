@@ -21,7 +21,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { basename, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cmdInit } from "../../src/cli/commands.js";
@@ -66,6 +66,13 @@ async function snapshot(dir: string): Promise<Record<string, string>> {
 
 async function templateContent(relPath: string): Promise<string> {
   return readFile(join(TEMPLATE_DIR, relPath), "utf8");
+}
+
+/** Expected content init writes for `relPath` into `repo` (TJ-1577 derives `[factory].name`). */
+async function scaffoldedContent(relPath: string, repo: string): Promise<string> {
+  const raw = await templateContent(relPath);
+  if (relPath !== "ghostrail.toml") return raw;
+  return raw.replace(/^name = "code"$/m, `name = ${JSON.stringify(basename(repo))}`);
 }
 
 async function readManifestRaw(repo: string): Promise<TemplateManifest | undefined> {
@@ -123,7 +130,7 @@ describe("ghostrail init: template provenance", () => {
     expect(Object.keys(manifest.files).sort()).toEqual(written.sort());
 
     for (const f of written) {
-      const expected = sha256(await templateContent(f));
+      const expected = sha256(await scaffoldedContent(f, repo));
       expect(manifest.files[f]).toBe(expected);
     }
   });
@@ -146,7 +153,9 @@ describe("ghostrail init: template provenance", () => {
 
     // ghostrail.toml did not pre-exist, so it was actually written and must
     // have a recorded baseline.
-    expect(manifest.files["ghostrail.toml"]).toBe(sha256(await templateContent("ghostrail.toml")));
+    expect(manifest.files["ghostrail.toml"]).toBe(
+      sha256(await scaffoldedContent("ghostrail.toml", repo)),
+    );
   });
 
   it("adopts a baseline for a skipped file whose content is byte-identical to the template (late adoption)", async () => {
@@ -194,7 +203,7 @@ describe("ghostrail init: template provenance", () => {
     const { streams } = capture();
     expect(await cmdInit(["code", "--force"], streams, repo)).toBe(0);
 
-    const toml = await templateContent("ghostrail.toml");
+    const toml = await scaffoldedContent("ghostrail.toml", repo);
     expect(await readFile(join(repo, "ghostrail.toml"), "utf8")).toBe(toml);
 
     const manifest = await requireManifest(repo);

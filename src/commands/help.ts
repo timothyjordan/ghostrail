@@ -247,6 +247,14 @@ export const COMMANDS: readonly CommandHelp[] = [
     ],
   },
   {
+    name: "telemetry",
+    summary: "Inspect or toggle anonymous usage telemetry",
+    detail:
+      "Shows whether anonymous CLI usage telemetry is enabled and why, or toggles your global opt-out preference in ~/.config/ghostrail/telemetry.json. Environment variables (DO_NOT_TRACK=1, GHOSTRAIL_TELEMETRY=0, CI=true) and per-repo [telemetry] enabled = false in ghostrail.toml take precedence over the default.",
+    usage: "ghostrail telemetry <status|enable|disable> [options]",
+    options: ["      --json            Machine-readable output (status only)"],
+  },
+  {
     name: "help",
     summary: "Show this help, or `help <command>` for one command",
     detail:

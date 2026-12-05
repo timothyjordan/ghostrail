@@ -60,16 +60,20 @@ export class HeadlessAgentRunner implements Agent {
     const { backend, workspace, item, agent, guardrails } = context;
     const profileDir = workspace.profilePath ?? this.options.profileDir;
 
-    const template = await this.readPrompt(backend, workspace, agent.prompt);
+    const promptPath =
+      context.retryContext !== undefined && agent.retryPrompt !== undefined
+        ? agent.retryPrompt
+        : agent.prompt;
+    const template = await this.readPrompt(backend, workspace, promptPath);
     if (template === undefined) {
       const from =
         this.options.promptSourceDir === undefined
-          ? agent.prompt
-          : join(this.options.promptSourceDir, agent.prompt);
+          ? promptPath
+          : join(this.options.promptSourceDir, promptPath);
       return { status: "failed", error: `could not read prompt file: ${from}` };
     }
 
-    const rendered = renderPrompt(template, item);
+    const rendered = renderPrompt(template, item, context.retryContext);
     const prompt =
       this.options.promptPreamble === undefined || this.options.promptPreamble.length === 0
         ? rendered

@@ -33,6 +33,7 @@ import {
   SOURCE_KINDS,
   type SourceConfig,
   type SourceKind,
+  type TelemetryProjectConfig,
   type TriageConfig,
 } from "./schema.js";
 
@@ -223,9 +224,15 @@ function validateSource(ctx: Ctx, root: Record<string, unknown>): SourceConfig {
       ? ctx.requiredString(table, "team", "source")
       : ctx.optionalString(table, "team", "source")) ?? "";
   const project = ctx.optionalString(table, "project", "source");
+  const repo = ctx.optionalString(table, "repo", "source");
   const eligible = validateEligible(ctx, table);
-  const base: SourceConfig = { kind, team, eligible };
-  return project === undefined ? base : { ...base, project };
+  return {
+    kind,
+    team,
+    eligible,
+    ...(project === undefined ? {} : { project }),
+    ...(repo === undefined ? {} : { repo }),
+  };
 }
 
 function validateAgent(ctx: Ctx, root: Record<string, unknown>): AgentConfig {
@@ -244,6 +251,7 @@ function validateAgent(ctx: Ctx, root: Record<string, unknown>): AgentConfig {
     }
   }
   const prompt = ctx.requiredString(table, "prompt", "agent") ?? "";
+  const retryPrompt = ctx.optionalString(table, "retry_prompt", "agent");
   const allowedTools = ctx.stringArray(table, "allowed_tools", "agent") ?? [
     ...DEFAULT_ALLOWED_TOOLS,
   ];
@@ -265,6 +273,7 @@ function validateAgent(ctx: Ctx, root: Record<string, unknown>): AgentConfig {
   return {
     kind,
     prompt,
+    ...(retryPrompt === undefined ? {} : { retryPrompt }),
     allowedTools,
     ...(model === undefined ? {} : { model }),
     ...(binary === undefined ? {} : { binary }),
@@ -430,6 +439,8 @@ export function validateConfigObject(root: Record<string, unknown>): Result<Ghos
   if (triage !== undefined) config.triage = triage;
   const release = validateRelease(ctx, root);
   if (release !== undefined) config.release = release;
+  const telemetry = validateTelemetry(ctx, root);
+  if (telemetry !== undefined) config.telemetry = telemetry;
   return ctx.errors.length > 0 ? err(ctx.errors) : ok(config);
 }
 
@@ -493,6 +504,21 @@ function validateRelease(ctx: Ctx, root: Record<string, unknown>): ReleaseConfig
   }
   const prompt = ctx.requiredString(table, "prompt", "release") ?? "";
   return { prompt };
+}
+
+/** Validate the optional `[telemetry]` block; undefined when absent. */
+function validateTelemetry(
+  ctx: Ctx,
+  root: Record<string, unknown>,
+): TelemetryProjectConfig | undefined {
+  const table = root.telemetry;
+  if (table === undefined) return undefined;
+  if (!isTable(table)) {
+    ctx.add("telemetry", "must be a table");
+    return undefined;
+  }
+  const enabled = ctx.optionalBool(table, "enabled", "telemetry", true);
+  return { enabled };
 }
 
 /**

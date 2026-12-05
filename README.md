@@ -508,6 +508,10 @@ visibility: releases cut while the repo is private publish unattested, and the
 first release after it goes public attests automatically. Provenance is
 per-version, so earlier versions stay unattested — it cannot be backfilled.
 
+## Telemetry & Privacy
+
+Ghostrail collects minimal, anonymous CLI usage metrics (command names, adapter kinds, OS/Node version, and bucketed durations) via PostHog. No source code, prompts, file paths, repository names, issue content, error messages, or IP addresses are ever collected. Telemetry is disabled automatically in CI and honors `DO_NOT_TRACK=1`, `GHOSTRAIL_TELEMETRY=0`, `ghostrail telemetry disable`, and `[telemetry] enabled = false` in `ghostrail.toml`. See [docs/privacy.md](./docs/privacy.md) for the complete event list and privacy guarantees.
+
 ## License
 
 [Apache-2.0](./LICENSE).

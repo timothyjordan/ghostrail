@@ -59,6 +59,12 @@ export interface DashboardDeps {
    * "machine with no gh" case to make this optional for.
    */
   releaseEnabled(path: string): Promise<boolean>;
+  /**
+   * Live display name for a ghostrail, read from its config with fallback to
+   * the registry's recorded name. Optional so tests without a filesystem can
+   * omit it and keep `entry.name`.
+   */
+  displayName?(entry: Ghostrail): Promise<string>;
   /** Live unit state per ghostrail path. */
   states(entries: readonly Ghostrail[]): Promise<Map<string, string>>;
   /**
@@ -199,8 +205,10 @@ export async function collectViews(
       }
     }
     const releaseEnabled = health === "ok" && (await deps.releaseEnabled(entry.path));
+    const name = deps.displayName === undefined ? entry.name : await deps.displayName(entry);
     views.push({
       ...entry,
+      name,
       health,
       state: states.get(entry.path) ?? "unknown",
       releaseEnabled,

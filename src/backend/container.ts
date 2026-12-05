@@ -3,7 +3,13 @@ import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
-import { attachToBranch, checkoutNewArgs, originUrlArgs, setOriginArgs } from "./attach.js";
+import {
+  attachToBranch,
+  createBranch,
+  defaultWarn,
+  originUrlArgs,
+  setOriginArgs,
+} from "./attach.js";
 import {
   CONTAINER_GIT_IDENTITY,
   CONTAINER_PROFILE_DIR,
@@ -48,16 +54,20 @@ export interface ContainerBackendOptions {
   forwardEnv?: readonly string[];
   /** Source of forwarded values; defaults to the process environment. */
   env?: Record<string, string | undefined>;
+  /** Called when fetching the base branch from origin fails and provisioning falls back to the local base. */
+  onWarn?: (message: string) => void;
 }
 
 export class ContainerBackend implements Backend {
   readonly kind = KIND;
   private readonly forwardEnv: readonly string[];
   private readonly env: Record<string, string | undefined>;
+  private readonly onWarn: (message: string) => void;
 
   constructor(options: ContainerBackendOptions = {}) {
     this.forwardEnv = options.forwardEnv ?? [];
     this.env = options.env ?? process.env;
+    this.onWarn = options.onWarn ?? defaultWarn;
   }
 
   /** The forwarded keys that are actually set, as a KEY=VALUE env map. */
@@ -100,9 +110,9 @@ export class ContainerBackend implements Backend {
       );
       if (clone.exitCode !== 0) throw new Error(`git clone failed: ${clone.stderr.trim()}`);
 
-      // Repoint `origin` before the checkout, not after: attach mode fetches
-      // the branch from it, and cloning from a local path leaves origin on that
-      // path, which has the branch only as a remote-tracking ref (if at all).
+      // Repoint `origin` before the checkout, not after: both attach mode
+      // (TJ-1675) and create mode (TJ-1703) fetch from it, and cloning from a
+      // local path leaves origin on that path instead of the real remote.
       //
       // It has to happen regardless, because that path does not exist inside
       // the container, so the publish step's push would die with "does not
@@ -111,20 +121,32 @@ export class ContainerBackend implements Backend {
       // already a URL this `git -C` fails and origin is left exactly as it is.
       const sourceOrigin = await spawnCollect(originUrlArgs(spec.repoPath));
       const originUrl = sourceOrigin.exitCode === 0 ? sourceOrigin.stdout.trim() : "";
-      if (originUrl !== "" && originUrl !== spec.repoPath) {
+      const repointed = originUrl !== "" && originUrl !== spec.repoPath;
+      if (repointed) {
         const setUrl = await spawnCollect(setOriginArgs(hostClone, originUrl));
         if (setUrl.exitCode !== 0) {
           throw new Error(`git remote set-url origin failed: ${setUrl.stderr.trim()}`);
         }
       }
 
-      // "create" makes a new branch off the base; "attach" checks out one that
-      // already exists, which means fetching it (see ./attach.ts for why a bare
-      // checkout is not enough).
+      // "create" fetches the base branch from the repointed origin so a stale
+      // local checkout does not produce PRs against an outdated base (TJ-1703).
+      // When `repoPath` is already a URL (repointed is false), the clone came
+      // directly from the remote so no extra fetch is needed. "attach" fetches
+      // the existing PR branch (TJ-1675).
+      const effectiveOrigin = repointed ? originUrl : spec.repoPath;
       const branch =
         spec.mode === "attach"
-          ? await attachToBranch(hostClone, spec.branch)
-          : await spawnCollect(checkoutNewArgs(hostClone, spec.branch, spec.baseBranch));
+          ? await attachToBranch(hostClone, spec.branch, {
+              originUrl: effectiveOrigin,
+              token,
+            })
+          : await createBranch(hostClone, spec.branch, spec.baseBranch, {
+              fetchFromOrigin: repointed,
+              originUrl: effectiveOrigin,
+              token,
+              onWarn: this.onWarn,
+            });
       if (branch.exitCode !== 0) throw new Error(`git checkout failed: ${branch.stderr.trim()}`);
 
       const run = await docker(dockerRunArgs(name, image));

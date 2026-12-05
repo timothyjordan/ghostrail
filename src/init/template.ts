@@ -1,9 +1,51 @@
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 /** The provenance manifest `init` writes at the repo root. Committed with the repo. */
 export const MANIFEST_FILE = "ghostrail.template.json";
+
+/**
+ * Derive a default `[factory].name` from a repo directory path.
+ *
+ * Strips control characters and trims surrounding whitespace. Falls back to
+ * `"ghostrail"` when the directory name is empty (such as `/` or blank input)
+ * so every scaffolded config has a usable display name.
+ */
+export function defaultFactoryName(repoPath: string, fallback = "ghostrail"): string {
+  if (repoPath.trim().length === 0) return fallback;
+  const raw = basename(resolve(repoPath));
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ASCII control characters from directory names
+  const cleaned = raw.replace(/[\x00-\x1f\x7f]+/g, " ").trim();
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
+/**
+ * Substitute `[factory].name` in a template `ghostrail.toml` with `factoryName`,
+ * preserving comments, blank lines, and all other sections verbatim.
+ */
+export function renderTemplateConfig(templateToml: string, factoryName: string): string {
+  const safeName = factoryName.trim().length > 0 ? factoryName : "ghostrail";
+  const lines = templateToml.split("\n");
+  let inFactory = false;
+  let replaced = false;
+  const out = lines.map((line) => {
+    const header = /^\s*\[([^\]]+)\]/.exec(line);
+    if (header !== null) {
+      inFactory = header[1]?.trim() === "factory";
+      return line;
+    }
+    if (inFactory && !replaced) {
+      const match = /^(\s*name\s*=\s*)("(?:[^"\\]|\\.)*"|'[^']*')(\s*(?:#.*)?)$/.exec(line);
+      if (match !== null) {
+        replaced = true;
+        return `${match[1]}${JSON.stringify(safeName)}${match[3]}`;
+      }
+    }
+    return line;
+  });
+  return out.join("\n");
+}
 
 /**
  * What `init` wrote, and from which template and version. `files` maps a

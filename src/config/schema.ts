@@ -54,6 +54,11 @@ export interface SourceConfig {
   team: string;
   /** Optional project within the team to scope eligibility to (Linear project name). */
   project?: string;
+  /**
+   * Optional `owner/repo` slug for `github-issues` when issues live in a
+   * different repository than the checkout's origin remote.
+   */
+  repo?: string;
   eligible: EligibleFilter;
 }
 
@@ -65,6 +70,8 @@ export interface AgentConfig {
   kind: AgentKind;
   /** Path to the prompt file, relative to the config file. */
   prompt: string;
+  /** Optional prompt file used on retries after a prior failed attempt. */
+  retryPrompt?: string;
   /** Tool allowlist forwarded to connectors that support it. */
   allowedTools: string[];
   /** Optional model identifier forwarded to connectors that support it. */
@@ -203,6 +210,12 @@ export interface OutputConfig {
 export const DEFAULT_BRANCH_PREFIX = "ghostrail";
 export const DEFAULT_COMMIT_TYPE = "chore";
 
+/** Optional per-repository telemetry override (`[telemetry]` in `ghostrail.toml`). */
+export interface TelemetryProjectConfig {
+  /** Set false to disable CLI usage telemetry for this repository. Defaults to true. */
+  enabled: boolean;
+}
+
 export interface GhostrailConfig {
   factory: FactoryConfig;
   source: SourceConfig;
@@ -219,6 +232,8 @@ export interface GhostrailConfig {
   triage?: TriageConfig;
   /** Optional release stage config; `ghostrail release` requires it. */
   release?: ReleaseConfig;
+  /** Optional telemetry opt-out config for this repository. */
+  telemetry?: TelemetryProjectConfig;
 }
 
 /** Default agent tool allowlist: read + write files and run shell/search only. */

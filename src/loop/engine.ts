@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { GhostrailConfig } from "../config/schema.js";
+import { formatGateStepOutput } from "../gate/gate.js";
 import { stageArtifacts } from "../global/stage.js";
 import type { GlobalStore } from "../global/store.js";
+import { redactSecrets } from "../secrets/redact.js";
 import { type EventSink, type RunEvent, type RunRow, emitEvent } from "../store/events.js";
 import type { RunStore } from "../store/port.js";
 import { branchName } from "./branch.js";
@@ -17,6 +19,7 @@ import type {
   Logger,
   Publisher,
   PullRequestContent,
+  RetryContext,
   Source,
   WorkItem,
 } from "./ports.js";
@@ -30,6 +33,7 @@ import {
   parseRecurrence,
   recurrenceComment,
 } from "./recurrence.js";
+import { buildRetryContext, writeRetryContext } from "./retry-context.js";
 import { type RetryDecision, decideRetry, giveUpReason, resolveRetryGuardrails } from "./retry.js";
 
 /** The adapters and services a tick runs against. */
@@ -57,6 +61,8 @@ export interface LoopDeps {
   globalStore?: GlobalStore;
   /** Host path to the composed Claude profile, staged into each workspace. */
   claudeProfileDir?: string;
+  /** Secret values to redact from persisted or posted gate failure output. */
+  secrets?: readonly string[];
 }
 
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
@@ -80,11 +86,34 @@ async function recordResult(
   sink: EventSink | undefined,
   runId: string,
   result: RunResult,
+  secrets?: readonly string[],
 ): Promise<void> {
   if (sink === undefined) return;
   const ts = Date.now();
+  const hasSecrets = secrets !== undefined && secrets.length > 0;
   for (const step of result.gate?.steps ?? []) {
-    await emitEvent(sink, { type: "gate_step", runId, ts, ...step });
+    const stdout =
+      step.stdout === undefined
+        ? undefined
+        : hasSecrets
+          ? redactSecrets(step.stdout, secrets)
+          : step.stdout;
+    const stderr =
+      step.stderr === undefined
+        ? undefined
+        : hasSecrets
+          ? redactSecrets(step.stderr, secrets)
+          : step.stderr;
+    await emitEvent(sink, {
+      type: "gate_step",
+      runId,
+      ts,
+      name: step.name,
+      exitCode: step.exitCode,
+      durationMs: step.durationMs,
+      ...(stdout === undefined ? {} : { stdout }),
+      ...(stderr === undefined ? {} : { stderr }),
+    });
   }
   if (result.prUrl !== undefined) {
     const match = result.prUrl.match(/\/pull\/(\d+)/);
@@ -229,6 +258,7 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
       deps.history === undefined ? undefined : groupByItem(await deps.history.listRuns());
     const now = Date.now();
     const ready: WorkItem[] = [];
+    const retryContexts = new Map<string, RetryContext>();
     const givingUp: { item: WorkItem; decision: RetryDecision }[] = [];
     let waiting = 0;
     for (const item of due) {
@@ -236,9 +266,13 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
         ready.push(item);
         continue;
       }
-      const decision = decideRetry(rowsByItem.get(item.id) ?? [], now, retryGuardrails);
-      if (decision.action === "ready") ready.push(item);
-      else if (decision.action === "waiting") waiting++;
+      const itemRows = rowsByItem.get(item.id) ?? [];
+      const decision = decideRetry(itemRows, now, retryGuardrails);
+      if (decision.action === "ready") {
+        ready.push(item);
+        const retryContext = buildRetryContext(itemRows);
+        if (retryContext !== undefined) retryContexts.set(item.id, retryContext);
+      } else if (decision.action === "waiting") waiting++;
       else givingUp.push({ item, decision });
     }
 
@@ -272,7 +306,15 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
     results = [
       ...givenUp,
       ...(await mapWithConcurrency(items, concurrency, (item) =>
-        runItem(deps, config, item, logger, budget, cycleTags.get(item.id)),
+        runItem(
+          deps,
+          config,
+          item,
+          logger,
+          budget,
+          cycleTags.get(item.id),
+          retryContexts.get(item.id),
+        ),
       )),
     ];
 
@@ -350,6 +392,8 @@ async function runItem(
   budget: RunBudget,
   /** The branch tag for a recurring item's current cycle; absent for every other item. */
   cycle?: string,
+  /** Prior-attempt failure context for retries; absent on the first attempt. */
+  retryContext?: RetryContext,
 ): Promise<RunResult> {
   let workspace: Workspace | undefined;
   const runId = randomUUID();
@@ -402,6 +446,7 @@ async function runItem(
     }
 
     await writeCommentThread(deps.source, deps.backend, workspace, item, logger);
+    await writeRetryContext(deps.backend, workspace, retryContext, deps.secrets);
 
     const outcome = await deps.agent.run({
       backend: deps.backend,
@@ -409,6 +454,7 @@ async function runItem(
       item,
       agent: config.agent,
       guardrails: config.guardrails,
+      ...(retryContext === undefined ? {} : { retryContext }),
     });
     budget.charge(outcome.costUsd);
     await emitEvent(deps.events, {
@@ -423,7 +469,7 @@ async function runItem(
     if (result.state === "done") {
       await rescheduleIfRecurring(deps, item, logger);
     }
-    await recordResult(deps.events, runId, result);
+    await recordResult(deps.events, runId, result, deps.secrets);
     return result;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -534,12 +580,21 @@ async function routeDone(
       workspace,
       commands: config.gate.commands,
       timeoutMs: config.guardrails.timeoutMs,
+      ...(deps.secrets === undefined ? {} : { secrets: deps.secrets }),
     });
     if (!gate.passed) {
       const failed = gate.steps.find((step) => step.exitCode !== 0);
       const reason = failed ? `gate failed at step "${failed.name}"` : "gate failed";
+      const rawOutput = failed === undefined ? undefined : formatGateStepOutput(failed);
+      const output =
+        rawOutput === undefined
+          ? undefined
+          : deps.secrets === undefined || deps.secrets.length === 0
+            ? rawOutput
+            : redactSecrets(rawOutput, deps.secrets);
+      const comment = output === undefined ? reason : `${reason}\n\n\`\`\`\n${output}\n\`\`\``;
       logger.info(`${item.id}: ${reason}, resetting`);
-      await deps.source.comment(item, reason);
+      await deps.source.comment(item, comment);
       await deps.source.reset(item);
       // A red gate means the agent's own change was wrong, not that anything
       // around it misbehaved: it counts against the persistent allowance.

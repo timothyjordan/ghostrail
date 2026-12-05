@@ -10,6 +10,20 @@ export {
   resolveEpicDependencies,
 } from "./dependencies.js";
 export {
+  formatIssueId,
+  ghIssueListArgs,
+  type GitHubIssueNode,
+  type GitHubIssueOwnership,
+  GitHubIssuesSource,
+  type GitHubIssuesSourceOptions,
+  normalizeIssueState,
+  parseGitHubComments,
+  parseGitHubIssues,
+  parseIssueNumber,
+  parseIssueOwnership,
+  parseViewerLogin,
+} from "./github.js";
+export {
   buildIssueFilter,
   createFetchRequester,
   ELIGIBLE_ISSUES_QUERY,

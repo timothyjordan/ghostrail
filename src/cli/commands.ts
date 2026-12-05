@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { access, mkdir, readFile, readdir, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { spawnCollect } from "../backend/proc.js";
@@ -18,7 +18,7 @@ import { DEFAULT_CLAUDE_PINS, buildProposal, writeProfile } from "../claude-prof
 import { parseDuration } from "../config/duration.js";
 import { parseConfig, parseMergedConfig } from "../config/load.js";
 import type { ConfigError } from "../config/result.js";
-import type { GhostrailConfig } from "../config/schema.js";
+import type { GhostrailConfig, TelemetryProjectConfig } from "../config/schema.js";
 import {
   type DashboardDeps,
   MERGE_TRIGGER_COMMENT,
@@ -82,9 +82,11 @@ import {
   type FileStatus,
   MANIFEST_FILE,
   classify,
+  defaultFactoryName,
   hashContent,
   mergeManifest,
   readManifest,
+  renderTemplateConfig,
   writeManifest,
 } from "../init/template.js";
 import { FileLock } from "../lock/file-lock.js";
@@ -126,6 +128,7 @@ import {
   type ManagerKind,
   type ServiceManager,
   type UnitSpec,
+  isUnitForIdentity,
   renderDashboardUnit,
   servicePath,
   stopTimeoutSeconds,
@@ -140,6 +143,23 @@ import {
   uninstallSkill,
 } from "../skill/install.js";
 import { FileStore } from "../store/file-store.js";
+import {
+  type RespondOutcome,
+  type RunOutcome,
+  type TelemetryClient,
+  type TriageOutcome,
+  bucketDurationMs,
+  describeTelemetryReason,
+  loadOrCreateTelemetryState,
+  readTelemetryState,
+  resolveTelemetryEnabled,
+  sanitizeAgentKind,
+  sanitizeBackendKind,
+  sanitizeCheckIds,
+  sanitizeSourceKind,
+  telemetryStatePath,
+  writeTelemetryState,
+} from "../telemetry/index.js";
 import { triageTick } from "../triage/engine.js";
 import type { Scope } from "../vendor/skilltend/paths.js";
 import { STABILITY_NOTICE, VERSION } from "../version.js";
@@ -379,8 +399,8 @@ export async function prepareLoop(
   if (loaded === undefined) return undefined;
   const { config, globalStore, promptSourceDir } = loaded;
 
-  const linearApiKey = env.LINEAR_API_KEY;
-  if (linearApiKey === undefined || linearApiKey.length === 0) {
+  const linearApiKey = env.LINEAR_API_KEY ?? "";
+  if (config.source.kind === "linear" && linearApiKey.length === 0) {
     streams.err("LINEAR_API_KEY is not set\n");
     return undefined;
   }
@@ -414,6 +434,7 @@ export async function prepareLoop(
     ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
     ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
     ...(repoSlug === undefined ? {} : { repoSlug }),
+    secrets,
     logger,
   };
   const deps = buildLoopDeps(config, ctx);
@@ -426,12 +447,36 @@ export async function cmdRun(
   streams: CommandStreams,
   env: CommandEnv = process.env,
   cwd = process.cwd(),
+  telemetry?: TelemetryClient,
 ): Promise<number> {
   const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
   const setup = await prepareLoop(flags, streams, env);
   if (setup === undefined) return 1;
 
+  const startedAt = Date.now();
   const result = await runTick(setup.deps, setup.config);
+  let outcome: RunOutcome = "noop";
+  if (!result.lockAcquired) {
+    outcome = "skipped";
+  } else if (result.results.some((r) => r.state === "failed" || r.state === "abandoned")) {
+    outcome = "failed";
+  } else if (result.results.some((r) => r.state === "blocked")) {
+    outcome = "blocked";
+  } else if (result.results.some((r) => r.state === "done")) {
+    outcome = "done";
+  } else if (result.results.some((r) => r.state === "skipped")) {
+    outcome = "skipped";
+  }
+  telemetry?.track({
+    event: "factory_run_completed",
+    properties: {
+      agent_kind: sanitizeAgentKind(setup.config.agent.kind),
+      backend_kind: sanitizeBackendKind(setup.config.backend.kind),
+      source_kind: sanitizeSourceKind(setup.config.source.kind),
+      outcome,
+      duration_ms_bucket: bucketDurationMs(Date.now() - startedAt),
+    },
+  });
   streams.out(`${redactSecrets(JSON.stringify(result, null, 2), setup.secrets)}\n`);
   return result.results.some((r) => r.state === "failed") ? 1 : 0;
 }
@@ -709,6 +754,7 @@ export async function cmdTriage(
   streams: CommandStreams,
   env: CommandEnv = process.env,
   cwd = process.cwd(),
+  telemetry?: TelemetryClient,
 ): Promise<number> {
   const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
   const secrets = await applySecrets(flags, env);
@@ -749,6 +795,19 @@ export async function cmdTriage(
   });
 
   const result = await triageTick(deps, config);
+  let triageOutcome: TriageOutcome = "noop";
+  if (result.results.some((r) => r.state === "failed")) {
+    triageOutcome = "failed";
+  } else if (result.results.some((r) => r.state === "split")) {
+    triageOutcome = "split";
+  }
+  telemetry?.track({
+    event: "factory_triage_completed",
+    properties: {
+      agent_kind: sanitizeAgentKind(config.agent.kind),
+      outcome: triageOutcome,
+    },
+  });
   streams.out(`${redactSecrets(JSON.stringify(result, null, 2), secrets)}\n`);
   return result.results.some((r) => r.state === "failed") ? 1 : 0;
 }
@@ -759,6 +818,7 @@ export async function cmdRespond(
   streams: CommandStreams,
   env: CommandEnv = process.env,
   cwd = process.cwd(),
+  telemetry?: TelemetryClient,
 ): Promise<number> {
   const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
   const secrets = await applySecrets(flags, env);
@@ -802,6 +862,22 @@ export async function cmdRespond(
   });
 
   const results = await respondTick(deps, respondConfig);
+  let respondOutcome: RespondOutcome = "noop";
+  if (results.some((r) => r.state === "failed")) {
+    respondOutcome = "failed";
+  } else if (results.some((r) => r.state === "blocked")) {
+    respondOutcome = "blocked";
+  } else if (results.some((r) => r.state === "responded")) {
+    respondOutcome = "responded";
+  }
+  telemetry?.track({
+    event: "factory_respond_completed",
+    properties: {
+      agent_kind: sanitizeAgentKind(config.agent.kind),
+      trigger: "human_comment",
+      outcome: respondOutcome,
+    },
+  });
   streams.out(`${redactSecrets(JSON.stringify(results, null, 2), secrets)}\n`);
   return results.some((r) => r.state === "failed") ? 1 : 0;
 }
@@ -1018,7 +1094,7 @@ async function dashboardRepoSlug(entry: Ghostrail): Promise<string | undefined> 
 }
 
 /** Build the dashboard server's dependencies from the real environment. */
-function dashboardDeps(env: CommandEnv, manager: ServiceManager): DashboardDeps {
+export function dashboardDeps(env: CommandEnv, manager: ServiceManager): DashboardDeps {
   const store = globalStoreFor(env);
   // A ghostrail's slug does not change while the dashboard runs, and resolving
   // it can cost a `git` call. The page refetches PR status for every expanded
@@ -1064,13 +1140,46 @@ function dashboardDeps(env: CommandEnv, manager: ServiceManager): DashboardDeps 
     readRegistry: () => store.readRegistry(),
     writeRegistry: (entries) => store.writeRegistry(entries),
     health: ghostrailHealth,
+    displayName: (entry) => resolveDisplayName(entry),
     stateDir: defaultStateDir,
     states: async (entries) => {
       if ((await manager.kind()) !== "systemd") return new Map();
-      const units = entries.map((e) => unitName(e.name, entryKey(e)));
-      const byUnit = await manager.states(units);
+      const resolved = await Promise.all(
+        entries.map(async (e) => {
+          const liveName = await resolveDisplayName(e);
+          const key = entryKey(e);
+          const liveUnit = unitName(liveName, key);
+          const fallbackUnit = e.name === liveName ? undefined : unitName(e.name, key);
+          return { entry: e, liveUnit, fallbackUnit };
+        }),
+      );
+      const queryUnits = [
+        ...new Set(
+          resolved.flatMap((r) =>
+            r.fallbackUnit === undefined ? [r.liveUnit] : [r.liveUnit, r.fallbackUnit],
+          ),
+        ),
+      ];
+      const byUnit = await manager.states(queryUnits);
       // Keyed by path, since that is a ghostrail's identity everywhere else.
-      return new Map(entries.map((e, i) => [e.path, byUnit.get(units[i] as string) ?? "unknown"]));
+      return new Map(
+        resolved.map((r) => {
+          const liveState = byUnit.get(r.liveUnit);
+          if (liveState !== undefined && liveState !== "inactive" && liveState !== "unknown") {
+            return [r.entry.path, liveState];
+          }
+          const fallbackState =
+            r.fallbackUnit === undefined ? undefined : byUnit.get(r.fallbackUnit);
+          if (
+            fallbackState !== undefined &&
+            fallbackState !== "inactive" &&
+            fallbackState !== "unknown"
+          ) {
+            return [r.entry.path, fallbackState];
+          }
+          return [r.entry.path, liveState ?? fallbackState ?? "unknown"];
+        }),
+      );
     },
   };
 }
@@ -1217,14 +1326,18 @@ export async function cmdLs(
   }
 
   const rows = await Promise.all(
-    entries.map(async (entry) => ({ entry, health: await ghostrailHealth(entry.path) })),
+    entries.map(async (entry) => ({
+      entry,
+      name: await resolveDisplayName(entry),
+      health: await ghostrailHealth(entry.path),
+    })),
   );
-  const width = Math.max(...rows.map((row) => row.entry.name.length));
+  const width = Math.max(...rows.map((row) => row.name.length));
   streams.out(`${store.registryPath()}\n\n`);
-  for (const { entry, health } of rows) {
+  for (const { entry, name, health } of rows) {
     const watch = entry.watch ? "watch" : "  off";
     const note = health === "ok" ? "" : `  (${health})`;
-    streams.out(`  ${watch}  ${entry.name.padEnd(width)}  ${entry.path}${note}\n`);
+    streams.out(`  ${watch}  ${name.padEnd(width)}  ${entry.path}${note}\n`);
   }
   if (rows.some((row) => row.health !== "ok")) {
     streams.out("\nsome entries no longer resolve. remove one by deleting its block from\n");
@@ -1340,6 +1453,42 @@ function explainNoManager(kind: ManagerKind, streams: CommandStreams, interval: 
 }
 
 /**
+ * Unit file names this ghostrail may have owned under an earlier identity or
+ * display name, excluding `current`.
+ */
+async function staleUnitCandidates(
+  manager: ServiceManager,
+  entry: Ghostrail,
+  current: string,
+  previousName?: string,
+): Promise<string[]> {
+  const candidates = new Set<string>([
+    unitName(entry.name, entry.path),
+    ...(entry.repo === undefined ? [] : [unitName(entry.name, entry.repo)]),
+  ]);
+  if (previousName !== undefined && previousName !== entry.name) {
+    candidates.add(unitName(previousName, entry.path));
+    if (entry.repo !== undefined) candidates.add(unitName(previousName, entry.repo));
+  }
+  if (manager.listUnits !== undefined) {
+    try {
+      for (const existing of await manager.listUnits()) {
+        if (
+          isUnitForIdentity(existing, entry.path) ||
+          (entry.repo !== undefined && isUnitForIdentity(existing, entry.repo))
+        ) {
+          candidates.add(existing);
+        }
+      }
+    } catch {
+      // Best-effort scan; explicit candidates above still apply.
+    }
+  }
+  candidates.delete(current);
+  return [...candidates];
+}
+
+/**
  * Stop and delete units this ghostrail owned under an earlier name.
  *
  * Two things move a unit's name: adopting a repo identity (the hash stops being
@@ -1352,12 +1501,9 @@ async function retireStaleUnits(
   entry: Ghostrail,
   current: string,
   streams: CommandStreams,
+  previousName?: string,
 ): Promise<void> {
-  const candidates = new Set([
-    unitName(entry.name, entry.path),
-    ...(entry.repo === undefined ? [] : [unitName(entry.name, entry.repo)]),
-  ]);
-  candidates.delete(current);
+  const candidates = await staleUnitCandidates(manager, entry, current, previousName);
   for (const stale of candidates) {
     try {
       await manager.disable(stale);
@@ -1383,9 +1529,14 @@ export async function cmdStart(
 ): Promise<number> {
   const flags = parseSelectFlags(argv);
   const store = globalStoreFor(env);
-  const entries = await loadRegistry(store, streams);
-  if (entries === undefined) return 1;
-  if (entries.length === 0) return 0;
+  const rawEntries = await loadRegistry(store, streams);
+  if (rawEntries === undefined) return 1;
+  if (rawEntries.length === 0) return 0;
+
+  const previousNames = new Map(rawEntries.map((e) => [e.path, e.name]));
+  const entries: Ghostrail[] = await Promise.all(
+    rawEntries.map(async (e) => ({ ...e, name: await resolveDisplayName(e) })),
+  );
 
   // Which ghostrails should be watched after this command.
   let chosen: Ghostrail[];
@@ -1430,7 +1581,7 @@ export async function cmdStart(
     // the display name changes. Left alone, the old unit stays enabled and
     // pointed at the same repo, so two watchers race exactly as they did before
     // any of this. Retire it before installing the new one.
-    await retireStaleUnits(manager, entry, unit, streams);
+    await retireStaleUnits(manager, entry, unit, streams, previousNames.get(entry.path));
     if (!entry.watch) {
       const error = await manager.disable(unit);
       if (error === undefined) streams.out(`  stopped  ${entry.name}\n`);
@@ -1554,15 +1705,24 @@ export async function cmdStop(
 ): Promise<number> {
   const flags = parseSelectFlags(argv);
   const store = globalStoreFor(env);
-  const entries = await loadRegistry(store, streams);
-  if (entries === undefined) return 1;
-  if (entries.length === 0) return 0;
+  const rawEntries = await loadRegistry(store, streams);
+  if (rawEntries === undefined) return 1;
+  if (rawEntries.length === 0) return 0;
+
+  const resolved = await Promise.all(
+    rawEntries.map(async (entry) => ({
+      entry: { ...entry, name: await resolveDisplayName(entry) },
+      previousName: entry.name,
+    })),
+  );
 
   const wanted = new Set(flags.names);
   const targets =
     flags.names.length > 0
-      ? entries.filter((e) => wanted.has(e.name) || wanted.has(e.path))
-      : entries.filter((e) => flags.all || e.watch);
+      ? resolved.filter(
+          (r) => wanted.has(r.entry.name) || wanted.has(r.previousName) || wanted.has(r.entry.path),
+        )
+      : resolved.filter((r) => flags.all || r.entry.watch);
 
   if (targets.length === 0) {
     streams.out("nothing to stop\n");
@@ -1578,8 +1738,12 @@ export async function cmdStop(
   // interrupted, so this can sit for minutes and look hung.
   streams.out("stopping; a ghostrail mid-tick finishes its run first, which can take minutes\n");
   let failed = false;
-  for (const entry of targets) {
-    const error = await manager.disable(unitName(entry.name, entryKey(entry)));
+  for (const { entry, previousName } of targets) {
+    const unit = unitName(entry.name, entryKey(entry));
+    const error = await manager.disable(unit);
+    for (const stale of await staleUnitCandidates(manager, entry, unit, previousName)) {
+      await manager.disable(stale);
+    }
     if (error !== undefined) {
       streams.err(`  failed   ${entry.name}: ${error}\n`);
       failed = true;
@@ -1611,18 +1775,48 @@ export async function cmdStatus(
   manager: ServiceManager = systemdManager(env as NodeJS.ProcessEnv),
 ): Promise<number> {
   const store = globalStoreFor(env);
-  const entries = await loadRegistry(store, streams);
-  if (entries === undefined) return 1;
-  if (entries.length === 0) return 0;
+  const rawEntries = await loadRegistry(store, streams);
+  if (rawEntries === undefined) return 1;
+  if (rawEntries.length === 0) return 0;
+
+  const resolved = await Promise.all(
+    rawEntries.map(async (entry) => {
+      const liveName = await resolveDisplayName(entry);
+      const key = entryKey(entry);
+      const liveUnit = unitName(liveName, key);
+      const fallbackUnit = entry.name === liveName ? undefined : unitName(entry.name, key);
+      return { entry: { ...entry, name: liveName }, liveUnit, fallbackUnit };
+    }),
+  );
 
   const kind = await manager.kind();
-  const units = entries.map((e) => unitName(e.name, entryKey(e)));
-  const states = kind === "systemd" ? await manager.states(units) : new Map<string, string>();
+  const queryUnits = [
+    ...new Set(
+      resolved.flatMap((r) =>
+        r.fallbackUnit === undefined ? [r.liveUnit] : [r.liveUnit, r.fallbackUnit],
+      ),
+    ),
+  ];
+  const states = kind === "systemd" ? await manager.states(queryUnits) : new Map<string, string>();
 
-  const width = Math.max(...entries.map((e) => e.name.length));
-  for (const [i, entry] of entries.entries()) {
-    const unit = units[i] as string;
-    const state = kind === "systemd" ? (states.get(unit) ?? "unknown") : "unknown";
+  const width = Math.max(...resolved.map((r) => r.entry.name.length));
+  for (const { entry, liveUnit, fallbackUnit } of resolved) {
+    let state = "unknown";
+    if (kind === "systemd") {
+      const liveState = states.get(liveUnit);
+      const fallbackState = fallbackUnit === undefined ? undefined : states.get(fallbackUnit);
+      if (liveState !== undefined && liveState !== "inactive" && liveState !== "unknown") {
+        state = liveState;
+      } else if (
+        fallbackState !== undefined &&
+        fallbackState !== "inactive" &&
+        fallbackState !== "unknown"
+      ) {
+        state = fallbackState;
+      } else {
+        state = liveState ?? fallbackState ?? "unknown";
+      }
+    }
     const health = await ghostrailHealth(entry.path);
     const wants = entry.watch ? "watch" : "  off";
     const note = health === "ok" ? "" : `  (${health})`;
@@ -1701,6 +1895,16 @@ const STATUS_LABEL: Record<FileStatus, string> = {
 };
 
 /**
+ * Render one template file for `repo`. `ghostrail.toml` gets the repo's
+ * derived directory name as `[factory].name`; every other file is verbatim.
+ */
+function renderTemplateFile(key: string, rawTemplate: string, repo: string): string {
+  return key === "ghostrail.toml"
+    ? renderTemplateConfig(rawTemplate, defaultFactoryName(repo))
+    : rawTemplate;
+}
+
+/**
  * `ghostrail init <template> --diff`: report how each scaffolded file stands
  * against the template shipped with this CLI. Strictly read-only, including the
  * manifest, so it is safe to run at any time.
@@ -1718,7 +1922,11 @@ async function reportTemplateDiff(
   let known = 0;
   for (const rel of rels) {
     const key = manifestKey(rel);
-    const templateContent = await readFile(join(srcDir, rel), "utf8");
+    const templateContent = renderTemplateFile(
+      key,
+      await readFile(join(srcDir, rel), "utf8"),
+      repo,
+    );
     const current = await readIfPresent(join(repo, rel));
     const baseline = manifest?.files[key];
     if (baseline !== undefined) known++;
@@ -1782,7 +1990,21 @@ async function ghostrailName(repo: string): Promise<string> {
     const parsed = parseConfig(raw);
     if (parsed.ok && parsed.value.factory.name.length > 0) return parsed.value.factory.name;
   }
-  return basename(repo);
+  return defaultFactoryName(repo);
+}
+
+/**
+ * Live display name for a registered ghostrail: `[factory].name` from its
+ * current `ghostrail.toml`, falling back to the registry's recorded `name`
+ * (and finally the directory name) when the config is missing or unparseable.
+ */
+export async function resolveDisplayName(entry: Ghostrail): Promise<string> {
+  const config = await configAt(entry.path);
+  if (config !== undefined && config.factory.name.length > 0) {
+    return config.factory.name;
+  }
+  if (entry.name.length > 0) return entry.name;
+  return defaultFactoryName(entry.path);
 }
 
 /**
@@ -1880,7 +2102,15 @@ async function registerGhostrail(
     const repoId = await resolveRepoId(path);
     const existing = await findForRepoResolving(entries, repoId, path, resolveRepoId);
     if (existing !== undefined) {
-      if (existing.repo === repoId && existing.path === path) return;
+      if (existing.repo === repoId && existing.path === path) {
+        const liveName = await resolveDisplayName(existing);
+        if (liveName !== existing.name) {
+          await store.writeRegistry(
+            replaceEntry(entries, entryKey(existing), { ...existing, name: liveName }),
+          );
+        }
+        return;
+      }
       // An entry that already has an identity, at a *different* path than this
       // checkout, is a deliberate repoint, not a migration. `--update` promises
       // to write only what it can prove is safe everywhere else, and moving the
@@ -2004,7 +2234,11 @@ async function applyTemplateUpdate(
       streams.out(`  ${key}\n    not configured in this repo, skipped\n`);
       continue;
     }
-    const templateContent = await readFile(join(srcDir, rel), "utf8");
+    const templateContent = renderTemplateFile(
+      key,
+      await readFile(join(srcDir, rel), "utf8"),
+      repo,
+    );
     const current = await readIfPresent(join(repo, repoRel));
     const status = classify(
       current === undefined ? undefined : hashContent(current),
@@ -2192,6 +2426,7 @@ export async function cmdInit(
   streams: CommandStreams,
   cwd = process.cwd(),
   env: CommandEnv = process.env,
+  telemetry?: TelemetryClient,
 ): Promise<number> {
   let template: string | undefined;
   let repo = cwd;
@@ -2310,20 +2545,26 @@ export async function cmdInit(
     for (const rel of rels) {
       const key = manifestKey(rel);
       const to = join(configRoot, rel);
-      const content = await readFile(join(srcDir, rel), "utf8");
+      const rawContent = await readFile(join(srcDir, rel), "utf8");
+      const content = renderTemplateFile(key, rawContent, repo);
       const templateHash = hashContent(content);
+      const rawHash = hashContent(rawContent);
 
       if (!force && (await pathExists(to))) {
         skipped.push(rel);
         // One case where a skipped file's baseline is not a guess: it already
-        // matches the template byte for byte, so it provably is what init
-        // writes. That is what makes adoption work for a repo scaffolded before
-        // provenance existed. Never overwrite a baseline already recorded.
+        // matches the template byte for byte (either the rendered config or the
+        // pre-TJ-1577 raw template), so it provably is what init writes. That
+        // is what makes adoption work for a repo scaffolded before provenance
+        // existed. Never overwrite a baseline already recorded.
         if (existing?.files[key] === undefined) {
           const current = await readIfPresent(to);
-          if (current !== undefined && hashContent(current) === templateHash) {
-            baselines[key] = templateHash;
-            recordRegions(key, content);
+          if (current !== undefined) {
+            const currentHash = hashContent(current);
+            if (currentHash === templateHash || currentHash === rawHash) {
+              baselines[key] = currentHash;
+              recordRegions(key, current);
+            }
           }
         }
         continue;
@@ -2366,6 +2607,28 @@ export async function cmdInit(
   }
 
   await registerGhostrail(repo, env, streams, { repoint, forceRegister: register });
+  if (telemetry !== undefined) {
+    const rawConfig = await readIfPresent(join(configRoot, "ghostrail.toml"));
+    const parsedConfig = rawConfig === undefined ? undefined : parseConfig(rawConfig);
+    const cfg = parsedConfig?.ok ? parsedConfig.value : undefined;
+    const [hasReporig, hasCi, hasPrReview] = await Promise.all([
+      pathExists(join(repo, ".agents", "reporig.json")),
+      pathExists(join(repo, ".github", "workflows")),
+      pathExists(join(repo, ".roborev.toml")),
+    ]);
+    telemetry.track({
+      event: "factory_init_completed",
+      properties: {
+        agent_kind: sanitizeAgentKind(cfg?.agent.kind ?? "claude-code"),
+        backend_kind: sanitizeBackendKind(cfg?.backend.kind ?? "local-worktree"),
+        source_kind: sanitizeSourceKind(cfg?.source.kind ?? "linear"),
+        has_reporig: hasReporig,
+        has_ci: hasCi,
+        has_pr_review: hasPrReview,
+        interactive: false,
+      },
+    });
+  }
   streams.out(await initNextStepsHint(env, cwd));
   streams.out(`${STABILITY_NOTICE}\n`);
   return 0;
@@ -3089,6 +3352,7 @@ export async function cmdDoctor(
   streams: CommandStreams,
   env: CommandEnv = process.env,
   deps: DoctorDeps = {},
+  telemetry?: TelemetryClient,
 ): Promise<number> {
   const flags = parseDoctorFlags(argv, {
     config: "ghostrail.toml",
@@ -3118,7 +3382,97 @@ export async function cmdDoctor(
     deps,
   );
 
+  const passCount = report.checks.filter((c) => c.status === "pass").length;
+  const warnCount = report.checks.filter((c) => c.status === "warn").length;
+  const failChecks = report.checks.filter((c) => c.status === "fail");
+  telemetry?.track({
+    event: "factory_doctor_completed",
+    properties: {
+      agent_kind: config.ok ? sanitizeAgentKind(config.value.agent.kind) : "other",
+      backend_kind: config.ok ? sanitizeBackendKind(config.value.backend.kind) : "other",
+      source_kind: config.ok ? sanitizeSourceKind(config.value.source.kind) : "other",
+      quick: flags.quick,
+      pass_count: passCount,
+      warn_count: warnCount,
+      fail_count: failChecks.length,
+      failed_check_ids: sanitizeCheckIds(failChecks.map((c) => c.id)),
+    },
+  });
+
   const rendered = flags.json ? renderDoctorJson(report) : renderDoctorText(report);
   streams.out(redactSecrets(rendered, secrets));
   return hasFailure(report) ? 1 : 0;
+}
+
+/**
+ * Best-effort read of `[telemetry]` from a repository's `ghostrail.toml` (or
+ * `.ghostrail-config` greenroom pointer). Returns undefined if no config
+ * exists or cannot be parsed.
+ */
+export async function readProjectTelemetryConfig(
+  repoPath: string,
+  env: CommandEnv = process.env,
+): Promise<TelemetryProjectConfig | undefined> {
+  const configPath = await resolveConfigPath(repoPath);
+  if (configPath === undefined) return undefined;
+  const repoToml = await readIfPresent(configPath);
+  if (repoToml === undefined) return undefined;
+  const globalStore = new GlobalStore(resolveGlobalDir(env, env.HOME ?? homedir()));
+  const globalToml = await globalStore.readSettings();
+  const parsed = parseMergedConfig(repoToml, globalToml);
+  return parsed.ok ? parsed.value.telemetry : undefined;
+}
+
+/**
+ * `ghostrail telemetry <status|enable|disable>`: inspect or toggle anonymous
+ * CLI usage telemetry.
+ */
+export async function cmdTelemetry(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  cwd = process.cwd(),
+): Promise<number> {
+  const json = argv.includes("--json");
+  const positional = argv.filter((arg) => !arg.startsWith("-"));
+  const subcommand = positional[0] ?? "status";
+  const statePath = telemetryStatePath(env, env.HOME ?? homedir());
+
+  if (subcommand === "status") {
+    const state = await readTelemetryState(statePath);
+    const projectConfig = await readProjectTelemetryConfig(cwd, env);
+    const decision = resolveTelemetryEnabled(env, state, projectConfig);
+    if (json) {
+      streams.out(`${JSON.stringify({ enabled: decision.enabled, reason: decision.reason })}\n`);
+    } else {
+      streams.out(`telemetry: ${decision.enabled ? "enabled" : "disabled"}\n`);
+      streams.out(`reason: ${describeTelemetryReason(decision.reason)}\n`);
+    }
+    return 0;
+  }
+
+  if (subcommand === "disable") {
+    const state = await loadOrCreateTelemetryState(statePath);
+    await writeTelemetryState(statePath, { ...state, enabled: false });
+    streams.out("telemetry disabled\n");
+    return 0;
+  }
+
+  if (subcommand === "enable") {
+    const state = await loadOrCreateTelemetryState(statePath);
+    await writeTelemetryState(statePath, { ...state, enabled: true });
+    streams.out("telemetry enabled\n");
+    const projectConfig = await readProjectTelemetryConfig(cwd, env);
+    const decision = resolveTelemetryEnabled(env, { ...state, enabled: true }, projectConfig);
+    if (!decision.enabled) {
+      streams.err(
+        `note: telemetry is still disabled in this shell due to ${describeTelemetryReason(decision.reason)}\n`,
+      );
+    }
+    return 0;
+  }
+
+  streams.err(`ghostrail telemetry: unknown subcommand '${subcommand}'\n`);
+  streams.err("usage: ghostrail telemetry <status|enable|disable> [--json]\n");
+  return 1;
 }
