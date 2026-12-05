@@ -193,6 +193,49 @@ export interface OutputConfig {
 export const DEFAULT_BRANCH_PREFIX = "ghostrail";
 export const DEFAULT_COMMIT_TYPE = "chore";
 
+/**
+ * Optional green-gate PR review settings (`[review]`): wait for CI and
+ * configured automated reviewers before marking a PR ready and alerting a human.
+ */
+export interface ReviewGateConfig {
+  /** Wait for PR CI checks to pass before alerting a human. Defaults to true. */
+  waitForCi: boolean;
+  /**
+   * Automated PR reviewer check names or GitHub bot logins to wait for and
+   * address before alerting a human (e.g. ["roborev", "coderabbitai[bot]"]).
+   * Empty means CI alone determines green status.
+   */
+  reviewers: string[];
+  /**
+   * Maximum automatic CI and automated-review fix iterations per PR before
+   * escalating to a human. Defaults to 3.
+   */
+  maxFixAttempts: number;
+  /**
+   * Open factory PRs as draft while CI and automated review are pending, then
+   * mark ready for review once green. Defaults to true.
+   */
+  openAsDraftUntilGreen: boolean;
+  /**
+   * Optional GitHub username to request review from once the PR reaches green
+   * status or escalates.
+   */
+  notifyAssignee?: string;
+  /**
+   * Grace window in milliseconds after a push before concluding that no CI or
+   * reviewer checks will appear. Defaults to 60_000 (60s).
+   */
+  settleWindowMs: number;
+}
+
+export const DEFAULT_REVIEW_GATE: ReviewGateConfig = {
+  waitForCi: true,
+  reviewers: [],
+  maxFixAttempts: 3,
+  openAsDraftUntilGreen: true,
+  settleWindowMs: 60_000,
+};
+
 export interface GhostrailConfig {
   factory: FactoryConfig;
   source: SourceConfig;
@@ -209,6 +252,8 @@ export interface GhostrailConfig {
   triage?: TriageConfig;
   /** Optional release stage config; `ghostrail release` requires it. */
   release?: ReleaseConfig;
+  /** Optional green-gate PR review config; when set, PRs wait for CI and automated reviewers. */
+  review?: ReviewGateConfig;
 }
 
 /** Default agent tool allowlist: read + write files and run shell/search only. */
