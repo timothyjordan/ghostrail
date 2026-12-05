@@ -221,9 +221,15 @@ function validateSource(ctx: Ctx, root: Record<string, unknown>): SourceConfig {
       ? ctx.requiredString(table, "team", "source")
       : ctx.optionalString(table, "team", "source")) ?? "";
   const project = ctx.optionalString(table, "project", "source");
+  const repo = ctx.optionalString(table, "repo", "source");
   const eligible = validateEligible(ctx, table);
-  const base: SourceConfig = { kind, team, eligible };
-  return project === undefined ? base : { ...base, project };
+  return {
+    kind,
+    team,
+    eligible,
+    ...(project === undefined ? {} : { project }),
+    ...(repo === undefined ? {} : { repo }),
+  };
 }
 
 function validateAgent(ctx: Ctx, root: Record<string, unknown>): AgentConfig {

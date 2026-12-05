@@ -382,8 +382,8 @@ export async function prepareLoop(
   if (loaded === undefined) return undefined;
   const { config, globalStore, promptSourceDir } = loaded;
 
-  const linearApiKey = env.LINEAR_API_KEY;
-  if (linearApiKey === undefined || linearApiKey.length === 0) {
+  const linearApiKey = env.LINEAR_API_KEY ?? "";
+  if (config.source.kind === "linear" && linearApiKey.length === 0) {
     streams.err("LINEAR_API_KEY is not set\n");
     return undefined;
   }

@@ -9,6 +9,7 @@ import {
   buildSource,
 } from "../../src/factory/build.js";
 import type { Lock } from "../../src/loop/index.js";
+import { GitHubIssuesSource } from "../../src/source/github.js";
 
 const lock: Lock = { acquire: async () => true, release: async () => {} };
 
@@ -69,15 +70,30 @@ describe("buildSource", () => {
     expect(typeof source.listEligible).toBe("function");
   });
 
-  it("throws for a non-Linear source", () => {
+  it("builds a GitHubIssuesSource for kind = github-issues", () => {
+    const source = buildSource(
+      makeConfig({
+        source: {
+          kind: "github-issues",
+          team: "",
+          repo: "owner/repo",
+          eligible: { labels: ["factory"] },
+        },
+      }),
+      ctx,
+    );
+    expect(source).toBeInstanceOf(GitHubIssuesSource);
+  });
+
+  it("throws for an unsupported source kind", () => {
     expect(() =>
       buildSource(
         makeConfig({
-          source: { kind: "github-issues", team: "TJ", eligible: { labels: [] } },
+          source: { kind: "beads", team: "", eligible: { labels: [] } },
         }),
         ctx,
       ),
-    ).toThrow(/github-issues/);
+    ).toThrow(/beads/);
   });
 
   it("throws when the Linear source has no team key", () => {

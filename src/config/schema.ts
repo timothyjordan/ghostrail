@@ -54,6 +54,11 @@ export interface SourceConfig {
   team: string;
   /** Optional project within the team to scope eligibility to (Linear project name). */
   project?: string;
+  /**
+   * Optional `owner/repo` slug for `github-issues` when issues live in a
+   * different repository than the checkout's origin remote.
+   */
+  repo?: string;
   eligible: EligibleFilter;
 }
 
