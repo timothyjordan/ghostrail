@@ -126,6 +126,7 @@ async function resolveWithAgent(
     item,
     agent: config.agent,
     guardrails: config.guardrails,
+    passKind: "respond",
   });
 }
 

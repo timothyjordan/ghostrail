@@ -137,6 +137,8 @@ export interface AgentContext {
   item: WorkItem;
   agent: AgentConfig;
   guardrails: Guardrails;
+  /** Which factory pass is invoking the agent. Defaults to "resolve". */
+  passKind?: "resolve" | "respond" | "triage" | "release";
 }
 
 /** The inner loop: a coding agent that only ever writes files in the workspace. */

@@ -4,6 +4,7 @@ import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, Guardrails } from "../config/schema.js";
 import type { Agent, AgentContext, AgentOutcome, AgentSpend } from "../loop/ports.js";
 import { costFromJson, describeAgentFailure, describeSilentRun, spokenReason } from "./failure.js";
+import { buildUnattendedPreamble } from "./preamble.js";
 import { renderPrompt } from "./prompt.js";
 import { parseAgentResult } from "./result.js";
 
@@ -116,8 +117,16 @@ export class ClaudeCodeAgent implements Agent {
       return { status: "failed", error: `could not read prompt file: ${from}` };
     }
 
+    const agentsMdCheck = await backend.exec(workspace, ["test", "-f", "AGENTS.md"]);
+    const preamble = buildUnattendedPreamble({
+      passKind: context.passKind ?? "resolve",
+      resultPath: RESULT_PATH,
+      hasAgentsMd: agentsMdCheck.exitCode === 0,
+    });
+    const rendered = renderPrompt(template, item);
+
     const args = buildClaudeArgs({
-      prompt: renderPrompt(template, item),
+      prompt: `${preamble}\n\n${rendered}`,
       allowedTools: agent.allowedTools,
       addDir: ".",
       // "unlimited" means no --max-budget-usd flag at all, not a very large one.

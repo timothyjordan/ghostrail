@@ -203,6 +203,7 @@ async function triageItem(
       item,
       agent: agentConfig,
       guardrails: config.guardrails,
+      passKind: "triage",
     });
     await emitEvent(deps.events, {
       type: "agent_finished",
