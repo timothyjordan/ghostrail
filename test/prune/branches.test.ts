@@ -6,6 +6,7 @@ import { spawnCollect } from "../../src/backend/proc.js";
 import {
   PRUNE_WATCH_INTERVAL_MS,
   cmdPrune,
+  passDidWork,
   pruneMergedBranchesAfterTick,
   shouldPruneOnWatchTick,
 } from "../../src/cli/commands.js";
@@ -607,17 +608,35 @@ describe("pruneFactoryBranches (real git repo)", () => {
     ]);
   });
 
-  it("shouldPruneOnWatchTick skips idle ticks within interval and runs on work or after interval", () => {
+  it("watch tick with [release] configured, no pending release, and idle fix makes no prune calls until PRUNE_WATCH_INTERVAL_MS", async () => {
+    const { duePasses } = await import("../../src/loop/schedule.js");
     const start = 1_000_000;
-    // Idle tick 60s later: no prune.
-    expect(
-      shouldPruneOnWatchTick({ now: start + 60_000, lastPruneAt: start, didWork: false }),
-    ).toBe(false);
-    // Non-idle tick 60s later (respond/triage ran or fix processed items): prune.
-    expect(shouldPruneOnWatchTick({ now: start + 60_000, lastPruneAt: start, didWork: true })).toBe(
-      true,
-    );
-    // Idle tick after 15m interval: prune.
+    const now = start + 60_000;
+
+    // Simulate a watch tick where [release] is configured (runs every tick) and respond is not due yet.
+    const due = duePasses({
+      now,
+      intervals: { respond: 5 * 60 * 1000, release: true },
+      lastRunAt: { respond: start },
+    });
+    expect(due).toEqual(["fix", "release"]);
+
+    // Idle fix (empty results) + idle release (undefined): neither counts as work.
+    const idleResults: Record<string, unknown> = {
+      fix: { lockAcquired: true, results: [] },
+      release: undefined,
+    };
+    const idleDidWork = due.some((pass) => passDidWork(pass, idleResults[pass]));
+    expect(idleDidWork).toBe(false);
+    expect(shouldPruneOnWatchTick({ now, lastPruneAt: start, didWork: idleDidWork })).toBe(false);
+
+    // Once a release actually runs (defined result) or fix processes an item, prune runs immediately.
+    expect(passDidWork("release", { status: "released" })).toBe(true);
+    expect(passDidWork("fix", { lockAcquired: true, results: [{ state: "done" }] })).toBe(true);
+    expect(passDidWork("respond", [])).toBe(true);
+    expect(shouldPruneOnWatchTick({ now, lastPruneAt: start, didWork: true })).toBe(true);
+
+    // After PRUNE_WATCH_INTERVAL_MS, even an idle tick prunes once.
     expect(
       shouldPruneOnWatchTick({
         now: start + PRUNE_WATCH_INTERVAL_MS,

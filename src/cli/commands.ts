@@ -718,16 +718,7 @@ export async function cmdWatch(
           if (run === undefined) continue;
           try {
             const result = await run();
-            if (pass !== "fix") {
-              didWork = true;
-            } else if (
-              typeof result === "object" &&
-              result !== null &&
-              Array.isArray((result as { results?: unknown }).results) &&
-              (result as { results: unknown[] }).results.length > 0
-            ) {
-              didWork = true;
-            }
+            if (passDidWork(pass, result)) didWork = true;
             // Through the logger, not `streams.out`: this is the most useful
             // line a tick produces, and writing it straight to stdout kept it
             // out of the log the dashboard shows (TJ-1682). `watchLogger`
@@ -3565,10 +3556,30 @@ function isRemoteRepoTarget(target: string): boolean {
 export const PRUNE_WATCH_INTERVAL_MS = 15 * 60 * 1000;
 
 /**
+ * True when a scheduled pass actually performed work during a `watch` tick.
+ * Both `fix` and `release` are evaluated on every base tick, so idle runs
+ * (`fix` with empty `results`, `release` with `undefined` when no release was
+ * requested) must not trigger branch pruning every minute.
+ */
+export function passDidWork(pass: PassName, result: unknown): boolean {
+  if (pass === "fix") {
+    return (
+      typeof result === "object" &&
+      result !== null &&
+      Array.isArray((result as { results?: unknown }).results) &&
+      (result as { results: unknown[] }).results.length > 0
+    );
+  }
+  if (pass === "release") {
+    return result !== undefined;
+  }
+  return true;
+}
+
+/**
  * Decide whether an automatic branch prune should run at the end of a `watch`
- * tick: run immediately when a non-`fix` pass ran or `fix` processed items,
- * or once every `intervalMs` during idle ticks so idle loops do not burn GitHub
- * API quota every minute.
+ * tick: run immediately when a pass did real work, or once every `intervalMs`
+ * during idle ticks so idle loops do not burn GitHub API quota every minute.
  */
 export function shouldPruneOnWatchTick(params: {
   now: number;
