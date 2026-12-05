@@ -18,7 +18,7 @@ import { DEFAULT_CLAUDE_PINS, buildProposal, writeProfile } from "../claude-prof
 import { parseDuration } from "../config/duration.js";
 import { parseConfig, parseMergedConfig } from "../config/load.js";
 import type { ConfigError } from "../config/result.js";
-import type { GhostrailConfig } from "../config/schema.js";
+import type { GhostrailConfig, TelemetryProjectConfig } from "../config/schema.js";
 import {
   type DashboardDeps,
   MERGE_TRIGGER_COMMENT,
@@ -140,6 +140,23 @@ import {
   uninstallSkill,
 } from "../skill/install.js";
 import { FileStore } from "../store/file-store.js";
+import {
+  type RespondOutcome,
+  type RunOutcome,
+  type TelemetryClient,
+  type TriageOutcome,
+  bucketDurationMs,
+  describeTelemetryReason,
+  loadOrCreateTelemetryState,
+  readTelemetryState,
+  resolveTelemetryEnabled,
+  sanitizeAgentKind,
+  sanitizeBackendKind,
+  sanitizeCheckIds,
+  sanitizeSourceKind,
+  telemetryStatePath,
+  writeTelemetryState,
+} from "../telemetry/index.js";
 import { triageTick } from "../triage/engine.js";
 import type { Scope } from "../vendor/skilltend/paths.js";
 import { STABILITY_NOTICE, VERSION } from "../version.js";
@@ -426,12 +443,36 @@ export async function cmdRun(
   streams: CommandStreams,
   env: CommandEnv = process.env,
   cwd = process.cwd(),
+  telemetry?: TelemetryClient,
 ): Promise<number> {
   const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
   const setup = await prepareLoop(flags, streams, env);
   if (setup === undefined) return 1;
 
+  const startedAt = Date.now();
   const result = await runTick(setup.deps, setup.config);
+  let outcome: RunOutcome = "noop";
+  if (!result.lockAcquired) {
+    outcome = "skipped";
+  } else if (result.results.some((r) => r.state === "failed" || r.state === "abandoned")) {
+    outcome = "failed";
+  } else if (result.results.some((r) => r.state === "blocked")) {
+    outcome = "blocked";
+  } else if (result.results.some((r) => r.state === "done")) {
+    outcome = "done";
+  } else if (result.results.some((r) => r.state === "skipped")) {
+    outcome = "skipped";
+  }
+  telemetry?.track({
+    event: "factory_run_completed",
+    properties: {
+      agent_kind: sanitizeAgentKind(setup.config.agent.kind),
+      backend_kind: sanitizeBackendKind(setup.config.backend.kind),
+      source_kind: sanitizeSourceKind(setup.config.source.kind),
+      outcome,
+      duration_ms_bucket: bucketDurationMs(Date.now() - startedAt),
+    },
+  });
   streams.out(`${redactSecrets(JSON.stringify(result, null, 2), setup.secrets)}\n`);
   return result.results.some((r) => r.state === "failed") ? 1 : 0;
 }
@@ -709,6 +750,7 @@ export async function cmdTriage(
   streams: CommandStreams,
   env: CommandEnv = process.env,
   cwd = process.cwd(),
+  telemetry?: TelemetryClient,
 ): Promise<number> {
   const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
   const secrets = await applySecrets(flags, env);
@@ -749,6 +791,19 @@ export async function cmdTriage(
   });
 
   const result = await triageTick(deps, config);
+  let triageOutcome: TriageOutcome = "noop";
+  if (result.results.some((r) => r.state === "failed")) {
+    triageOutcome = "failed";
+  } else if (result.results.some((r) => r.state === "split")) {
+    triageOutcome = "split";
+  }
+  telemetry?.track({
+    event: "factory_triage_completed",
+    properties: {
+      agent_kind: sanitizeAgentKind(config.agent.kind),
+      outcome: triageOutcome,
+    },
+  });
   streams.out(`${redactSecrets(JSON.stringify(result, null, 2), secrets)}\n`);
   return result.results.some((r) => r.state === "failed") ? 1 : 0;
 }
@@ -759,6 +814,7 @@ export async function cmdRespond(
   streams: CommandStreams,
   env: CommandEnv = process.env,
   cwd = process.cwd(),
+  telemetry?: TelemetryClient,
 ): Promise<number> {
   const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
   const secrets = await applySecrets(flags, env);
@@ -802,6 +858,22 @@ export async function cmdRespond(
   });
 
   const results = await respondTick(deps, respondConfig);
+  let respondOutcome: RespondOutcome = "noop";
+  if (results.some((r) => r.state === "failed")) {
+    respondOutcome = "failed";
+  } else if (results.some((r) => r.state === "blocked")) {
+    respondOutcome = "blocked";
+  } else if (results.some((r) => r.state === "responded")) {
+    respondOutcome = "responded";
+  }
+  telemetry?.track({
+    event: "factory_respond_completed",
+    properties: {
+      agent_kind: sanitizeAgentKind(config.agent.kind),
+      trigger: "human_comment",
+      outcome: respondOutcome,
+    },
+  });
   streams.out(`${redactSecrets(JSON.stringify(results, null, 2), secrets)}\n`);
   return results.some((r) => r.state === "failed") ? 1 : 0;
 }
@@ -2192,6 +2264,7 @@ export async function cmdInit(
   streams: CommandStreams,
   cwd = process.cwd(),
   env: CommandEnv = process.env,
+  telemetry?: TelemetryClient,
 ): Promise<number> {
   let template: string | undefined;
   let repo = cwd;
@@ -2366,6 +2439,28 @@ export async function cmdInit(
   }
 
   await registerGhostrail(repo, env, streams, { repoint, forceRegister: register });
+  if (telemetry !== undefined) {
+    const rawConfig = await readIfPresent(join(configRoot, "ghostrail.toml"));
+    const parsedConfig = rawConfig === undefined ? undefined : parseConfig(rawConfig);
+    const cfg = parsedConfig?.ok ? parsedConfig.value : undefined;
+    const [hasReporig, hasCi, hasPrReview] = await Promise.all([
+      pathExists(join(repo, ".agents", "reporig.json")),
+      pathExists(join(repo, ".github", "workflows")),
+      pathExists(join(repo, ".roborev.toml")),
+    ]);
+    telemetry.track({
+      event: "factory_init_completed",
+      properties: {
+        agent_kind: sanitizeAgentKind(cfg?.agent.kind ?? "claude-code"),
+        backend_kind: sanitizeBackendKind(cfg?.backend.kind ?? "local-worktree"),
+        source_kind: sanitizeSourceKind(cfg?.source.kind ?? "linear"),
+        has_reporig: hasReporig,
+        has_ci: hasCi,
+        has_pr_review: hasPrReview,
+        interactive: false,
+      },
+    });
+  }
   streams.out(await initNextStepsHint(env, cwd));
   streams.out(`${STABILITY_NOTICE}\n`);
   return 0;
@@ -3089,6 +3184,7 @@ export async function cmdDoctor(
   streams: CommandStreams,
   env: CommandEnv = process.env,
   deps: DoctorDeps = {},
+  telemetry?: TelemetryClient,
 ): Promise<number> {
   const flags = parseDoctorFlags(argv, {
     config: "ghostrail.toml",
@@ -3118,7 +3214,97 @@ export async function cmdDoctor(
     deps,
   );
 
+  const passCount = report.checks.filter((c) => c.status === "pass").length;
+  const warnCount = report.checks.filter((c) => c.status === "warn").length;
+  const failChecks = report.checks.filter((c) => c.status === "fail");
+  telemetry?.track({
+    event: "factory_doctor_completed",
+    properties: {
+      agent_kind: config.ok ? sanitizeAgentKind(config.value.agent.kind) : "other",
+      backend_kind: config.ok ? sanitizeBackendKind(config.value.backend.kind) : "other",
+      source_kind: config.ok ? sanitizeSourceKind(config.value.source.kind) : "other",
+      quick: flags.quick,
+      pass_count: passCount,
+      warn_count: warnCount,
+      fail_count: failChecks.length,
+      failed_check_ids: sanitizeCheckIds(failChecks.map((c) => c.id)),
+    },
+  });
+
   const rendered = flags.json ? renderDoctorJson(report) : renderDoctorText(report);
   streams.out(redactSecrets(rendered, secrets));
   return hasFailure(report) ? 1 : 0;
+}
+
+/**
+ * Best-effort read of `[telemetry]` from a repository's `ghostrail.toml` (or
+ * `.ghostrail-config` greenroom pointer). Returns undefined if no config
+ * exists or cannot be parsed.
+ */
+export async function readProjectTelemetryConfig(
+  repoPath: string,
+  env: CommandEnv = process.env,
+): Promise<TelemetryProjectConfig | undefined> {
+  const configPath = await resolveConfigPath(repoPath);
+  if (configPath === undefined) return undefined;
+  const repoToml = await readIfPresent(configPath);
+  if (repoToml === undefined) return undefined;
+  const globalStore = new GlobalStore(resolveGlobalDir(env, env.HOME ?? homedir()));
+  const globalToml = await globalStore.readSettings();
+  const parsed = parseMergedConfig(repoToml, globalToml);
+  return parsed.ok ? parsed.value.telemetry : undefined;
+}
+
+/**
+ * `ghostrail telemetry <status|enable|disable>`: inspect or toggle anonymous
+ * CLI usage telemetry.
+ */
+export async function cmdTelemetry(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  cwd = process.cwd(),
+): Promise<number> {
+  const json = argv.includes("--json");
+  const positional = argv.filter((arg) => !arg.startsWith("-"));
+  const subcommand = positional[0] ?? "status";
+  const statePath = telemetryStatePath(env, env.HOME ?? homedir());
+
+  if (subcommand === "status") {
+    const state = await readTelemetryState(statePath);
+    const projectConfig = await readProjectTelemetryConfig(cwd, env);
+    const decision = resolveTelemetryEnabled(env, state, projectConfig);
+    if (json) {
+      streams.out(`${JSON.stringify({ enabled: decision.enabled, reason: decision.reason })}\n`);
+    } else {
+      streams.out(`telemetry: ${decision.enabled ? "enabled" : "disabled"}\n`);
+      streams.out(`reason: ${describeTelemetryReason(decision.reason)}\n`);
+    }
+    return 0;
+  }
+
+  if (subcommand === "disable") {
+    const state = await loadOrCreateTelemetryState(statePath);
+    await writeTelemetryState(statePath, { ...state, enabled: false });
+    streams.out("telemetry disabled\n");
+    return 0;
+  }
+
+  if (subcommand === "enable") {
+    const state = await loadOrCreateTelemetryState(statePath);
+    await writeTelemetryState(statePath, { ...state, enabled: true });
+    streams.out("telemetry enabled\n");
+    const projectConfig = await readProjectTelemetryConfig(cwd, env);
+    const decision = resolveTelemetryEnabled(env, { ...state, enabled: true }, projectConfig);
+    if (!decision.enabled) {
+      streams.err(
+        `note: telemetry is still disabled in this shell due to ${describeTelemetryReason(decision.reason)}\n`,
+      );
+    }
+    return 0;
+  }
+
+  streams.err(`ghostrail telemetry: unknown subcommand '${subcommand}'\n`);
+  streams.err("usage: ghostrail telemetry <status|enable|disable> [--json]\n");
+  return 1;
 }
