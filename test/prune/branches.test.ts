@@ -710,6 +710,43 @@ describe("pruneFactoryBranches (real git repo)", () => {
     const parsed = JSON.parse(out) as { deleted: unknown[]; skipped: unknown[] };
     expect(parsed.deleted).toEqual([]);
     expect(parsed.skipped).toEqual([{ branch: "ghostrail/tj-grace", reason: "within-retention" }]);
+
+    // Verify day unit ("7d"), hours ("24h"), explicit zero ("0h"), and invalid values.
+    const { parseConfig } = await import("../../src/config/load.js");
+    const makeCfg = (retain: string) =>
+      parseConfig(
+        [
+          "[factory]",
+          'name = "demo"',
+          'base_branch = "main"',
+          "[source]",
+          'kind = "github-issues"',
+          'repo = "owner/demo"',
+          'eligible = { state = "open", label = "factory" }',
+          "[agent]",
+          'kind = "claude-code"',
+          'prompt = "prompts/resolve-issue.md"',
+          "[gate]",
+          'commands = ["true"]',
+          "[guardrails]",
+          "max_items_per_run = 1",
+          "budget_usd_per_item = 1",
+          'timeout = "5m"',
+          "[output]",
+          `retain_merged_branches = "${retain}"`,
+        ].join("\n"),
+      );
+    const sevenDays = makeCfg("7d");
+    expect(sevenDays.ok).toBe(true);
+    if (sevenDays.ok) expect(sevenDays.value.output.retainMergedBranchesMs).toBe(604_800_000);
+    const oneDay = makeCfg("24h");
+    expect(oneDay.ok).toBe(true);
+    if (oneDay.ok) expect(oneDay.value.output.retainMergedBranchesMs).toBe(86_400_000);
+    const zeroHours = makeCfg("0h");
+    expect(zeroHours.ok).toBe(true);
+    if (zeroHours.ok) expect(zeroHours.value.output.retainMergedBranchesMs).toBe(0);
+    const invalid = makeCfg("bogus");
+    expect(invalid.ok).toBe(false);
   });
 
   it("pruneMergedBranchesAfterTick targets workRepoPath, logs deletions, skips remotes, and warns on gh errors", async () => {
