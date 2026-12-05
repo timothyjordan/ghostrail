@@ -106,7 +106,14 @@ import {
 } from "../loop/schedule.js";
 import { appendLog } from "../loop/tick-log.js";
 import { watchLoop } from "../loop/watch.js";
+import {
+  type GitRunner,
+  type PruneReport,
+  formatPruneReport,
+  pruneFactoryBranches,
+} from "../prune/index.js";
 import { GhHost, parseRepoSlug } from "../publish/gh.js";
+import type { GitHost } from "../publish/githost.js";
 import { releaseNow, releaseTick, requestRelease } from "../release/release.js";
 import { resolveIgnoredAuthors } from "../respond/authors.js";
 import { FileCiFixQueueStore } from "../respond/ci-fix-queue.js";
@@ -481,6 +488,7 @@ export async function cmdRun(
     },
   });
   streams.out(`${redactSecrets(JSON.stringify(result, null, 2), setup.secrets)}\n`);
+  await pruneMergedBranchesAfterTick(setup);
   return result.results.some((r) => r.state === "failed") ? 1 : 0;
 }
 
@@ -724,6 +732,7 @@ export async function cmdWatch(
           // `release` has no interval to stamp (see PassIntervals), same as `fix`.
           if (pass !== "fix" && pass !== "release") lastRunAt[pass] = Date.now();
         }
+        await pruneMergedBranchesAfterTick(setup);
         // Best-effort and for display only (specs/dashboard-log.spec.md): the
         // dashboard's countdown reads this back, but nothing here depends on
         // it, so a write failure must not touch the loop.
@@ -3528,4 +3537,104 @@ export async function cmdTelemetry(
   streams.err(`ghostrail telemetry: unknown subcommand '${subcommand}'\n`);
   streams.err("usage: ghostrail telemetry <status|enable|disable> [--json]\n");
   return 1;
+}
+
+/** True when a repo location looks like a remote URL rather than a local directory. */
+function isRemoteRepoTarget(target: string): boolean {
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(target) || /^[^@\s]+@[^:\s]+:/i.test(target);
+}
+
+/**
+ * Best-effort pruning of merged factory branches at the end of a `run` or
+ * `watch` tick (TJ-1567). Logs every deleted branch via `setup.logger` so
+ * deletions are never silent, and never fails the tick on git or host errors.
+ */
+async function pruneMergedBranchesAfterTick(setup: LoopSetup): Promise<void> {
+  const targetRepo = setup.ctx.workRepoPath ?? setup.ctx.repoPath;
+  if (isRemoteRepoTarget(targetRepo)) return;
+  try {
+    const host = new GhHost(setup.ctx.ghRunner ?? repoGhRunner(targetRepo), setup.ctx.repoSlug);
+    const report = await pruneFactoryBranches({
+      repoPath: targetRepo,
+      baseBranch: setup.config.factory.baseBranch,
+      branchPrefix: setup.config.output.branchPrefix,
+      host,
+    });
+    for (const item of report.deleted) {
+      setup.logger.info(`pruned branch ${item.branch} (PR #${item.prNumber}, ${item.prState})`);
+    }
+    for (const err of report.errors) {
+      setup.logger.warn(`failed to prune branch ${err.branch}: ${err.error}`);
+    }
+  } catch (error) {
+    setup.logger.warn(
+      `branch prune skipped: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+export interface PruneFlags {
+  dryRun: boolean;
+  includeClosed: boolean;
+  json: boolean;
+}
+
+/** Parse `ghostrail prune` flags (`--dry-run`, `--include-closed`, `--json`). */
+export function parsePruneFlags(argv: readonly string[]): PruneFlags {
+  return {
+    dryRun: argv.includes("--dry-run"),
+    includeClosed: argv.includes("--include-closed"),
+    json: argv.includes("--json"),
+  };
+}
+
+export interface PruneCommandDeps {
+  host?: Pick<GitHost, "listPrsByBranch">;
+  git?: GitRunner;
+  now?: number;
+}
+
+/**
+ * `ghostrail prune`: delete local factory branches under `[output].branch_prefix`
+ * whose pull request has merged (or closed with `--include-closed`).
+ */
+export async function cmdPrune(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  cwd = process.cwd(),
+  deps: PruneCommandDeps = {},
+): Promise<number> {
+  const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
+  const pruneFlags = parsePruneFlags(argv);
+  const loaded = await loadConfig(flags, streams, env);
+  if (loaded === undefined) return 1;
+
+  const { config } = loaded;
+  const repoSlug = await resolveRepoSlug(config, flags.repo);
+  const host = deps.host ?? new GhHost(repoGhRunner(flags.repo), repoSlug);
+
+  let report: PruneReport;
+  try {
+    report = await pruneFactoryBranches({
+      repoPath: flags.repo,
+      baseBranch: config.factory.baseBranch,
+      branchPrefix: config.output.branchPrefix,
+      host,
+      dryRun: pruneFlags.dryRun,
+      includeClosed: pruneFlags.includeClosed,
+      ...(deps.git === undefined ? {} : { git: deps.git }),
+      ...(deps.now === undefined ? {} : { now: deps.now }),
+    });
+  } catch (error) {
+    streams.err(`ghostrail prune: ${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
+
+  if (pruneFlags.json) {
+    streams.out(`${JSON.stringify(report, null, 2)}\n`);
+  } else {
+    streams.out(`${formatPruneReport(report)}\n`);
+  }
+  return report.errors.length > 0 ? 1 : 0;
 }

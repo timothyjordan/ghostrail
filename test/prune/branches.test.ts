@@ -1,0 +1,418 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { spawnCollect } from "../../src/backend/proc.js";
+import { cmdPrune } from "../../src/cli/commands.js";
+import {
+  formatPruneReport,
+  normalizeBranchPrefix,
+  parseLocalBranches,
+  parseWorktreeBranches,
+  pruneFactoryBranches,
+} from "../../src/prune/index.js";
+import { type BranchPrSummary, GhHost, parseBranchPrList } from "../../src/publish/index.js";
+
+async function gitIn(cwd: string, args: readonly string[]): Promise<string> {
+  const res = await spawnCollect(["git", ...args], { cwd });
+  if (res.exitCode !== 0) {
+    throw new Error(`git ${args.join(" ")} failed: ${res.stderr || res.stdout}`);
+  }
+  return res.stdout.trim();
+}
+
+async function initTempRepo(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "ghostrail-prune-"));
+  await gitIn(dir, ["init", "-b", "main"]);
+  await gitIn(dir, ["config", "user.name", "Test"]);
+  await gitIn(dir, ["config", "user.email", "test@example.com"]);
+  await writeFile(join(dir, "README.md"), "# repo\n", "utf8");
+  await gitIn(dir, ["add", "."]);
+  await gitIn(dir, ["commit", "-m", "initial"]);
+  return dir;
+}
+
+async function createCommitBranch(
+  repo: string,
+  branch: string,
+  file: string,
+  content: string,
+): Promise<string> {
+  await gitIn(repo, ["checkout", "-b", branch, "main"]);
+  await writeFile(join(repo, file), content, "utf8");
+  await gitIn(repo, ["add", "."]);
+  await gitIn(repo, ["commit", "-m", `work on ${branch}`]);
+  const sha = await gitIn(repo, ["rev-parse", "HEAD"]);
+  await gitIn(repo, ["checkout", "main"]);
+  return sha;
+}
+
+const tempDirs: string[] = [];
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir !== undefined) await rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe("branch prune parsers", () => {
+  it("normalizes branch prefix with a single trailing slash", () => {
+    expect(normalizeBranchPrefix("ghostrail")).toBe("ghostrail/");
+    expect(normalizeBranchPrefix("ghostrail/")).toBe("ghostrail/");
+    expect(normalizeBranchPrefix("  ghostrail///  ")).toBe("ghostrail/");
+    expect(normalizeBranchPrefix("   ")).toBe("");
+  });
+
+  it("parses git for-each-ref output", () => {
+    const parsed = parseLocalBranches("main\tabc123\nghostrail/tj-1\tdef456\n\nmalformed-line\n");
+    expect(parsed).toEqual([
+      { name: "main", sha: "abc123" },
+      { name: "ghostrail/tj-1", sha: "def456" },
+    ]);
+  });
+
+  it("parses git worktree list --porcelain output", () => {
+    const out = [
+      "worktree /tmp/repo",
+      "HEAD 1111111",
+      "branch refs/heads/main",
+      "",
+      "worktree /tmp/wt-1",
+      "HEAD 2222222",
+      "branch refs/heads/ghostrail/tj-42",
+      "",
+      "worktree /tmp/wt-detached",
+      "HEAD 3333333",
+      "detached",
+    ].join("\n");
+    expect(parseWorktreeBranches(out)).toEqual(new Set(["main", "ghostrail/tj-42"]));
+  });
+
+  it("parses gh pr list --state all output including headRefOid and mergedAt", () => {
+    const prs = parseBranchPrList(
+      JSON.stringify([
+        {
+          number: 101,
+          state: "MERGED",
+          headRefName: "ghostrail/tj-1",
+          headRefOid: "aaa111",
+          mergedAt: "2026-08-24T10:00:00Z",
+        },
+        {
+          number: 102,
+          state: "CLOSED",
+          headRefName: "ghostrail/tj-2",
+          headRefOid: "bbb222",
+          mergedAt: null,
+        },
+        {
+          number: 103,
+          state: "OPEN",
+          headRefName: "ghostrail/tj-3",
+        },
+      ]),
+    );
+    expect(prs).toEqual([
+      {
+        number: 101,
+        state: "merged",
+        headBranch: "ghostrail/tj-1",
+        headSha: "aaa111",
+        mergedAt: "2026-08-24T10:00:00Z",
+      },
+      {
+        number: 102,
+        state: "closed",
+        headBranch: "ghostrail/tj-2",
+        headSha: "bbb222",
+      },
+      {
+        number: 103,
+        state: "open",
+        headBranch: "ghostrail/tj-3",
+      },
+    ]);
+  });
+
+  it("wires GhHost.listPrsByBranch to gh pr list --state all", async () => {
+    const calls: string[][] = [];
+    const host = new GhHost(async (args) => {
+      calls.push([...args]);
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify([
+          { number: 7, state: "MERGED", headRefName: "ghostrail/tj-7", headRefOid: "abc" },
+        ]),
+        stderr: "",
+      };
+    }, "owner/repo");
+
+    const prs = await host.listPrsByBranch("ghostrail/tj-7");
+    expect(prs).toEqual([
+      { number: 7, state: "merged", headBranch: "ghostrail/tj-7", headSha: "abc" },
+    ]);
+    expect(calls[0]).toEqual([
+      "pr",
+      "list",
+      "--head",
+      "ghostrail/tj-7",
+      "--state",
+      "all",
+      "--json",
+      "number,state,headRefName,headRefOid,mergedAt",
+      "--repo",
+      "owner/repo",
+    ]);
+  });
+});
+
+describe("pruneFactoryBranches (real git repo)", () => {
+  it("deletes merged (including squash-merged) factory branches and keeps open, closed-unmerged, worktree, post-merge, and out-of-prefix branches", async () => {
+    const repo = await initTempRepo();
+    tempDirs.push(repo);
+
+    // 1. Squash-merged branch: commit is NOT an ancestor of main, but local SHA matches merged PR headSha.
+    const squashMergedSha = await createCommitBranch(repo, "ghostrail/tj-merged", "a.txt", "a\n");
+    // 2. Open PR branch: must survive.
+    const openSha = await createCommitBranch(repo, "ghostrail/tj-open", "b.txt", "b\n");
+    // 3. Closed-unmerged PR branch: must survive by default.
+    const closedSha = await createCommitBranch(repo, "ghostrail/tj-closed", "c.txt", "c\n");
+    // 4. Merged PR branch with extra local commit pushed AFTER merge: must survive.
+    const oldMergedSha = await createCommitBranch(repo, "ghostrail/tj-extra", "d.txt", "d1\n");
+    await gitIn(repo, ["checkout", "ghostrail/tj-extra"]);
+    await writeFile(join(repo, "d2.txt"), "d2\n", "utf8");
+    await gitIn(repo, ["add", "."]);
+    await gitIn(repo, ["commit", "-m", "post-merge extra commit"]);
+    await gitIn(repo, ["checkout", "main"]);
+    // 5. Merged PR branch currently checked out in a worktree: must survive.
+    const wtBranchSha = await createCommitBranch(repo, "ghostrail/tj-wt", "e.txt", "e\n");
+    const wtDir = await mkdtemp(join(tmpdir(), "ghostrail-prune-wt-"));
+    tempDirs.push(wtDir);
+    await rm(wtDir, { recursive: true, force: true });
+    await gitIn(repo, ["worktree", "add", wtDir, "ghostrail/tj-wt"]);
+    // 6. Branch outside prefix: must never be examined or deleted.
+    await createCommitBranch(repo, "feature/outside-prefix", "f.txt", "f\n");
+
+    const prMap: Record<string, BranchPrSummary[]> = {
+      "ghostrail/tj-merged": [
+        {
+          number: 10,
+          state: "merged",
+          headBranch: "ghostrail/tj-merged",
+          headSha: squashMergedSha,
+          mergedAt: "2026-08-20T00:00:00Z",
+        },
+      ],
+      "ghostrail/tj-open": [
+        { number: 11, state: "open", headBranch: "ghostrail/tj-open", headSha: openSha },
+      ],
+      "ghostrail/tj-closed": [
+        { number: 12, state: "closed", headBranch: "ghostrail/tj-closed", headSha: closedSha },
+      ],
+      "ghostrail/tj-extra": [
+        {
+          number: 13,
+          state: "merged",
+          headBranch: "ghostrail/tj-extra",
+          headSha: oldMergedSha,
+          mergedAt: "2026-08-20T00:00:00Z",
+        },
+      ],
+      "ghostrail/tj-wt": [
+        {
+          number: 14,
+          state: "merged",
+          headBranch: "ghostrail/tj-wt",
+          headSha: wtBranchSha,
+          mergedAt: "2026-08-20T00:00:00Z",
+        },
+      ],
+    };
+
+    const host = {
+      listPrsByBranch: async (branch: string) => prMap[branch] ?? [],
+    };
+
+    // Dry run: lists exactly ghostrail/tj-merged and deletes nothing.
+    const dryReport = await pruneFactoryBranches({
+      repoPath: repo,
+      baseBranch: "main",
+      branchPrefix: "ghostrail",
+      host,
+      dryRun: true,
+    });
+    expect(dryReport.dryRun).toBe(true);
+    expect(dryReport.deleted).toEqual([]);
+    expect(dryReport.wouldDelete).toEqual([
+      { branch: "ghostrail/tj-merged", prNumber: 10, prState: "merged" },
+    ]);
+    expect(formatPruneReport(dryReport)).toContain("dry-run: would delete 1 branch(es):");
+    expect(formatPruneReport(dryReport)).toContain("ghostrail/tj-merged");
+
+    // Verify branch still exists after dry run.
+    const beforeReal = await gitIn(repo, [
+      "for-each-ref",
+      "--format=%(refname:short)",
+      "refs/heads",
+    ]);
+    expect(beforeReal.split("\n")).toContain("ghostrail/tj-merged");
+
+    // Real run: deletes exactly what dry run listed.
+    const realReport = await pruneFactoryBranches({
+      repoPath: repo,
+      baseBranch: "main",
+      branchPrefix: "ghostrail",
+      host,
+    });
+    expect(realReport.dryRun).toBe(false);
+    expect(realReport.wouldDelete).toEqual([]);
+    expect(realReport.deleted).toEqual(dryReport.wouldDelete);
+    expect(realReport.errors).toEqual([]);
+    expect(realReport.skipped).toEqual(
+      expect.arrayContaining([
+        { branch: "ghostrail/tj-open", reason: "open-pr" },
+        { branch: "ghostrail/tj-closed", reason: "closed-unmerged" },
+        { branch: "ghostrail/tj-extra", reason: "unmerged-commits" },
+        { branch: "ghostrail/tj-wt", reason: "checked-out" },
+      ]),
+    );
+
+    const remaining = new Set(
+      (await gitIn(repo, ["for-each-ref", "--format=%(refname:short)", "refs/heads"])).split("\n"),
+    );
+    expect(remaining.has("ghostrail/tj-merged")).toBe(false);
+    expect(remaining.has("ghostrail/tj-open")).toBe(true);
+    expect(remaining.has("ghostrail/tj-closed")).toBe(true);
+    expect(remaining.has("ghostrail/tj-extra")).toBe(true);
+    expect(remaining.has("ghostrail/tj-wt")).toBe(true);
+    expect(remaining.has("feature/outside-prefix")).toBe(true);
+    expect(remaining.has("main")).toBe(true);
+
+    // With includeClosed: true, the closed-unmerged branch is deleted.
+    const closedReport = await pruneFactoryBranches({
+      repoPath: repo,
+      baseBranch: "main",
+      branchPrefix: "ghostrail",
+      host,
+      includeClosed: true,
+    });
+    expect(closedReport.deleted).toEqual([
+      { branch: "ghostrail/tj-closed", prNumber: 12, prState: "closed" },
+    ]);
+  });
+
+  it("respects retainMergedMs grace period before pruning merged branches", async () => {
+    const repo = await initTempRepo();
+    tempDirs.push(repo);
+    const sha = await createCommitBranch(repo, "ghostrail/tj-recent", "r.txt", "r\n");
+
+    const mergedAt = "2026-08-24T12:00:00Z";
+    const host = {
+      listPrsByBranch: async () => [
+        {
+          number: 20,
+          state: "merged" as const,
+          headBranch: "ghostrail/tj-recent",
+          headSha: sha,
+          mergedAt,
+        },
+      ],
+    };
+
+    const tooSoon = await pruneFactoryBranches({
+      repoPath: repo,
+      baseBranch: "main",
+      branchPrefix: "ghostrail",
+      host,
+      retainMergedMs: 24 * 60 * 60 * 1000,
+      now: Date.parse("2026-08-24T18:00:00Z"),
+    });
+    expect(tooSoon.deleted).toEqual([]);
+    expect(tooSoon.skipped).toEqual([
+      { branch: "ghostrail/tj-recent", reason: "within-retention" },
+    ]);
+
+    const afterGrace = await pruneFactoryBranches({
+      repoPath: repo,
+      baseBranch: "main",
+      branchPrefix: "ghostrail",
+      host,
+      retainMergedMs: 24 * 60 * 60 * 1000,
+      now: Date.parse("2026-08-25T13:00:00Z"),
+    });
+    expect(afterGrace.deleted).toEqual([
+      { branch: "ghostrail/tj-recent", prNumber: 20, prState: "merged" },
+    ]);
+  });
+
+  it("supports ghostrail prune CLI with --dry-run and --json", async () => {
+    const repo = await initTempRepo();
+    tempDirs.push(repo);
+    const sha = await createCommitBranch(repo, "ghostrail/tj-cli", "cli.txt", "cli\n");
+    await writeFile(
+      join(repo, "ghostrail.toml"),
+      [
+        "[factory]",
+        'name = "demo"',
+        'base_branch = "main"',
+        "",
+        "[source]",
+        'kind = "github-issues"',
+        'repo = "owner/demo"',
+        'eligible = { state = "open", label = "factory" }',
+        "",
+        "[agent]",
+        'kind = "claude-code"',
+        'prompt = "prompts/resolve-issue.md"',
+        "",
+        "[gate]",
+        'commands = ["true"]',
+        "",
+        "[guardrails]",
+        "max_items_per_run = 1",
+        "budget_usd_per_item = 1",
+        'timeout = "5m"',
+        "",
+        "[output]",
+        'branch_prefix = "ghostrail"',
+      ].join("\n"),
+      "utf8",
+    );
+
+    const host = {
+      listPrsByBranch: async (branch: string) =>
+        branch === "ghostrail/tj-cli"
+          ? [{ number: 55, state: "merged" as const, headBranch: branch, headSha: sha }]
+          : [],
+    };
+
+    let out = "";
+    let err = "";
+    const code = await cmdPrune(
+      ["--repo", repo, "--dry-run", "--json"],
+      {
+        out: (t) => {
+          out += t;
+        },
+        err: (t) => {
+          err += t;
+        },
+      },
+      {},
+      repo,
+      { host },
+    );
+    expect(err).toBe("");
+    expect(code).toBe(0);
+    const parsed = JSON.parse(out) as {
+      dryRun: boolean;
+      wouldDelete: unknown[];
+      deleted: unknown[];
+    };
+    expect(parsed.dryRun).toBe(true);
+    expect(parsed.deleted).toEqual([]);
+    expect(parsed.wouldDelete).toEqual([
+      { branch: "ghostrail/tj-cli", prNumber: 55, prState: "merged" },
+    ]);
+  });
+});

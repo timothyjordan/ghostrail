@@ -154,6 +154,19 @@ export interface GitHost {
   markPrReady?(prNumber: number): Promise<void>;
   /** Request review from one or more GitHub logins on a PR. */
   requestReviewers?(prNumber: number, logins: readonly string[]): Promise<void>;
+  /** List PRs (open, closed, or merged) whose head is `headBranch`. */
+  listPrsByBranch?(headBranch: string): Promise<BranchPrSummary[]>;
+}
+
+/** Summary of a PR associated with a head branch, used for branch pruning. */
+export interface BranchPrSummary {
+  number: number;
+  state: "open" | "closed" | "merged";
+  headBranch: string;
+  /** Head commit SHA reported by the forge for this PR. */
+  headSha?: string;
+  /** ISO-8601 timestamp when merged, present when `state === "merged"`. */
+  mergedAt?: string;
 }
 
 /**
