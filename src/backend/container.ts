@@ -244,7 +244,10 @@ export class ContainerBackend implements Backend {
     options: ExecOptions = {},
   ): Promise<ExecResult> {
     const opts = this.withForwardedEnv(options);
-    return docker(dockerExecArgs(workspace.ref, command, opts), opts.timeoutMs);
+    return spawnCollect(["docker", ...dockerExecArgs(workspace.ref, command, opts)], {
+      ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
+      ...(opts.stdin === undefined ? {} : { stdin: opts.stdin }),
+    });
   }
 
   stream(
@@ -258,6 +261,7 @@ export class ContainerBackend implements Backend {
     return spawnCollect(["docker", ...args], {
       onLog,
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+      ...(opts.stdin === undefined ? {} : { stdin: opts.stdin }),
     });
   }
 

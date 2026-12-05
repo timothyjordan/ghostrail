@@ -9,6 +9,11 @@ export {
   dockerRunArgs,
 } from "./docker.js";
 export { LocalWorktreeBackend } from "./local-worktree.js";
+export {
+  type IsolationAdvisory,
+  checkIsolationPolicy,
+  resolveDefaultBackendKind,
+} from "./policy.js";
 export { splitStream } from "./proc.js";
 export type {
   Backend,

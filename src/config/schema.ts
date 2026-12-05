@@ -62,14 +62,24 @@ export interface SourceConfig {
   eligible: EligibleFilter;
 }
 
+export const AGENT_KINDS = ["claude-code", "antigravity", "muse", "codex"] as const;
+export type AgentKind = (typeof AGENT_KINDS)[number];
+
 export interface AgentConfig {
-  /** `claude-code` today; `strands`, `acp`, or `pty:<cmd>` in later phases. */
-  kind: string;
+  /** Which headless coding agent connector to invoke. */
+  kind: AgentKind;
   /** Path to the prompt file, relative to the config file. */
   prompt: string;
   /** Optional prompt file used on retries after a prior failed attempt. */
   retryPrompt?: string;
+  /** Tool allowlist forwarded to connectors that support it. */
   allowedTools: string[];
+  /** Optional model identifier forwarded to connectors that support it. */
+  model?: string;
+  /** Optional override for the agent CLI binary name or absolute path. */
+  binary?: string;
+  /** Optional extra CLI flags appended verbatim after connector-managed flags. */
+  extraArgs?: string[];
 }
 
 export interface BackendConfig {

@@ -72,7 +72,14 @@ export function spawnCollect(
       cwd: options.cwd,
       env: options.env ? { ...process.env, ...options.env } : process.env,
       detached: true,
+      ...(options.stdin !== undefined ? { stdio: ["pipe", "pipe", "pipe"] as const } : {}),
     });
+
+    if (options.stdin !== undefined && child.stdin !== null) {
+      // Ignore EPIPE / write errors if the child exits before reading all of stdin.
+      child.stdin.on("error", () => {});
+      child.stdin.end(options.stdin, "utf8");
+    }
 
     const killTree = () => {
       if (child.pid === undefined) return;

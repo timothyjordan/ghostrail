@@ -321,7 +321,11 @@ describe("buildReleaseDeps: the run config", () => {
   });
 
   it("does not mutate the incoming agent config's prompt", () => {
-    const agent = { kind: "claude-code", prompt: "prompts/fix.md", allowedTools: ["Read"] };
+    const agent = {
+      kind: "claude-code" as const,
+      prompt: "prompts/fix.md",
+      allowedTools: ["Read"],
+    };
     const config = makeConfig({ agent });
     buildReleaseDeps(config, makeContext());
 

@@ -6,9 +6,11 @@
  * specs/doctor-command.spec.md.
  */
 
+import type { AgentConnector, AuthProbeResult } from "../agent/connector.js";
 import { DEFAULT_CONTAINER_IMAGE } from "../backend/docker.js";
+import { checkIsolationPolicy } from "../backend/policy.js";
 import type { ConfigError } from "../config/result.js";
-import type { BackendKind } from "../config/schema.js";
+import type { BackendConfig, BackendKind } from "../config/schema.js";
 import type { RunRow } from "../store/events.js";
 import type { DoctorCheck } from "./types.js";
 
@@ -540,4 +542,92 @@ export function checkHistory(rows: readonly RunRow[]): DoctorCheck {
     };
   }
   return { id, label, status: "pass", detail: `recent runs: ${states}` };
+}
+
+/** Surface an advisory when a self-sandboxed agent is wrapped in a container backend. */
+export function checkIsolationAdvisory(
+  backend: BackendConfig,
+  connector: AgentConnector,
+): DoctorCheck {
+  const advisory = checkIsolationPolicy(backend, connector);
+  return {
+    id: "backend:isolation",
+    label: "isolation policy",
+    status: advisory.level === "warn" ? "warn" : "pass",
+    detail: advisory.detail,
+    ...(advisory.fix === undefined ? {} : { fix: advisory.fix }),
+  };
+}
+
+/** Check environment credentials for the active agent connector. */
+export function checkAgentAuthCredential(
+  connector: AgentConnector,
+  env: Record<string, string | undefined>,
+): DoctorCheck {
+  if (connector.kind === "claude-code") {
+    return checkClaudeAuthCredential(env.ANTHROPIC_API_KEY, env.CLAUDE_CODE_OAUTH_TOKEN);
+  }
+  const id = `credential:${connector.kind}-auth`;
+  const label = `credential (${connector.kind} auth)`;
+  const vars = connector.capabilities.authEnvVars;
+
+  for (const key of vars) {
+    if (classifyCredential(env[key]) === "blank") {
+      return {
+        id,
+        label,
+        status: "fail",
+        detail: `${key} is set but empty`,
+        fix: `unset ${key} or give it a real value`,
+      };
+    }
+  }
+
+  const setKey = vars.find((key) => classifyCredential(env[key]) === "set");
+  if (setKey !== undefined) {
+    return {
+      id,
+      label,
+      status: "pass",
+      detail: `using ${setKey}`,
+    };
+  }
+
+  return {
+    id,
+    label,
+    status: "warn",
+    detail: `no ${vars.join(" or ")} env var set (host CLI login may still work)`,
+    fix:
+      vars.length > 0
+        ? `set ${vars[0]} or sign in with \`${connector.capabilities.defaultBinary}\``
+        : `sign in with \`${connector.capabilities.defaultBinary}\``,
+  };
+}
+
+export type AgentProbeOutcome = { kind: "skipped" } | { kind: "result"; result: AuthProbeResult };
+
+/** Format a connector's auth probe outcome into a DoctorCheck. */
+export function checkAgentProbe(
+  connector: AgentConnector,
+  outcome: AgentProbeOutcome,
+  backendKind: BackendKind,
+): DoctorCheck {
+  const id = `probe:${connector.kind}-auth`;
+  const label = `probe (${connector.kind} auth)`;
+  if (outcome.kind === "skipped") {
+    return {
+      id,
+      label,
+      status: "warn",
+      detail: "skipped (--quick); presence of a credential does not mean it authenticates",
+    };
+  }
+  return {
+    id,
+    label,
+    status: outcome.result.status,
+    detail: `${outcome.result.detail} (${backendKind})`,
+    ...(outcome.result.fix === undefined ? {} : { fix: outcome.result.fix }),
+  };
 }

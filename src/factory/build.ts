@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { ClaudeCodeAgent } from "../agent/claude-code.js";
+import { createAgent, getAgentConnector } from "../agent/registry.js";
 import { ContainerBackend } from "../backend/container.js";
 import { LocalWorktreeBackend } from "../backend/local-worktree.js";
 import { spawnCollect } from "../backend/proc.js";
@@ -84,16 +84,29 @@ export function buildBackend(config: GhostrailConfig, logger?: Logger): Backend 
   switch (config.backend.kind) {
     case "local-worktree":
       return new LocalWorktreeBackend(onWarn === undefined ? {} : { onWarn });
-    case "container":
+    case "container": {
+      const connector = getAgentConnector(config.agent.kind);
+      const forwardEnv = Array.from(
+        new Set([...DEFAULT_FORWARD_ENV, ...(connector?.capabilities.authEnvVars ?? [])]),
+      );
       return new ContainerBackend({
-        forwardEnv: DEFAULT_FORWARD_ENV,
+        forwardEnv,
         ...(onWarn === undefined ? {} : { onWarn }),
       });
+    }
     default:
       throw new Error(
         `backend "${config.backend.kind}" is not available yet (Phase 0 ships local-worktree and container)`,
       );
   }
+}
+
+function buildAgent(config: GhostrailConfig, ctx: BuildContext) {
+  return createAgent(config.agent, {
+    ...(ctx.claudeProfileDir === undefined ? {} : { profileDir: ctx.claudeProfileDir }),
+    ...(ctx.promptSourceDir === undefined ? {} : { promptSourceDir: ctx.promptSourceDir }),
+    ...(ctx.logger === undefined ? {} : { onWarning: (message) => ctx.logger?.warn(message) }),
+  });
 }
 
 /** Construct the tracker source named by the config. */
@@ -164,7 +177,7 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
     source: buildSource(config, ctx),
     backend,
-    agent: new ClaudeCodeAgent(ctx.claudeProfileDir, ctx.promptSourceDir),
+    agent: buildAgent(config, ctx),
     gate: new CommandGate(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),
     publisher,
     lock: ctx.lock,
@@ -202,7 +215,7 @@ export function buildTriageDeps(config: GhostrailConfig, ctx: BuildContext): Tri
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
     source,
     backend: buildBackend(config, ctx.logger),
-    agent: new ClaudeCodeAgent(ctx.claudeProfileDir, ctx.promptSourceDir),
+    agent: buildAgent(config, ctx),
     lock: ctx.lock,
     // Same store the fix loop writes to, so a triage pass shows up on the
     // board and the dashboard alongside the runs (TJ-1666).
@@ -225,7 +238,7 @@ export function buildRespondDeps(
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
     host,
     backend,
-    agent: new ClaudeCodeAgent(ctx.claudeProfileDir, ctx.promptSourceDir),
+    agent: buildAgent(config, ctx),
     watermarks: new FileWatermarkStore(join(ctx.stateDir, "watermarks.json")),
     ciFixQueue: new FileCiFixQueueStore(join(ctx.stateDir, "ci-fix-queue.json")),
     baseBranch: config.factory.baseBranch,
@@ -266,7 +279,7 @@ export function buildReleaseDeps(
   const deps: ReleaseDeps = {
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
     backend: buildBackend(config, ctx.logger),
-    agent: new ClaudeCodeAgent(ctx.claudeProfileDir, ctx.promptSourceDir),
+    agent: buildAgent(config, ctx),
     baseBranch: config.factory.baseBranch,
     events: new FileStore(ctx.stateDir),
     stateDir: ctx.stateDir,
