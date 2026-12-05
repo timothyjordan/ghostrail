@@ -19,10 +19,23 @@ import {
   cmdStart,
   cmdStatus,
   cmdStop,
+  cmdTelemetry,
   cmdTriage,
   cmdWatch,
+  parseCommandFlags,
+  readProjectTelemetryConfig,
 } from "./cli/commands.js";
 import { renderCommandHelp, renderHelp } from "./commands/help.js";
+import {
+  type AllowedCommand,
+  type FetchLike,
+  NoopTelemetryClient,
+  type TelemetryClient,
+  bucketDurationMs,
+  bucketExitCode,
+  createTelemetrySession,
+  sanitizeCommand,
+} from "./telemetry/index.js";
 import { VERSION } from "./version.js";
 
 /** Minimal stream sink so `run` can be driven and observed in tests. */
@@ -31,23 +44,35 @@ export interface Streams {
   err: (text: string) => void;
 }
 
+/** Optional runtime overrides for testing top-level CLI dispatch and telemetry. */
+export interface RunOptions {
+  env?: Record<string, string | undefined>;
+  cwd?: string;
+  isTty?: boolean;
+  fetchImpl?: FetchLike;
+  telemetry?: TelemetryClient;
+}
+
 const defaultStreams: Streams = {
   out: (text) => process.stdout.write(text),
   err: (text) => process.stderr.write(text),
 };
 
-/**
- * Execute the ghostrail CLI for the given arguments (argv with the node binary
- * and script path already stripped) and resolve the intended process exit code.
- * Subcommands (`run`, `respond`) dispatch to their handlers; otherwise the
- * top-level flags (`help`, `version`) are handled here.
- *
- * `run` performs no process-level side effects beyond writing to the provided
- * streams and whatever the dispatched command does.
- */
-export async function run(
+function resolveCommandName(argv: readonly string[]): AllowedCommand {
+  const [first, ...rest] = argv;
+  if (first === undefined) return "help";
+  if (first === "help" || rest.includes("--help") || rest.includes("-h")) return "help";
+  if (first === "--version" || first === "-v" || first === "version") return "version";
+  if (first === "--help" || first === "-h") return "help";
+  return sanitizeCommand(first);
+}
+
+async function dispatch(
   argv: readonly string[],
-  streams: Streams = defaultStreams,
+  streams: Streams,
+  env: Record<string, string | undefined>,
+  cwd: string,
+  telemetry: TelemetryClient,
 ): Promise<number> {
   const [first, ...rest] = argv;
 
@@ -72,13 +97,13 @@ export async function run(
     }
   }
 
-  if (first === "run") return cmdRun(rest, streams);
-  if (first === "watch") return cmdWatch(rest, streams);
-  if (first === "triage") return cmdTriage(rest, streams);
-  if (first === "respond") return cmdRespond(rest, streams);
-  if (first === "release") return cmdRelease(rest, streams);
+  if (first === "run") return cmdRun(rest, streams, env, cwd, telemetry);
+  if (first === "watch") return cmdWatch(rest, streams, env, cwd);
+  if (first === "triage") return cmdTriage(rest, streams, env, cwd, telemetry);
+  if (first === "respond") return cmdRespond(rest, streams, env, cwd, telemetry);
+  if (first === "release") return cmdRelease(rest, streams, env, cwd);
   if (first === "board") return cmdBoard(rest, streams);
-  if (first === "init") return cmdInit(rest, streams);
+  if (first === "init") return cmdInit(rest, streams, cwd, env, telemetry);
   if (first === "skill") return cmdSkill(rest, streams);
   if (first === "install") return cmdInstall(rest, streams);
   if (first === "image") return cmdImage(rest, streams);
@@ -91,7 +116,8 @@ export async function run(
   if (first === "status") return cmdStatus(rest, streams);
   if (first === "claude-setup") return cmdClaudeSetup(rest, streams);
   if (first === "secrets-setup") return cmdSecretsSetup(rest, streams);
-  if (first === "doctor") return cmdDoctor(rest, streams);
+  if (first === "doctor") return cmdDoctor(rest, streams, env, {}, telemetry);
+  if (first === "telemetry") return cmdTelemetry(rest, streams, env, cwd);
 
   const parsed = parseArgs(argv);
   switch (parsed.command) {
@@ -105,5 +131,68 @@ export async function run(
       streams.err(`ghostrail: unknown command '${parsed.raw}'\n\n`);
       streams.out(`${renderHelp()}\n`);
       return 1;
+  }
+}
+
+/**
+ * Execute the ghostrail CLI for the given arguments (argv with the node binary
+ * and script path already stripped) and resolve the intended process exit code.
+ * Subcommands (`run`, `respond`) dispatch to their handlers; otherwise the
+ * top-level flags (`help`, `version`) are handled here.
+ *
+ * `run` performs no process-level side effects beyond writing to the provided
+ * streams and whatever the dispatched command does.
+ */
+export async function run(
+  argv: readonly string[],
+  streams: Streams = defaultStreams,
+  options: RunOptions = {},
+): Promise<number> {
+  const env = options.env ?? process.env;
+  const cwd = options.cwd ?? process.cwd();
+  const isTty = options.isTty ?? Boolean(process.stderr.isTTY);
+  const [first, ...rest] = argv;
+  const isOptingOut = first === "telemetry" && rest[0] === "disable";
+
+  let telemetry: TelemetryClient = options.telemetry ?? new NoopTelemetryClient();
+  if (options.telemetry === undefined && !isOptingOut) {
+    try {
+      const repoFlag = parseCommandFlags(rest, { config: "ghostrail.toml", repo: cwd }).repo;
+      const projectConfig = await readProjectTelemetryConfig(repoFlag, env);
+      const session = await createTelemetrySession({
+        env,
+        cliVersion: VERSION,
+        isTty,
+        writeErr: streams.err,
+        ...(projectConfig === undefined ? {} : { projectConfig }),
+        ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
+      });
+      telemetry = session.client;
+    } catch {
+      telemetry = new NoopTelemetryClient();
+    }
+  }
+
+  const startedAt = Date.now();
+  let exitCode = 1;
+  try {
+    exitCode = await dispatch(argv, streams, env, cwd, telemetry);
+    return exitCode;
+  } finally {
+    if (!isOptingOut) {
+      try {
+        telemetry.track({
+          event: "cli_command_completed",
+          properties: {
+            command: resolveCommandName(argv),
+            exit_code_bucket: bucketExitCode(exitCode),
+            duration_ms_bucket: bucketDurationMs(Date.now() - startedAt),
+          },
+        });
+        await telemetry.flush();
+      } catch {
+        // Telemetry must never change exit code or surface errors.
+      }
+    }
   }
 }

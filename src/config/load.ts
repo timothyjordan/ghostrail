@@ -31,6 +31,7 @@ import {
   SOURCE_KINDS,
   type SourceConfig,
   type SourceKind,
+  type TelemetryProjectConfig,
   type TriageConfig,
 } from "./schema.js";
 
@@ -407,6 +408,8 @@ export function validateConfigObject(root: Record<string, unknown>): Result<Ghos
   if (triage !== undefined) config.triage = triage;
   const release = validateRelease(ctx, root);
   if (release !== undefined) config.release = release;
+  const telemetry = validateTelemetry(ctx, root);
+  if (telemetry !== undefined) config.telemetry = telemetry;
   return ctx.errors.length > 0 ? err(ctx.errors) : ok(config);
 }
 
@@ -470,6 +473,21 @@ function validateRelease(ctx: Ctx, root: Record<string, unknown>): ReleaseConfig
   }
   const prompt = ctx.requiredString(table, "prompt", "release") ?? "";
   return { prompt };
+}
+
+/** Validate the optional `[telemetry]` block; undefined when absent. */
+function validateTelemetry(
+  ctx: Ctx,
+  root: Record<string, unknown>,
+): TelemetryProjectConfig | undefined {
+  const table = root.telemetry;
+  if (table === undefined) return undefined;
+  if (!isTable(table)) {
+    ctx.add("telemetry", "must be a table");
+    return undefined;
+  }
+  const enabled = ctx.optionalBool(table, "enabled", "telemetry", true);
+  return { enabled };
 }
 
 /**
