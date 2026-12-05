@@ -312,20 +312,18 @@ export async function pruneFactoryBranches(options: PruneBranchesOptions): Promi
       }
     }
 
-    // Backstop against commits pushed to the local branch after the PR merged.
-    // A squash merge rewrites the commit SHA, so reachability alone is not enough:
-    // if the local tip matches the merged PR's headSha, the branch holds nothing
-    // beyond what was merged; otherwise fall back to ancestor reachability.
-    if (targetState === "merged") {
-      const matchesMergedHead =
-        targetPr.headSha !== undefined &&
-        targetPr.headSha.toLowerCase() === branch.sha.toLowerCase();
-      if (!matchesMergedHead) {
-        const ancRes = await git(["merge-base", "--is-ancestor", branch.sha, options.baseBranch]);
-        if (ancRes.exitCode !== 0) {
-          report.skipped.push({ branch: branch.name, reason: "unmerged-commits" });
-          continue;
-        }
+    // Backstop against commits pushed to the local branch after the PR merged
+    // or closed. A squash merge rewrites the commit SHA, so reachability alone
+    // is not enough: if the local tip matches the PR's headSha, the branch
+    // holds nothing beyond what was on the PR; otherwise fall back to ancestor
+    // reachability against `baseBranch`.
+    const matchesPrHead =
+      targetPr.headSha !== undefined && targetPr.headSha.toLowerCase() === branch.sha.toLowerCase();
+    if (!matchesPrHead) {
+      const ancRes = await git(["merge-base", "--is-ancestor", branch.sha, options.baseBranch]);
+      if (ancRes.exitCode !== 0) {
+        report.skipped.push({ branch: branch.name, reason: "unmerged-commits" });
+        continue;
       }
     }
 

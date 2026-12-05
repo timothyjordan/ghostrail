@@ -148,10 +148,18 @@ working checkout instead. See [choosing a backend](docs/backends.md).
 | `auto_merge` | boolean | `true` \| `false` | `false` | no |
 | `branch_prefix` | string | any non-empty string | `"ghostrail"` | no |
 | `commit_type` | string | a conventional-commit type, e.g. `"feat"`, `"fix"`, `"chore"` | `"chore"` | no |
+| `retain_merged_branches` | duration string | non-negative duration with `s`, `m`, `h`, or `d` (e.g. `"0h"`, `"24h"`, `"7d"`) | none (prune immediately) | no |
 
 `auto_merge` is policy, not just a default: it hard-defaults to `false`
 because a human owns every merge. No combination of keys makes ghostrail
 merge its own PR.
+
+Local branches under `branch_prefix` are pruned automatically once their PR
+merges (after each `ghostrail run` tick, and after non-idle ticks or every 15
+minutes during `ghostrail watch`). Run `ghostrail prune` (with `--dry-run`,
+`--include-closed`, or `--json`) to preview or clean up branches manually. Set
+`retain_merged_branches` to keep merged branches for a grace period before
+deletion.
 
 ### Top level
 

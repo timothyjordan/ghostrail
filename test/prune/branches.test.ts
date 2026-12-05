@@ -294,7 +294,28 @@ describe("pruneFactoryBranches (real git repo)", () => {
     expect(remaining.has("feature/outside-prefix")).toBe(true);
     expect(remaining.has("main")).toBe(true);
 
-    // With includeClosed: true, the closed-unmerged branch is deleted.
+    // With includeClosed: true, the closed-unmerged branch whose tip matches headSha is deleted,
+    // while a closed-unmerged branch with extra local commits pushed after closing is kept.
+    const closedExtraOldSha = await createCommitBranch(
+      repo,
+      "ghostrail/tj-closed-extra",
+      "ce1.txt",
+      "ce1\n",
+    );
+    await gitIn(repo, ["checkout", "ghostrail/tj-closed-extra"]);
+    await writeFile(join(repo, "ce2.txt"), "ce2\n", "utf8");
+    await gitIn(repo, ["add", "."]);
+    await gitIn(repo, ["commit", "-m", "post-close local commit"]);
+    await gitIn(repo, ["checkout", "main"]);
+    prMap["ghostrail/tj-closed-extra"] = [
+      {
+        number: 15,
+        state: "closed",
+        headBranch: "ghostrail/tj-closed-extra",
+        headSha: closedExtraOldSha,
+      },
+    ];
+
     const closedReport = await pruneFactoryBranches({
       repoPath: repo,
       baseBranch: "main",
@@ -305,6 +326,9 @@ describe("pruneFactoryBranches (real git repo)", () => {
     expect(closedReport.deleted).toEqual([
       { branch: "ghostrail/tj-closed", prNumber: 12, prState: "closed" },
     ]);
+    expect(closedReport.skipped).toEqual(
+      expect.arrayContaining([{ branch: "ghostrail/tj-closed-extra", reason: "unmerged-commits" }]),
+    );
   });
 
   it("respects retainMergedMs grace period before pruning merged branches", async () => {
