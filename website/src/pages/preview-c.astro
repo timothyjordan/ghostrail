@@ -463,7 +463,10 @@ auto_merge = false`;
     // Start at t = 0.72 so at initial paint the train sits proudly between the two glowing lanterns
     let t = 0.72;
     let lastTime = performance.now();
+    let elapsedSinceLoad = 0;
     let smokeTimer = 0;
+    const startDelayMs = 2000;
+    const rampMs = 600;
     const passDurationMs = 18000;
     const tStart = 1.24;
     const tEnd = -0.28;
@@ -548,8 +551,13 @@ auto_merge = false`;
       const dt = Math.min(now - lastTime, 100);
       lastTime = now;
       if (!paused) {
-        t -= (dt / passDurationMs) * tSpan;
-        if (t < tEnd) t = tStart;
+        elapsedSinceLoad += dt;
+        if (elapsedSinceLoad > startDelayMs) {
+          const sinceStart = elapsedSinceLoad - startDelayMs;
+          const speedFactor = Math.min(1, sinceStart / rampMs);
+          t -= (dt / passDurationMs) * tSpan * speedFactor;
+          if (t < tEnd) t = tStart;
+        }
         smokeTimer += dt;
         if (smokeTimer >= 310) {
           smokeTimer = 0;
@@ -867,13 +875,13 @@ auto_merge = false`;
 
   @keyframes ghostWink {
     0%,
-    78%,
-    88%,
+    56%,
+    66%,
     100% {
       opacity: 0;
     }
-    80%,
-    86% {
+    58%,
+    64% {
       opacity: 1;
     }
   }
