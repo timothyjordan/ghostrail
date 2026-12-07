@@ -1,0 +1,60 @@
+---
+import Footer from "../components/Footer.astro";
+import Header from "../components/Header.astro";
+import BaseLayout from "../layouts/BaseLayout.astro";
+---
+
+<BaseLayout
+  title="Terms of Use — Ghostrail"
+  description="Ghostrail terms of use and Apache-2.0 open source license terms."
+  canonicalPath="/terms"
+>
+  <Header active="terms" />
+
+  <main id="main-content" class="container legal-page prose">
+    <h1>Terms of Use</h1>
+    <p class="legal-date tabular">Last updated: 2026-12-07</p>
+
+    <h2>Open-source software</h2>
+    <p>
+      Ghostrail is licensed under the{" "}
+      <a
+        href="https://github.com/timothyjordan/ghostrail/blob/main/LICENSE"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        Apache License 2.0
+      </a>
+      . Use, modification, and distribution of the Ghostrail CLI and templates are governed by that
+      license.
+    </p>
+
+    <h2>Human merge gate &amp; operator responsibility</h2>
+    <p>
+      Ghostrail orchestrates coding agents against repositories and issue trackers you configure.
+      You are responsible for reviewing pull requests, verifying CI gates, and managing API budgets
+      and credentials for your own environments.
+    </p>
+
+    <h2>No warranty</h2>
+    <p>
+      Ghostrail and <code>ghostrail.dev</code> are provided on an "as is" basis, without warranties
+      or conditions of any kind, either express or implied, as set forth in the Apache License 2.0.
+    </p>
+  </main>
+
+  <Footer />
+</BaseLayout>
+
+<style>
+  .legal-page {
+    padding-top: 3rem;
+  }
+
+  .legal-date {
+    font-family: var(--font-mono);
+    font-size: 0.85rem;
+    color: var(--ink-muted);
+    margin-bottom: 2rem;
+  }
+</style>

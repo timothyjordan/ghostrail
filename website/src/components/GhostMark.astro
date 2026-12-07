@@ -1,0 +1,41 @@
+---
+interface Props {
+  size?: number;
+}
+const { size = 30 } = Astro.props;
+---
+
+<svg
+  width={size}
+  height={size}
+  viewBox="0 0 64 64"
+  fill="none"
+  aria-hidden="true"
+  class="ghost-mark"
+>
+  <path
+    d="M17 53V31C17 22.2 23.7 15.5 32 15.5C40.3 15.5 47 22.2 47 31V53L41.8 49.2L37 53L32 49.2L27 53L22.2 49.2L17 53Z"
+    fill="#F4F1EA"
+  />
+  <path
+    d="M16 19.5C16 12.8 23 8.5 32 8.5C41 8.5 48 12.8 48 19.5L44.5 23H19.5L16 19.5Z"
+    fill="#1C2952"
+    stroke="#0B1026"
+    stroke-width="2"
+  />
+  <path d="M18.5 22H45.5L48.5 25.2H15.5L18.5 22Z" fill="#0F1733" />
+  <path d="M21 21.5H43" stroke="#F5B841" stroke-width="2.2" stroke-linecap="round" />
+  <rect x="27" y="11.8" width="10" height="7" rx="2.4" fill="#F5B841" />
+  <circle cx="26.2" cy="32.2" r="2.8" fill="#0B1026" />
+  <circle cx="37.8" cy="32.2" r="2.8" fill="#0B1026" />
+  <circle cx="25.3" cy="31.2" r="0.95" fill="#FFFFFF" />
+  <circle cx="36.9" cy="31.2" r="0.95" fill="#FFFFFF" />
+  <ellipse cx="21.8" cy="36" rx="2.4" ry="1.4" fill="#F59E9E" opacity="0.72" />
+  <ellipse cx="42.2" cy="36" rx="2.4" ry="1.4" fill="#F59E9E" opacity="0.72" />
+  <path
+    d="M28.3 37.2C29.6 39.5 34.4 39.5 35.7 37.2"
+    stroke="#0B1026"
+    stroke-width="2.3"
+    stroke-linecap="round"
+  />
+</svg>

@@ -1,0 +1,43 @@
+{
+  "name": "Ghostrail",
+  "direction": "Perimeter Trestle Express",
+  "seed": "seed:8ab6927853e6af91",
+  "mode": "persuade",
+  "tokens": {
+    "color": {
+      "bg-void": "#070b19",
+      "bg-sky": "#0b1026",
+      "bg-sky-mid": "#131b3a",
+      "bg-timber": "#1b1512",
+      "bg-timber-elevated": "#261d18",
+      "bg-rail-slot": "#10162c",
+      "border-timber": "#3e2f26",
+      "border-brass": "#8a6632",
+      "lantern": "#f5b841",
+      "lantern-bright": "#ffd470",
+      "lantern-dim": "#c48b22",
+      "lantern-ink": "#1a1208",
+      "ink-primary": "#f4f1ea",
+      "ink-secondary": "#b5c2df",
+      "ink-muted": "#8493b5",
+      "signal-green": "#4ade80",
+      "signal-rose": "#f87171"
+    },
+    "font": {
+      "display": "Bricolage Grotesque",
+      "body": "Onest",
+      "mono": "JetBrains Mono"
+    },
+    "radius": {
+      "sm": "8px",
+      "md": "12px",
+      "lg": "16px",
+      "pill": "999px"
+    }
+  },
+  "assets": [
+    "website/public/images/ghost-conductor.jpg",
+    "website/public/images/ghost-train.png",
+    "website/public/favicon.svg"
+  ]
+}

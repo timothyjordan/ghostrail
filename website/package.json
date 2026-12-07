@@ -1,0 +1,15 @@
+{
+  "name": "ghostrail-website",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev --port 4321",
+    "build": "astro build",
+    "preview": "astro preview --port 4321"
+  },
+  "dependencies": {
+    "astro": "^5.7.13",
+    "marked": "^15.0.11"
+  }
+}

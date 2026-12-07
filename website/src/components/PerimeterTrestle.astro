@@ -1,0 +1,516 @@
+---
+import Header from "./Header.astro";
+
+interface Props {
+  version: string;
+}
+const { version } = Astro.props;
+---
+
+<section class="hero-stage" aria-label="Ghostrail overview">
+  <!-- Starry sky & pine horizon silhouette -->
+  <div class="sky-backdrop" aria-hidden="true">
+    <svg class="pine-horizon" viewBox="0 0 1440 240" preserveAspectRatio="none">
+      <path
+        d="M0 240V145L26 92L52 145L78 78L108 148L134 102L162 152L194 84L224 150L258 112L286 158L322 96L354 156L392 126L430 165L478 134L520 172L570 156L622 178L720 184L824 176L882 154L928 170L972 132L1014 162L1054 108L1090 156L1126 88L1160 148L1192 98L1226 150L1258 76L1292 142L1324 96L1358 148L1392 84L1420 138L1440 120V240Z"
+        fill="#070C1D"
+      />
+      <path
+        d="M0 240V178L42 136L78 180L120 124L158 182L204 140L246 184L296 152L340 190L408 168L486 196L610 202L760 202L890 192L968 164L1036 188L1094 142L1144 184L1196 128L1242 180L1294 134L1346 182L1396 132L1440 168V240Z"
+        fill="#0C132D"
+        opacity="0.88"
+      />
+    </svg>
+    <div class="horizon-mist"></div>
+  </div>
+
+  <!-- Continuous Ghost Valley perimeter wooden railroad trestle -->
+  <div class="trestle-layer" aria-hidden="true">
+    <svg
+      id="trestle-svg"
+      class="trestle-svg"
+      viewBox="0 0 1440 760"
+      preserveAspectRatio="none"
+    >
+      <defs>
+        <linearGradient id="rail-steel" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#8B98B8" />
+          <stop offset="50%" stop-color="#D7C39B" />
+          <stop offset="100%" stop-color="#6B7898" />
+        </linearGradient>
+      </defs>
+
+      <!-- Dark wooden trestle bed -->
+      <path
+        id="trestle-bed"
+        d="M 190 42 H 1250 C 1348 42 1398 92 1398 190 V 570 C 1398 668 1348 718 1250 718 H 190 C 92 718 42 668 42 570 V 190 C 42 92 92 42 190 42 Z"
+        fill="none"
+        stroke="#211712"
+        stroke-width="34"
+        stroke-linejoin="round"
+      />
+
+      <!-- Wooden crossties (sleepers) -->
+      <path
+        d="M 190 42 H 1250 C 1348 42 1398 92 1398 190 V 570 C 1398 668 1348 718 1250 718 H 190 C 92 718 42 668 42 570 V 190 C 42 92 92 42 190 42 Z"
+        fill="none"
+        stroke="#5E4534"
+        stroke-width="26"
+        stroke-dasharray="7 11"
+      />
+
+      <!-- Outer steel rail -->
+      <path
+        d="M 190 32 H 1250 C 1354 32 1408 86 1408 190 V 570 C 1408 674 1354 728 1250 728 H 190 C 86 728 32 674 32 570 V 190 C 32 86 86 32 190 32 Z"
+        fill="none"
+        stroke="url(#rail-steel)"
+        stroke-width="3.2"
+      />
+
+      <!-- Inner steel rail -->
+      <path
+        d="M 190 52 H 1250 C 1342 52 1388 98 1388 190 V 570 C 1388 662 1342 708 1250 708 H 190 C 98 708 52 662 52 570 V 190 C 52 98 98 52 190 52 Z"
+        fill="none"
+        stroke="url(#rail-steel)"
+        stroke-width="3.2"
+      />
+
+      <!-- Center motion guide path (counter-clockwise starting bottom-left) -->
+      <path
+        id="train-loop-path"
+        d="M 190 718 H 1250 C 1348 718 1398 668 1398 570 V 190 C 1398 92 1348 42 1250 42 H 190 C 92 42 42 92 42 190 V 570 C 42 668 92 718 190 718 Z"
+        fill="none"
+        stroke="none"
+      />
+    </svg>
+
+    <!-- Animated Ghost Conductor Steam Locomotive -->
+    <div id="ghost-train-runner" class="train-runner" data-running="true">
+      <div class="train-glow"></div>
+      <img
+        src="/images/ghost-train.png"
+        alt="Ghost Conductor driving the Ghostrail steam locomotive around the wooden trestle"
+        width="210"
+        height="108"
+        class="train-sprite"
+        loading="eager"
+        decoding="async"
+      />
+    </div>
+  </div>
+
+  <!-- Embedded top navigation inside the trestle frame -->
+  <div class="hero-header-wrap">
+    <Header active="home" embedded={true} />
+  </div>
+
+  <!-- Centered hero thesis and primary action -->
+  <div class="hero-content">
+    <h1 class="hero-title">
+      One light left on, <br />on rails that hold.
+    </h1>
+
+    <p class="hero-subtitle">
+      Open source software factory for coding agents. Drop in <code>ghostrail.toml</code> and one
+      prompt. Guardrails hold, CI gates run, humans merge.
+    </p>
+
+    <div class="hero-actions">
+      <div class="install-bar" role="group" aria-label="Install Ghostrail command">
+        <code id="install-command" class="install-cmd">npx ghostrail install</code>
+        <button
+          type="button"
+          id="copy-install-btn"
+          class="copy-btn"
+          data-command="npx ghostrail install"
+        >
+          Copy
+        </button>
+      </div>
+
+      <a href="/docs" class="docs-cta">Read the Docs</a>
+    </div>
+
+    <div class="hero-meta">
+      <span class="meta-item"><span class="signal-dot green"></span>Phase 0 shipped (v{version})</span>
+      <span class="meta-sep" aria-hidden="true">&middot;</span>
+      <span class="meta-item"><span class="signal-dot rose"></span><code>auto_merge = false</code></span>
+      <span class="meta-sep" aria-hidden="true">&middot;</span>
+      <button type="button" id="toggle-train-btn" class="train-toggle" aria-pressed="false">
+        Pause train
+      </button>
+    </div>
+  </div>
+</section>
+
+<script>
+  // Copy install command with instant feedback
+  const copyBtn = document.getElementById("copy-install-btn");
+  if (copyBtn) {
+    copyBtn.addEventListener("click", async () => {
+      const cmd = copyBtn.getAttribute("data-command") || "npx ghostrail install";
+      try {
+        await navigator.clipboard.writeText(cmd);
+        copyBtn.textContent = "Copied";
+        copyBtn.classList.add("copied");
+        setTimeout(() => {
+          copyBtn.textContent = "Copy";
+          copyBtn.classList.remove("copied");
+        }, 1800);
+      } catch {
+        copyBtn.textContent = "Select & copy";
+      }
+    });
+  }
+
+  // Smooth perimeter wooden-trestle locomotive loop
+  const svg = document.getElementById("trestle-svg") as SVGSVGElement | null;
+  const path = document.getElementById("train-loop-path") as SVGPathElement | null;
+  const runner = document.getElementById("ghost-train-runner");
+  const toggleBtn = document.getElementById("toggle-train-btn");
+
+  if (svg && path && runner) {
+    const totalLength = path.getTotalLength();
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let paused = reduceMotion;
+    // Start at iconic bottom-left position on the lower trestle
+    let progress = 0.045;
+    let lastTime = performance.now();
+    const lapDurationMs = 28000;
+
+    function placeTrain(p: number) {
+      if (!svg || !path || !runner) return;
+      const dist = ((p % 1) + 1) % 1 * totalLength;
+      const pt = path.getPointAtLength(dist);
+      const ahead = path.getPointAtLength((dist + 6) % totalLength);
+      const rect = svg.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+
+      const scaleX = rect.width / 1440;
+      const scaleY = rect.height / 760;
+      const x = pt.x * scaleX;
+      const y = pt.y * scaleY;
+      const dx = (ahead.x - pt.x) * scaleX;
+      const dy = (ahead.y - pt.y) * scaleY;
+      const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+
+      // Base sprite faces LEFT. Keep Ghost Conductor upright on both top and bottom rails:
+      // when moving right (dx >= 0), mirror horizontally and rotate by angleDeg;
+      // when moving left (dx < 0), keep unmirrored and rotate by angleDeg - 180.
+      let transform: string;
+      if (dx >= 0) {
+        transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -62%) rotate(${angleDeg.toFixed(1)}deg) scaleX(-1)`;
+      } else {
+        let adjusted = angleDeg - 180;
+        if (adjusted < -180) adjusted += 360;
+        if (adjusted > 180) adjusted -= 360;
+        transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -62%) rotate(${adjusted.toFixed(1)}deg)`;
+      }
+      runner.style.transform = transform;
+    }
+
+    function updateToggleLabel() {
+      if (!toggleBtn || !runner) return;
+      toggleBtn.textContent = paused ? "Resume train" : "Pause train";
+      toggleBtn.setAttribute("aria-pressed", paused ? "true" : "false");
+      runner.setAttribute("data-running", paused ? "false" : "true");
+    }
+
+    if (toggleBtn) {
+      updateToggleLabel();
+      toggleBtn.addEventListener("click", () => {
+        paused = !paused;
+        lastTime = performance.now();
+        updateToggleLabel();
+      });
+    }
+
+    function tick(now: number) {
+      const dt = Math.min(now - lastTime, 100);
+      lastTime = now;
+      if (!paused) {
+        progress = (progress + dt / lapDurationMs) % 1;
+      }
+      placeTrain(progress);
+      requestAnimationFrame(tick);
+    }
+
+    placeTrain(progress);
+    window.addEventListener("resize", () => placeTrain(progress));
+    requestAnimationFrame(tick);
+  }
+</script>
+
+<style>
+  .hero-stage {
+    position: relative;
+    min-height: min(760px, 88vh);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    overflow: hidden;
+    background:
+      radial-gradient(ellipse 70% 55% at 50% 42%, rgba(36, 54, 114, 0.42), transparent 72%),
+      linear-gradient(180deg, #070b19 0%, #0b1026 52%, #111936 100%);
+    padding-bottom: clamp(4.2rem, 8vw, 6.5rem);
+  }
+
+  .sky-backdrop {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .pine-horizon {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 8%;
+    width: 100%;
+    height: 220px;
+    opacity: 0.92;
+  }
+
+  .horizon-mist {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 36%;
+    background: linear-gradient(180deg, transparent 0%, rgba(11, 16, 38, 0.72) 55%, #0b1026 100%);
+  }
+
+  .trestle-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    pointer-events: none;
+  }
+
+  .trestle-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  .train-runner {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: clamp(132px, 14vw, 206px);
+    will-change: transform;
+    z-index: 12;
+  }
+
+  .train-glow {
+    position: absolute;
+    left: -18px;
+    top: 44%;
+    width: 68px;
+    height: 38px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(255, 212, 112, 0.55) 0%, transparent 72%);
+    filter: blur(4px);
+    pointer-events: none;
+  }
+
+  .train-sprite {
+    display: block;
+    width: 100%;
+    height: auto;
+    filter: drop-shadow(0 6px 12px rgba(4, 7, 18, 0.75));
+  }
+
+  .hero-header-wrap {
+    position: relative;
+    z-index: 15;
+    padding-top: clamp(2.1rem, 4vw, 3.25rem);
+    padding-inline: clamp(1.2rem, 5vw, 4.5rem);
+  }
+
+  .hero-content {
+    position: relative;
+    z-index: 15;
+    max-width: 720px;
+    margin: auto;
+    padding: clamp(2rem, 5vw, 3.5rem) clamp(2rem, 6vw, 3.5rem) 1.5rem;
+    text-align: center;
+  }
+
+  .hero-title {
+    font-size: clamp(2.35rem, 5.4vw, 4.35rem);
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1.05;
+    margin-bottom: 1.15rem;
+    color: var(--ink-primary);
+  }
+
+  .hero-subtitle {
+    font-size: clamp(1.02rem, 1.55vw, 1.18rem);
+    color: var(--ink-secondary);
+    max-width: 56ch;
+    margin: 0 auto 2rem;
+    line-height: 1.58;
+  }
+
+  .hero-subtitle code {
+    color: var(--ink-primary);
+    background: rgba(16, 22, 44, 0.85);
+    border: 1px solid var(--border-subtle);
+    padding: 0.1em 0.38em;
+    border-radius: 5px;
+    font-size: 0.9em;
+  }
+
+  .hero-actions {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.85rem;
+    flex-wrap: wrap;
+    margin-bottom: 1.4rem;
+  }
+
+  .install-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.42rem 0.45rem 0.42rem 1.15rem;
+    border-radius: var(--radius-md);
+    background: linear-gradient(180deg, #ffd470 0%, #f5b841 100%);
+    color: var(--lantern-ink);
+    box-shadow: var(--shadow-lantern);
+    border: 1px solid rgba(255, 232, 168, 0.8);
+  }
+
+  .install-cmd {
+    font-size: 0.98rem;
+    font-weight: 600;
+    color: var(--lantern-ink);
+    user-select: all;
+  }
+
+  .copy-btn {
+    appearance: none;
+    border: 1px solid rgba(26, 18, 8, 0.25);
+    background: rgba(26, 18, 8, 0.12);
+    color: var(--lantern-ink);
+    font-family: var(--font-body);
+    font-size: 0.86rem;
+    font-weight: 700;
+    padding: 0.48rem 0.9rem;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: background-color 140ms ease, transform 120ms ease;
+  }
+
+  .copy-btn:hover {
+    background: rgba(26, 18, 8, 0.22);
+  }
+
+  .copy-btn:active {
+    transform: translateY(1px);
+  }
+
+  .copy-btn.copied {
+    background: #1b1512;
+    color: var(--lantern-bright);
+  }
+
+  .docs-cta {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.82rem 1.3rem;
+    border-radius: var(--radius-md);
+    background: rgba(27, 21, 18, 0.9);
+    border: 1px solid var(--border-timber);
+    color: var(--ink-primary);
+    font-weight: 600;
+    font-size: 0.96rem;
+    text-decoration: none;
+    transition: border-color 140ms ease, background-color 140ms ease;
+  }
+
+  .docs-cta:hover {
+    border-color: var(--border-brass);
+    background: var(--bg-timber-elevated);
+    color: var(--lantern-bright);
+  }
+
+  .hero-meta {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+    font-size: 0.84rem;
+    color: var(--ink-muted);
+  }
+
+  .meta-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+
+  .meta-item code {
+    color: var(--ink-secondary);
+    font-size: 0.82rem;
+  }
+
+  .signal-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+
+  .signal-dot.green {
+    background: var(--signal-green);
+  }
+
+  .signal-dot.rose {
+    background: var(--signal-rose);
+  }
+
+  .train-toggle {
+    appearance: none;
+    background: none;
+    border: none;
+    padding: 0;
+    color: var(--ink-secondary);
+    font-family: var(--font-body);
+    font-size: 0.84rem;
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+    cursor: pointer;
+  }
+
+  .train-toggle:hover {
+    color: var(--lantern-bright);
+  }
+
+  @media (max-width: 720px) {
+    .hero-stage {
+      min-height: 620px;
+      padding-bottom: 4.5rem;
+    }
+
+    .hero-header-wrap {
+      padding-top: 2rem;
+      padding-inline: 1.5rem;
+    }
+
+    .hero-content {
+      padding-inline: 1.75rem;
+    }
+
+    .train-runner {
+      width: 118px;
+    }
+  }
+</style>

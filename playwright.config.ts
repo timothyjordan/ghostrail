@@ -42,6 +42,11 @@ export default defineConfig({
       testMatch: /[\\/]board-[^\\/]*\.spec\.ts$/,
       use: { ...devices["Desktop Chrome"], baseURL: `http://127.0.0.1:${BOARD_PORT}` },
     },
+    {
+      name: "website",
+      testMatch: /[\\/]website\.spec\.ts$/,
+      use: { ...devices["Desktop Chrome"] },
+    },
   ],
   // One command for every fixture, built first. Both fixtures import the
   // compiled server, so a spec can never pass against a stale `dist`, and one

@@ -1,0 +1,54 @@
+---
+import "../styles/global.css";
+
+interface Props {
+  title: string;
+  description: string;
+  canonicalPath: string;
+  lastUpdated?: string;
+  markdownAlternate?: string;
+}
+
+const {
+  title,
+  description,
+  canonicalPath,
+  lastUpdated = "2026-12-07",
+  markdownAlternate,
+} = Astro.props;
+
+const canonicalUrl = new URL(canonicalPath, "https://ghostrail.dev").toString();
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <meta name="last-updated" content={lastUpdated} />
+    <link rel="canonical" href={canonicalUrl} />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    {
+      markdownAlternate && (
+        <link
+          rel="alternate"
+          type="text/markdown"
+          href={markdownAlternate}
+          title="Markdown version"
+        />
+      )
+    }
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonicalUrl} />
+    <meta property="og:image" content="https://ghostrail.dev/images/ghost-conductor.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body>
+    <a href="#main-content" class="skip-link">Skip to content</a>
+    <slot />
+  </body>
+</html>

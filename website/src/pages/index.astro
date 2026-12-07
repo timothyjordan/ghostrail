@@ -1,0 +1,1052 @@
+---
+import Footer from "../components/Footer.astro";
+import PerimeterTrestle from "../components/PerimeterTrestle.astro";
+import BaseLayout from "../layouts/BaseLayout.astro";
+import { getPackageVersion } from "../lib/docs";
+
+const version = getPackageVersion();
+
+const loopStages = [
+  {
+    id: "discover",
+    name: "Discover",
+    status: "AUTO_MERGE: OFF",
+    detail:
+      "Queries your configured [source] (Linear today; GitHub Issues and Beads next) for items matching [source.eligible] state, labels, and assignee.",
+    configKey: "[source]",
+  },
+  {
+    id: "claim",
+    name: "Claim",
+    status: "GLOBAL LOCK",
+    detail:
+      "Claims eligible work idempotently under a single global lock and claim_ttl so parallel ticks never double-pick or race the same issue.",
+    configKey: "[guardrails]",
+  },
+  {
+    id: "isolate",
+    name: "Isolate",
+    status: "5-VERB SEAM",
+    detail:
+      "Provisions a clean workspace via [backend]: local-worktree for zero-infra speed or container-per-run for a disposable filesystem per issue.",
+    configKey: "[backend]",
+  },
+  {
+    id: "run",
+    name: "Run",
+    status: "FILES ONLY",
+    detail:
+      "Invokes the sandboxed coding agent (claude-code headless) with strict budget_usd_per_item and timeout ceilings. The agent only writes files.",
+    configKey: "[agent]",
+  },
+  {
+    id: "gate",
+    name: "Gate",
+    status: "CI MIRROR",
+    detail:
+      "Runs every command in [gate].commands (lint, typecheck, unit tests, build) inside the isolated workspace and captures per-step logs.",
+    configKey: "[gate]",
+  },
+  {
+    id: "open-pr",
+    name: "Open PR",
+    status: "HUMAN MERGE",
+    detail:
+      "Commits, pushes ghostrail/<id>-<slug>, and opens a pull request. Blocked items ask a question on the tracker; failed items reset cleanly. Never auto-merges.",
+    configKey: "[output]",
+  },
+];
+
+const backends = [
+  {
+    name: "local-worktree",
+    rung: "Rung 1",
+    status: "Shipped",
+    summary:
+      "Git worktree backed by a managed bare clone. Zero infrastructure, fastest start, ideal for solo repos.",
+  },
+  {
+    name: "container-per-run",
+    rung: "Rung 2",
+    status: "Shipped",
+    summary:
+      "Fresh disposable container per issue on its own branch. Safe default for unattended concurrent ticks.",
+  },
+  {
+    name: "firecracker",
+    rung: "Rung 3",
+    status: "Phase 1",
+    summary:
+      "MicroVM per issue behind the same five-verb backend interface for stronger isolation.",
+  },
+  {
+    name: "e2b / remote",
+    rung: "Rung 4",
+    status: "Phase 1",
+    summary: "Cloud sandbox execution when you want zero local compute footprint.",
+  },
+];
+
+const codeToml = `[factory]
+name = "fix-bugs"
+base_branch = "main"
+
+[source]
+kind = "linear"
+team = "TJ"
+project = "ghostrail"
+eligible = { state = "Todo", label = "factory", assignee = "me" }
+
+[agent]
+kind = "claude-code"
+prompt = "prompts/resolve-issue.md"
+
+[backend]
+kind = "container"              # or "local-worktree"
+image = "ghostrail-dev:latest"
+
+[gate]
+commands = ["pnpm lint", "pnpm typecheck", "pnpm test:unit", "pnpm build"]
+
+[guardrails]
+max_items_per_run = 3
+budget_usd_per_item = 3
+timeout = "30m"
+concurrency = 1
+
+[output]
+open_pr = true
+auto_merge = false              # hard default; a human owns merge`;
+
+const contentToml = `[factory]
+name = "draft-queue"
+base_branch = "main"
+
+[source]
+kind = "linear"
+team = "TJ"
+project = "editorial"
+eligible = { state = "Todo", label = "draft", assignee = "me" }
+
+[agent]
+kind = "claude-code"
+prompt = "prompts/write-draft.md"
+allowed_tools = ["Read", "Edit", "Write", "Grep", "Glob"]
+
+[backend]
+kind = "local-worktree"
+
+[gate]
+commands = ["pnpm check:links", "pnpm check:frontmatter"]
+
+[guardrails]
+max_items_per_run = 2
+budget_usd_per_item = 2
+timeout = "20m"
+
+[output]
+open_pr = true
+auto_merge = false`;
+---
+
+<BaseLayout
+  title="Ghostrail — Open source software factory for coding agents"
+  description="Config-driven loops, pluggable isolation backends, and a human merge gate. Drop in ghostrail.toml and one prompt to turn any repo into a software factory."
+  canonicalPath="/"
+  markdownAlternate="/index.md"
+>
+  <main id="main-content">
+    <PerimeterTrestle version={version} />
+
+    <!-- 6-Stage Loop Station Rail -->
+    <section class="station-rail-section" aria-label="The six-stage factory loop">
+      <div class="container">
+        <div class="timber-deck">
+          <div class="rail-stations" role="tablist" aria-label="Loop stages">
+            {
+              loopStages.map((stage, i) => (
+                <button
+                  type="button"
+                  role="tab"
+                  class:list={["station-node", { active: i === 0 }]}
+                  aria-selected={i === 0 ? "true" : "false"}
+                  aria-controls={`panel-${stage.id}`}
+                  id={`tab-${stage.id}`}
+                  data-stage-index={i}
+                >
+                  <span class="station-head">
+                    <span class="station-name">{stage.name}</span>
+                    {i < loopStages.length - 1 && (
+                      <span class="brass-connector" aria-hidden="true" />
+                    )}
+                  </span>
+                  <span class="station-badge tabular">{stage.status}</span>
+                </button>
+              ))
+            }
+          </div>
+
+          <div class="station-readout">
+            {
+              loopStages.map((stage, i) => (
+                <div
+                  id={`panel-${stage.id}`}
+                  role="tabpanel"
+                  aria-labelledby={`tab-${stage.id}`}
+                  class:list={["stage-panel", { hidden: i !== 0 }]}
+                  data-stage-panel={i}
+                >
+                  <code class="stage-config-key">{stage.configKey}</code>
+                  <p>{stage.detail}</p>
+                </div>
+              ))
+            }
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Three Core Flows + Ghost Conductor Companion -->
+    <section class="flows-section">
+      <div class="container flows-layout">
+        <div class="flows-main">
+          <h2>Three commands run the whole line.</h2>
+          <p class="section-lead">
+            Ghostrail extracts the orchestration glue once. Start with a single tick, fold PR review
+            comments back into branches, and watch every run locally on loopback.
+          </p>
+
+          <div class="flow-list">
+            <article class="flow-row">
+              <div class="flow-cmd-wrap">
+                <span class="flow-lamp" aria-hidden="true"></span>
+                <code class="flow-cmd">ghostrail run</code>
+              </div>
+              <div class="flow-body">
+                <h3>One tick, start to finish</h3>
+                <p>
+                  Claims eligible issues, isolates each run, invokes your coding agent under strict
+                  cost and time guardrails, runs your CI gate commands, and opens a PR. Pair with
+                  cron or use <code>ghostrail watch --interval 5m</code>.
+                </p>
+              </div>
+            </article>
+
+            <article class="flow-row">
+              <div class="flow-cmd-wrap">
+                <span class="flow-lamp" aria-hidden="true"></span>
+                <code class="flow-cmd">ghostrail respond</code>
+              </div>
+              <div class="flow-body">
+                <h3>Fold human review comments back in</h3>
+                <p>
+                  Uses hidden markers and per-PR watermarks so it only acts on new human feedback.
+                  Leave a comment saying <code>resolve conflicts and merge</code> on a PR when you
+                  want Ghostrail to rebase and land that one branch cleanly.
+                </p>
+              </div>
+            </article>
+
+            <article class="flow-row">
+              <div class="flow-cmd-wrap">
+                <span class="flow-lamp" aria-hidden="true"></span>
+                <code class="flow-cmd">ghostrail board</code>
+              </div>
+              <div class="flow-body">
+                <h3>Local run store and live board</h3>
+                <p>
+                  Every tick writes append-only events, folded run rows, and local artifacts
+                  (prompt, transcript, gate logs, diff). Inspect runs at{" "}
+                  <code>http://127.0.0.1:5050/</code> with zero external infrastructure.
+                </p>
+              </div>
+            </article>
+          </div>
+        </div>
+
+        <aside class="conductor-aside">
+          <figure class="conductor-frame">
+            <img
+              src="/images/ghost-conductor.jpg"
+              alt="The Ghostrail Conductor mascot holding a glowing amber railway lantern on a midnight wooden trestle"
+              width="420"
+              height="420"
+              loading="eager"
+              decoding="async"
+            />
+            <figcaption>
+              <strong>The Ghost Conductor</strong> keeps the night shift moving on rails you define,
+              stopping every branch at your merge gate.
+            </figcaption>
+          </figure>
+        </aside>
+      </div>
+    </section>
+
+    <!-- Live ghostrail.toml + Pluggable Backends -->
+    <section class="architecture-section" id="backends">
+      <div class="container">
+        <div class="section-header-split">
+          <div>
+            <h2>One config file, three adapter seams.</h2>
+            <p class="section-lead">
+              Swap where work comes from, which agent writes code, and how tightly each run is
+              isolated without rewriting your factory.
+            </p>
+          </div>
+          <a href="/docs/backends" class="text-link">Read the isolation backend guide &rarr;</a>
+        </div>
+
+        <div class="arch-grid">
+          <div class="toml-panel">
+            <div class="toml-header">
+              <span class="toml-filename">ghostrail.toml</span>
+              <div class="toml-tabs" role="tablist" aria-label="Factory template examples">
+                <button
+                  type="button"
+                  role="tab"
+                  class="toml-tab active"
+                  aria-selected="true"
+                  data-toml-tab="code"
+                >
+                  Code factory
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="toml-tab"
+                  aria-selected="false"
+                  data-toml-tab="content"
+                >
+                  Content factory
+                </button>
+              </div>
+            </div>
+            <pre class="toml-code" id="toml-code-view"><code>{codeToml}</code></pre>
+            <template id="toml-tpl-code">{codeToml}</template>
+            <template id="toml-tpl-content">{contentToml}</template>
+          </div>
+
+          <div class="backends-panel">
+            <h3>Isolation backend rungs</h3>
+            <p class="backends-intro">
+              Every backend implements five verbs: <code>provision</code>, <code>exec</code>,{" "}
+              <code>stream</code>, <code>result</code>, and <code>teardown</code>.
+            </p>
+
+            <ol class="rung-list">
+              {
+                backends.map((b) => (
+                  <li class="rung-item">
+                    <div class="rung-top">
+                      <span class="rung-name-wrap">
+                        <span class="rung-tag tabular">{b.rung}</span>
+                        <code class="rung-name">{b.name}</code>
+                      </span>
+                      <span
+                        class:list={[
+                          "rung-status",
+                          b.status === "Shipped" ? "shipped" : "planned",
+                        ]}
+                      >
+                        {b.status}
+                      </span>
+                    </div>
+                    <p class="rung-desc">{b.summary}</p>
+                  </li>
+                ))
+              }
+            </ol>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Opinionated Setup Roadmap -->
+    <section class="roadmap-section" id="roadmap">
+      <div class="container">
+        <h2>From zero to a running factory in five minutes.</h2>
+        <p class="section-lead">
+          Phase 0 is complete and self-hosting on Ghostrail's own repository. Follow the local setup
+          sequence today, then track what ships next.
+        </p>
+
+        <ol class="setup-steps">
+          <li class="setup-step">
+            <code class="step-cmd">npx ghostrail install</code>
+            <p>Installs the CLI and the <code>/ghostrail</code> skill for Claude Code, Cursor, or Codex, and guides credential setup.</p>
+          </li>
+          <li class="setup-step">
+            <code class="step-cmd">ghostrail init code</code>
+            <p>Scaffolds <code>ghostrail.toml</code>, prompts, and <code>ghostrail.template.json</code> provenance tracking.</p>
+          </li>
+          <li class="setup-step">
+            <code class="step-cmd">ghostrail doctor</code>
+            <p>Probes your real agent call, Linear query, CI gate commands, and container image before the first tick.</p>
+          </li>
+          <li class="setup-step">
+            <code class="step-cmd">ghostrail start --interval 5m</code>
+            <p>Runs fix, respond, and triage passes on a single lock while <code>ghostrail board</code> streams live status.</p>
+          </li>
+        </ol>
+
+        <div class="roadmap-phases">
+          <div class="phase-row done">
+            <span class="phase-label tabular">Phase 0</span>
+            <span class="phase-state">Shipped</span>
+            <p>Config-driven loop, Linear source, Claude Code headless agent, worktree &amp; container backends, CI gate, respond/triage/release passes, local board.</p>
+          </div>
+          <div class="phase-row active">
+            <span class="phase-label tabular">Phase 1 &ndash; 2</span>
+            <span class="phase-state">In Progress</span>
+            <p>GitHub Issues source adapter, Beads dependency queue, Firecracker, E2B, and remote sandbox backends.</p>
+          </div>
+          <div class="phase-row upcoming">
+            <span class="phase-label tabular">Phase 3 &ndash; 5</span>
+            <span class="phase-state">Planned</span>
+            <p>Remote and cloud run stores, OpenTelemetry export, <code>ghostrail learn</code> self-improvement loop, and Strands / ACP / PTY agent adapters.</p>
+          </div>
+        </div>
+
+        <div class="agent-callout">
+          <div>
+            <h3>Built to be read by your coding agent too.</h3>
+            <p>
+              Point Claude Code, Cursor, or Codex directly at <code>ghostrail.dev/llms.txt</code>{" "}
+              or fetch any doc page as raw markdown via <code>.md</code> endpoints.
+            </p>
+          </div>
+          <div class="agent-links">
+            <a href="/llms.txt" class="agent-pill">/llms.txt</a>
+            <a href="/sitemap.md" class="agent-pill">/sitemap.md</a>
+            <a href="/SPEC.md" class="agent-pill">/SPEC.md</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <Footer />
+</BaseLayout>
+
+<script>
+  // Interactive 6-stage loop station selector
+  const stageTabs = document.querySelectorAll<HTMLButtonElement>("[data-stage-index]");
+  const stagePanels = document.querySelectorAll<HTMLElement>("[data-stage-panel]");
+
+  stageTabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      const idx = tab.getAttribute("data-stage-index");
+      stageTabs.forEach((t) => {
+        const isCurrent = t.getAttribute("data-stage-index") === idx;
+        t.classList.toggle("active", isCurrent);
+        t.setAttribute("aria-selected", isCurrent ? "true" : "false");
+      });
+      stagePanels.forEach((p) => {
+        const isCurrent = p.getAttribute("data-stage-panel") === idx;
+        p.classList.toggle("hidden", !isCurrent);
+      });
+    });
+  });
+
+  // Interactive ghostrail.toml template switcher
+  const tomlTabs = document.querySelectorAll<HTMLButtonElement>("[data-toml-tab]");
+  const tomlView = document.querySelector("#toml-code-view code");
+
+  tomlTabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      const kind = tab.getAttribute("data-toml-tab");
+      const tpl = document.getElementById(`toml-tpl-${kind}`) as HTMLTemplateElement | null;
+      if (!tpl || !tomlView) return;
+      tomlView.textContent = tpl.content.textContent ?? "";
+      tomlTabs.forEach((t) => {
+        const isCurrent = t.getAttribute("data-toml-tab") === kind;
+        t.classList.toggle("active", isCurrent);
+        t.setAttribute("aria-selected", isCurrent ? "true" : "false");
+      });
+    });
+  });
+</script>
+
+<style>
+  /* 6-stage station rail deck */
+  .station-rail-section {
+    position: relative;
+    z-index: 16;
+    margin-top: 0.75rem;
+  }
+
+  .timber-deck {
+    background: linear-gradient(180deg, #211813 0%, #171210 100%);
+    border: 1px solid var(--border-timber);
+    border-radius: var(--radius-lg);
+    padding: 1.5rem clamp(1rem, 2.8vw, 2rem);
+    box-shadow: var(--shadow-deck);
+  }
+
+  .rail-stations {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 0.75rem;
+  }
+
+  .station-node {
+    appearance: none;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    padding: 0.65rem 0.5rem;
+    text-align: center;
+    cursor: pointer;
+    color: var(--ink-primary);
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
+
+  .station-node:hover {
+    background: rgba(245, 184, 65, 0.07);
+    border-color: rgba(138, 102, 50, 0.45);
+  }
+
+  .station-node.active {
+    background: rgba(245, 184, 65, 0.12);
+    border-color: var(--border-brass);
+  }
+
+  .station-head {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    margin-bottom: 0.45rem;
+  }
+
+  .station-name {
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: 1.05rem;
+    white-space: nowrap;
+  }
+
+  .brass-connector {
+    flex: 1;
+    height: 3px;
+    border-radius: 2px;
+    background: linear-gradient(90deg, var(--lantern) 0%, var(--border-brass) 100%);
+    opacity: 0.75;
+    min-width: 12px;
+  }
+
+  .station-badge {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    letter-spacing: 0.03em;
+    padding: 0.2rem 0.48rem;
+    border-radius: 5px;
+    background: rgba(11, 16, 38, 0.8);
+    border: 1px solid rgba(167, 188, 232, 0.12);
+    color: var(--ink-secondary);
+  }
+
+  .station-node.active .station-badge {
+    color: var(--lantern-bright);
+    border-color: rgba(245, 184, 65, 0.45);
+  }
+
+  .station-readout {
+    margin-top: 1.1rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border-timber);
+  }
+
+  .stage-panel {
+    display: flex;
+    align-items: baseline;
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
+
+  .stage-panel.hidden {
+    display: none;
+  }
+
+  .stage-config-key {
+    font-size: 0.82rem;
+    color: var(--lantern-bright);
+    background: var(--bg-rail-slot);
+    border: 1px solid var(--border-subtle);
+    padding: 0.2rem 0.55rem;
+    border-radius: 6px;
+    flex-shrink: 0;
+  }
+
+  .stage-panel p {
+    margin: 0;
+    color: var(--ink-secondary);
+    font-size: 0.95rem;
+    max-width: 72ch;
+  }
+
+  /* Flows section */
+  .flows-section,
+  .architecture-section,
+  .roadmap-section {
+    padding-top: clamp(4.2rem, 7vw, 6.2rem);
+  }
+
+  .flows-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(260px, 0.75fr);
+    gap: clamp(2rem, 4.5vw, 3.75rem);
+    align-items: start;
+  }
+
+  h2 {
+    font-size: clamp(1.75rem, 3.2vw, 2.55rem);
+    font-weight: 800;
+    margin-bottom: 0.85rem;
+  }
+
+  .section-lead {
+    color: var(--ink-secondary);
+    font-size: 1.04rem;
+    max-width: 60ch;
+    margin-top: 0;
+    margin-bottom: 2rem;
+  }
+
+  .flow-list {
+    display: grid;
+    gap: 1.15rem;
+  }
+
+  .flow-row {
+    display: grid;
+    grid-template-columns: 205px minmax(0, 1fr);
+    gap: 1.25rem;
+    padding: 1.25rem 1.35rem;
+    background: var(--bg-timber);
+    border: 1px solid var(--border-timber);
+    border-radius: var(--radius-md);
+    align-items: start;
+  }
+
+  .flow-cmd-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding-top: 0.15rem;
+  }
+
+  .flow-lamp {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--lantern);
+    box-shadow: 0 0 10px rgba(245, 184, 65, 0.7);
+    flex-shrink: 0;
+  }
+
+  .flow-cmd {
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--lantern-bright);
+  }
+
+  .flow-body h3 {
+    font-size: 1.08rem;
+    margin-bottom: 0.35rem;
+  }
+
+  .flow-body p {
+    margin: 0;
+    color: var(--ink-secondary);
+    font-size: 0.93rem;
+  }
+
+  .flow-body code {
+    font-size: 0.84em;
+    color: var(--ink-primary);
+    background: var(--bg-rail-slot);
+    padding: 0.1em 0.35em;
+    border-radius: 4px;
+  }
+
+  .conductor-aside {
+    position: sticky;
+    top: 1.5rem;
+  }
+
+  .conductor-frame {
+    margin: 0;
+    background: var(--bg-timber);
+    border: 1px solid var(--border-timber);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+  }
+
+  .conductor-frame img {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  .conductor-frame figcaption {
+    padding: 1rem 1.15rem 1.15rem;
+    font-size: 0.88rem;
+    color: var(--ink-secondary);
+    line-height: 1.5;
+  }
+
+  .conductor-frame strong {
+    color: var(--ink-primary);
+  }
+
+  /* Architecture & TOML section */
+  .section-header-split {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 1.5rem;
+    flex-wrap: wrap;
+    margin-bottom: 1.75rem;
+  }
+
+  .section-header-split .section-lead {
+    margin-bottom: 0;
+  }
+
+  .text-link {
+    font-weight: 600;
+    font-size: 0.95rem;
+    white-space: nowrap;
+  }
+
+  .arch-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+    gap: 1.75rem;
+    align-items: start;
+  }
+
+  .toml-panel {
+    background: var(--bg-rail-slot);
+    border: 1px solid var(--border-timber);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+  }
+
+  .toml-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.75rem 1.1rem;
+    background: var(--bg-timber);
+    border-bottom: 1px solid var(--border-timber);
+    flex-wrap: wrap;
+  }
+
+  .toml-filename {
+    font-family: var(--font-mono);
+    font-size: 0.86rem;
+    color: var(--ink-primary);
+    font-weight: 600;
+  }
+
+  .toml-tabs {
+    display: inline-flex;
+    gap: 0.35rem;
+  }
+
+  .toml-tab {
+    appearance: none;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--ink-secondary);
+    font-family: var(--font-body);
+    font-size: 0.82rem;
+    font-weight: 600;
+    padding: 0.32rem 0.7rem;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .toml-tab:hover {
+    color: var(--ink-primary);
+  }
+
+  .toml-tab.active {
+    background: var(--lantern);
+    color: var(--lantern-ink);
+  }
+
+  .toml-code {
+    margin: 0;
+    padding: 1.2rem 1.25rem;
+    overflow-x: auto;
+    font-size: 0.82rem;
+    line-height: 1.62;
+    color: var(--ink-primary);
+  }
+
+  .backends-panel {
+    background: var(--bg-timber);
+    border: 1px solid var(--border-timber);
+    border-radius: var(--radius-lg);
+    padding: 1.5rem;
+  }
+
+  .backends-panel h3 {
+    font-size: 1.25rem;
+    margin-bottom: 0.45rem;
+  }
+
+  .backends-intro {
+    color: var(--ink-secondary);
+    font-size: 0.92rem;
+    margin: 0 0 1.25rem;
+  }
+
+  .backends-intro code {
+    color: var(--lantern-bright);
+    font-size: 0.86em;
+  }
+
+  .rung-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    gap: 0.9rem;
+  }
+
+  .rung-item {
+    padding-top: 0.9rem;
+    border-top: 1px solid var(--border-timber);
+  }
+
+  .rung-item:first-child {
+    padding-top: 0;
+    border-top: none;
+  }
+
+  .rung-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 0.3rem;
+  }
+
+  .rung-name-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+  }
+
+  .rung-tag {
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    color: var(--ink-muted);
+  }
+
+  .rung-name {
+    font-size: 0.92rem;
+    font-weight: 600;
+    color: var(--ink-primary);
+  }
+
+  .rung-status {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    padding: 0.16rem 0.5rem;
+    border-radius: var(--radius-pill);
+  }
+
+  .rung-status.shipped {
+    background: rgba(74, 222, 128, 0.14);
+    color: var(--signal-green);
+    border: 1px solid rgba(74, 222, 128, 0.32);
+  }
+
+  .rung-status.planned {
+    background: rgba(132, 147, 181, 0.14);
+    color: var(--ink-secondary);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .rung-desc {
+    margin: 0;
+    color: var(--ink-secondary);
+    font-size: 0.89rem;
+  }
+
+  /* Setup & Roadmap */
+  .setup-steps {
+    list-style: none;
+    padding: 0;
+    margin: 0 0 2.5rem;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.15rem;
+  }
+
+  .setup-step {
+    background: var(--bg-rail-slot);
+    border: 1px solid var(--border-timber);
+    border-radius: var(--radius-md);
+    padding: 1.2rem 1.3rem;
+  }
+
+  .step-cmd {
+    display: inline-block;
+    font-size: 0.92rem;
+    font-weight: 600;
+    color: var(--lantern-bright);
+    margin-bottom: 0.5rem;
+  }
+
+  .setup-step p {
+    margin: 0;
+    color: var(--ink-secondary);
+    font-size: 0.91rem;
+  }
+
+  .setup-step p code {
+    color: var(--ink-primary);
+    font-size: 0.86em;
+  }
+
+  .roadmap-phases {
+    display: grid;
+    gap: 0.75rem;
+    margin-bottom: 2.5rem;
+  }
+
+  .phase-row {
+    display: grid;
+    grid-template-columns: 112px 104px minmax(0, 1fr);
+    gap: 1rem;
+    align-items: baseline;
+    padding: 1rem 1.25rem;
+    background: var(--bg-timber);
+    border: 1px solid var(--border-timber);
+    border-radius: var(--radius-md);
+  }
+
+  .phase-label {
+    font-family: var(--font-mono);
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: var(--ink-primary);
+  }
+
+  .phase-state {
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    color: var(--lantern-bright);
+  }
+
+  .phase-row.done .phase-state {
+    color: var(--signal-green);
+  }
+
+  .phase-row.upcoming .phase-state {
+    color: var(--ink-muted);
+  }
+
+  .phase-row p {
+    margin: 0;
+    color: var(--ink-secondary);
+    font-size: 0.92rem;
+  }
+
+  .phase-row code {
+    color: var(--ink-primary);
+    font-size: 0.86em;
+  }
+
+  .agent-callout {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.5rem;
+    flex-wrap: wrap;
+    padding: 1.5rem 1.75rem;
+    background: linear-gradient(90deg, rgba(27, 21, 18, 0.95) 0%, rgba(19, 27, 58, 0.92) 100%);
+    border: 1px solid var(--border-brass);
+    border-radius: var(--radius-lg);
+  }
+
+  .agent-callout h3 {
+    font-size: 1.18rem;
+    margin-bottom: 0.35rem;
+  }
+
+  .agent-callout p {
+    margin: 0;
+    color: var(--ink-secondary);
+    font-size: 0.93rem;
+    max-width: 58ch;
+  }
+
+  .agent-callout code {
+    color: var(--lantern-bright);
+    font-size: 0.88em;
+  }
+
+  .agent-links {
+    display: flex;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+  }
+
+  .agent-pill {
+    font-family: var(--font-mono);
+    font-size: 0.84rem;
+    padding: 0.5rem 0.85rem;
+    border-radius: var(--radius-sm);
+    background: var(--bg-rail-slot);
+    border: 1px solid var(--border-timber);
+    color: var(--ink-primary);
+    text-decoration: none;
+  }
+
+  .agent-pill:hover {
+    border-color: var(--lantern);
+    color: var(--lantern-bright);
+  }
+
+  @media (max-width: 980px) {
+    .rail-stations {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .brass-connector {
+      display: none;
+    }
+
+    .flows-layout,
+    .arch-grid {
+      grid-template-columns: 1fr;
+    }
+
+    .conductor-aside {
+      position: static;
+      max-width: 360px;
+    }
+  }
+
+  @media (max-width: 680px) {
+    .rail-stations {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .flow-row,
+    .phase-row,
+    .setup-steps {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
