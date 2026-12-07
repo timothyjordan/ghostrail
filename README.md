@@ -36,9 +36,9 @@ combinations that quietly do nothing), see [how a tick works](docs/ticks.md).
 `ghostrail.toml` is the whole factory: one file, one table per adapter seam.
 Every key below is read and validated in
 [`src/config/load.ts`](./src/config/load.ts); the defaults come from
-[`src/config/schema.ts`](./src/config/schema.ts) — this table is checked
+[`src/config/schema.ts`](./src/config/schema.ts): this table is checked
 against that code, not against the illustrative templates under
-[`templates/`](./templates) or [`examples/`](./examples), which drift.
+[`templates/`](./templates), which drift.
 
 A few things apply across every table, worth knowing before you read them:
 

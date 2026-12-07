@@ -254,7 +254,7 @@ export const COMMANDS: readonly CommandHelp[] = [
     usage: "ghostrail config --effective [options]",
     options: [
       "  -c, --config <path>   Path to ghostrail.toml (default: ghostrail.toml)",
-      "  -r, --repo <path>     Target repository (default: current directory)",
+      "  -C, --repo <path>     Target repository (default: current directory)",
       "      --effective       Show the merged effective config and layer provenance",
       "      --json            Machine-readable JSON output",
     ],

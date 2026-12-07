@@ -9,7 +9,7 @@ import { SOURCE_KINDS, parseConfig } from "../../src/config/index.js";
  *
  * These tests drive that rule from the spec: build an otherwise-valid config
  * (structure mirrored from the shipped `ghostrail.toml` and
- * `examples/*.ghostrail.toml`) and vary only `kind` and the presence/value of
+ * `templates/<name>/ghostrail.toml`) and vary only `kind` and the presence/value of
  * `team`.
  */
 
