@@ -1,9 +1,11 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 
-const DIST_DIR = path.resolve(process.cwd(), "website/dist");
+const WEBSITE_DIR = path.resolve(process.cwd(), "website");
+const DIST_DIR = path.join(WEBSITE_DIR, "dist");
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -21,6 +23,13 @@ let server: http.Server;
 let baseUrl: string;
 
 test.beforeAll(async () => {
+  test.setTimeout(120_000);
+  if (!fs.existsSync(path.join(DIST_DIR, "index.html"))) {
+    execFileSync("pnpm", ["--dir", WEBSITE_DIR, "install", "--frozen-lockfile"], {
+      stdio: "inherit",
+    });
+    execFileSync("pnpm", ["--dir", WEBSITE_DIR, "build"], { stdio: "inherit" });
+  }
   server = http.createServer((req, res) => {
     const urlPath = (req.url ?? "/").split("?")[0] ?? "/";
     let filePath = path.join(DIST_DIR, urlPath);
