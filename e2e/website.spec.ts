@@ -51,7 +51,7 @@ test.afterAll(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
-test("landing page renders Perimeter Trestle Express, animated train, and interactive controls", async ({
+test("landing page renders Lantern Signal Station, animated viaduct train, brass ticket, and interactive controls", async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -59,27 +59,35 @@ test("landing page renders Perimeter Trestle Express, animated train, and intera
 
   await page.goto(`${baseUrl}/`);
   await expect(page.getByRole("heading", { level: 1 })).toContainText(
-    "One light left on, on rails that hold.",
+    "Ghostrail: Software Factory on Rails.",
   );
 
-  // Perimeter train sprite and pause toggle
-  const trainRunner = page.locator("#ghost-train-runner");
+  // Brass railway ticket CTA
+  const ticketBtn = page.locator("#copy-ticket-btn");
+  await expect(ticketBtn).toBeVisible();
+  await expect(ticketBtn).toContainText("npx ghostrail install");
+
+  // Animated 3D viaduct train and pause/resume toggle
+  const trainRunner = page.locator("#viaduct-train-runner");
   await expect(trainRunner).toBeVisible();
   await expect(trainRunner).toHaveAttribute("data-running", "true");
 
-  const toggleBtn = page.getByRole("button", { name: "Pause train" });
-  await toggleBtn.click();
+  await page.getByRole("button", { name: "Pause train" }).click();
   await expect(trainRunner).toHaveAttribute("data-running", "false");
   await expect(page.getByRole("button", { name: "Resume train" })).toBeVisible();
 
-  // Interactive 6-stage loop station rail
-  await page.getByRole("tab", { name: /Open PR/i }).click();
-  await expect(page.locator("#panel-open-pr")).toBeVisible();
-  await expect(page.locator("#panel-open-pr")).toContainText("Never auto-merges");
+  // Station Timetable core flows
+  await expect(page.getByText("Station Timetable")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "ghostrail run" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "ghostrail respond" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "ghostrail board" })).toBeVisible();
 
   // Interactive ghostrail.toml template switcher
   await page.getByRole("tab", { name: "Content factory" }).click();
   await expect(page.locator("#toml-code-view")).toContainText('name = "draft-queue"');
+
+  // Setup roadmap section
+  await expect(page.locator("#roadmap")).toContainText("Phase 0");
 
   expect(errors).toEqual([]);
 });
