@@ -185,6 +185,20 @@ describe("fork-safety guard (TJ-2140)", () => {
     expect(res.safe).toBe(true);
   });
 
+  it("allows an SSH host alias or alternate host when owner/repo slug matches committed factory.source", () => {
+    const resAlias = checkForkSafety({
+      repoToml: BASE_REPO_TOML,
+      originUrl: "git@github-alias:upstream/demo.git",
+    });
+    expect(resAlias.safe).toBe(true);
+
+    const resAltPort = checkForkSafety({
+      repoToml: BASE_REPO_TOML,
+      originUrl: "ssh://git@ssh.github.com:443/upstream/demo.git",
+    });
+    expect(resAltPort.safe).toBe(true);
+  });
+
   it("allows a non-fork checkout whose [source].repo points at a separate issues tracker repo", () => {
     const separateTrackerToml = [
       "[factory]",

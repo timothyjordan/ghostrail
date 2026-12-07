@@ -23,8 +23,7 @@ import {
   loadLayeredConfigForRepo,
   resolveEffectiveConfig,
 } from "../config/index.js";
-import { parseConfig, parseMergedConfig, parseTomlTable } from "../config/load.js";
-import type { ConfigError } from "../config/result.js";
+import { parseConfig, parseTomlTable } from "../config/load.js";
 import type { GhostrailConfig, TelemetryProjectConfig } from "../config/schema.js";
 import {
   type DashboardDeps,
@@ -1400,14 +1399,9 @@ function ghostrailExecPath(): string {
 }
 
 /** A ghostrail's configured agent timeout, for the unit's stop timeout. */
-async function agentTimeoutMs(repo: string): Promise<number> {
-  const configPath = await resolveConfigPath(repo);
-  const raw = configPath === undefined ? undefined : await readIfPresent(configPath);
-  if (raw !== undefined) {
-    const parsed = parseConfig(raw);
-    if (parsed.ok) return parsed.value.guardrails.timeoutMs;
-  }
-  return 30 * 60_000;
+async function agentTimeoutMs(repo: string, env: CommandEnv = process.env): Promise<number> {
+  const config = await configAt(repo, env);
+  return config?.guardrails.timeoutMs ?? 30 * 60_000;
 }
 
 /** Flags shared by start/stop/status: which ghostrails to act on. */
@@ -1642,7 +1636,7 @@ export async function cmdStart(
     }
     // Said here as well as at run time: this is where someone configures a
     // ghostrail, and the moment they can still change their mind cheaply.
-    const startConfig = await configAt(entry.path);
+    const startConfig = await configAt(entry.path, env);
     const startAdvice = startConfig === undefined ? undefined : concurrencyAdvice(startConfig);
     if (startAdvice !== undefined) streams.err(`  note     ${entry.name}: ${startAdvice}\n`);
     const spec: UnitSpec = {
@@ -1651,7 +1645,7 @@ export async function cmdStart(
       path: entry.path,
       exec: ghostrailExecPath(),
       interval: flags.interval,
-      stopTimeoutSec: stopTimeoutSeconds(await agentTimeoutMs(entry.path)),
+      stopTimeoutSec: stopTimeoutSeconds(await agentTimeoutMs(entry.path, env)),
       // Captured here, from the shell that ran `start`, because this is the
       // only moment ghostrail sees the operator's environment. The service
       // itself only ever sees the manager's.

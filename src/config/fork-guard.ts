@@ -90,11 +90,13 @@ export function checkForkSafety(options: ForkSafetyOptions): ForkSafetyResult {
   if (committedFactorySource !== undefined) {
     const upstreamCanonical = canonicalRepoId(committedFactorySource);
     const parsedUpstreamSlug = parseRepoSlug(committedFactorySource)?.toLowerCase();
-    if (
-      upstreamCanonical !== undefined &&
-      originCanonical !== undefined &&
-      upstreamCanonical !== originCanonical
-    ) {
+    const isMismatch =
+      parsedUpstreamSlug !== undefined && originSlug !== undefined
+        ? parsedUpstreamSlug !== originSlug
+        : upstreamCanonical !== undefined &&
+          originCanonical !== undefined &&
+          upstreamCanonical !== originCanonical;
+    if (isMismatch) {
       isForkByFactorySource = true;
       upstreamSlug = parsedUpstreamSlug ?? upstreamCanonical;
       if (!hasKey(deployFactory, "source")) {
