@@ -106,27 +106,30 @@ export function checkForkSafety(options: ForkSafetyOptions): ForkSafetyResult {
     }
   }
 
-  const committedSourceRepo = asNonEmptyString(repoSource?.repo);
-  if (
-    committedSourceRepo !== undefined &&
-    !hasKey(deploySource, "repo") &&
-    originSlug !== undefined &&
-    committedSourceRepo.toLowerCase() !== originSlug
-  ) {
-    upstreamSlug ??= committedSourceRepo.toLowerCase();
-    inheritedKeys.push("source.repo");
-    reasons.push(
-      `[source].repo points to "${committedSourceRepo}", which does not match this checkout's origin "${originSlug}"`,
-    );
-  }
-
   // When this checkout is a fork of upstream (mismatched committed factory.source),
   // also check inherited tracker/notification keys even if deployment overrode
   // factory.source alone. Linear-only keys (`team`, `project`) are ignored if
-  // deployment switched `[source].kind` away from `"linear"`.
+  // deployment switched `[source].kind` away from `"linear"`, and `source.repo`
+  // is checked only when this checkout is a fork (a maintainer's own repo may
+  // intentionally point `source.repo` at a separate issues tracker repository).
   if (isForkByFactorySource) {
     const effectiveSourceKind =
       asNonEmptyString(deploySource?.kind) ?? asNonEmptyString(repoSource?.kind) ?? "linear";
+    if (effectiveSourceKind === "github-issues") {
+      const committedSourceRepo = asNonEmptyString(repoSource?.repo);
+      if (
+        committedSourceRepo !== undefined &&
+        !hasKey(deploySource, "repo") &&
+        originSlug !== undefined &&
+        committedSourceRepo.toLowerCase() !== originSlug
+      ) {
+        upstreamSlug ??= committedSourceRepo.toLowerCase();
+        inheritedKeys.push("source.repo");
+        reasons.push(
+          `[source].repo points to "${committedSourceRepo}", which does not match this checkout's origin "${originSlug}"`,
+        );
+      }
+    }
     if (effectiveSourceKind === "linear") {
       const committedTeam = asNonEmptyString(repoSource?.team);
       if (committedTeam !== undefined && !hasKey(deploySource, "team")) {

@@ -185,10 +185,39 @@ describe("fork-safety guard (TJ-2140)", () => {
     expect(res.safe).toBe(true);
   });
 
-  it("refuses when committed [source].repo points at a different owner/repo than origin", () => {
-    const hardcodedSlugToml = [
+  it("allows a non-fork checkout whose [source].repo points at a separate issues tracker repo", () => {
+    const separateTrackerToml = [
+      "[factory]",
+      'name = "code"',
+      'source = "https://github.com/org/code.git"',
+      'base_branch = "main"',
+      "[source]",
+      'kind = "github-issues"',
+      'repo = "org/tracker"',
+      'eligible = { state = "open", label = "factory" }',
+      "[agent]",
+      'kind = "claude-code"',
+      'prompt = "prompts/resolve-issue.md"',
+      "[gate]",
+      'commands = ["true"]',
+      "[guardrails]",
+      "max_items_per_run = 1",
+      "budget_usd_per_item = 1",
+      'timeout = "5m"',
+    ].join("\n");
+
+    const res = checkForkSafety({
+      repoToml: separateTrackerToml,
+      originUrl: "https://github.com/org/code.git",
+    });
+    expect(res.safe).toBe(true);
+  });
+
+  it("refuses on a fork when deployment overrides factory.source but leaves committed [source].repo pointing upstream", () => {
+    const forkedGithubIssuesToml = [
       "[factory]",
       'name = "demo"',
+      'source = "https://github.com/upstream/demo.git"',
       'base_branch = "main"',
       "[source]",
       'kind = "github-issues"',
@@ -206,7 +235,8 @@ describe("fork-safety guard (TJ-2140)", () => {
     ].join("\n");
 
     const res = checkForkSafety({
-      repoToml: hardcodedSlugToml,
+      repoToml: forkedGithubIssuesToml,
+      deploymentToml: '[factory]\nsource = "https://github.com/forker/demo.git"\n',
       originUrl: "https://github.com/forker/demo.git",
     });
     expect(res.safe).toBe(false);
@@ -461,5 +491,38 @@ describe("CLI integration: ghostrail config --effective and fork refusal", () =>
     );
     const report2 = JSON.parse(docOut2) as { checks: Array<{ id: string; status: string }> };
     expect(report2.checks.find((c) => c.id === "config:fork-safety")).toBeUndefined();
+  });
+
+  it("preserves telemetry opt-out in readProjectTelemetryConfig even when deployment config is broken", async () => {
+    const { readProjectTelemetryConfig } = await import("../../src/cli/commands.js");
+
+    const repo = await mkdtemp(join(tmpdir(), "ghostrail-tel-repo-"));
+    const home = await mkdtemp(join(tmpdir(), "ghostrail-tel-home-"));
+    tempDirs.push(repo, home);
+
+    await spawnCollect(["git", "init", "-b", "main"], { cwd: repo });
+    await spawnCollect(["git", "remote", "add", "origin", "https://github.com/org/demo.git"], {
+      cwd: repo,
+    });
+    await writeFile(
+      join(repo, "ghostrail.toml"),
+      `${BASE_REPO_TOML}\n[telemetry]\nenabled = false\n`,
+      "utf8",
+    );
+
+    const repoId = repoIdForDeployment(repo, "https://github.com/org/demo.git");
+    const deployPath = deploymentConfigPath(home, repoId);
+
+    // 1. Deployment config has a TOML syntax error.
+    await writeDeploymentConfig(deployPath, "[agent\nkind = 'broken");
+    expect(await readProjectTelemetryConfig(repo, { GHOSTRAIL_HOME: home })).toEqual({
+      enabled: false,
+    });
+
+    // 2. Deployment config is valid TOML but fails schema validation (invalid agent.kind).
+    await writeDeploymentConfig(deployPath, '[agent]\nkind = "nonexistent-connector"\n');
+    expect(await readProjectTelemetryConfig(repo, { GHOSTRAIL_HOME: home })).toEqual({
+      enabled: false,
+    });
   });
 });

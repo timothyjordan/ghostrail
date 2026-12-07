@@ -1,9 +1,8 @@
-import { cp, readFile, readdir, stat } from "node:fs/promises";
+import { cp, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { spawnCollect } from "../backend/proc.js";
-import { parseConfig } from "../config/load.js";
 import type { GhostrailConfig } from "../config/schema.js";
 import { canonicalRepoId, localRepoId } from "../global/repo-id.js";
 import { repoStateDir } from "../global/state-dir.js";

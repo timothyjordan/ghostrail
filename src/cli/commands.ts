@@ -23,7 +23,7 @@ import {
   loadLayeredConfigForRepo,
   resolveEffectiveConfig,
 } from "../config/index.js";
-import { parseConfig, parseMergedConfig } from "../config/load.js";
+import { parseConfig, parseMergedConfig, parseTomlTable } from "../config/load.js";
 import type { ConfigError } from "../config/result.js";
 import type { GhostrailConfig, TelemetryProjectConfig } from "../config/schema.js";
 import {
@@ -3513,8 +3513,10 @@ export async function cmdDoctor(
 /**
  * Best-effort read of `[telemetry]` from a repository's `ghostrail.toml` (or
  * `.ghostrail-config` greenroom pointer) layered with global settings and
- * per-repo deployment overrides. Returns undefined if no config exists or
- * cannot be parsed.
+ * per-repo deployment overrides.
+ *
+ * Most-restrictive-wins (`enabled = false` in any parseable layer disables
+ * telemetry even if another layer has a TOML syntax or schema error).
  */
 export async function readProjectTelemetryConfig(
   repoPath: string,
@@ -3523,7 +3525,24 @@ export async function readProjectTelemetryConfig(
   const configPath = await resolveConfigPath(repoPath);
   if (configPath === undefined) return undefined;
   const layered = await loadLayeredConfigForRepo({ repoPath, configPath, env });
-  return layered.parsed.ok ? layered.parsed.value.telemetry : undefined;
+  if (layered.parsed.ok) return layered.parsed.value.telemetry;
+
+  let sawTrue = false;
+  for (const [raw, label] of [
+    [layered.globalToml, "global settings"],
+    [layered.repoToml, "config"],
+    [layered.deploymentToml, "deployment config"],
+  ] as const) {
+    if (raw === undefined) continue;
+    const table = parseTomlTable(raw, label);
+    if (!table.ok) continue;
+    const telemetry = table.value.telemetry;
+    if (typeof telemetry !== "object" || telemetry === null || Array.isArray(telemetry)) continue;
+    const enabled = (telemetry as Record<string, unknown>).enabled;
+    if (enabled === false) return { enabled: false };
+    if (enabled === true) sawTrue = true;
+  }
+  return sawTrue ? { enabled: true } : undefined;
 }
 
 /**
