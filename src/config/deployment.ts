@@ -1,8 +1,11 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { spawnCollect } from "../backend/proc.js";
 import { canonicalRepoId, localRepoId, repoKey } from "../global/repo-id.js";
+import { type GlobalEnv, GlobalStore, resolveGlobalDir } from "../global/store.js";
 import { parseMergedConfig, parseTomlTable } from "./load.js";
-import { type Result, ok } from "./result.js";
+import { type Result, err, ok } from "./result.js";
 import type { GhostrailConfig } from "./schema.js";
 
 /** Which configuration layer supplied an effective value. */
@@ -34,6 +37,14 @@ export function repoIdForDeployment(repoPath: string, originUrl?: string): strin
   return remoteId ?? localRepoId(repoPath);
 }
 
+/** Read `git remote get-url origin` for `repoPath`, or undefined when unavailable. */
+export async function readOriginUrl(repoPath: string): Promise<string | undefined> {
+  const res = await spawnCollect(["git", "-C", repoPath, "remote", "get-url", "origin"]);
+  if (res.exitCode !== 0) return undefined;
+  const trimmed = res.stdout.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 /** Read a repo's deployment config file, returning undefined when absent. */
 export async function readDeploymentConfig(path: string): Promise<string | undefined> {
   try {
@@ -48,6 +59,94 @@ export async function readDeploymentConfig(path: string): Promise<string | undef
 export async function writeDeploymentConfig(path: string, content: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, content, "utf8");
+}
+
+export interface LayeredRepoConfig {
+  parsed: Result<GhostrailConfig>;
+  globalDir: string;
+  globalStore: GlobalStore;
+  repoToml?: string;
+  globalToml?: string;
+  globalPath?: string;
+  deploymentToml?: string;
+  deploymentPath: string;
+  originUrl?: string;
+}
+
+/**
+ * Single shared 3-layer config loader used across `run`, `watch`, `triage`,
+ * `respond`, `release`, `config --effective`, `doctor`, `board`, `status`, and
+ * telemetry so every surface resolves the exact same effective config and state
+ * directory.
+ */
+export async function loadLayeredConfigForRepo(options: {
+  repoPath: string;
+  configPath: string;
+  env?: GlobalEnv & { HOME?: string };
+  home?: string;
+}): Promise<LayeredRepoConfig> {
+  const env = options.env ?? {};
+  const home = options.home ?? env.HOME ?? homedir();
+  const globalDir = resolveGlobalDir(
+    { GHOSTRAIL_HOME: env.GHOSTRAIL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
+    home,
+  );
+  const globalStore = new GlobalStore(globalDir);
+  const originUrl = await readOriginUrl(options.repoPath);
+  const deploymentPath = deploymentConfigPath(
+    globalDir,
+    repoIdForDeployment(options.repoPath, originUrl),
+  );
+
+  let repoToml: string;
+  try {
+    repoToml = await readFile(options.configPath, "utf8");
+  } catch {
+    return {
+      parsed: err([{ path: "", message: `cannot read config file: ${options.configPath}` }]),
+      globalDir,
+      globalStore,
+      deploymentPath,
+      ...(originUrl === undefined ? {} : { originUrl }),
+    };
+  }
+
+  const globalToml = await globalStore.readSettings();
+  let deploymentToml: string | undefined;
+  try {
+    deploymentToml = await readDeploymentConfig(deploymentPath);
+  } catch (error) {
+    return {
+      parsed: err([
+        {
+          path: "",
+          message: `cannot read deployment config ${deploymentPath}: ${error instanceof Error ? error.message : String(error)}`,
+        },
+      ]),
+      globalDir,
+      globalStore,
+      repoToml,
+      deploymentPath,
+      ...(globalToml === undefined
+        ? {}
+        : { globalToml, globalPath: join(globalDir, "settings.toml") }),
+      ...(originUrl === undefined ? {} : { originUrl }),
+    };
+  }
+
+  const parsed = parseMergedConfig(repoToml, globalToml, deploymentToml);
+  return {
+    parsed,
+    globalDir,
+    globalStore,
+    repoToml,
+    deploymentPath,
+    ...(globalToml === undefined
+      ? {}
+      : { globalToml, globalPath: join(globalDir, "settings.toml") }),
+    ...(deploymentToml === undefined ? {} : { deploymentToml }),
+    ...(originUrl === undefined ? {} : { originUrl }),
+  };
 }
 
 function isPlainTable(value: unknown): value is Record<string, unknown> {

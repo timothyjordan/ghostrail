@@ -2,10 +2,13 @@ export { parseDuration } from "./duration.js";
 export {
   type ConfigLayer,
   type EffectiveConfig,
+  type LayeredRepoConfig,
   type ResolveEffectiveOptions,
   deploymentConfigPath,
   formatEffectiveConfig,
+  loadLayeredConfigForRepo,
   readDeploymentConfig,
+  readOriginUrl,
   repoIdForDeployment,
   resolveEffectiveConfig,
   writeDeploymentConfig,

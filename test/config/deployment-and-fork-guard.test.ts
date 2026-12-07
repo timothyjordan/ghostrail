@@ -381,4 +381,85 @@ describe("CLI integration: ghostrail config --effective and fork refusal", () =>
       expect(formatted).toContain("telemetry.enabled = false  # repo");
     }
   });
+
+  it("resolves identical resolveStateDir and stateDirFor under a deployment factory.source override, and reports fork-safety in cmdDoctor", async () => {
+    const { cmdDoctor } = await import("../../src/cli/commands.js");
+    const { resolveStateDir, stateDirFor } = await import("../../src/factory/state.js");
+    const { loadLayeredConfigForRepo } = await import("../../src/config/index.js");
+
+    const repo = await mkdtemp(join(tmpdir(), "ghostrail-cfg-doc-"));
+    const home = await mkdtemp(join(tmpdir(), "ghostrail-cfg-doc-home-"));
+    tempDirs.push(repo, home);
+
+    await spawnCollect(["git", "init", "-b", "main"], { cwd: repo });
+    await spawnCollect(["git", "remote", "add", "origin", "https://github.com/forker/demo.git"], {
+      cwd: repo,
+    });
+    await writeFile(join(repo, "ghostrail.toml"), BASE_REPO_TOML, "utf8");
+    const env = { GHOSTRAIL_HOME: home };
+
+    // 1. Unconfigured fork: doctor reports config:fork-safety failure.
+    let docOut1 = "";
+    const docCode1 = await cmdDoctor(
+      ["--repo", repo, "--quick", "--json"],
+      {
+        out: (t) => {
+          docOut1 += t;
+        },
+        err: () => {},
+      },
+      env,
+    );
+    expect(docCode1).toBe(1);
+    const report1 = JSON.parse(docOut1) as { checks: Array<{ id: string; status: string }> };
+    expect(report1.checks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "config:fork-safety", status: "fail" }),
+      ]),
+    );
+
+    // 2. Write deployment override pointing factory.source at the fork and switching source to github-issues.
+    const repoId = repoIdForDeployment(repo, "https://github.com/forker/demo.git");
+    const deployPath = deploymentConfigPath(home, repoId);
+    await writeDeploymentConfig(
+      deployPath,
+      [
+        "[factory]",
+        'source = "https://github.com/forker/demo.git"',
+        "[source]",
+        'kind = "github-issues"',
+        'repo = "forker/demo"',
+        "[review]",
+        'notify_assignee = "forker"',
+      ].join("\n"),
+    );
+
+    // resolveStateDir (board/status) must match stateDirFor (run/watch) using the fork's identity.
+    const layered = await loadLayeredConfigForRepo({
+      repoPath: repo,
+      configPath: join(repo, "ghostrail.toml"),
+      env,
+    });
+    expect(layered.parsed.ok).toBe(true);
+    if (!layered.parsed.ok) return;
+    const runState = await stateDirFor(repo, layered.parsed.value, env);
+    const boardStateDir = await resolveStateDir(repo, env);
+    expect(boardStateDir).toBe(runState.dir);
+    expect(boardStateDir).toContain("forker-demo");
+
+    // Doctor no longer fails config:fork-safety once the deployment override is in place.
+    let docOut2 = "";
+    await cmdDoctor(
+      ["--repo", repo, "--quick", "--json"],
+      {
+        out: (t) => {
+          docOut2 += t;
+        },
+        err: () => {},
+      },
+      env,
+    );
+    const report2 = JSON.parse(docOut2) as { checks: Array<{ id: string; status: string }> };
+    expect(report2.checks.find((c) => c.id === "config:fork-safety")).toBeUndefined();
+  });
 });
