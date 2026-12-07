@@ -75,10 +75,10 @@ const { version } = Astro.props;
         stroke-width="3.2"
       />
 
-      <!-- Center motion guide path (counter-clockwise starting bottom-left) -->
+      <!-- Outer rail motion guide path (counter-clockwise starting bottom-left) -->
       <path
         id="train-loop-path"
-        d="M 190 718 H 1250 C 1348 718 1398 668 1398 570 V 190 C 1398 92 1348 42 1250 42 H 190 C 92 42 42 92 42 190 V 570 C 42 668 92 718 190 718 Z"
+        d="M 190 728 H 1250 C 1354 728 1408 674 1408 570 V 190 C 1408 86 1354 32 1250 32 H 190 C 86 32 32 86 32 190 V 570 C 32 674 86 728 190 728 Z"
         fill="none"
         stroke="none"
       />
@@ -163,7 +163,10 @@ const { version } = Astro.props;
     });
   }
 
-  // Smooth perimeter wooden-trestle locomotive loop
+  // Smooth perimeter wooden-trestle locomotive loop:
+  // Pins the bottom contact point of the front big driving wheel (43.5% x, 98.2% y
+  // in the base left-facing sprite) directly onto the outer steel rail with continuous
+  // 360-degree tangent rotation (all wheels flush on straights, smooth inversion on top).
   const svg = document.getElementById("trestle-svg") as SVGSVGElement | null;
   const path = document.getElementById("train-loop-path") as SVGPathElement | null;
   const runner = document.getElementById("ghost-train-runner");
@@ -173,16 +176,17 @@ const { version } = Astro.props;
     const totalLength = path.getTotalLength();
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     let paused = reduceMotion;
-    // Start at iconic bottom-left position on the lower trestle
-    let progress = 0.045;
+    // Start on the bottom-left straight so all wheels sit cleanly on the outer rail at paint
+    let progress = 0.055;
     let lastTime = performance.now();
     const lapDurationMs = 28000;
 
     function placeTrain(p: number) {
       if (!svg || !path || !runner) return;
-      const dist = ((p % 1) + 1) % 1 * totalLength;
+      const dist = (((p % 1) + 1) % 1) * totalLength;
       const pt = path.getPointAtLength(dist);
-      const ahead = path.getPointAtLength((dist + 6) % totalLength);
+      const ahead = path.getPointAtLength((dist + 4) % totalLength);
+      const behind = path.getPointAtLength((dist - 4 + totalLength) % totalLength);
       const rect = svg.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
 
@@ -190,23 +194,16 @@ const { version } = Astro.props;
       const scaleY = rect.height / 760;
       const x = pt.x * scaleX;
       const y = pt.y * scaleY;
-      const dx = (ahead.x - pt.x) * scaleX;
-      const dy = (ahead.y - pt.y) * scaleY;
+      const dx = (ahead.x - behind.x) * scaleX;
+      const dy = (ahead.y - behind.y) * scaleY;
       const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
 
-      // Base sprite faces LEFT. Keep Ghost Conductor upright on both top and bottom rails:
-      // when moving right (dx >= 0), mirror horizontally and rotate by angleDeg;
-      // when moving left (dx < 0), keep unmirrored and rotate by angleDeg - 180.
-      let transform: string;
-      if (dx >= 0) {
-        transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -62%) rotate(${angleDeg.toFixed(1)}deg) scaleX(-1)`;
-      } else {
-        let adjusted = angleDeg - 180;
-        if (adjusted < -180) adjusted += 360;
-        if (adjusted > 180) adjusted -= 360;
-        transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -62%) rotate(${adjusted.toFixed(1)}deg)`;
-      }
-      runner.style.transform = transform;
+      // Transform order (applied right-to-left):
+      // 1. translate(-43.5%, -98.2%): move front big wheel bottom contact point to (0, 0)
+      // 2. scaleX(-1): mirror left-facing sprite so nose leads along +X (counter-clockwise)
+      // 3. rotate(angleDeg): align wheels with rail tangent around the contact point (0, 0)
+      // 4. translate3d(x, y, 0): place contact point directly onto the outer steel rail
+      runner.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) rotate(${angleDeg.toFixed(2)}deg) scaleX(-1) translate(-43.5%, -98.2%)`;
     }
 
     function updateToggleLabel() {
@@ -300,16 +297,17 @@ const { version } = Astro.props;
     top: 0;
     left: 0;
     width: clamp(132px, 14vw, 206px);
+    transform-origin: 0 0;
     will-change: transform;
     z-index: 12;
   }
 
   .train-glow {
     position: absolute;
-    left: -18px;
-    top: 44%;
-    width: 68px;
-    height: 38px;
+    left: -14px;
+    top: 60%;
+    width: 64px;
+    height: 36px;
     border-radius: 50%;
     background: radial-gradient(circle, rgba(255, 212, 112, 0.55) 0%, transparent 72%);
     filter: blur(4px);
