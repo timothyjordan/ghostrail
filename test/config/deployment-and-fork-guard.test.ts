@@ -539,4 +539,56 @@ describe("CLI integration: ghostrail config --effective and fork refusal", () =>
       enabled: false,
     });
   });
+
+  it("prints the expected deployment path as (not present) in cmdConfig --effective when no deployment file exists yet", async () => {
+    const repo = await mkdtemp(join(tmpdir(), "ghostrail-cfg-nodep-"));
+    const home = await mkdtemp(join(tmpdir(), "ghostrail-cfg-nodep-home-"));
+    tempDirs.push(repo, home);
+
+    await spawnCollect(["git", "init", "-b", "main"], { cwd: repo });
+    await spawnCollect(["git", "remote", "add", "origin", "https://github.com/upstream/demo.git"], {
+      cwd: repo,
+    });
+    await writeFile(join(repo, "ghostrail.toml"), BASE_REPO_TOML, "utf8");
+
+    const env = { GHOSTRAIL_HOME: home };
+    const expectedPath = deploymentConfigPath(
+      home,
+      repoIdForDeployment(repo, "https://github.com/upstream/demo.git"),
+    );
+
+    let textOut = "";
+    const textCode = await cmdConfig(
+      ["--effective", "--repo", repo],
+      {
+        out: (t) => {
+          textOut += t;
+        },
+        err: () => {},
+      },
+      env,
+      repo,
+    );
+    expect(textCode).toBe(0);
+    expect(textOut).toContain(`#   4. deployment: ${expectedPath} (not present)`);
+
+    let jsonOut = "";
+    const jsonCode = await cmdConfig(
+      ["--effective", "--json", "--repo", repo],
+      {
+        out: (t) => {
+          jsonOut += t;
+        },
+        err: () => {},
+      },
+      env,
+      repo,
+    );
+    expect(jsonCode).toBe(0);
+    const parsed = JSON.parse(jsonOut) as {
+      paths: { deployment?: string; deploymentExists?: boolean };
+    };
+    expect(parsed.paths.deployment).toBe(expectedPath);
+    expect(parsed.paths.deploymentExists).toBe(false);
+  });
 });

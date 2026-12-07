@@ -20,6 +20,7 @@ export interface EffectiveConfig {
     global?: string;
     repo: string;
     deployment?: string;
+    deploymentExists?: boolean;
   };
 }
 
@@ -223,7 +224,12 @@ export function resolveEffectiveConfig(options: ResolveEffectiveOptions): Result
     paths: {
       repo: options.repoPath,
       ...(options.globalPath === undefined ? {} : { global: options.globalPath }),
-      ...(options.deploymentPath === undefined ? {} : { deployment: options.deploymentPath }),
+      ...(options.deploymentPath === undefined
+        ? {}
+        : {
+            deployment: options.deploymentPath,
+            deploymentExists: options.deploymentToml !== undefined,
+          }),
     },
   });
 }
@@ -255,7 +261,13 @@ export function formatEffectiveConfig(effective: EffectiveConfig): string {
   lines.push("#   1. default (built-in)");
   lines.push(`#   2. global: ${effective.paths.global ?? "(none)"}`);
   lines.push(`#   3. repo: ${effective.paths.repo}`);
-  lines.push(`#   4. deployment: ${effective.paths.deployment ?? "(none)"}`);
+  const deploymentLine =
+    effective.paths.deployment === undefined
+      ? "(none)"
+      : effective.paths.deploymentExists === false
+        ? `${effective.paths.deployment} (not present)`
+        : effective.paths.deployment;
+  lines.push(`#   4. deployment: ${deploymentLine}`);
   lines.push("");
 
   const layerOf = (key: string): ConfigLayer => layerForKey(effective.sources, key);

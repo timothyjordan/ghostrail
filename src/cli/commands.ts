@@ -3819,7 +3819,7 @@ export async function cmdConfig(
     ...(loaded.globalToml === undefined ? {} : { globalToml: loaded.globalToml }),
     ...(loaded.globalPath === undefined ? {} : { globalPath: loaded.globalPath }),
     ...(loaded.deploymentToml === undefined ? {} : { deploymentToml: loaded.deploymentToml }),
-    ...(loaded.deploymentToml === undefined ? {} : { deploymentPath: loaded.deploymentPath }),
+    deploymentPath: loaded.deploymentPath,
   });
   if (!effective.ok) {
     for (const error of effective.errors) {
