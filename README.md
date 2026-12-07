@@ -522,6 +522,10 @@ per-version, so earlier versions stay unattested — it cannot be backfilled.
 
 Ghostrail collects minimal, anonymous CLI usage metrics (command names, adapter kinds, OS/Node version, and bucketed durations) via PostHog. No source code, prompts, file paths, repository names, issue content, error messages, or IP addresses are ever collected. Telemetry is disabled automatically in CI and honors `DO_NOT_TRACK=1`, `GHOSTRAIL_TELEMETRY=0`, `ghostrail telemetry disable`, and `[telemetry] enabled = false` in `ghostrail.toml`. See [docs/privacy.md](./docs/privacy.md) for the complete event list and privacy guarantees.
 
+## Contributing
+
+Contributions are welcome. Please read [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup, the Apache-2.0 open-core boundary, and the DCO `Signed-off-by` policy. To report a security issue privately, see [SECURITY.md](./SECURITY.md).
+
 ## License
 
-[Apache-2.0](./LICENSE).
+[Apache-2.0](./LICENSE) (see [NOTICE](./NOTICE)).

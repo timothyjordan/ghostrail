@@ -75,7 +75,7 @@ base_branch = "main"
 [source]                      # where work comes from
 kind = "linear"               # linear | github-issues | beads
 team = "TJ"                   # the Linear team key (required)
-project = "EchoTime"          # optional: scope to a Linear project
+project = "my-project"        # optional: scope to a Linear project
 # assignee: "unassigned" | "me" (the factory's bot user) | a user email/id.
 # Assigning issues to a dedicated bot user is the recommended enqueue signal.
 eligible = { state = "Todo", label = "factory", assignee = "unassigned" }
