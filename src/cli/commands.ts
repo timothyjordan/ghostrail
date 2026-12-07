@@ -16,8 +16,14 @@ import {
 import { createBoardServer, isLoopback, normalizeToken } from "../board/server.js";
 import { DEFAULT_CLAUDE_PINS, buildProposal, writeProfile } from "../claude-profile/index.js";
 import { parseDuration } from "../config/duration.js";
-import { parseConfig, parseMergedConfig } from "../config/load.js";
-import type { ConfigError } from "../config/result.js";
+import {
+  checkForkSafety,
+  formatEffectiveConfig,
+  formatForkSafetyError,
+  loadLayeredConfigForRepo,
+  resolveEffectiveConfig,
+} from "../config/index.js";
+import { parseConfig, parseTomlTable } from "../config/load.js";
 import type { GhostrailConfig, TelemetryProjectConfig } from "../config/schema.js";
 import {
   type DashboardDeps,
@@ -249,6 +255,13 @@ interface LoadedConfig {
    * specs/greenroom-compatibility.spec.md.
    */
   promptSourceDir?: string;
+  configPath: string;
+  repoToml: string;
+  globalToml?: string;
+  globalPath?: string;
+  deploymentToml?: string;
+  deploymentPath: string;
+  originUrl?: string;
 }
 
 /**
@@ -286,8 +299,9 @@ async function configPathForFlags(flags: CommandFlags): Promise<string> {
 }
 
 /**
- * Load the repo config layered over the global account settings, and resolve the
- * global store. Prints errors and returns undefined on failure.
+ * Load the repo config layered over the global account settings and under any
+ * per-repo deployment config (`~/.config/ghostrail/repos/<id>/config.toml`),
+ * and resolve the global store. Prints errors and returns undefined on failure.
  */
 async function loadConfig(
   flags: CommandFlags,
@@ -295,26 +309,14 @@ async function loadConfig(
   env: CommandEnv,
 ): Promise<LoadedConfig | undefined> {
   const configPath = await configPathForFlags(flags);
-  let repoToml: string;
-  try {
-    repoToml = await readFile(configPath, "utf8");
-  } catch {
-    streams.err(`cannot read config file: ${configPath}\n`);
-    return undefined;
-  }
-
-  const globalStore = new GlobalStore(
-    resolveGlobalDir(
-      { GHOSTRAIL_HOME: env.GHOSTRAIL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
-      homedir(),
-    ),
-  );
-  const globalToml = await globalStore.readSettings();
-
-  const parsed = parseMergedConfig(repoToml, globalToml);
-  if (!parsed.ok) {
-    for (const error of parsed.errors) {
-      streams.err(`config error at ${error.path || "(root)"}: ${error.message}\n`);
+  const layered = await loadLayeredConfigForRepo({ repoPath: flags.repo, configPath, env });
+  if (!layered.parsed.ok) {
+    for (const error of layered.parsed.errors) {
+      if (error.path === "" && error.message.startsWith("cannot read ")) {
+        streams.err(`${error.message}\n`);
+      } else {
+        streams.err(`config error at ${error.path || "(root)"}: ${error.message}\n`);
+      }
     }
     return undefined;
   }
@@ -324,8 +326,15 @@ async function loadConfig(
   const configDir = resolve(dirname(configPath));
   const promptSourceDir = configDir === resolve(flags.repo) ? undefined : configDir;
   return {
-    config: parsed.value,
-    globalStore,
+    config: layered.parsed.value,
+    globalStore: layered.globalStore,
+    configPath,
+    repoToml: layered.repoToml ?? "",
+    deploymentPath: layered.deploymentPath,
+    ...(layered.globalToml === undefined ? {} : { globalToml: layered.globalToml }),
+    ...(layered.globalPath === undefined ? {} : { globalPath: layered.globalPath }),
+    ...(layered.deploymentToml === undefined ? {} : { deploymentToml: layered.deploymentToml }),
+    ...(layered.originUrl === undefined ? {} : { originUrl: layered.originUrl }),
     ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
   };
 }
@@ -388,6 +397,19 @@ interface LoopSetup {
  */
 type LoggerFactory = (stateDir: string, secrets: readonly string[]) => Logger;
 
+function assertForkSafe(loaded: LoadedConfig, streams: CommandStreams): boolean {
+  const forkCheck = checkForkSafety({
+    repoToml: loaded.repoToml,
+    ...(loaded.deploymentToml === undefined ? {} : { deploymentToml: loaded.deploymentToml }),
+    ...(loaded.originUrl === undefined ? {} : { originUrl: loaded.originUrl }),
+  });
+  if (!forkCheck.safe) {
+    streams.err(`${formatForkSafetyError(forkCheck, loaded.deploymentPath)}\n`);
+    return false;
+  }
+  return true;
+}
+
 /**
  * Shared setup for the run/watch loops: apply secrets, load the merged config,
  * require the Linear key, and assemble the loop deps. Prints errors and returns
@@ -407,6 +429,7 @@ export async function prepareLoop(
   const secrets = await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return undefined;
+  if (!assertForkSafe(loaded, streams)) return undefined;
   const { config, globalStore, promptSourceDir } = loaded;
 
   const linearApiKey = env.LINEAR_API_KEY ?? "";
@@ -780,6 +803,7 @@ export async function cmdTriage(
   const secrets = await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return 1;
+  if (!assertForkSafe(loaded, streams)) return 1;
   const { config, globalStore, promptSourceDir } = loaded;
   if (config.triage === undefined) {
     streams.err("no [triage] section in the config; add one to use `ghostrail triage`\n");
@@ -844,6 +868,7 @@ export async function cmdRespond(
   const secrets = await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return 1;
+  if (!assertForkSafe(loaded, streams)) return 1;
   const { config, promptSourceDir } = loaded;
 
   const linearApiKey = env.LINEAR_API_KEY ?? "";
@@ -914,6 +939,7 @@ export async function cmdRelease(
   const secrets = await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return 1;
+  if (!assertForkSafe(loaded, streams)) return 1;
   const { config, promptSourceDir } = loaded;
   if (config.release === undefined) {
     streams.err("no [release] section in the config; add one to use `ghostrail release`\n");
@@ -1373,14 +1399,9 @@ function ghostrailExecPath(): string {
 }
 
 /** A ghostrail's configured agent timeout, for the unit's stop timeout. */
-async function agentTimeoutMs(repo: string): Promise<number> {
-  const configPath = await resolveConfigPath(repo);
-  const raw = configPath === undefined ? undefined : await readIfPresent(configPath);
-  if (raw !== undefined) {
-    const parsed = parseConfig(raw);
-    if (parsed.ok) return parsed.value.guardrails.timeoutMs;
-  }
-  return 30 * 60_000;
+async function agentTimeoutMs(repo: string, env: CommandEnv = process.env): Promise<number> {
+  const config = await configAt(repo, env);
+  return config?.guardrails.timeoutMs ?? 30 * 60_000;
 }
 
 /** Flags shared by start/stop/status: which ghostrails to act on. */
@@ -1615,7 +1636,7 @@ export async function cmdStart(
     }
     // Said here as well as at run time: this is where someone configures a
     // ghostrail, and the moment they can still change their mind cheaply.
-    const startConfig = await configAt(entry.path);
+    const startConfig = await configAt(entry.path, env);
     const startAdvice = startConfig === undefined ? undefined : concurrencyAdvice(startConfig);
     if (startAdvice !== undefined) streams.err(`  note     ${entry.name}: ${startAdvice}\n`);
     const spec: UnitSpec = {
@@ -1624,7 +1645,7 @@ export async function cmdStart(
       path: entry.path,
       exec: ghostrailExecPath(),
       interval: flags.interval,
-      stopTimeoutSec: stopTimeoutSeconds(await agentTimeoutMs(entry.path)),
+      stopTimeoutSec: stopTimeoutSeconds(await agentTimeoutMs(entry.path, env)),
       // Captured here, from the shell that ran `start`, because this is the
       // only moment ghostrail sees the operator's environment. The service
       // itself only ever sees the manager's.
@@ -2073,13 +2094,14 @@ async function resolveRepoId(path: string): Promise<string> {
  * still work against a repo whose config is mid-edit, falling back to keying on
  * the checkout's origin.
  */
-async function configAt(repo: string): Promise<GhostrailConfig | undefined> {
+async function configAt(
+  repo: string,
+  env: CommandEnv = process.env,
+): Promise<GhostrailConfig | undefined> {
   const configPath = await resolveConfigPath(repo);
   if (configPath === undefined) return undefined;
-  const raw = await readIfPresent(configPath);
-  if (raw === undefined) return undefined;
-  const parsed = parseConfig(raw);
-  return parsed.ok ? parsed.value : undefined;
+  const layered = await loadLayeredConfigForRepo({ repoPath: repo, configPath, env });
+  return layered.parsed.ok ? layered.parsed.value : undefined;
 }
 
 async function prepareState(
@@ -2664,7 +2686,7 @@ export async function cmdInit(
       quickDoctor: !fullDoctor,
     });
     const configPath = join(configRoot, "ghostrail.toml");
-    const parsedConfig = await loadDoctorConfig(configPath, env);
+    const parsedConfig = (await loadDoctorConfig(repo, configPath, env)).parsed;
     const report = await runDoctor({
       repoPath: repo,
       config: parsedConfig,
@@ -3399,18 +3421,8 @@ function parseDoctorFlags(argv: readonly string[], defaults: DoctorFlags): Docto
  * every other command, `doctor` has useful things to say even when config is
  * broken (credentials, the Claude profile, run history), so it never aborts.
  */
-async function loadDoctorConfig(
-  configPath: string,
-  env: CommandEnv,
-): Promise<{ ok: true; value: GhostrailConfig } | { ok: false; errors: ConfigError[] }> {
-  let repoToml: string;
-  try {
-    repoToml = await readFile(configPath, "utf8");
-  } catch {
-    return { ok: false, errors: [{ path: "", message: `cannot read config file: ${configPath}` }] };
-  }
-  const globalToml = await globalStoreFor(env).readSettings();
-  return parseMergedConfig(repoToml, globalToml);
+async function loadDoctorConfig(repoPath: string, configPath: string, env: CommandEnv) {
+  return loadLayeredConfigForRepo({ repoPath, configPath, env });
 }
 
 /**
@@ -3433,7 +3445,8 @@ export async function cmdDoctor(
 
   const secrets = await applySecrets(flags, env);
   const configPath = isAbsolute(flags.config) ? flags.config : join(flags.repo, flags.config);
-  const config = await loadDoctorConfig(configPath, env);
+  const layered = await loadDoctorConfig(flags.repo, configPath, env);
+  const config = layered.parsed;
 
   const claudeProfileDir = await resolveClaudeProfile(env);
   const state = await stateDirFor(flags.repo, config.ok ? config.value : undefined, env);
@@ -3451,6 +3464,23 @@ export async function cmdDoctor(
     },
     deps,
   );
+
+  if (layered.repoToml !== undefined) {
+    const forkCheck = checkForkSafety({
+      repoToml: layered.repoToml,
+      ...(layered.deploymentToml === undefined ? {} : { deploymentToml: layered.deploymentToml }),
+      ...(layered.originUrl === undefined ? {} : { originUrl: layered.originUrl }),
+    });
+    if (!forkCheck.safe) {
+      report.checks.push({
+        id: "config:fork-safety",
+        label: "Fork safety",
+        status: "fail",
+        detail: forkCheck.reasons.join("; "),
+        fix: formatForkSafetyError(forkCheck, layered.deploymentPath),
+      });
+    }
+  }
 
   const passCount = report.checks.filter((c) => c.status === "pass").length;
   const warnCount = report.checks.filter((c) => c.status === "warn").length;
@@ -3476,8 +3506,11 @@ export async function cmdDoctor(
 
 /**
  * Best-effort read of `[telemetry]` from a repository's `ghostrail.toml` (or
- * `.ghostrail-config` greenroom pointer). Returns undefined if no config
- * exists or cannot be parsed.
+ * `.ghostrail-config` greenroom pointer) layered with global settings and
+ * per-repo deployment overrides.
+ *
+ * Most-restrictive-wins (`enabled = false` in any parseable layer disables
+ * telemetry even if another layer has a TOML syntax or schema error).
  */
 export async function readProjectTelemetryConfig(
   repoPath: string,
@@ -3485,12 +3518,25 @@ export async function readProjectTelemetryConfig(
 ): Promise<TelemetryProjectConfig | undefined> {
   const configPath = await resolveConfigPath(repoPath);
   if (configPath === undefined) return undefined;
-  const repoToml = await readIfPresent(configPath);
-  if (repoToml === undefined) return undefined;
-  const globalStore = new GlobalStore(resolveGlobalDir(env, env.HOME ?? homedir()));
-  const globalToml = await globalStore.readSettings();
-  const parsed = parseMergedConfig(repoToml, globalToml);
-  return parsed.ok ? parsed.value.telemetry : undefined;
+  const layered = await loadLayeredConfigForRepo({ repoPath, configPath, env });
+  if (layered.parsed.ok) return layered.parsed.value.telemetry;
+
+  let sawTrue = false;
+  for (const [raw, label] of [
+    [layered.globalToml, "global settings"],
+    [layered.repoToml, "config"],
+    [layered.deploymentToml, "deployment config"],
+  ] as const) {
+    if (raw === undefined) continue;
+    const table = parseTomlTable(raw, label);
+    if (!table.ok) continue;
+    const telemetry = table.value.telemetry;
+    if (typeof telemetry !== "object" || telemetry === null || Array.isArray(telemetry)) continue;
+    const enabled = (telemetry as Record<string, unknown>).enabled;
+    if (enabled === false) return { enabled: false };
+    if (enabled === true) sawTrue = true;
+  }
+  return sawTrue ? { enabled: true } : undefined;
 }
 
 /**
@@ -3749,4 +3795,43 @@ export async function cmdPrune(
     streams.out(`${formatPruneReport(report)}\n`);
   }
   return report.errors.length > 0 ? 1 : 0;
+}
+
+/**
+ * `ghostrail config --effective [--json]`: print the resolved effective
+ * configuration across built-in defaults, global settings, committed
+ * `ghostrail.toml`, and per-repo deployment overrides, with per-key provenance.
+ */
+export async function cmdConfig(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  cwd = process.cwd(),
+): Promise<number> {
+  const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
+  const json = argv.includes("--json");
+  const loaded = await loadConfig(flags, streams, env);
+  if (loaded === undefined) return 1;
+
+  const effective = resolveEffectiveConfig({
+    repoToml: loaded.repoToml,
+    repoPath: loaded.configPath,
+    ...(loaded.globalToml === undefined ? {} : { globalToml: loaded.globalToml }),
+    ...(loaded.globalPath === undefined ? {} : { globalPath: loaded.globalPath }),
+    ...(loaded.deploymentToml === undefined ? {} : { deploymentToml: loaded.deploymentToml }),
+    deploymentPath: loaded.deploymentPath,
+  });
+  if (!effective.ok) {
+    for (const error of effective.errors) {
+      streams.err(`config error at ${error.path || "(root)"}: ${error.message}\n`);
+    }
+    return 1;
+  }
+
+  if (json) {
+    streams.out(`${JSON.stringify(effective.value, null, 2)}\n`);
+  } else {
+    streams.out(`${formatEffectiveConfig(effective.value)}\n`);
+  }
+  return 0;
 }

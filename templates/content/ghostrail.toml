@@ -1,6 +1,6 @@
-# content: the tjwrite/research shape. The agent writes a draft file, there
-# is no code gate, and the PR opens as a draft. Shared writing artifacts (voice,
-# formats) come from your global store.
+# content: a content and research drafting factory. The agent writes a draft
+# file, there is no code gate, and the PR opens as a draft. Shared writing
+# artifacts (voice, formats) come from your global store.
 
 # Shared artifacts staged into each run's workspace from the global store
 # (~/.config/ghostrail/artifacts/<name>.md). See `ghostrail artifacts`.
@@ -13,7 +13,7 @@ base_branch = "main"
 
 [source]
 kind = "linear"
-team = "TJ"                 # your Linear team key
+team = "ENG"                # your Linear team key
 eligible = { state = "Todo", label = "draft", assignee = "unassigned" }
 
 [agent]

@@ -8,8 +8,8 @@ base_branch = "main"          # default: "main"
 
 [source]                       # where work comes from
 kind = "linear"                # linear | github-issues | beads
-team = "TJ"                    # required for linear: its team key
-project = "echotime"
+team = "ENG"                   # required for linear: its team key
+project = "my-project"
 eligible = { state = "Todo", label = "factory", unassigned = true }
 
 [agent]                        # the inner loop; the agent only ever writes files

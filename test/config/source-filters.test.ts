@@ -5,7 +5,7 @@ import { parseConfig } from "../../src/config/index.js";
  * Options for {@link buildToml}. Each field toggles or sets one line of the
  * `[source]` table so a test can include/exclude `team`, `project`, and
  * `assignee` independently. The rest of the config is a fixed, valid baseline
- * modeled on the shipped `ghostrail.toml` / `examples/*.ghostrail.toml`.
+ * modeled on the shipped `ghostrail.toml` / `templates/<name>/ghostrail.toml`.
  */
 interface SourceOpts {
   /** Team value to emit. Ignored when `omitTeam` is true. Defaults to "TJ". */

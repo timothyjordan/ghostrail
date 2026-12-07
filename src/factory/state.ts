@@ -1,9 +1,8 @@
-import { cp, readFile, readdir, stat } from "node:fs/promises";
+import { cp, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { spawnCollect } from "../backend/proc.js";
-import { parseConfig } from "../config/load.js";
 import type { GhostrailConfig } from "../config/schema.js";
 import { canonicalRepoId, localRepoId } from "../global/repo-id.js";
 import { repoStateDir } from "../global/state-dir.js";
@@ -200,27 +199,33 @@ export async function resolveStateDir(
   env: GlobalEnv = process.env,
   home: string = homedir(),
 ): Promise<string> {
-  const memo = stateDirMemo.get(repoPath);
+  const memoKey = `${repoPath}\0${env.GHOSTRAIL_HOME ?? ""}\0${env.XDG_CONFIG_HOME ?? ""}\0${home}`;
+  const memo = stateDirMemo.get(memoKey);
   if (memo !== undefined) return memo;
-  const config = await configAt(repoPath);
+  const config = await configAt(repoPath, env, home);
   const { dir } = await stateDirFor(repoPath, config, env, home);
-  stateDirMemo.set(repoPath, dir);
+  stateDirMemo.set(memoKey, dir);
   return dir;
 }
 
 /**
- * A repo's parsed config, or undefined when it has none or it does not parse.
+ * A repo's parsed layered config (global < repo < deployment), or undefined
+ * when it has none or it does not parse.
  *
  * Best-effort: a surface that only reads state should still work against a repo
  * whose config is mid-edit, falling back to keying on the checkout's origin.
  */
-async function configAt(repoPath: string): Promise<GhostrailConfig | undefined> {
-  let raw: string;
-  try {
-    raw = await readFile(join(repoPath, "ghostrail.toml"), "utf8");
-  } catch {
-    return undefined;
-  }
-  const parsed = parseConfig(raw);
-  return parsed.ok ? parsed.value : undefined;
+async function configAt(
+  repoPath: string,
+  env: GlobalEnv,
+  home: string,
+): Promise<GhostrailConfig | undefined> {
+  const { loadLayeredConfigForRepo } = await import("../config/deployment.js");
+  const loaded = await loadLayeredConfigForRepo({
+    repoPath,
+    configPath: join(repoPath, "ghostrail.toml"),
+    env,
+    home,
+  });
+  return loaded.parsed.ok ? loaded.parsed.value : undefined;
 }
