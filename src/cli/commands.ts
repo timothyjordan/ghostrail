@@ -433,6 +433,19 @@ interface LoopSetup {
  */
 type LoggerFactory = (stateDir: string, secrets: readonly string[]) => Logger;
 
+function assertForkSafe(loaded: LoadedConfig, streams: CommandStreams): boolean {
+  const forkCheck = checkForkSafety({
+    repoToml: loaded.repoToml,
+    ...(loaded.deploymentToml === undefined ? {} : { deploymentToml: loaded.deploymentToml }),
+    ...(loaded.originUrl === undefined ? {} : { originUrl: loaded.originUrl }),
+  });
+  if (!forkCheck.safe) {
+    streams.err(`${formatForkSafetyError(forkCheck, loaded.deploymentPath)}\n`);
+    return false;
+  }
+  return true;
+}
+
 /**
  * Shared setup for the run/watch loops: apply secrets, load the merged config,
  * require the Linear key, and assemble the loop deps. Prints errors and returns
@@ -452,15 +465,7 @@ export async function prepareLoop(
   const secrets = await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return undefined;
-  const forkCheck = checkForkSafety({
-    repoToml: loaded.repoToml,
-    ...(loaded.deploymentToml === undefined ? {} : { deploymentToml: loaded.deploymentToml }),
-    ...(loaded.originUrl === undefined ? {} : { originUrl: loaded.originUrl }),
-  });
-  if (!forkCheck.safe) {
-    streams.err(`${formatForkSafetyError(forkCheck, loaded.deploymentPath)}\n`);
-    return undefined;
-  }
+  if (!assertForkSafe(loaded, streams)) return undefined;
   const { config, globalStore, promptSourceDir } = loaded;
 
   const linearApiKey = env.LINEAR_API_KEY ?? "";
@@ -834,6 +839,7 @@ export async function cmdTriage(
   const secrets = await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return 1;
+  if (!assertForkSafe(loaded, streams)) return 1;
   const { config, globalStore, promptSourceDir } = loaded;
   if (config.triage === undefined) {
     streams.err("no [triage] section in the config; add one to use `ghostrail triage`\n");
@@ -898,6 +904,7 @@ export async function cmdRespond(
   const secrets = await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return 1;
+  if (!assertForkSafe(loaded, streams)) return 1;
   const { config, promptSourceDir } = loaded;
 
   const linearApiKey = env.LINEAR_API_KEY ?? "";
@@ -968,6 +975,7 @@ export async function cmdRelease(
   const secrets = await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return 1;
+  if (!assertForkSafe(loaded, streams)) return 1;
   const { config, promptSourceDir } = loaded;
   if (config.release === undefined) {
     streams.err("no [release] section in the config; add one to use `ghostrail release`\n");
@@ -3541,9 +3549,18 @@ export async function readProjectTelemetryConfig(
   if (configPath === undefined) return undefined;
   const repoToml = await readIfPresent(configPath);
   if (repoToml === undefined) return undefined;
-  const globalStore = new GlobalStore(resolveGlobalDir(env, env.HOME ?? homedir()));
+  const globalDir = resolveGlobalDir(env, env.HOME ?? homedir());
+  const globalStore = new GlobalStore(globalDir);
   const globalToml = await globalStore.readSettings();
-  const parsed = parseMergedConfig(repoToml, globalToml);
+  const originUrl = await readOriginUrl(repoPath);
+  const deploymentPath = deploymentConfigPath(globalDir, repoIdForDeployment(repoPath, originUrl));
+  let deploymentToml: string | undefined;
+  try {
+    deploymentToml = await readDeploymentConfig(deploymentPath);
+  } catch {
+    // Best-effort telemetry config lookup; ignore unreadable deployment override.
+  }
+  const parsed = parseMergedConfig(repoToml, globalToml, deploymentToml);
   return parsed.ok ? parsed.value.telemetry : undefined;
 }
 

@@ -87,7 +87,7 @@ export function checkForkSafety(options: ForkSafetyOptions): ForkSafetyResult {
 
   const committedFactorySource = asNonEmptyString(repoFactory?.source);
   let isForkByFactorySource = false;
-  if (committedFactorySource !== undefined && !hasKey(deployFactory, "source")) {
+  if (committedFactorySource !== undefined) {
     const upstreamCanonical = canonicalRepoId(committedFactorySource);
     const parsedUpstreamSlug = parseRepoSlug(committedFactorySource)?.toLowerCase();
     if (
@@ -97,10 +97,12 @@ export function checkForkSafety(options: ForkSafetyOptions): ForkSafetyResult {
     ) {
       isForkByFactorySource = true;
       upstreamSlug = parsedUpstreamSlug ?? upstreamCanonical;
-      inheritedKeys.push("factory.source");
-      reasons.push(
-        `[factory].source points to "${committedFactorySource}", which does not match this checkout's origin "${originSlug ?? originCanonical}"`,
-      );
+      if (!hasKey(deployFactory, "source")) {
+        inheritedKeys.push("factory.source");
+        reasons.push(
+          `[factory].source points to "${committedFactorySource}", which does not match this checkout's origin "${originSlug ?? originCanonical}"`,
+        );
+      }
     }
   }
 
@@ -118,18 +120,24 @@ export function checkForkSafety(options: ForkSafetyOptions): ForkSafetyResult {
     );
   }
 
-  // When this checkout is clearly a fork of upstream (mismatched factory.source),
-  // also report inherited tracker/notification keys so the user overrides them all.
+  // When this checkout is a fork of upstream (mismatched committed factory.source),
+  // also check inherited tracker/notification keys even if deployment overrode
+  // factory.source alone. Linear-only keys (`team`, `project`) are ignored if
+  // deployment switched `[source].kind` away from `"linear"`.
   if (isForkByFactorySource) {
-    const committedTeam = asNonEmptyString(repoSource?.team);
-    if (committedTeam !== undefined && !hasKey(deploySource, "team")) {
-      inheritedKeys.push("source.team");
-      reasons.push(`[source].team = "${committedTeam}" appears inherited from upstream`);
-    }
-    const committedProject = asNonEmptyString(repoSource?.project);
-    if (committedProject !== undefined && !hasKey(deploySource, "project")) {
-      inheritedKeys.push("source.project");
-      reasons.push(`[source].project = "${committedProject}" appears inherited from upstream`);
+    const effectiveSourceKind =
+      asNonEmptyString(deploySource?.kind) ?? asNonEmptyString(repoSource?.kind) ?? "linear";
+    if (effectiveSourceKind === "linear") {
+      const committedTeam = asNonEmptyString(repoSource?.team);
+      if (committedTeam !== undefined && !hasKey(deploySource, "team")) {
+        inheritedKeys.push("source.team");
+        reasons.push(`[source].team = "${committedTeam}" appears inherited from upstream`);
+      }
+      const committedProject = asNonEmptyString(repoSource?.project);
+      if (committedProject !== undefined && !hasKey(deploySource, "project")) {
+        inheritedKeys.push("source.project");
+        reasons.push(`[source].project = "${committedProject}" appears inherited from upstream`);
+      }
     }
     const committedNotify = asNonEmptyString(repoReview?.notify_assignee);
     if (committedNotify !== undefined && !hasKey(deployReview, "notify_assignee")) {

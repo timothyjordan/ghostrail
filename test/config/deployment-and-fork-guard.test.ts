@@ -3,7 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { spawnCollect } from "../../src/backend/proc.js";
-import { cmdConfig, cmdRun } from "../../src/cli/commands.js";
+import {
+  cmdConfig,
+  cmdRespond,
+  cmdRun,
+  cmdTriage,
+  readProjectTelemetryConfig,
+} from "../../src/cli/commands.js";
 import {
   checkForkSafety,
   deploymentConfigPath,
@@ -291,5 +297,88 @@ describe("CLI integration: ghostrail config --effective and fork refusal", () =>
     expect(parsed.config.source.repo).toBe("forker/demo");
     expect(parsed.sources["agent.kind"]).toBe("deployment");
     expect(parsed.paths.deployment).toBe(deployPath);
+  });
+
+  it("refuses unconfigured forks in cmdTriage and cmdRespond, and honors deployment-layer telemetry opt-out", async () => {
+    const repo = await mkdtemp(join(tmpdir(), "ghostrail-cfg-fork-"));
+    const home = await mkdtemp(join(tmpdir(), "ghostrail-cfg-fork-home-"));
+    tempDirs.push(repo, home);
+
+    await spawnCollect(["git", "init", "-b", "main"], { cwd: repo });
+    await spawnCollect(["git", "remote", "add", "origin", "https://github.com/forker/demo.git"], {
+      cwd: repo,
+    });
+    await writeFile(join(repo, "ghostrail.toml"), BASE_REPO_TOML, "utf8");
+    const env = { GHOSTRAIL_HOME: home, LINEAR_API_KEY: "lin_api_test_placeholder" };
+
+    // cmdTriage refuses on unconfigured fork.
+    let triageErr = "";
+    const triageCode = await cmdTriage(
+      ["--repo", repo],
+      {
+        out: () => {},
+        err: (t) => {
+          triageErr += t;
+        },
+      },
+      env,
+      repo,
+    );
+    expect(triageCode).toBe(1);
+    expect(triageErr).toContain("refusing to run");
+
+    // cmdRespond refuses on unconfigured fork.
+    let respondErr = "";
+    const respondCode = await cmdRespond(
+      ["--repo", repo],
+      {
+        out: () => {},
+        err: (t) => {
+          respondErr += t;
+        },
+      },
+      env,
+      repo,
+    );
+    expect(respondCode).toBe(1);
+    expect(respondErr).toContain("refusing to run");
+
+    // Deployment-only [telemetry] enabled = false is honored by readProjectTelemetryConfig.
+    const repoId = repoIdForDeployment(repo, "https://github.com/forker/demo.git");
+    const deployPath = deploymentConfigPath(home, repoId);
+    await writeDeploymentConfig(deployPath, "[telemetry]\nenabled = false\n");
+    const telemetryCfg = await readProjectTelemetryConfig(repo, env);
+    expect(telemetryCfg).toEqual({ enabled: false });
+  });
+
+  it("flags remaining upstream keys when deployment overrides only factory.source, and formats nested table and telemetry provenance accurately", () => {
+    const partialOverride = '[factory]\nsource = "https://github.com/forker/demo.git"\n';
+    const forkCheck = checkForkSafety({
+      repoToml: BASE_REPO_TOML,
+      deploymentToml: partialOverride,
+      originUrl: "https://github.com/forker/demo.git",
+    });
+    expect(forkCheck.safe).toBe(false);
+    if (!forkCheck.safe) {
+      expect(forkCheck.inheritedKeys).not.toContain("factory.source");
+      expect(forkCheck.inheritedKeys).toEqual(
+        expect.arrayContaining(["source.team", "source.project", "review.notify_assignee"]),
+      );
+    }
+
+    const repoOptOut = `${BASE_REPO_TOML}\n\n[telemetry]\nenabled = false\n`;
+    const effective = resolveEffectiveConfig({
+      repoToml: repoOptOut,
+      repoPath: "/repo/ghostrail.toml",
+      deploymentToml: "[telemetry]\nenabled = true\n",
+      deploymentPath: "/home/u/.config/ghostrail/repos/demo/config.toml",
+    });
+    expect(effective.ok).toBe(true);
+    if (effective.ok) {
+      const formatted = formatEffectiveConfig(effective.value);
+      expect(formatted).toContain("source.eligible =");
+      expect(formatted).toMatch(/source\.eligible = .*# repo/);
+      expect(formatted).toContain("telemetry.enabled = false  # repo");
+    }
   });
 });

@@ -89,15 +89,33 @@ export function resolveEffectiveConfig(options: ResolveEffectiveOptions): Result
   if (!merged.ok) return merged;
 
   const sources: Record<string, ConfigLayer> = {};
+  let telemetryDisabledBy: ConfigLayer | undefined;
+  const checkTelemetryDisable = (table: Record<string, unknown>, layer: ConfigLayer) => {
+    if (isPlainTable(table.telemetry) && table.telemetry.enabled === false) {
+      telemetryDisabledBy = layer;
+    }
+  };
   if (options.globalToml !== undefined) {
     const g = parseTomlTable(options.globalToml, "global settings");
-    if (g.ok) recordLeafSources(g.value, "global", sources);
+    if (g.ok) {
+      recordLeafSources(g.value, "global", sources);
+      checkTelemetryDisable(g.value, "global");
+    }
   }
   const r = parseTomlTable(options.repoToml, "config");
-  if (r.ok) recordLeafSources(r.value, "repo", sources);
+  if (r.ok) {
+    recordLeafSources(r.value, "repo", sources);
+    checkTelemetryDisable(r.value, "repo");
+  }
   if (options.deploymentToml !== undefined) {
     const d = parseTomlTable(options.deploymentToml, "deployment config");
-    if (d.ok) recordLeafSources(d.value, "deployment", sources);
+    if (d.ok) {
+      recordLeafSources(d.value, "deployment", sources);
+      checkTelemetryDisable(d.value, "deployment");
+    }
+  }
+  if (telemetryDisabledBy !== undefined && merged.value.telemetry?.enabled === false) {
+    sources["telemetry.enabled"] = telemetryDisabledBy;
   }
 
   return ok({
@@ -111,6 +129,27 @@ export function resolveEffectiveConfig(options: ResolveEffectiveOptions): Result
   });
 }
 
+const LAYER_RANK: Record<ConfigLayer, number> = {
+  default: 0,
+  global: 1,
+  repo: 2,
+  deployment: 3,
+};
+
+/** Resolve the winning layer for a scalar or table-valued key (checking nested `<key>.*` entries). */
+function layerForKey(sources: Record<string, ConfigLayer>, key: string): ConfigLayer {
+  const direct = sources[key];
+  if (direct !== undefined) return direct;
+  const prefix = `${key}.`;
+  let best: ConfigLayer = "default";
+  for (const [k, layer] of Object.entries(sources)) {
+    if (k.startsWith(prefix) && LAYER_RANK[layer] > LAYER_RANK[best]) {
+      best = layer;
+    }
+  }
+  return best;
+}
+
 /** Format an effective config with layer provenance for `ghostrail config --effective`. */
 export function formatEffectiveConfig(effective: EffectiveConfig): string {
   const lines: string[] = ["# Effective ghostrail configuration", "# Layers (lowest to highest):"];
@@ -120,7 +159,7 @@ export function formatEffectiveConfig(effective: EffectiveConfig): string {
   lines.push(`#   4. deployment: ${effective.paths.deployment ?? "(none)"}`);
   lines.push("");
 
-  const layerOf = (key: string): ConfigLayer => effective.sources[key] ?? "default";
+  const layerOf = (key: string): ConfigLayer => layerForKey(effective.sources, key);
   const fmt = (key: string, value: unknown): string =>
     `  ${key} = ${JSON.stringify(value)}  # ${layerOf(key)}`;
 
