@@ -4,7 +4,7 @@ Config-driven loops, pluggable isolation backends (worktree, container, Firecrac
 
 Ghostrail turns a repo into a factory by dropping in one config file and one prompt. It finds eligible work in your tracker, isolates it, runs a sandboxed coding agent that only writes files, gates the result against a mirror of your CI, and opens a pull request. It never merges. That stays your call.
 
-> **Status: pre-alpha.** Phase 0 (the MVP that self-hosts and replaces a bespoke bash factory) is complete: the config-driven loop, the Linear source, the claude-code agent, the worktree and container backends, the gate, the git publisher, the respond pass, the run store, and the board all ship. See [`SPEC.md`](./SPEC.md) for the design.
+> **Status: pre-alpha.** Phase 0 is complete: the config-driven loop, GitHub Issues and Linear sources, headless coding agent connectors, worktree and container backends, the gate, the git publisher, the respond pass, the run store, and the board all ship. See [`SPEC.md`](./SPEC.md) for the design.
 
 ## Why
 
@@ -469,12 +469,12 @@ only your genuinely edited files unknown.
 (`~/.config/ghostrail/artifacts/`), staged into each run so the same voice and
 rules apply across every factory instance.
 
-## Self-host and cutover
+## Self-hosting and setup
 
-Ghostrail builds itself: [`ghostrail.toml`](./ghostrail.toml) +
+Ghostrail builds itself: [`ghostrail.toml`](./ghostrail.toml) and
 [`prompts/resolve-issue.md`](./prompts/resolve-issue.md) point the factory at its own repo.
-To replace bespoke per-repo factory scripts,
-see [`docs/cutover.md`](./docs/cutover.md) and the templates in
+To set up a factory in your own repository, see
+[`docs/setup.md`](./docs/setup.md) and the templates in
 [`templates/`](./templates/).
 
 ## Development

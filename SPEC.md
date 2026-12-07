@@ -122,8 +122,8 @@ default. Local, remote, and cloud store modes share one schema.
 ## Phase 0 exit criteria
 
 - Runs locally with `local-worktree` and `container-per-run` backends.
-- Replaces bespoke per-repo factories for both code repositories and
-  content/research repositories.
+- Supports both code repositories (with CI-mirrored gates) and content/research
+  repositories (draft PRs, no code gate).
 - Self-hosts on the ghostrail repo (dogfood), so the project keeps building
   itself.
 - Ships the local run store + board and a global account-settings / artifacts

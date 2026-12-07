@@ -1,21 +1,6 @@
-# Cutover: migrating from bespoke factory scripts
+# Setting up a Ghostrail factory
 
-Ghostrail replaces bespoke per-repo factory scripts with one config-driven CLI.
-The mapping is direct.
-
-| Bespoke factory | Ghostrail equivalent |
-|---|---|
-| `factory/bin/factory run` / `tick` | `ghostrail run` |
-| `factory/bin/factory respond` | `ghostrail respond` |
-| `factory/bin/factory board` | `ghostrail board` |
-| `factory/lib/linear.sh` | the Linear source adapter |
-| `factory/lib/git.sh` + `comments.sh` | the git publisher + respond pass (folds PR *and* Linear issue comments) |
-| `factory/lib/gates.sh` | the `[gate]` command list |
-| `factory/lib/iterations.sh` + status board | the run store + board |
-| `factory/prompts/*.md` | your `prompts/*.md`, referenced from `[agent]`/`[triage]` |
-| `factory/lib/triage.sh` (split large issues) | `ghostrail triage` + `[triage]` (the agent writes a plan; ghostrail creates the sub-issues) |
-| `FACTORY_*` env vars | the `[guardrails]` block |
-| `draft-queue.sh` (content/research) | content mode: empty `[gate]`, `output.draft = true` |
+Ghostrail turns any repository into a config-driven software or content factory: it pulls eligible work from your issue tracker, isolates each item, runs a coding agent, validates the result against your gate commands, and opens a pull request for human review.
 
 ## Steps per repo
 
@@ -23,40 +8,42 @@ The mapping is direct.
    (content repos) in the repo. This scaffolds `ghostrail.toml` and the full
    prompt set (`prompts/resolve-issue.md`, `respond.md`, `triage.md`) without
    clobbering anything that already exists (use `--force` to overwrite). Then
-   adjust `source.team` (and optional `source.project`), the `eligible` filter,
-   and `gate.commands` (mirror that repo's CI, in order).
+   adjust `[source]` (GitHub Issues or Linear team/project), the `eligible`
+   filter, and `gate.commands` (mirror that repo's CI, in order).
 2. Edit the scaffolded prompts to add repo specifics (stack, conventions), rather
    than hand-authoring them. They already emit the `.ghostrail/result.json` the
    factory expects.
-3. For content repos, put the shared references (voice, formats, strategy, rules)
+3. For content repos, put shared references (voice, formats, strategy, rules)
    in your global store (`~/.config/ghostrail/artifacts/`) once, and list them in
-   `[artifacts]`. They then apply across every content factory without copying.
-4. Verify parity: run `ghostrail run` on a labeled test issue and confirm the PR
-   matches what the bespoke factory produced. Watch it with `ghostrail board`.
-5. Delete the repo's `factory/` (or `scripts/draft-queue.sh`) and its host cron;
-   replace the cron with one that runs `ghostrail run` / `ghostrail respond` /
-   `ghostrail triage` (or a single `ghostrail watch`).
+   `artifacts`. They then apply across every content factory without copying.
+4. Run `ghostrail doctor` to verify credentials, tools, and config, then run
+   `ghostrail run` on a labeled test issue and inspect the run with
+   `ghostrail board`.
+5. When ready for continuous operation, run `ghostrail start` (or
+   `ghostrail watch`) so ticks, PR review responses, and triage run on a
+   schedule.
 
 ## Eligibility: labels vs a bot user
 
 The `[source].eligible` filter is cumulative (team + project + state + label +
 assignee all AND together). Two ways to mark work for the factory:
 
-- **A label** (`assignee = "unassigned"`, `label = "factory"`): the classic
-  approach. Simple, but the label plus a team-only scope is shared across repos,
-  so two factories on the same team can see each other's issues.
+- **A label** (`assignee = "unassigned"`, `label = "factory"`): simple to start
+  with. Note that a label plus a team-only scope is shared across repos, so two
+  factories on the same team can see each other's issues unless scoped by
+  `project` or `repo`.
 - **A bot user** (`assignee = "me"`): create a dedicated Linear user, give the
   factory *its* API key, and enqueue work by assigning issues to it. Each repo's
   bot is a distinct user, so queues never collide, and the audit trail reads as
-  the bot. This is the recommended model. Set a `project` too to scope tighter.
+  the bot. Set a `project` too to scope tighter.
 
 ### Epics and dependencies
 
 An issue does not have to carry the label itself: if its *parent* issue does
 (an epic tagged for the factory), each of the epic's sub-issues becomes
-eligible on its own, in the order their `blocks` relations allow — exactly the
+eligible on its own, in the order their `blocks` relations allow (matching the
 sub-issues and dependency links `ghostrail triage` creates when it splits a
-large issue. The epic itself is never run directly once it has children.
+large issue). The epic itself is never run directly once it has children.
 
 A sub-issue blocked by another sub-issue of the same epic just waits for its
 turn. A sub-issue blocked by something outside the factory's scope (not
@@ -128,14 +115,8 @@ environment, so `origin` stays a clean URL; the in-container push then uses the
 image's baked `gh` credential helper against the forwarded `GH_TOKEN`. Use a plain
 `https://github.com/owner/repo.git` as `source`.
 
-A composed ghostrail Claude profile (see `ghostrail claude-setup`) now works on
+A composed ghostrail Claude profile (see `ghostrail claude-setup`) works on
 the container path too: it is copied into the container at provision, outside the
 repo directory so it can never be committed, and the agent points `HOME` at it
-there. One limit remains: a live end-to-end container run needs a machine with the
-image built and real credentials. `local-worktree` remains the zero-setup default.
-
-## The self-improvement loop
-
-`research/scripts/improve.sh` (the only learning loop of the four) is not part of
-this cutover. It becomes the `ghostrail learn` stage in Phase 4; until then, keep
-it running as-is in `research`.
+there. A live end-to-end container run requires a machine with Docker, the
+built image, and real credentials. `local-worktree` remains the zero-setup default.
