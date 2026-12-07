@@ -25,7 +25,7 @@ interface DocDefinition {
   mdEndpoint: string;
 }
 
-export const DOC_DEFINITIONS: DocDefinition[] = [
+const ALL_DOC_DEFINITIONS: DocDefinition[] = [
   {
     slug: "",
     navTitle: "Overview & Quickstart",
@@ -33,6 +33,14 @@ export const DOC_DEFINITIONS: DocDefinition[] = [
       "What Ghostrail is, quickstart commands, how a tick works, and driving it from your coding agent.",
     relativePath: "docs/index.md",
     mdEndpoint: "/index.md",
+  },
+  {
+    slug: "setup",
+    navTitle: "Setup Guide",
+    description:
+      "End-to-end setup guide for configuring Ghostrail on a new or existing repository.",
+    relativePath: "docs/setup.md",
+    mdEndpoint: "/setup.md",
   },
   {
     slug: "ticks",
@@ -51,20 +59,18 @@ export const DOC_DEFINITIONS: DocDefinition[] = [
     mdEndpoint: "/backends.md",
   },
   {
-    slug: "cutover",
-    navTitle: "Cutover Guide",
-    description: "Migrating an existing bespoke coding-agent loop or shell script onto Ghostrail.",
-    relativePath: "docs/cutover.md",
-    mdEndpoint: "/cutover.md",
-  },
-  {
-    slug: "cutover-echotime",
-    navTitle: "Worked Example: EchoTime",
-    description: "End-to-end worked example cutting over the EchoTime factory to Ghostrail.",
-    relativePath: "docs/cutover-echotime.md",
-    mdEndpoint: "/cutover-echotime.md",
+    slug: "privacy",
+    navTitle: "Telemetry & Privacy",
+    description:
+      "Anonymous usage telemetry defaults, opt-out controls, and privacy guidelines for Ghostrail.",
+    relativePath: "docs/privacy.md",
+    mdEndpoint: "/privacy.md",
   },
 ];
+
+export const DOC_DEFINITIONS: DocDefinition[] = ALL_DOC_DEFINITIONS.filter((d) =>
+  fs.existsSync(path.join(REPO_ROOT, d.relativePath)),
+);
 
 function slugify(value: string): string {
   return value
@@ -84,14 +90,14 @@ function rewriteDocHref(href: string): string {
   const map: Record<string, string> = {
     "index.md": "/docs",
     "docs/index.md": "/docs",
+    "setup.md": "/docs/setup",
+    "docs/setup.md": "/docs/setup",
     "ticks.md": "/docs/ticks",
     "docs/ticks.md": "/docs/ticks",
     "backends.md": "/docs/backends",
     "docs/backends.md": "/docs/backends",
-    "cutover.md": "/docs/cutover",
-    "docs/cutover.md": "/docs/cutover",
-    "cutover-echotime.md": "/docs/cutover-echotime",
-    "docs/cutover-echotime.md": "/docs/cutover-echotime",
+    "privacy.md": "/docs/privacy",
+    "docs/privacy.md": "/docs/privacy",
     "SPEC.md": "/SPEC.md",
     "../SPEC.md": "/SPEC.md",
     "README.md": "https://github.com/timothyjordan/ghostrail/blob/main/README.md",
