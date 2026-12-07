@@ -204,6 +204,8 @@ export interface OutputConfig {
   branchPrefix: string;
   /** Default conventional-commit type when the agent does not declare one. */
   commitType: string;
+  /** Optional grace period (ms) after merge before a factory branch is pruned. */
+  retainMergedBranchesMs?: number;
 }
 
 /** Defaults for the output block (neutral, work-type-agnostic). */

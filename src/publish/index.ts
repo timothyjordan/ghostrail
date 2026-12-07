@@ -3,12 +3,14 @@ export {
   type GhRunner,
   ghMergePrArgs,
   ghOpenPrArgs,
+  parseBranchPrList,
   parseCommentList,
   parseOpenPrList,
   parsePrReviewList,
   parsePrStatus,
 } from "./gh.js";
 export {
+  type BranchPrSummary,
   type CheckRun,
   type GitHost,
   GHOSTRAIL_MARKER,

@@ -389,6 +389,19 @@ function validateGuardrails(ctx: Ctx, root: Record<string, unknown>): Guardrails
   };
 }
 
+/** Parse a non-negative retention duration supporting `s`, `m`, `h`, and `d` (including `0`). */
+function parseRetentionDuration(raw: string): number | null {
+  const match = raw.trim().match(/^(\d+)(s|m|h|d)$/);
+  if (match === null) return null;
+  const value = Number(match[1]);
+  if (!Number.isSafeInteger(value) || value < 0) return null;
+  const unit = match[2];
+  const multiplier =
+    unit === "s" ? 1_000 : unit === "m" ? 60_000 : unit === "h" ? 3_600_000 : 86_400_000;
+  const ms = value * multiplier;
+  return Number.isSafeInteger(ms) ? ms : null;
+}
+
 function validateOutput(ctx: Ctx, root: Record<string, unknown>): OutputConfig {
   const table = root.output;
   const defaults: OutputConfig = {
@@ -403,12 +416,23 @@ function validateOutput(ctx: Ctx, root: Record<string, unknown>): OutputConfig {
     ctx.add("output", "must be a table");
     return defaults;
   }
+  const retainRaw = ctx.optionalString(table, "retain_merged_branches", "output");
+  let retainMergedBranchesMs: number | undefined;
+  if (retainRaw !== undefined) {
+    const parsed = parseRetentionDuration(retainRaw);
+    if (parsed === null) {
+      ctx.add("output.retain_merged_branches", 'expected a duration like "0h", "24h", or "7d"');
+    } else {
+      retainMergedBranchesMs = parsed;
+    }
+  }
   return {
     openPr: ctx.optionalBool(table, "open_pr", "output", true),
     draft: ctx.optionalBool(table, "draft", "output", false),
     autoMerge: ctx.optionalBool(table, "auto_merge", "output", false),
     branchPrefix: ctx.optionalString(table, "branch_prefix", "output") ?? DEFAULT_BRANCH_PREFIX,
     commitType: ctx.optionalString(table, "commit_type", "output") ?? DEFAULT_COMMIT_TYPE,
+    ...(retainMergedBranchesMs === undefined ? {} : { retainMergedBranchesMs }),
   };
 }
 

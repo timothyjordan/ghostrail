@@ -37,6 +37,7 @@ export const ALLOWED_COMMANDS = [
   "ls",
   "artifacts",
   "claude-setup",
+  "prune",
   "telemetry",
   "help",
   "version",

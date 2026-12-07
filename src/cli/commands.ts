@@ -41,6 +41,7 @@ import {
   repoGhRunner,
   resolveRepoSlug,
 } from "../factory/build.js";
+import { managedCheckoutPath } from "../factory/checkout.js";
 import {
   describeMigration,
   migrateLegacyStore,
@@ -106,7 +107,14 @@ import {
 } from "../loop/schedule.js";
 import { appendLog } from "../loop/tick-log.js";
 import { watchLoop } from "../loop/watch.js";
+import {
+  type GitRunner,
+  type PruneReport,
+  formatPruneReport,
+  pruneFactoryBranches,
+} from "../prune/index.js";
 import { GhHost, parseRepoSlug } from "../publish/gh.js";
+import type { GitHost } from "../publish/githost.js";
 import { releaseNow, releaseTick, requestRelease } from "../release/release.js";
 import { resolveIgnoredAuthors } from "../respond/authors.js";
 import { FileCiFixQueueStore } from "../respond/ci-fix-queue.js";
@@ -481,6 +489,7 @@ export async function cmdRun(
     },
   });
   streams.out(`${redactSecrets(JSON.stringify(result, null, 2), setup.secrets)}\n`);
+  await pruneMergedBranchesAfterTick(setup);
   return result.results.some((r) => r.state === "failed") ? 1 : 0;
 }
 
@@ -682,6 +691,7 @@ export async function cmdWatch(
     // In memory, for the life of this process: a restart re-runs every pass
     // once, which is what someone restarting a daemon expects to happen.
     const lastRunAt: PassLastRun = {};
+    let lastPruneAt = Date.now();
     const ticks = await watchLoop({
       intervalMs: watch.intervalMs,
       signal: controller.signal,
@@ -702,11 +712,13 @@ export async function cmdWatch(
           intervals: intervalsOf(setup.config, passes),
           lastRunAt,
         });
+        let didWork = false;
         for (const pass of due) {
           const run = passes[pass];
           if (run === undefined) continue;
           try {
             const result = await run();
+            if (passDidWork(pass, result)) didWork = true;
             // Through the logger, not `streams.out`: this is the most useful
             // line a tick produces, and writing it straight to stdout kept it
             // out of the log the dashboard shows (TJ-1682). `watchLogger`
@@ -723,6 +735,11 @@ export async function cmdWatch(
           }
           // `release` has no interval to stamp (see PassIntervals), same as `fix`.
           if (pass !== "fix" && pass !== "release") lastRunAt[pass] = Date.now();
+        }
+        const pruneNow = Date.now();
+        if (shouldPruneOnWatchTick({ now: pruneNow, lastPruneAt, didWork })) {
+          await pruneMergedBranchesAfterTick(setup);
+          lastPruneAt = pruneNow;
         }
         // Best-effort and for display only (specs/dashboard-log.spec.md): the
         // dashboard's countdown reads this back, but nothing here depends on
@@ -3528,4 +3545,208 @@ export async function cmdTelemetry(
   streams.err(`ghostrail telemetry: unknown subcommand '${subcommand}'\n`);
   streams.err("usage: ghostrail telemetry <status|enable|disable> [--json]\n");
   return 1;
+}
+
+/** True when a repo location looks like a remote URL rather than a local directory. */
+function isRemoteRepoTarget(target: string): boolean {
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(target) || /^[^@\s]+@[^:\s]+:/i.test(target);
+}
+
+/** Minimum cadence for periodic branch pruning during idle `watch` loops (15 minutes). */
+export const PRUNE_WATCH_INTERVAL_MS = 15 * 60 * 1000;
+
+/**
+ * True when a scheduled pass actually performed work during a `watch` tick.
+ * Both `fix` and `release` are evaluated on every base tick, so idle runs
+ * (`fix` with empty `results`, `release` with `undefined` when no release was
+ * requested) must not trigger branch pruning every minute.
+ */
+export function passDidWork(pass: PassName, result: unknown): boolean {
+  if (pass === "fix") {
+    return (
+      typeof result === "object" &&
+      result !== null &&
+      Array.isArray((result as { results?: unknown }).results) &&
+      (result as { results: unknown[] }).results.length > 0
+    );
+  }
+  if (pass === "release") {
+    return result !== undefined;
+  }
+  return true;
+}
+
+/**
+ * Decide whether an automatic branch prune should run at the end of a `watch`
+ * tick: run immediately when a pass did real work, or once every `intervalMs`
+ * during idle ticks so idle loops do not burn GitHub API quota every minute.
+ */
+export function shouldPruneOnWatchTick(params: {
+  now: number;
+  lastPruneAt: number;
+  didWork: boolean;
+  intervalMs?: number;
+}): boolean {
+  if (params.didWork) return true;
+  const interval = params.intervalMs ?? PRUNE_WATCH_INTERVAL_MS;
+  return params.now - params.lastPruneAt >= interval;
+}
+
+/**
+ * Best-effort pruning of merged factory branches at the end of a `run` or
+ * `watch` tick (TJ-1567). Logs every deleted branch via `setup.logger` so
+ * deletions are never silent, and never fails the tick on git or host errors.
+ */
+export async function pruneMergedBranchesAfterTick(
+  setup: Pick<LoopSetup, "config" | "ctx" | "logger">,
+  options: { now?: number } = {},
+): Promise<void> {
+  const targetRepo = setup.ctx.workRepoPath ?? setup.ctx.repoPath;
+  if (isRemoteRepoTarget(targetRepo)) return;
+  try {
+    const host = new GhHost(setup.ctx.ghRunner ?? repoGhRunner(targetRepo), setup.ctx.repoSlug);
+    const report = await pruneFactoryBranches({
+      repoPath: targetRepo,
+      baseBranch: setup.config.factory.baseBranch,
+      branchPrefix: setup.config.output.branchPrefix,
+      host,
+      ...(setup.config.output.retainMergedBranchesMs === undefined
+        ? {}
+        : { retainMergedMs: setup.config.output.retainMergedBranchesMs }),
+      ...(options.now === undefined ? {} : { now: options.now }),
+    });
+    for (const item of report.deleted) {
+      setup.logger.info(`pruned branch ${item.branch} (PR #${item.prNumber}, ${item.prState})`);
+    }
+    for (const err of report.errors) {
+      setup.logger.warn(`failed to prune branch ${err.branch}: ${err.error}`);
+    }
+  } catch (error) {
+    setup.logger.warn(
+      `branch prune skipped: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+export interface PruneFlags {
+  dryRun: boolean;
+  includeClosed: boolean;
+  json: boolean;
+}
+
+/** Parse `ghostrail prune` flags (`--dry-run`, `--include-closed`, `--json`). */
+export function parsePruneFlags(argv: readonly string[]): PruneFlags {
+  return {
+    dryRun: argv.includes("--dry-run"),
+    includeClosed: argv.includes("--include-closed"),
+    json: argv.includes("--json"),
+  };
+}
+
+export interface PruneCommandDeps {
+  host?: Pick<GitHost, "listAllPrs" | "listPrsByBranch">;
+  git?: GitRunner;
+  now?: number;
+}
+
+async function isExistingDir(dir: string): Promise<boolean> {
+  try {
+    return (await stat(dir)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Merge multiple PruneReports (e.g. managed bare clone + local checkout) into one. */
+function mergePruneReports(dryRun: boolean, reports: readonly PruneReport[]): PruneReport {
+  const merged: PruneReport = {
+    dryRun,
+    deleted: [],
+    wouldDelete: [],
+    skipped: [],
+    errors: [],
+  };
+  for (const r of reports) {
+    merged.deleted.push(...r.deleted);
+    merged.wouldDelete.push(...r.wouldDelete);
+    merged.skipped.push(...r.skipped);
+    merged.errors.push(...r.errors);
+  }
+  return merged;
+}
+
+/**
+ * `ghostrail prune`: delete local factory branches under `[output].branch_prefix`
+ * whose pull request has merged (or closed with `--include-closed`).
+ *
+ * Targets the managed bare checkout under the repo's state dir when one exists
+ * (matching `prepareLoop`), as well as `flags.repo` when it is a distinct local
+ * checkout.
+ */
+export async function cmdPrune(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  cwd = process.cwd(),
+  deps: PruneCommandDeps = {},
+): Promise<number> {
+  const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
+  const pruneFlags = parsePruneFlags(argv);
+  await applySecrets(flags, env);
+  const loaded = await loadConfig(flags, streams, env);
+  if (loaded === undefined) return 1;
+
+  const { config } = loaded;
+  const repoSlug = await resolveRepoSlug(config, flags.repo);
+  const host = deps.host ?? new GhHost(repoGhRunner(flags.repo), repoSlug);
+
+  const targets: string[] = [];
+  if (config.backend.managedCheckout && config.backend.kind === "local-worktree") {
+    try {
+      const state = await stateDirFor(flags.repo, config, env);
+      const managed = managedCheckoutPath(state.dir);
+      if (await isExistingDir(managed)) {
+        targets.push(managed);
+      }
+    } catch {
+      // Fall back to pruning the local checkout directly.
+    }
+  }
+  const resolvedRepo = resolve(flags.repo);
+  if (!isRemoteRepoTarget(flags.repo) && !targets.some((t) => resolve(t) === resolvedRepo)) {
+    targets.push(flags.repo);
+  }
+
+  let report: PruneReport;
+  try {
+    const reports: PruneReport[] = [];
+    for (const targetRepo of targets) {
+      reports.push(
+        await pruneFactoryBranches({
+          repoPath: targetRepo,
+          baseBranch: config.factory.baseBranch,
+          branchPrefix: config.output.branchPrefix,
+          host,
+          dryRun: pruneFlags.dryRun,
+          includeClosed: pruneFlags.includeClosed,
+          ...(config.output.retainMergedBranchesMs === undefined
+            ? {}
+            : { retainMergedMs: config.output.retainMergedBranchesMs }),
+          ...(deps.git === undefined ? {} : { git: deps.git }),
+          ...(deps.now === undefined ? {} : { now: deps.now }),
+        }),
+      );
+    }
+    report = mergePruneReports(pruneFlags.dryRun, reports);
+  } catch (error) {
+    streams.err(`ghostrail prune: ${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
+
+  if (pruneFlags.json) {
+    streams.out(`${JSON.stringify(report, null, 2)}\n`);
+  } else {
+    streams.out(`${formatPruneReport(report)}\n`);
+  }
+  return report.errors.length > 0 ? 1 : 0;
 }

@@ -1,4 +1,5 @@
 import type {
+  BranchPrSummary,
   CheckRun,
   GitHost,
   OpenPr,
@@ -141,6 +142,26 @@ export function parseOpenPrList(stdout: string): OpenPr[] {
     if (typeof number === "number" && typeof url === "string" && typeof headRefName === "string") {
       prs.push({ number, url, headBranch: headRefName });
     }
+  }
+  return prs;
+}
+
+/** Parse `gh pr list --state all --json number,state,headRefName,headRefOid,mergedAt` output. */
+export function parseBranchPrList(stdout: string): BranchPrSummary[] {
+  const rows = safeJsonArray(stdout);
+  const prs: BranchPrSummary[] = [];
+  for (const row of rows) {
+    if (row === null || typeof row !== "object") continue;
+    const record = row as Record<string, unknown>;
+    const { number, state, headRefName, headRefOid, mergedAt } = record;
+    if (typeof number !== "number" || typeof headRefName !== "string") continue;
+    prs.push({
+      number,
+      state: normalizePrState(state),
+      headBranch: headRefName,
+      ...(typeof headRefOid === "string" && headRefOid.length > 0 ? { headSha: headRefOid } : {}),
+      ...(typeof mergedAt === "string" && mergedAt.length > 0 ? { mergedAt } : {}),
+    });
   }
   return prs;
 }
@@ -403,6 +424,34 @@ export class GhHost implements GitHost {
     const cleaned = logins.map((l) => l.trim()).filter((l) => l.length > 0);
     if (cleaned.length === 0) return;
     await this.exec(["pr", "edit", String(prNumber), "--add-reviewer", cleaned.join(",")]);
+  }
+
+  async listPrsByBranch(headBranch: string): Promise<BranchPrSummary[]> {
+    const result = await this.exec([
+      "pr",
+      "list",
+      "--head",
+      headBranch,
+      "--state",
+      "all",
+      "--json",
+      "number,state,headRefName,headRefOid,mergedAt",
+    ]);
+    return parseBranchPrList(result.stdout);
+  }
+
+  async listAllPrs(limit = 200): Promise<BranchPrSummary[]> {
+    const result = await this.exec([
+      "pr",
+      "list",
+      "--state",
+      "all",
+      "--limit",
+      String(limit),
+      "--json",
+      "number,state,headRefName,headRefOid,mergedAt",
+    ]);
+    return parseBranchPrList(result.stdout);
   }
 
   /**
