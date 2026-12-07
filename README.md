@@ -473,9 +473,9 @@ rules apply across every factory instance.
 
 Ghostrail builds itself: [`ghostrail.toml`](./ghostrail.toml) +
 [`prompts/resolve-issue.md`](./prompts/resolve-issue.md) point the factory at its own repo.
-To replace the bespoke bash factories in `echotime`, `tjwrite`, and `research`,
-see [`docs/cutover.md`](./docs/cutover.md) and the configs in
-[`examples/`](./examples/).
+To replace bespoke per-repo factory scripts,
+see [`docs/cutover.md`](./docs/cutover.md) and the templates in
+[`templates/`](./templates/).
 
 ## Development
 

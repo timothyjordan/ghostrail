@@ -21,7 +21,6 @@
 - **Feature specs:** `specs/` (`specs/<slug>.spec.md`, used by `prompts/resolve-issue.md` and test oracles)
 - **Implementation plans:** `docs/superpowers/plans/`
 - **Backends:** `docs/backends.md`
-- **Cutover echotime:** `docs/cutover-echotime.md`
 - **Cutover:** `docs/cutover.md`
 - **Index:** `docs/index.md`
 - **Ticks:** `docs/ticks.md`

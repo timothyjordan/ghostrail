@@ -1,7 +1,7 @@
-# Cutover: retire the four bespoke factories
+# Cutover: migrating from bespoke factory scripts
 
-Ghostrail replaces the hand-copied loop in `echotime`, `tjwrite`, `script-kitty`,
-and `research` with one config-driven CLI. The mapping is direct.
+Ghostrail replaces bespoke per-repo factory scripts with one config-driven CLI.
+The mapping is direct.
 
 | Bespoke factory | Ghostrail equivalent |
 |---|---|
@@ -15,7 +15,7 @@ and `research` with one config-driven CLI. The mapping is direct.
 | `factory/prompts/*.md` | your `prompts/*.md`, referenced from `[agent]`/`[triage]` |
 | `factory/lib/triage.sh` (split large issues) | `ghostrail triage` + `[triage]` (the agent writes a plan; ghostrail creates the sub-issues) |
 | `FACTORY_*` env vars | the `[guardrails]` block |
-| `draft-queue.sh` (tjwrite/research) | content mode: empty `[gate]`, `output.draft = true` |
+| `draft-queue.sh` (content/research) | content mode: empty `[gate]`, `output.draft = true` |
 
 ## Steps per repo
 
@@ -76,7 +76,7 @@ on a throwaway copy, and tears it down. Nothing lingers between runs.
 
 ```toml
 [factory]
-source = "https://github.com/timothyjordan/echotime.git"   # or "git@github.com:..."
+source = "https://github.com/owner/repo.git"   # or "git@github.com:..."
 
 [backend]
 kind  = "container"                 # a clean, disposable container per item
