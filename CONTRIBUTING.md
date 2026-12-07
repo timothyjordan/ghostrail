@@ -20,7 +20,7 @@ Git adds this automatically when you pass `-s`:
 git commit -s -m "fix(config): ..."
 ```
 
-For patches drafted with coding agents (or submitted via `ghostrail contribute`), the human who reviews and submits the pull request is responsible for the change and signs off on the commits.
+For patches drafted with coding agents, the human who reviews and submits the pull request is responsible for the change and signs off on the commits.
 
 By signing off, you certify the [Developer Certificate of Origin 1.1](https://developercertificate.org/):
 
