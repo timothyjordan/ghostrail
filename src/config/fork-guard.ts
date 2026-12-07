@@ -177,7 +177,12 @@ export function formatForkSafetyError(
     const sourceVal = slug !== undefined ? `https://github.com/${slug}.git` : "<your-repo-url>";
     snippetLines.push("[factory]", `source = ${JSON.stringify(sourceVal)}`, "");
   }
-  if (keys.has("source.team") || keys.has("source.project") || keys.has("source.repo")) {
+  if (keys.has("source.team") || keys.has("source.project")) {
+    snippetLines.push("[source]");
+    if (keys.has("source.team")) snippetLines.push('team = "<your-linear-team>"');
+    if (keys.has("source.project")) snippetLines.push('project = "<your-linear-project>"');
+    snippetLines.push('# (or set kind = "github-issues" to use GitHub Issues instead)', "");
+  } else if (keys.has("source.repo")) {
     snippetLines.push("[source]", 'kind = "github-issues"');
     if (slug !== undefined) snippetLines.push(`repo = ${JSON.stringify(slug)}`);
     snippetLines.push("");
