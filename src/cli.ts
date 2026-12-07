@@ -4,6 +4,7 @@ import {
   cmdArtifacts,
   cmdBoard,
   cmdClaudeSetup,
+  cmdConfig,
   cmdDashboard,
   cmdDoctor,
   cmdImage,
@@ -118,6 +119,7 @@ async function dispatch(
   if (first === "claude-setup") return cmdClaudeSetup(rest, streams);
   if (first === "secrets-setup") return cmdSecretsSetup(rest, streams);
   if (first === "doctor") return cmdDoctor(rest, streams, env, {}, telemetry);
+  if (first === "config") return cmdConfig(rest, streams, env, cwd);
   if (first === "prune") return cmdPrune(rest, streams, env, cwd);
   if (first === "telemetry") return cmdTelemetry(rest, streams, env, cwd);
 

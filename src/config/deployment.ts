@@ -1,0 +1,196 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { canonicalRepoId, localRepoId, repoKey } from "../global/repo-id.js";
+import { parseMergedConfig, parseTomlTable } from "./load.js";
+import { type Result, ok } from "./result.js";
+import type { GhostrailConfig } from "./schema.js";
+
+/** Which configuration layer supplied an effective value. */
+export type ConfigLayer = "default" | "global" | "repo" | "deployment";
+
+/** Resolved configuration paired with per-key provenance and layer file paths. */
+export interface EffectiveConfig {
+  config: GhostrailConfig;
+  /** Dotted TOML key -> winning layer (`"global" | "repo" | "deployment"`). */
+  sources: Record<string, ConfigLayer>;
+  paths: {
+    global?: string;
+    repo: string;
+    deployment?: string;
+  };
+}
+
+/**
+ * Canonical filesystem path for a repo's per-machine deployment config:
+ * `<globalDir>/repos/<repoKey>/config.toml`.
+ */
+export function deploymentConfigPath(globalDir: string, repoId: string): string {
+  return join(globalDir, "repos", repoKey(repoId), "config.toml");
+}
+
+/** Compute the canonical repo ID for deployment config lookup (remote URL preferred, else local path). */
+export function repoIdForDeployment(repoPath: string, originUrl?: string): string {
+  const remoteId = originUrl === undefined ? undefined : canonicalRepoId(originUrl);
+  return remoteId ?? localRepoId(repoPath);
+}
+
+/** Read a repo's deployment config file, returning undefined when absent. */
+export async function readDeploymentConfig(path: string): Promise<string | undefined> {
+  try {
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+/** Write a repo's per-machine deployment config file, creating parent directories as needed. */
+export async function writeDeploymentConfig(path: string, content: string): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, content, "utf8");
+}
+
+function isPlainTable(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Collect dotted leaf paths from a parsed TOML table and tag each with `layer`. */
+function recordLeafSources(
+  table: Record<string, unknown>,
+  layer: ConfigLayer,
+  out: Record<string, ConfigLayer>,
+  prefix = "",
+): void {
+  for (const [key, value] of Object.entries(table)) {
+    const dotted = prefix.length === 0 ? key : `${prefix}.${key}`;
+    if (isPlainTable(value) && Object.keys(value).length > 0) {
+      recordLeafSources(value, layer, out, dotted);
+    } else {
+      out[dotted] = layer;
+    }
+  }
+}
+
+export interface ResolveEffectiveOptions {
+  repoToml: string;
+  repoPath: string;
+  globalToml?: string;
+  globalPath?: string;
+  deploymentToml?: string;
+  deploymentPath?: string;
+}
+
+/**
+ * Parse and merge all config layers (`global < repo < deployment`) and record
+ * which layer supplied each dotted TOML key.
+ */
+export function resolveEffectiveConfig(options: ResolveEffectiveOptions): Result<EffectiveConfig> {
+  const merged = parseMergedConfig(options.repoToml, options.globalToml, options.deploymentToml);
+  if (!merged.ok) return merged;
+
+  const sources: Record<string, ConfigLayer> = {};
+  if (options.globalToml !== undefined) {
+    const g = parseTomlTable(options.globalToml, "global settings");
+    if (g.ok) recordLeafSources(g.value, "global", sources);
+  }
+  const r = parseTomlTable(options.repoToml, "config");
+  if (r.ok) recordLeafSources(r.value, "repo", sources);
+  if (options.deploymentToml !== undefined) {
+    const d = parseTomlTable(options.deploymentToml, "deployment config");
+    if (d.ok) recordLeafSources(d.value, "deployment", sources);
+  }
+
+  return ok({
+    config: merged.value,
+    sources,
+    paths: {
+      repo: options.repoPath,
+      ...(options.globalPath === undefined ? {} : { global: options.globalPath }),
+      ...(options.deploymentPath === undefined ? {} : { deployment: options.deploymentPath }),
+    },
+  });
+}
+
+/** Format an effective config with layer provenance for `ghostrail config --effective`. */
+export function formatEffectiveConfig(effective: EffectiveConfig): string {
+  const lines: string[] = ["# Effective ghostrail configuration", "# Layers (lowest to highest):"];
+  lines.push("#   1. default (built-in)");
+  lines.push(`#   2. global: ${effective.paths.global ?? "(none)"}`);
+  lines.push(`#   3. repo: ${effective.paths.repo}`);
+  lines.push(`#   4. deployment: ${effective.paths.deployment ?? "(none)"}`);
+  lines.push("");
+
+  const layerOf = (key: string): ConfigLayer => effective.sources[key] ?? "default";
+  const fmt = (key: string, value: unknown): string =>
+    `  ${key} = ${JSON.stringify(value)}  # ${layerOf(key)}`;
+
+  const c = effective.config;
+  lines.push("[factory]");
+  lines.push(fmt("factory.name", c.factory.name));
+  lines.push(fmt("factory.base_branch", c.factory.baseBranch));
+  if (c.factory.source !== undefined) lines.push(fmt("factory.source", c.factory.source));
+
+  lines.push("", "[source]");
+  lines.push(fmt("source.kind", c.source.kind));
+  if (c.source.team.length > 0) lines.push(fmt("source.team", c.source.team));
+  if (c.source.project !== undefined) lines.push(fmt("source.project", c.source.project));
+  if (c.source.repo !== undefined) lines.push(fmt("source.repo", c.source.repo));
+  lines.push(fmt("source.eligible", c.source.eligible));
+
+  lines.push("", "[agent]");
+  lines.push(fmt("agent.kind", c.agent.kind));
+  lines.push(fmt("agent.prompt", c.agent.prompt));
+  if (c.agent.retryPrompt !== undefined) lines.push(fmt("agent.retry_prompt", c.agent.retryPrompt));
+  if (c.agent.model !== undefined) lines.push(fmt("agent.model", c.agent.model));
+  if (c.agent.binary !== undefined) lines.push(fmt("agent.binary", c.agent.binary));
+  if (c.agent.extraArgs !== undefined) lines.push(fmt("agent.extra_args", c.agent.extraArgs));
+  lines.push(fmt("agent.allowed_tools", c.agent.allowedTools));
+
+  lines.push("", "[backend]");
+  lines.push(fmt("backend.kind", c.backend.kind));
+  if (c.backend.image !== undefined) lines.push(fmt("backend.image", c.backend.image));
+  lines.push(fmt("backend.managed_checkout", c.backend.managedCheckout));
+
+  lines.push("", "[gate]");
+  lines.push(fmt("gate.commands", c.gate.commands));
+
+  lines.push("", "[guardrails]");
+  lines.push(fmt("guardrails.max_items_per_run", c.guardrails.maxItemsPerRun));
+  lines.push(fmt("guardrails.budget_usd_per_item", c.guardrails.budgetUsdPerItem));
+  lines.push(fmt("guardrails.max_cost_usd_per_run", c.guardrails.maxCostUsdPerRun));
+  lines.push(fmt("guardrails.timeout", `${Math.round(c.guardrails.timeoutMs / 1000)}s`));
+  lines.push(fmt("guardrails.concurrency", c.guardrails.concurrency));
+
+  lines.push("", "[output]");
+  lines.push(fmt("output.open_pr", c.output.openPr));
+  lines.push(fmt("output.draft", c.output.draft));
+  lines.push(fmt("output.auto_merge", c.output.autoMerge));
+  lines.push(fmt("output.branch_prefix", c.output.branchPrefix));
+  lines.push(fmt("output.commit_type", c.output.commitType));
+  if (c.output.retainMergedBranchesMs !== undefined) {
+    lines.push(
+      fmt(
+        "output.retain_merged_branches",
+        `${Math.round(c.output.retainMergedBranchesMs / 1000)}s`,
+      ),
+    );
+  }
+
+  if (c.review !== undefined) {
+    lines.push("", "[review]");
+    lines.push(fmt("review.wait_for_ci", c.review.waitForCi));
+    lines.push(fmt("review.reviewers", c.review.reviewers));
+    lines.push(fmt("review.max_fix_attempts", c.review.maxFixAttempts));
+    lines.push(fmt("review.open_as_draft_until_green", c.review.openAsDraftUntilGreen));
+    if (c.review.notifyAssignee !== undefined) {
+      lines.push(fmt("review.notify_assignee", c.review.notifyAssignee));
+    }
+  }
+
+  if (c.telemetry !== undefined) {
+    lines.push("", "[telemetry]");
+    lines.push(fmt("telemetry.enabled", c.telemetry.enabled));
+  }
+
+  return lines.join("\n");
+}

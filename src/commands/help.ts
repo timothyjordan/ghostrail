@@ -247,6 +247,19 @@ export const COMMANDS: readonly CommandHelp[] = [
     ],
   },
   {
+    name: "config",
+    summary: "Inspect the effective merged configuration and layer provenance",
+    detail:
+      "Resolves built-in defaults, global settings (~/.config/ghostrail/settings.toml), committed ghostrail.toml, and per-repo deployment overrides (~/.config/ghostrail/repos/<id>/config.toml) and prints the effective values with which layer set each key.",
+    usage: "ghostrail config --effective [options]",
+    options: [
+      "  -c, --config <path>   Path to ghostrail.toml (default: ghostrail.toml)",
+      "  -r, --repo <path>     Target repository (default: current directory)",
+      "      --effective       Show the merged effective config and layer provenance",
+      "      --json            Machine-readable JSON output",
+    ],
+  },
+  {
     name: "prune",
     summary: "Delete local factory branches whose PR has merged",
     detail:

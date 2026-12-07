@@ -628,20 +628,52 @@ export function deepMerge(
 }
 
 /**
- * Parse a repo config layered over optional global account settings (repo wins),
- * then validate the merged result. A TOML syntax error in either document is
- * reported at the root path.
+ * Parse a repo config layered over optional global account settings (`repo` wins
+ * over `global`) and optional per-repo deployment config (`deployment` wins over
+ * `repo`), then validate the merged result.
+ *
+ * Precedence: built-in defaults < global < repo < deployment.
+ * Exception: `[telemetry].enabled = false` in any layer disables telemetry
+ * (most restrictive wins).
  */
-export function parseMergedConfig(repoToml: string, globalToml?: string): Result<GhostrailConfig> {
+export function parseMergedConfig(
+  repoToml: string,
+  globalToml?: string,
+  deploymentToml?: string,
+): Result<GhostrailConfig> {
   const repo = parseTomlTable(repoToml, "config");
   if (!repo.ok) return repo;
-  if (globalToml === undefined) return validateConfigObject(repo.value);
-  const global = parseTomlTable(globalToml, "global settings");
-  if (!global.ok) return global;
-  return validateConfigObject(deepMerge(global.value, repo.value));
+
+  let merged: Record<string, unknown> = repo.value;
+  const telemetryDisabled = [repo.value];
+
+  if (globalToml !== undefined) {
+    const global = parseTomlTable(globalToml, "global settings");
+    if (!global.ok) return global;
+    merged = deepMerge(global.value, merged);
+    telemetryDisabled.push(global.value);
+  }
+
+  if (deploymentToml !== undefined) {
+    const deployment = parseTomlTable(deploymentToml, "deployment config");
+    if (!deployment.ok) return deployment;
+    merged = deepMerge(merged, deployment.value);
+    telemetryDisabled.push(deployment.value);
+  }
+
+  // Telemetry opt-out is most-restrictive-wins across layers.
+  const anyDisabled = telemetryDisabled.some(
+    (doc) => isTable(doc.telemetry) && doc.telemetry.enabled === false,
+  );
+  if (anyDisabled && isTable(merged.telemetry)) {
+    merged = { ...merged, telemetry: { ...merged.telemetry, enabled: false } };
+  }
+
+  return validateConfigObject(merged);
 }
 
-function parseTomlTable(toml: string, label: string): Result<Record<string, unknown>> {
+/** Parse raw TOML text into a top-level table, or return a root ConfigError. */
+export function parseTomlTable(toml: string, label: string): Result<Record<string, unknown>> {
   let root: unknown;
   try {
     root = parseToml(toml);

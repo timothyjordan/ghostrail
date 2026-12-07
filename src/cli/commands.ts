@@ -16,6 +16,15 @@ import {
 import { createBoardServer, isLoopback, normalizeToken } from "../board/server.js";
 import { DEFAULT_CLAUDE_PINS, buildProposal, writeProfile } from "../claude-profile/index.js";
 import { parseDuration } from "../config/duration.js";
+import {
+  checkForkSafety,
+  deploymentConfigPath,
+  formatEffectiveConfig,
+  formatForkSafetyError,
+  readDeploymentConfig,
+  repoIdForDeployment,
+  resolveEffectiveConfig,
+} from "../config/index.js";
 import { parseConfig, parseMergedConfig } from "../config/load.js";
 import type { ConfigError } from "../config/result.js";
 import type { GhostrailConfig, TelemetryProjectConfig } from "../config/schema.js";
@@ -249,6 +258,20 @@ interface LoadedConfig {
    * specs/greenroom-compatibility.spec.md.
    */
   promptSourceDir?: string;
+  configPath: string;
+  repoToml: string;
+  globalToml?: string;
+  globalPath?: string;
+  deploymentToml?: string;
+  deploymentPath: string;
+  originUrl?: string;
+}
+
+async function readOriginUrl(repo: string): Promise<string | undefined> {
+  const res = await spawnCollect(["git", "-C", repo, "remote", "get-url", "origin"]);
+  if (res.exitCode !== 0) return undefined;
+  const trimmed = res.stdout.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 /**
@@ -286,8 +309,9 @@ async function configPathForFlags(flags: CommandFlags): Promise<string> {
 }
 
 /**
- * Load the repo config layered over the global account settings, and resolve the
- * global store. Prints errors and returns undefined on failure.
+ * Load the repo config layered over the global account settings and under any
+ * per-repo deployment config (`~/.config/ghostrail/repos/<id>/config.toml`),
+ * and resolve the global store. Prints errors and returns undefined on failure.
  */
 async function loadConfig(
   flags: CommandFlags,
@@ -303,15 +327,28 @@ async function loadConfig(
     return undefined;
   }
 
-  const globalStore = new GlobalStore(
-    resolveGlobalDir(
-      { GHOSTRAIL_HOME: env.GHOSTRAIL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
-      homedir(),
-    ),
+  const globalDir = resolveGlobalDir(
+    { GHOSTRAIL_HOME: env.GHOSTRAIL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
+    homedir(),
   );
+  const globalStore = new GlobalStore(globalDir);
   const globalToml = await globalStore.readSettings();
+  const originUrl = await readOriginUrl(flags.repo);
+  const deploymentPath = deploymentConfigPath(
+    globalDir,
+    repoIdForDeployment(flags.repo, originUrl),
+  );
+  let deploymentToml: string | undefined;
+  try {
+    deploymentToml = await readDeploymentConfig(deploymentPath);
+  } catch (error) {
+    streams.err(
+      `cannot read deployment config ${deploymentPath}: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    return undefined;
+  }
 
-  const parsed = parseMergedConfig(repoToml, globalToml);
+  const parsed = parseMergedConfig(repoToml, globalToml, deploymentToml);
   if (!parsed.ok) {
     for (const error of parsed.errors) {
       streams.err(`config error at ${error.path || "(root)"}: ${error.message}\n`);
@@ -326,6 +363,14 @@ async function loadConfig(
   return {
     config: parsed.value,
     globalStore,
+    configPath,
+    repoToml,
+    deploymentPath,
+    ...(globalToml === undefined
+      ? {}
+      : { globalToml, globalPath: join(globalDir, "settings.toml") }),
+    ...(deploymentToml === undefined ? {} : { deploymentToml }),
+    ...(originUrl === undefined ? {} : { originUrl }),
     ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
   };
 }
@@ -407,6 +452,15 @@ export async function prepareLoop(
   const secrets = await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return undefined;
+  const forkCheck = checkForkSafety({
+    repoToml: loaded.repoToml,
+    ...(loaded.deploymentToml === undefined ? {} : { deploymentToml: loaded.deploymentToml }),
+    ...(loaded.originUrl === undefined ? {} : { originUrl: loaded.originUrl }),
+  });
+  if (!forkCheck.safe) {
+    streams.err(`${formatForkSafetyError(forkCheck, loaded.deploymentPath)}\n`);
+    return undefined;
+  }
   const { config, globalStore, promptSourceDir } = loaded;
 
   const linearApiKey = env.LINEAR_API_KEY ?? "";
@@ -3749,4 +3803,43 @@ export async function cmdPrune(
     streams.out(`${formatPruneReport(report)}\n`);
   }
   return report.errors.length > 0 ? 1 : 0;
+}
+
+/**
+ * `ghostrail config --effective [--json]`: print the resolved effective
+ * configuration across built-in defaults, global settings, committed
+ * `ghostrail.toml`, and per-repo deployment overrides, with per-key provenance.
+ */
+export async function cmdConfig(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  cwd = process.cwd(),
+): Promise<number> {
+  const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
+  const json = argv.includes("--json");
+  const loaded = await loadConfig(flags, streams, env);
+  if (loaded === undefined) return 1;
+
+  const effective = resolveEffectiveConfig({
+    repoToml: loaded.repoToml,
+    repoPath: loaded.configPath,
+    ...(loaded.globalToml === undefined ? {} : { globalToml: loaded.globalToml }),
+    ...(loaded.globalPath === undefined ? {} : { globalPath: loaded.globalPath }),
+    ...(loaded.deploymentToml === undefined ? {} : { deploymentToml: loaded.deploymentToml }),
+    ...(loaded.deploymentToml === undefined ? {} : { deploymentPath: loaded.deploymentPath }),
+  });
+  if (!effective.ok) {
+    for (const error of effective.errors) {
+      streams.err(`config error at ${error.path || "(root)"}: ${error.message}\n`);
+    }
+    return 1;
+  }
+
+  if (json) {
+    streams.out(`${JSON.stringify(effective.value, null, 2)}\n`);
+  } else {
+    streams.out(`${formatEffectiveConfig(effective.value)}\n`);
+  }
+  return 0;
 }

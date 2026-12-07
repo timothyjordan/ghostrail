@@ -1,0 +1,295 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { spawnCollect } from "../../src/backend/proc.js";
+import { cmdConfig, cmdRun } from "../../src/cli/commands.js";
+import {
+  checkForkSafety,
+  deploymentConfigPath,
+  formatEffectiveConfig,
+  parseMergedConfig,
+  renderForkDeploymentToml,
+  repoIdForDeployment,
+  resolveEffectiveConfig,
+  writeDeploymentConfig,
+} from "../../src/config/index.js";
+
+const BASE_REPO_TOML = [
+  "[factory]",
+  'name = "upstream"',
+  'base_branch = "main"',
+  'source = "https://github.com/upstream/demo.git"',
+  "",
+  "[source]",
+  'kind = "linear"',
+  'team = "UP"',
+  'project = "demo"',
+  'eligible = { state = "Todo", label = "factory" }',
+  "",
+  "[agent]",
+  'kind = "claude-code"',
+  'prompt = "prompts/resolve-issue.md"',
+  "",
+  "[gate]",
+  'commands = ["pnpm test:unit"]',
+  "",
+  "[guardrails]",
+  "max_items_per_run = 3",
+  "budget_usd_per_item = 50",
+  'timeout = "30m"',
+  "concurrency = 3",
+  "",
+  "[review]",
+  'notify_assignee = "upstream-owner"',
+].join("\n");
+
+const tempDirs: string[] = [];
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir !== undefined) await rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe("per-repo deployment config layering (TJ-2140)", () => {
+  it("layers global < repo < deployment and records per-key provenance", () => {
+    const globalToml = [
+      "[agent]",
+      'kind = "codex"',
+      "[guardrails]",
+      "budget_usd_per_item = 10",
+      "concurrency = 1",
+    ].join("\n");
+
+    const deploymentToml = [
+      "[agent]",
+      'kind = "antigravity"',
+      "[guardrails]",
+      "budget_usd_per_item = 5",
+      "concurrency = 2",
+    ].join("\n");
+
+    const res = resolveEffectiveConfig({
+      repoToml: BASE_REPO_TOML,
+      repoPath: "/repo/ghostrail.toml",
+      globalToml,
+      globalPath: "/home/u/.config/ghostrail/settings.toml",
+      deploymentToml,
+      deploymentPath: "/home/u/.config/ghostrail/repos/demo/config.toml",
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+
+    expect(res.value.config.agent.kind).toBe("antigravity");
+    expect(res.value.config.guardrails.budgetUsdPerItem).toBe(5);
+    expect(res.value.config.guardrails.concurrency).toBe(2);
+    // Repo-owned values stay intact.
+    expect(res.value.config.gate.commands).toEqual(["pnpm test:unit"]);
+    expect(res.value.config.factory.baseBranch).toBe("main");
+
+    expect(res.value.sources["agent.kind"]).toBe("deployment");
+    expect(res.value.sources["guardrails.budget_usd_per_item"]).toBe("deployment");
+    expect(res.value.sources["gate.commands"]).toBe("repo");
+
+    const formatted = formatEffectiveConfig(res.value);
+    expect(formatted).toContain('agent.kind = "antigravity"  # deployment');
+    expect(formatted).toContain('gate.commands = ["pnpm test:unit"]  # repo');
+  });
+
+  it("applies most-restrictive-wins for [telemetry].enabled across layers", () => {
+    const repoOptOut = `${BASE_REPO_TOML}\n\n[telemetry]\nenabled = false\n`;
+    const deployOptIn = "[telemetry]\nenabled = true\n";
+    const merged = parseMergedConfig(repoOptOut, undefined, deployOptIn);
+    expect(merged.ok).toBe(true);
+    if (!merged.ok) return;
+    expect(merged.value.telemetry?.enabled).toBe(false);
+  });
+});
+
+describe("fork-safety guard (TJ-2140)", () => {
+  it("refuses when committed factory.source does not match checkout origin and flags inherited upstream keys", () => {
+    const res = checkForkSafety({
+      repoToml: BASE_REPO_TOML,
+      originUrl: "https://github.com/forker/demo.git",
+    });
+    expect(res.safe).toBe(false);
+    if (res.safe) return;
+    expect(res.inheritedKeys).toEqual(
+      expect.arrayContaining([
+        "factory.source",
+        "source.team",
+        "source.project",
+        "review.notify_assignee",
+      ]),
+    );
+    expect(res.originSlug).toBe("forker/demo");
+    expect(res.upstreamSlug).toBe("upstream/demo");
+  });
+
+  it("allows the fork once deployment config overrides the upstream bindings", () => {
+    const deploymentToml = [
+      renderForkDeploymentToml({
+        originUrl: "https://github.com/forker/demo.git",
+        originSlug: "forker/demo",
+      }),
+      "[review]",
+      'notify_assignee = "forker"',
+    ].join("\n");
+
+    const res = checkForkSafety({
+      repoToml: BASE_REPO_TOML,
+      deploymentToml,
+      originUrl: "https://github.com/forker/demo.git",
+    });
+    expect(res.safe).toBe(true);
+  });
+
+  it("allows the upstream maintainer's own checkout when origin matches factory.source", () => {
+    const res = checkForkSafety({
+      repoToml: BASE_REPO_TOML,
+      originUrl: "git@github.com:upstream/demo.git",
+    });
+    expect(res.safe).toBe(true);
+  });
+
+  it("allows OSS github-issues repos without hardcoded source.repo or factory.source on any fork", () => {
+    const ossToml = [
+      "[factory]",
+      'name = "demo"',
+      'base_branch = "main"',
+      "[source]",
+      'kind = "github-issues"',
+      'eligible = { state = "open", label = "factory" }',
+      "[agent]",
+      'kind = "claude-code"',
+      'prompt = "prompts/resolve-issue.md"',
+      "[gate]",
+      'commands = ["pnpm test:unit"]',
+      "[guardrails]",
+      "max_items_per_run = 1",
+      "budget_usd_per_item = 3",
+      'timeout = "15m"',
+    ].join("\n");
+
+    const res = checkForkSafety({
+      repoToml: ossToml,
+      originUrl: "https://github.com/any-fork/demo.git",
+    });
+    expect(res.safe).toBe(true);
+  });
+
+  it("refuses when committed [source].repo points at a different owner/repo than origin", () => {
+    const hardcodedSlugToml = [
+      "[factory]",
+      'name = "demo"',
+      'base_branch = "main"',
+      "[source]",
+      'kind = "github-issues"',
+      'repo = "upstream/demo"',
+      'eligible = { state = "open", label = "factory" }',
+      "[agent]",
+      'kind = "claude-code"',
+      'prompt = "prompts/resolve-issue.md"',
+      "[gate]",
+      'commands = ["true"]',
+      "[guardrails]",
+      "max_items_per_run = 1",
+      "budget_usd_per_item = 1",
+      'timeout = "5m"',
+    ].join("\n");
+
+    const res = checkForkSafety({
+      repoToml: hardcodedSlugToml,
+      originUrl: "https://github.com/forker/demo.git",
+    });
+    expect(res.safe).toBe(false);
+    if (res.safe) return;
+    expect(res.inheritedKeys).toEqual(["source.repo"]);
+  });
+});
+
+describe("CLI integration: ghostrail config --effective and fork refusal", () => {
+  it("loads per-repo deployment overrides in cmdConfig --effective --json and refuses unconfigured forks in cmdRun", async () => {
+    const repo = await mkdtemp(join(tmpdir(), "ghostrail-cfg-repo-"));
+    const home = await mkdtemp(join(tmpdir(), "ghostrail-cfg-home-"));
+    tempDirs.push(repo, home);
+
+    await spawnCollect(["git", "init", "-b", "main"], { cwd: repo });
+    await spawnCollect(["git", "remote", "add", "origin", "https://github.com/forker/demo.git"], {
+      cwd: repo,
+    });
+    await writeFile(join(repo, "ghostrail.toml"), BASE_REPO_TOML, "utf8");
+
+    const env = { GHOSTRAIL_HOME: home, LINEAR_API_KEY: "lin_api_test_placeholder" };
+
+    // Before adding a deployment override, cmdRun must refuse on the fork mismatch.
+    let runErr = "";
+    const runCode = await cmdRun(
+      ["--repo", repo],
+      {
+        out: () => {},
+        err: (t) => {
+          runErr += t;
+        },
+      },
+      env,
+      repo,
+    );
+    expect(runCode).toBe(1);
+    expect(runErr).toContain("refusing to run");
+    expect(runErr).toContain("[factory].source");
+
+    // Write per-repo deployment config under GHOSTRAIL_HOME/repos/<key>/config.toml.
+    const repoId = repoIdForDeployment(repo, "https://github.com/forker/demo.git");
+    const deployPath = deploymentConfigPath(home, repoId);
+    await mkdir(join(home, "repos"), { recursive: true });
+    await writeDeploymentConfig(
+      deployPath,
+      [
+        "[factory]",
+        'source = "https://github.com/forker/demo.git"',
+        "[source]",
+        'kind = "github-issues"',
+        'repo = "forker/demo"',
+        "[agent]",
+        'kind = "codex"',
+        "[guardrails]",
+        "budget_usd_per_item = 7",
+      ].join("\n"),
+    );
+
+    let cfgOut = "";
+    let cfgErr = "";
+    const cfgCode = await cmdConfig(
+      ["--effective", "--json", "--repo", repo],
+      {
+        out: (t) => {
+          cfgOut += t;
+        },
+        err: (t) => {
+          cfgErr += t;
+        },
+      },
+      env,
+      repo,
+    );
+    expect(cfgErr).toBe("");
+    expect(cfgCode).toBe(0);
+    const parsed = JSON.parse(cfgOut) as {
+      config: {
+        agent: { kind: string };
+        guardrails: { budgetUsdPerItem: number };
+        source: { kind: string; repo?: string };
+      };
+      sources: Record<string, string>;
+      paths: { deployment?: string };
+    };
+    expect(parsed.config.agent.kind).toBe("codex");
+    expect(parsed.config.guardrails.budgetUsdPerItem).toBe(7);
+    expect(parsed.config.source.kind).toBe("github-issues");
+    expect(parsed.config.source.repo).toBe("forker/demo");
+    expect(parsed.sources["agent.kind"]).toBe("deployment");
+    expect(parsed.paths.deployment).toBe(deployPath);
+  });
+});
