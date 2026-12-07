@@ -164,17 +164,42 @@ auto_merge = false`;
         <div class="lantern-shimmer lantern-1"></div>
         <div class="lantern-shimmer lantern-2"></div>
 
-        <!-- Detailed 3/4-perspective Ghost Conductor Locomotive riding the 3D rail -->
+        <!-- Dynamic rising steam puffs spawned from the smokestack in scene space -->
+        <div id="viaduct-smoke-layer" class="smoke-layer" aria-hidden="true"></div>
+
+        <!-- Detailed 3/4-perspective Ghost Conductor Locomotive riding smoothly on the 3D rail -->
         <div id="viaduct-train-runner" class="viaduct-train" data-running="true">
           <img
-            src="/images/ghost-train-3d.png"
-            alt="Ghost Conductor driving the Ghostrail steam locomotive across the lantern-lit wooden viaduct"
+            src="/images/ghost-train-3d-body.png"
+            alt="Ghostrail steam locomotive gliding across the lantern-lit wooden viaduct"
             width="500"
             height="335"
             class="viaduct-sprite"
             loading="eager"
             decoding="async"
           />
+          <div class="ghost-cab-layer" aria-hidden="true">
+            <img
+              src="/images/ghost-conductor-cab.png"
+              alt=""
+              width="500"
+              height="335"
+              class="ghost-cab-sprite"
+              loading="eager"
+              decoding="async"
+            />
+            <!-- Occasional happy wink over the right eye -->
+            <svg class="ghost-wink-overlay" viewBox="0 0 24 24" aria-hidden="true">
+              <ellipse cx="12" cy="12" rx="10" ry="11" fill="#F2F6FC" />
+              <path
+                d="M 5 13 Q 12 7 19 13"
+                fill="none"
+                stroke="#141826"
+                stroke-width="3.2"
+                stroke-linecap="round"
+              />
+            </svg>
+          </div>
         </div>
 
         <div class="scene-top-blend"></div>
@@ -427,6 +452,7 @@ auto_merge = false`;
   // ghost-train-3d.png is naturally illustrated at that exact -9.6deg 3/4 perspective slope,
   // with its front driving wheel contact at (38.5% x, 84.0% y).
   const scene = document.getElementById("viaduct-scene");
+  const smokeLayer = document.getElementById("viaduct-smoke-layer");
   const runner = document.getElementById("viaduct-train-runner");
   const toggleBtn = document.getElementById("toggle-viaduct-train");
 
@@ -437,10 +463,31 @@ auto_merge = false`;
     // Start at t = 0.72 so at initial paint the train sits proudly between the two glowing lanterns
     let t = 0.72;
     let lastTime = performance.now();
-    const passDurationMs = 17000;
+    let smokeTimer = 0;
+    const passDurationMs = 18000;
     const tStart = 1.24;
     const tEnd = -0.28;
     const tSpan = tStart - tEnd;
+
+    let currentStackX = 0;
+    let currentStackY = 0;
+
+    function spawnSmokePuff(x: number, y: number) {
+      if (!smokeLayer || paused) return;
+      const puff = document.createElement("span");
+      puff.className = "smoke-puff";
+      const size = 20 + Math.random() * 14;
+      const driftX = 36 + Math.random() * 34;
+      const driftY = -(68 + Math.random() * 44);
+      puff.style.left = `${x.toFixed(1)}px`;
+      puff.style.top = `${y.toFixed(1)}px`;
+      puff.style.width = `${size.toFixed(1)}px`;
+      puff.style.height = `${size.toFixed(1)}px`;
+      puff.style.setProperty("--drift-x", `${driftX.toFixed(1)}px`);
+      puff.style.setProperty("--drift-y", `${driftY.toFixed(1)}px`);
+      smokeLayer.appendChild(puff);
+      window.setTimeout(() => puff.remove(), 2900);
+    }
 
     function placeTrain(normX: number) {
       if (!scene || !runner) return;
@@ -471,9 +518,14 @@ auto_merge = false`;
       const pxX = offsetX + normX * renderW;
       const pxY = offsetY + railYFrac * renderH;
 
-      // Subtle mechanical chug bob (0.7px) when moving
-      const chug = paused ? 0 : Math.sin(normX * 70) * 0.8;
-      runner.style.transform = `translate3d(${pxX.toFixed(1)}px, ${(pxY + chug).toFixed(1)}px, 0) translate(-38.5%, -83.5%)`;
+      // Silky-smooth rail glide (no vertical bounce)
+      runner.style.transform = `translate3d(${pxX.toFixed(1)}px, ${pxY.toFixed(1)}px, 0) translate(-38.5%, -83.5%)`;
+
+      // Track smokestack mouth in scene coordinates for billowing steam puffs
+      const runnerW = runner.offsetWidth;
+      const runnerH = runner.offsetHeight;
+      currentStackX = pxX + (0.205 - 0.385) * runnerW;
+      currentStackY = pxY + (0.258 - 0.835) * runnerH;
     }
 
     function updateToggle() {
@@ -498,12 +550,22 @@ auto_merge = false`;
       if (!paused) {
         t -= (dt / passDurationMs) * tSpan;
         if (t < tEnd) t = tStart;
+        smokeTimer += dt;
+        if (smokeTimer >= 310) {
+          smokeTimer = 0;
+          spawnSmokePuff(currentStackX, currentStackY);
+        }
       }
       placeTrain(t);
       requestAnimationFrame(tick);
     }
 
     placeTrain(t);
+    // Seed two initial gentle puffs so the smokestack feels alive right on first paint
+    if (!paused) {
+      spawnSmokePuff(currentStackX + 12, currentStackY - 12);
+      spawnSmokePuff(currentStackX, currentStackY);
+    }
     window.addEventListener("resize", () => placeTrain(t));
     requestAnimationFrame(tick);
   }
@@ -693,6 +755,47 @@ auto_merge = false`;
     background: linear-gradient(0deg, #0b1026 0%, transparent 100%);
   }
 
+  .smoke-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    pointer-events: none;
+    overflow: hidden;
+  }
+
+  :global(.smoke-puff) {
+    position: absolute;
+    border-radius: 50%;
+    background: radial-gradient(
+      circle at 40% 40%,
+      rgba(176, 194, 232, 0.52) 0%,
+      rgba(114, 136, 184, 0.28) 55%,
+      transparent 75%
+    );
+    filter: blur(3px);
+    transform: translate(-50%, -50%) scale(0.55);
+    animation: smokeRise 2.85s ease-out forwards;
+    will-change: transform, opacity;
+  }
+
+  @keyframes smokeRise {
+    0% {
+      opacity: 0;
+      transform: translate(-50%, -50%) scale(0.45);
+    }
+    15% {
+      opacity: 0.72;
+    }
+    70% {
+      opacity: 0.34;
+    }
+    100% {
+      opacity: 0;
+      transform: translate(calc(-50% + var(--drift-x, 48px)), calc(-50% + var(--drift-y, -92px)))
+        scale(2.55);
+    }
+  }
+
   .viaduct-train {
     position: absolute;
     top: 0;
@@ -708,6 +811,84 @@ auto_merge = false`;
     width: 100%;
     height: auto;
     filter: drop-shadow(0 12px 18px rgba(4, 7, 18, 0.65));
+  }
+
+  /* Animated Ghost Conductor floating, gently waving, and winking inside the cab */
+  .ghost-cab-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    transform-origin: 51% 42%;
+    animation: ghostFloatWave 5.4s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .ghost-cab-sprite {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  .ghost-wink-overlay {
+    position: absolute;
+    left: 50.85%;
+    top: 34.81%;
+    width: 3.2%;
+    height: 5.8%;
+    transform: translate(-50%, -50%);
+    opacity: 0;
+    animation: ghostWink 4.6s ease-in-out infinite;
+  }
+
+  @keyframes ghostFloatWave {
+    0%,
+    100% {
+      transform: translateY(0px) rotate(0deg);
+    }
+    25% {
+      transform: translateY(-4.5px) rotate(1.4deg);
+    }
+    50% {
+      transform: translateY(1.2px) rotate(-0.8deg);
+    }
+    66% {
+      transform: translateY(-5px) rotate(-5.2deg);
+    }
+    74% {
+      transform: translateY(-3px) rotate(3.6deg);
+    }
+    82% {
+      transform: translateY(-4.5px) rotate(-3.2deg);
+    }
+    90% {
+      transform: translateY(-1px) rotate(0.8deg);
+    }
+  }
+
+  @keyframes ghostWink {
+    0%,
+    78%,
+    88%,
+    100% {
+      opacity: 0;
+    }
+    80%,
+    86% {
+      opacity: 1;
+    }
+  }
+
+  .viaduct-train[data-running="false"] .ghost-cab-layer,
+  .viaduct-train[data-running="false"] .ghost-wink-overlay {
+    animation-play-state: paused;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ghost-cab-layer,
+    .ghost-wink-overlay,
+    .lantern-shimmer {
+      animation: none;
+    }
   }
 
   .viaduct-copy {
