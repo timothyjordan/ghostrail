@@ -1,20 +1,39 @@
 import { randomUUID } from "node:crypto";
 import { writeWorkspaceFile } from "../backend/fs.js";
 import type { Backend, Workspace } from "../backend/types.js";
-import type { AgentConfig, Guardrails } from "../config/schema.js";
+import type { AgentConfig, Guardrails, ReviewGateConfig } from "../config/schema.js";
 import { mapWithConcurrency } from "../loop/concurrency.js";
-import type { Agent, AgentOutcome, Comment, Logger, Source, WorkItem } from "../loop/ports.js";
+import type {
+  Agent,
+  AgentOutcome,
+  Comment,
+  Gate,
+  Logger,
+  Source,
+  WorkItem,
+} from "../loop/ports.js";
 import {
   GHOSTRAIL_MARKER,
   type GitHost,
   type OpenPr,
   type PrComment,
+  type PrReviewFinding,
   type PrStatus,
   gitStageAllArgs,
   hasFailingCheck,
 } from "../publish/githost.js";
 import { type EventSink, emitEvent } from "../store/events.js";
 import type { CiFixQueueStore } from "./ci-fix-queue.js";
+import type { GreenGateStore } from "./green-gate-store.js";
+import {
+  GREEN_GATE_ESCALATED_MARKER,
+  GREEN_GATE_READY_MARKER,
+  evaluateGreenGate,
+  matchesConfiguredReviewer,
+  renderGreenGateEscalatedComment,
+  renderGreenGateFeedback,
+  renderGreenGateReadyComment,
+} from "./green-gate.js";
 import { resolveConflictsAndMergeSafely } from "./merge.js";
 import { findExistingRunId } from "./run-id.js";
 import type { RunLookup } from "./run-row.js";
@@ -66,6 +85,12 @@ export interface RespondDeps {
    * (TJ-1665). Omitted, every pass starts a row of its own.
    */
   runs?: RunLookup;
+  /** Optional per-PR green-gate state store. */
+  greenGateStore?: GreenGateStore;
+  /** Optional local gate runner verified before pushing a green-gate auto-fix. */
+  gate?: Gate;
+  /** Clock for green-gate settle-window evaluation; defaults to `new Date().toISOString()`. */
+  now?: () => string;
 }
 
 /** Match the issue id a branch was built for: `<prefix>/<team-number>[-slug]`. */
@@ -89,6 +114,10 @@ export interface RespondConfig {
   /** Agent config for the respond prompt (its `prompt` is the respond template). */
   agent: AgentConfig;
   guardrails: Guardrails;
+  /** Optional `[review]` green-gate configuration. */
+  review?: ReviewGateConfig;
+  /** Optional `[gate].commands` run before pushing an automated green-gate fix. */
+  gateCommands?: readonly string[];
 }
 
 export type RespondState = "responded" | "blocked" | "noop" | "failed";
@@ -405,6 +434,9 @@ async function respondToPr(
   logger: Logger,
 ): Promise<RespondResult> {
   if (fresh.length === 0 && !ci.actionable) {
+    if (config.review !== undefined) {
+      return runGreenGateForPr(deps, config, config.review, pr, logger);
+    }
     return { prNumber: pr.number, state: "noop" };
   }
 
@@ -467,6 +499,7 @@ async function respondToPr(
       item,
       agent: config.agent,
       guardrails: config.guardrails,
+      passKind: "respond",
     });
     // Respond recorded no cost at all until now, so a pass spent money that
     // never showed up anywhere. On a continued row it adds to the item's
@@ -493,6 +526,16 @@ async function respondToPr(
         : {}),
     });
 
+    if (result.state === "responded" && deps.greenGateStore !== undefined) {
+      const now = (deps.now ?? (() => new Date().toISOString()))();
+      await deps.greenGateStore.set(pr.number, {
+        fixAttempts: 0,
+        lastPushAt: now,
+        notifiedGreen: false,
+        notifiedEscalated: false,
+      });
+    }
+
     const mark = latestTimestamp(fresh);
     if (mark !== undefined) await deps.watermarks.set(pr.number, mark);
     // Only once this attempt actually reached a terminal outcome: an entry
@@ -518,6 +561,223 @@ async function respondToPr(
       error: message,
     });
     return { prNumber: pr.number, state: "failed", summary: message };
+  } finally {
+    if (workspace !== undefined) {
+      try {
+        await deps.backend.teardown(workspace);
+      } catch {
+        // best-effort
+      }
+    }
+  }
+}
+
+/**
+ * Evaluate and execute the automated green-gate PR loop for an open PR when no
+ * higher-priority human comment or manual CI-fix request is pending.
+ */
+async function runGreenGateForPr(
+  deps: RespondDeps,
+  config: RespondConfig,
+  reviewConfig: ReviewGateConfig,
+  pr: OpenPr,
+  logger: Logger,
+): Promise<RespondResult> {
+  const now = (deps.now ?? (() => new Date().toISOString()))();
+  const status = await deps.host.getPrStatus(pr.number);
+  const prComments = await deps.host.listComments(pr.number);
+  const formalReviews = (await deps.host.listPrReviews?.(pr.number)) ?? [];
+
+  const hasReadyMarker = prComments.some((c) => c.body.includes(GREEN_GATE_READY_MARKER));
+  const hasEscalatedMarker = prComments.some((c) => c.body.includes(GREEN_GATE_ESCALATED_MARKER));
+
+  const stored = await deps.greenGateStore?.get(pr.number);
+  const currentState = stored ?? {
+    fixAttempts: 0,
+    lastPushAt: now,
+    notifiedGreen: hasReadyMarker,
+    notifiedEscalated: hasEscalatedMarker,
+  };
+  if (stored === undefined && deps.greenGateStore !== undefined) {
+    await deps.greenGateStore.set(pr.number, currentState);
+  }
+
+  const alreadyNotifiedGreen = currentState.notifiedGreen || hasReadyMarker;
+  const alreadyEscalated = currentState.notifiedEscalated || hasEscalatedMarker;
+
+  const reviewerComments: PrReviewFinding[] = prComments
+    .filter(
+      (c) =>
+        !c.body.includes(GHOSTRAIL_MARKER) &&
+        reviewConfig.reviewers.length > 0 &&
+        matchesConfiguredReviewer(c.author, reviewConfig.reviewers),
+    )
+    .map((c) => ({
+      author: c.author,
+      body: c.body,
+      createdAt: c.createdAt,
+      state: "commented" as const,
+    }));
+
+  const reviewerFindings: PrReviewFinding[] = [...formalReviews, ...reviewerComments];
+
+  const decision = evaluateGreenGate({
+    config: reviewConfig,
+    status,
+    reviewerFindings,
+    lastPushAt: currentState.lastPushAt,
+    now,
+    fixAttempts: currentState.fixAttempts,
+    alreadyNotifiedGreen,
+  });
+
+  if (decision.state === "pending") {
+    logger.info(`respond #${pr.number}: green-gate pending (${decision.reason})`);
+    return { prNumber: pr.number, state: "noop" };
+  }
+
+  if (decision.state === "green") {
+    if (!alreadyNotifiedGreen) {
+      if (reviewConfig.openAsDraftUntilGreen && status.isDraft !== false) {
+        await deps.host.markPrReady?.(pr.number);
+      }
+      if (reviewConfig.notifyAssignee !== undefined) {
+        await deps.host.requestReviewers?.(pr.number, [reviewConfig.notifyAssignee]);
+      }
+      await deps.host.postComment(pr.number, renderGreenGateReadyComment(reviewConfig));
+      await deps.greenGateStore?.set(pr.number, {
+        ...currentState,
+        notifiedGreen: true,
+      });
+      logger.info(`respond #${pr.number}: green-gate passed; marked ready and notified human`);
+    }
+    return { prNumber: pr.number, state: "noop" };
+  }
+
+  if (decision.state === "escalated") {
+    if (!alreadyEscalated) {
+      await deps.host.postComment(
+        pr.number,
+        renderGreenGateEscalatedComment(
+          decision.attempts,
+          decision.failingChecks,
+          decision.reviewFindings,
+        ),
+      );
+      if (reviewConfig.notifyAssignee !== undefined) {
+        await deps.host.requestReviewers?.(pr.number, [reviewConfig.notifyAssignee]);
+      }
+      await deps.greenGateStore?.set(pr.number, {
+        ...currentState,
+        notifiedEscalated: true,
+      });
+      const existingRunId = await findExistingRunId(deps, pr, logger);
+      if (existingRunId !== undefined) {
+        await emitEvent(deps.events, {
+          type: "outcome",
+          runId: existingRunId,
+          ts: Date.now(),
+          state: "escalated",
+          summary: `Green-gate escalated after ${decision.attempts} auto-fix attempt(s).`,
+        });
+      }
+      logger.warn(
+        `respond #${pr.number}: green-gate escalated after ${decision.attempts} attempts`,
+      );
+    }
+    return {
+      prNumber: pr.number,
+      state: "failed",
+      summary: `green-gate escalated after ${decision.attempts} attempt(s)`,
+    };
+  }
+
+  // decision.state === "needs_fix"
+  const existingRunId = await findExistingRunId(deps, pr, logger);
+  const runId = existingRunId ?? randomUUID();
+  const item: WorkItem = {
+    id: `PR-${pr.number}`,
+    title: `green-gate fix for PR #${pr.number}`,
+    url: pr.url,
+  };
+
+  let workspace: Workspace | undefined;
+  try {
+    workspace = await deps.backend.provision({
+      repoPath: deps.repoPath,
+      baseBranch: pr.headBranch,
+      branch: pr.headBranch,
+      mode: "attach",
+      ...(deps.image === undefined ? {} : { image: deps.image }),
+      ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
+    });
+
+    const feedback = renderGreenGateFeedback(decision.failingChecks, decision.reviewFindings);
+    await writeWorkspaceFile(deps.backend, workspace, FEEDBACK_PATH, feedback);
+
+    const outcome = await deps.agent.run({
+      backend: deps.backend,
+      workspace,
+      item,
+      agent: config.agent,
+      guardrails: config.guardrails,
+      passKind: "respond",
+    });
+
+    await emitEvent(deps.events, {
+      type: "agent_finished",
+      runId,
+      ts: Date.now(),
+      status: outcome.status,
+      ...(outcome.costUsd === undefined ? {} : { costUsd: outcome.costUsd }),
+    });
+
+    const nextAttempts = currentState.fixAttempts + 1;
+    if (outcome.status === "done") {
+      if (deps.gate !== undefined && (config.gateCommands?.length ?? 0) > 0) {
+        const gateResult = await deps.gate.run({
+          backend: deps.backend,
+          workspace,
+          commands: config.gateCommands ?? [],
+          timeoutMs: config.guardrails.timeoutMs,
+        });
+        if (!gateResult.passed) {
+          await deps.greenGateStore?.set(pr.number, {
+            ...currentState,
+            fixAttempts: nextAttempts,
+          });
+          logger.warn(`respond #${pr.number}: green-gate fix failed local gate`);
+          return {
+            prNumber: pr.number,
+            state: "failed",
+            summary: "green-gate fix failed local gate",
+          };
+        }
+      }
+
+      const committed = await commitAndPush(
+        deps.backend,
+        workspace,
+        "respond: fix CI and automated review findings",
+      );
+      await deps.greenGateStore?.set(pr.number, {
+        fixAttempts: nextAttempts,
+        lastPushAt: (deps.now ?? (() => new Date().toISOString()))(),
+        notifiedGreen: false,
+        notifiedEscalated: false,
+      });
+      if (!committed) {
+        return { prNumber: pr.number, state: "noop" };
+      }
+      logger.info(`respond #${pr.number}: pushed green-gate fix attempt ${nextAttempts}`);
+      return { prNumber: pr.number, state: "responded", summary: outcome.summary };
+    }
+
+    await deps.greenGateStore?.set(pr.number, {
+      ...currentState,
+      fixAttempts: nextAttempts,
+    });
+    return routeRespond(deps, pr, workspace, outcome, logger);
   } finally {
     if (workspace !== undefined) {
       try {

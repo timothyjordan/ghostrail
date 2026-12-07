@@ -167,7 +167,7 @@ function makeHarness(
 function makeConfig() {
   return {
     agent: {
-      kind: "claude-code",
+      kind: "claude-code" as const,
       prompt: "prompts/release.md",
       allowedTools: ["Bash", "Read", "Edit"],
     },

@@ -4,7 +4,7 @@ Config-driven loops, pluggable isolation backends (worktree, container, Firecrac
 
 Ghostrail turns a repo into a factory by dropping in one config file and one prompt. It finds eligible work in your tracker, isolates it, runs a sandboxed coding agent that only writes files, gates the result against a mirror of your CI, and opens a pull request. It never merges. That stays your call.
 
-> **Status: pre-alpha.** Phase 0 (the MVP that self-hosts and replaces a bespoke bash factory) is complete: the config-driven loop, the Linear source, the claude-code agent, the worktree and container backends, the gate, the git publisher, the respond pass, the run store, and the board all ship. See [`SPEC.md`](./SPEC.md) for the design.
+> **Status: pre-alpha.** Phase 0 is complete: the config-driven loop, GitHub Issues and Linear sources, headless coding agent connectors, worktree and container backends, the gate, the git publisher, the respond pass, the run store, and the board all ship. See [`SPEC.md`](./SPEC.md) for the design.
 
 ## Why
 
@@ -36,9 +36,11 @@ combinations that quietly do nothing), see [how a tick works](docs/ticks.md).
 `ghostrail.toml` is the whole factory: one file, one table per adapter seam.
 Every key below is read and validated in
 [`src/config/load.ts`](./src/config/load.ts); the defaults come from
-[`src/config/schema.ts`](./src/config/schema.ts) — this table is checked
+[`src/config/schema.ts`](./src/config/schema.ts): this table is checked
 against that code, not against the illustrative templates under
-[`templates/`](./templates) or [`examples/`](./examples), which drift.
+[`templates/`](./templates), which drift.
+
+Configuration layers merge as `defaults < ~/.config/ghostrail/settings.toml < ghostrail.toml < ~/.config/ghostrail/repos/<repo-key>/config.toml` (with `[telemetry].enabled = false` in any layer winning). Run `ghostrail config --effective` to inspect the merged values and which layer set each key, and see [`docs/setup.md`](./docs/setup.md#layered-configuration-and-fork-overrides) for per-repo deployment overrides on forks.
 
 A few things apply across every table, worth knowing before you read them:
 
@@ -148,10 +150,18 @@ working checkout instead. See [choosing a backend](docs/backends.md).
 | `auto_merge` | boolean | `true` \| `false` | `false` | no |
 | `branch_prefix` | string | any non-empty string | `"ghostrail"` | no |
 | `commit_type` | string | a conventional-commit type, e.g. `"feat"`, `"fix"`, `"chore"` | `"chore"` | no |
+| `retain_merged_branches` | duration string | non-negative duration with `s`, `m`, `h`, or `d` (e.g. `"0h"`, `"24h"`, `"7d"`) | none (prune immediately) | no |
 
 `auto_merge` is policy, not just a default: it hard-defaults to `false`
 because a human owns every merge. No combination of keys makes ghostrail
 merge its own PR.
+
+Local branches under `branch_prefix` are pruned automatically once their PR
+merges (after each `ghostrail run` tick, and after non-idle ticks or every 15
+minutes during `ghostrail watch`). Run `ghostrail prune` (with `--dry-run`,
+`--include-closed`, or `--json`) to preview or clean up branches manually. Set
+`retain_merged_branches` to keep merged branches for a grace period before
+deletion.
 
 ### Top level
 
@@ -461,13 +471,13 @@ only your genuinely edited files unknown.
 (`~/.config/ghostrail/artifacts/`), staged into each run so the same voice and
 rules apply across every factory instance.
 
-## Self-host and cutover
+## Self-hosting and setup
 
-Ghostrail builds itself: [`ghostrail.toml`](./ghostrail.toml) +
+Ghostrail builds itself: [`ghostrail.toml`](./ghostrail.toml) and
 [`prompts/resolve-issue.md`](./prompts/resolve-issue.md) point the factory at its own repo.
-To replace the bespoke bash factories in `echotime`, `tjwrite`, and `research`,
-see [`docs/cutover.md`](./docs/cutover.md) and the configs in
-[`examples/`](./examples/).
+To set up a factory in your own repository, see
+[`docs/setup.md`](./docs/setup.md) and the templates in
+[`templates/`](./templates/).
 
 ## Development
 
@@ -507,6 +517,10 @@ build) requires a **public** repository, so the workflow gates that flag on
 visibility: releases cut while the repo is private publish unattested, and the
 first release after it goes public attests automatically. Provenance is
 per-version, so earlier versions stay unattested — it cannot be backfilled.
+
+## Telemetry & Privacy
+
+Ghostrail collects minimal, anonymous CLI usage metrics (command names, adapter kinds, OS/Node version, and bucketed durations) via PostHog. No source code, prompts, file paths, repository names, issue content, error messages, or IP addresses are ever collected. Telemetry is disabled automatically in CI and honors `DO_NOT_TRACK=1`, `GHOSTRAIL_TELEMETRY=0`, `ghostrail telemetry disable`, and `[telemetry] enabled = false` in `ghostrail.toml`. See [docs/privacy.md](./docs/privacy.md) for the complete event list and privacy guarantees.
 
 ## License
 

@@ -80,7 +80,7 @@ image = "ghostrail-factory:local"
 
 `local-worktree` honors `source` too, cloning instead of adding a worktree. The
 combination above is the fully-ephemeral setup: fresh clone, fresh container,
-nothing left behind. See the [cutover guide](cutover.md) for the credential
+nothing left behind. See the [setup guide](setup.md) for the credential
 details.
 
 ## Not implemented yet

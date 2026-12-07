@@ -44,6 +44,20 @@ function noopDeps() {
     isImagePresent: vi.fn(async () => true),
     probeClaudeAuth: vi.fn(async () => ({ kind: "ok" as const })),
     probeLinearAuth: vi.fn(async () => ({ kind: "ok" as const })),
+    probeVcs: vi.fn(async () => ({
+      gitAvailable: true,
+      hasOriginRemote: true,
+      worktreeDirWritable: true,
+      githubAuthAvailable: true,
+    })),
+    probeCiWorkflows: vi.fn(async () => [".github/workflows/ci.yml"]),
+    probeRecentCheckRuns: vi.fn(async () => false),
+    probePrReviewers: vi.fn(async () => []),
+    probeAgentsMd: vi.fn(async () => ({
+      hasAgentsMd: true,
+      hasReporig: true,
+      hasPrecedenceNote: true,
+    })),
     buildClaudeProposal: vi.fn(async () => ({ missingPins: [] })),
   };
 }
@@ -87,6 +101,10 @@ describe("runDoctor", () => {
       "credential:github",
       "probe:claude-auth",
       "probe:linear-auth",
+      "component:vcs",
+      "component:ci",
+      "component:pr-review",
+      "component:agents-md",
       "history",
     ]);
     expect(report.checks.every((check) => check.status !== "fail")).toBe(true);
@@ -114,6 +132,10 @@ describe("runDoctor", () => {
       "credential:github",
       "probe:claude-auth",
       "probe:linear-auth",
+      "component:vcs",
+      "component:ci",
+      "component:pr-review",
+      "component:agents-md",
       "history",
     ]);
     expect(report.checks[0]?.status).toBe("fail");

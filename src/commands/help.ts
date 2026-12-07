@@ -247,6 +247,41 @@ export const COMMANDS: readonly CommandHelp[] = [
     ],
   },
   {
+    name: "config",
+    summary: "Inspect the effective merged configuration and layer provenance",
+    detail:
+      "Resolves built-in defaults, global settings (~/.config/ghostrail/settings.toml), committed ghostrail.toml, and per-repo deployment overrides (~/.config/ghostrail/repos/<id>/config.toml) and prints the effective values with which layer set each key.",
+    usage: "ghostrail config --effective [options]",
+    options: [
+      "  -c, --config <path>   Path to ghostrail.toml (default: ghostrail.toml)",
+      "  -C, --repo <path>     Target repository (default: current directory)",
+      "      --effective       Show the merged effective config and layer provenance",
+      "      --json            Machine-readable JSON output",
+    ],
+  },
+  {
+    name: "prune",
+    summary: "Delete local factory branches whose PR has merged",
+    detail:
+      "Scans local branches under [output].branch_prefix and deletes those whose pull request has merged. Never deletes the base branch, branches checked out in a worktree, branches with an open PR, or branches with extra commits pushed after the merge. Use --dry-run to preview deletions without changing git state.",
+    usage: "ghostrail prune [options]",
+    options: [
+      "  -c, --config <path>   Path to ghostrail.toml (default: ghostrail.toml)",
+      "  -r, --repo <path>     Target repository (default: current directory)",
+      "      --dry-run         List branches that would be deleted without deleting them",
+      "      --include-closed  Also delete branches whose PR was closed without merging",
+      "      --json            Machine-readable JSON report",
+    ],
+  },
+  {
+    name: "telemetry",
+    summary: "Inspect or toggle anonymous usage telemetry",
+    detail:
+      "Shows whether anonymous CLI usage telemetry is enabled and why, or toggles your global opt-out preference in ~/.config/ghostrail/telemetry.json. Environment variables (DO_NOT_TRACK=1, GHOSTRAIL_TELEMETRY=0, CI=true) and per-repo [telemetry] enabled = false in ghostrail.toml take precedence over the default.",
+    usage: "ghostrail telemetry <status|enable|disable> [options]",
+    options: ["      --json            Machine-readable output (status only)"],
+  },
+  {
     name: "help",
     summary: "Show this help, or `help <command>` for one command",
     detail:

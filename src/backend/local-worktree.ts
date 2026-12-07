@@ -3,7 +3,14 @@ import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
-import { attachToBranch, checkoutNewArgs } from "./attach.js";
+import {
+  attachToBranch,
+  createBranch,
+  defaultWarn,
+  originUrlArgs,
+  resolveFetchedBase,
+  setOriginArgs,
+} from "./attach.js";
 import { CLONE_TOKEN_ENV, cloneCredentialArgs } from "./git-credentials.js";
 import { spawnCollect } from "./proc.js";
 import type {
@@ -54,6 +61,13 @@ export function worktreeAddArgs(
     : ["worktree", "add", "-B", branch, dir, baseBranch];
 }
 
+export interface LocalWorktreeBackendOptions {
+  /** Source of auth tokens (GH_TOKEN / GITHUB_TOKEN); defaults to the process environment. */
+  env?: Record<string, string | undefined>;
+  /** Called when fetching the base branch from origin fails and provisioning falls back to the local base. */
+  onWarn?: (message: string) => void;
+}
+
 /**
  * The zero-infrastructure default backend: a git worktree in the current
  * environment. Fastest and least isolated, best for a trusted solo repo. Each
@@ -63,15 +77,22 @@ export class LocalWorktreeBackend implements Backend {
   readonly kind = KIND;
   /** repoPath per workspace id, needed to remove the worktree at teardown. */
   private readonly repoByWorkspace = new Map<string, string>();
+  private readonly env: Record<string, string | undefined>;
+  private readonly onWarn: (message: string) => void;
+
+  constructor(options: LocalWorktreeBackendOptions = {}) {
+    this.env = options.env ?? process.env;
+    this.onWarn = options.onWarn ?? defaultWarn;
+  }
 
   async provision(spec: ProvisionSpec): Promise<Workspace> {
     const id = randomUUID();
     const dir = join(tmpdir(), "ghostrail-wt", id);
     await mkdir(join(tmpdir(), "ghostrail-wt"), { recursive: true });
+    const token = this.env.GH_TOKEN ?? this.env.GITHUB_TOKEN;
 
     if (spec.clone === true) {
       // A fresh full clone (repoPath may be a remote URL); teardown just deletes it.
-      const token = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN;
       const credArgs = cloneCredentialArgs(spec.repoPath, token !== undefined);
       const cloneOpts = token === undefined ? {} : { env: { [CLONE_TOKEN_ENV]: token } };
       const clone = await spawnCollect(
@@ -83,12 +104,34 @@ export class LocalWorktreeBackend implements Backend {
           `local-clone provision failed: ${clone.stderr.trim() || clone.stdout.trim()}`,
         );
       }
+
+      // Repoint `origin` when `repoPath` is a local checkout with its own
+      // origin, matching ContainerBackend, so create mode fetches from the real
+      // remote and publish pushes to it (TJ-1703).
+      const sourceOrigin = await spawnCollect(originUrlArgs(spec.repoPath));
+      const originUrl = sourceOrigin.exitCode === 0 ? sourceOrigin.stdout.trim() : "";
+      const repointed = originUrl !== "" && originUrl !== spec.repoPath;
+      if (repointed) {
+        const setUrl = await spawnCollect(setOriginArgs(dir, originUrl));
+        if (setUrl.exitCode !== 0) {
+          await rm(dir, { recursive: true, force: true });
+          throw new Error(`local-clone remote set-url origin failed: ${setUrl.stderr.trim()}`);
+        }
+      }
+
       // Attach fetches the branch rather than assuming a local ref survived the
-      // clone; see ./attach.ts and TJ-1675.
+      // clone (TJ-1675); create fetches the base branch when origin was
+      // repointed from a local checkout (TJ-1703).
+      const effectiveOrigin = repointed ? originUrl : spec.repoPath;
       const checkout =
         spec.mode === "attach"
-          ? await attachToBranch(dir, spec.branch)
-          : await spawnCollect(checkoutNewArgs(dir, spec.branch, spec.baseBranch));
+          ? await attachToBranch(dir, spec.branch, { originUrl: effectiveOrigin, token })
+          : await createBranch(dir, spec.branch, spec.baseBranch, {
+              fetchFromOrigin: repointed,
+              originUrl: effectiveOrigin,
+              token,
+              onWarn: this.onWarn,
+            });
       if (checkout.exitCode !== 0) {
         await rm(dir, { recursive: true, force: true });
         throw new Error(`local-clone checkout failed: ${checkout.stderr.trim()}`);
@@ -102,11 +145,28 @@ export class LocalWorktreeBackend implements Backend {
       };
     }
 
+    // Fetch `baseBranch` from `origin` into `FETCH_HEAD` before creating the
+    // worktree so a stale local checkout still branches from the current remote
+    // tip without mutating the checkout's own local branch or working tree
+    // (TJ-1703). If there is no `origin` remote, branch directly from local.
+    let baseRef = spec.baseBranch;
+    if (spec.mode !== "attach") {
+      const sourceOrigin = await spawnCollect(originUrlArgs(spec.repoPath));
+      const originUrl = sourceOrigin.exitCode === 0 ? sourceOrigin.stdout.trim() : "";
+      if (originUrl !== "") {
+        baseRef = await resolveFetchedBase(spec.repoPath, spec.baseBranch, {
+          originUrl,
+          token,
+          onWarn: this.onWarn,
+        });
+      }
+    }
+
     const result = await spawnCollect([
       "git",
       "-C",
       spec.repoPath,
-      ...worktreeAddArgs(dir, spec.branch, spec.baseBranch, spec.mode),
+      ...worktreeAddArgs(dir, spec.branch, baseRef, spec.mode),
     ]);
     if (result.exitCode !== 0) {
       throw new Error(

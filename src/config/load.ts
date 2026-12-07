@@ -2,7 +2,9 @@ import { TomlError, parse as parseToml } from "smol-toml";
 import { parseDuration } from "./duration.js";
 import { type ConfigError, type Result, err, ok } from "./result.js";
 import {
+  AGENT_KINDS,
   type AgentConfig,
+  type AgentKind,
   BACKEND_KINDS,
   type BackendConfig,
   type BackendKind,
@@ -19,6 +21,7 @@ import {
   DEFAULT_RESPOND_EVERY_MS,
   DEFAULT_RETRY_BACKOFF_CAP_MS,
   DEFAULT_RETRY_BACKOFF_MS,
+  DEFAULT_REVIEW_GATE,
   DEFAULT_TRIAGE_EVERY_MS,
   type EligibleFilter,
   type FactoryConfig,
@@ -28,9 +31,11 @@ import {
   type OutputConfig,
   type ReleaseConfig,
   type RespondConfigSection,
+  type ReviewGateConfig,
   SOURCE_KINDS,
   type SourceConfig,
   type SourceKind,
+  type TelemetryProjectConfig,
   type TriageConfig,
 } from "./schema.js";
 
@@ -101,6 +106,22 @@ class Ctx {
     if (value === undefined) return fallback;
     if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
       this.add(join(path, key), "must be a number greater than 0");
+      return fallback;
+    }
+    return value;
+  }
+
+  /** Read a positive integer; records an error and returns the fallback otherwise. */
+  positiveInteger(
+    table: Record<string, unknown>,
+    key: string,
+    path: string,
+    fallback: number,
+  ): number {
+    const value = table[key];
+    if (value === undefined) return fallback;
+    if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
+      this.add(join(path, key), "must be a positive integer");
       return fallback;
     }
     return value;
@@ -221,9 +242,15 @@ function validateSource(ctx: Ctx, root: Record<string, unknown>): SourceConfig {
       ? ctx.requiredString(table, "team", "source")
       : ctx.optionalString(table, "team", "source")) ?? "";
   const project = ctx.optionalString(table, "project", "source");
+  const repo = ctx.optionalString(table, "repo", "source");
   const eligible = validateEligible(ctx, table);
-  const base: SourceConfig = { kind, team, eligible };
-  return project === undefined ? base : { ...base, project };
+  return {
+    kind,
+    team,
+    eligible,
+    ...(project === undefined ? {} : { project }),
+    ...(repo === undefined ? {} : { repo }),
+  };
 }
 
 function validateAgent(ctx: Ctx, root: Record<string, unknown>): AgentConfig {
@@ -232,12 +259,44 @@ function validateAgent(ctx: Ctx, root: Record<string, unknown>): AgentConfig {
     ctx.add("agent", "is required");
     return { kind: "claude-code", prompt: "", allowedTools: [...DEFAULT_ALLOWED_TOOLS] };
   }
-  const kind = ctx.requiredString(table, "kind", "agent") ?? "claude-code";
+  const kindRaw = ctx.requiredString(table, "kind", "agent");
+  let kind: AgentKind = "claude-code";
+  if (kindRaw !== undefined) {
+    if ((AGENT_KINDS as readonly string[]).includes(kindRaw)) {
+      kind = kindRaw as AgentKind;
+    } else {
+      ctx.add("agent.kind", `expected one of ${AGENT_KINDS.join(", ")}`);
+    }
+  }
   const prompt = ctx.requiredString(table, "prompt", "agent") ?? "";
+  const retryPrompt = ctx.optionalString(table, "retry_prompt", "agent");
   const allowedTools = ctx.stringArray(table, "allowed_tools", "agent") ?? [
     ...DEFAULT_ALLOWED_TOOLS,
   ];
-  return { kind, prompt, allowedTools };
+  const model = ctx.optionalString(table, "model", "agent");
+  let binary = ctx.optionalString(table, "binary", "agent");
+  if (binary?.includes("\0")) {
+    ctx.add("agent.binary", "must not contain NUL bytes");
+    binary = undefined;
+  }
+  let extraArgs: string[] | undefined;
+  const rawExtraArgs = table.extra_args;
+  if (rawExtraArgs !== undefined) {
+    if (Array.isArray(rawExtraArgs) && rawExtraArgs.every((v) => typeof v === "string")) {
+      extraArgs = rawExtraArgs as string[];
+    } else {
+      ctx.add("agent.extra_args", "must be an array of strings");
+    }
+  }
+  return {
+    kind,
+    prompt,
+    ...(retryPrompt === undefined ? {} : { retryPrompt }),
+    allowedTools,
+    ...(model === undefined ? {} : { model }),
+    ...(binary === undefined ? {} : { binary }),
+    ...(extraArgs === undefined ? {} : { extraArgs }),
+  };
 }
 
 function validateBackend(ctx: Ctx, root: Record<string, unknown>): BackendConfig {
@@ -330,6 +389,19 @@ function validateGuardrails(ctx: Ctx, root: Record<string, unknown>): Guardrails
   };
 }
 
+/** Parse a non-negative retention duration supporting `s`, `m`, `h`, and `d` (including `0`). */
+function parseRetentionDuration(raw: string): number | null {
+  const match = raw.trim().match(/^(\d+)(s|m|h|d)$/);
+  if (match === null) return null;
+  const value = Number(match[1]);
+  if (!Number.isSafeInteger(value) || value < 0) return null;
+  const unit = match[2];
+  const multiplier =
+    unit === "s" ? 1_000 : unit === "m" ? 60_000 : unit === "h" ? 3_600_000 : 86_400_000;
+  const ms = value * multiplier;
+  return Number.isSafeInteger(ms) ? ms : null;
+}
+
 function validateOutput(ctx: Ctx, root: Record<string, unknown>): OutputConfig {
   const table = root.output;
   const defaults: OutputConfig = {
@@ -344,12 +416,23 @@ function validateOutput(ctx: Ctx, root: Record<string, unknown>): OutputConfig {
     ctx.add("output", "must be a table");
     return defaults;
   }
+  const retainRaw = ctx.optionalString(table, "retain_merged_branches", "output");
+  let retainMergedBranchesMs: number | undefined;
+  if (retainRaw !== undefined) {
+    const parsed = parseRetentionDuration(retainRaw);
+    if (parsed === null) {
+      ctx.add("output.retain_merged_branches", 'expected a duration like "0h", "24h", or "7d"');
+    } else {
+      retainMergedBranchesMs = parsed;
+    }
+  }
   return {
     openPr: ctx.optionalBool(table, "open_pr", "output", true),
     draft: ctx.optionalBool(table, "draft", "output", false),
     autoMerge: ctx.optionalBool(table, "auto_merge", "output", false),
     branchPrefix: ctx.optionalString(table, "branch_prefix", "output") ?? DEFAULT_BRANCH_PREFIX,
     commitType: ctx.optionalString(table, "commit_type", "output") ?? DEFAULT_COMMIT_TYPE,
+    ...(retainMergedBranchesMs === undefined ? {} : { retainMergedBranchesMs }),
   };
 }
 
@@ -398,6 +481,10 @@ export function validateConfigObject(root: Record<string, unknown>): Result<Ghos
   if (triage !== undefined) config.triage = triage;
   const release = validateRelease(ctx, root);
   if (release !== undefined) config.release = release;
+  const review = validateReview(ctx, root);
+  if (review !== undefined) config.review = review;
+  const telemetry = validateTelemetry(ctx, root);
+  if (telemetry !== undefined) config.telemetry = telemetry;
   return ctx.errors.length > 0 ? err(ctx.errors) : ok(config);
 }
 
@@ -463,6 +550,62 @@ function validateRelease(ctx: Ctx, root: Record<string, unknown>): ReleaseConfig
   return { prompt };
 }
 
+/** Validate the optional `[review]` green-gate PR block; undefined when absent. */
+function validateReview(ctx: Ctx, root: Record<string, unknown>): ReviewGateConfig | undefined {
+  const table = root.review;
+  if (table === undefined) return undefined;
+  if (!isTable(table)) {
+    ctx.add("review", "must be a table");
+    return undefined;
+  }
+  const waitForCi = ctx.optionalBool(table, "wait_for_ci", "review", DEFAULT_REVIEW_GATE.waitForCi);
+  const reviewers = ctx.stringArray(table, "reviewers", "review") ?? [
+    ...DEFAULT_REVIEW_GATE.reviewers,
+  ];
+  const maxFixAttempts = ctx.positiveInteger(
+    table,
+    "max_fix_attempts",
+    "review",
+    DEFAULT_REVIEW_GATE.maxFixAttempts,
+  );
+  const openAsDraftUntilGreen = ctx.optionalBool(
+    table,
+    "open_as_draft_until_green",
+    "review",
+    DEFAULT_REVIEW_GATE.openAsDraftUntilGreen,
+  );
+  const notifyAssignee = ctx.optionalString(table, "notify_assignee", "review");
+  const settleWindowMs = ctx.durationMs(
+    table,
+    "settle_window",
+    "review",
+    DEFAULT_REVIEW_GATE.settleWindowMs,
+  );
+  return {
+    waitForCi,
+    reviewers,
+    maxFixAttempts,
+    openAsDraftUntilGreen,
+    settleWindowMs,
+    ...(notifyAssignee === undefined ? {} : { notifyAssignee }),
+  };
+}
+
+/** Validate the optional `[telemetry]` block; undefined when absent. */
+function validateTelemetry(
+  ctx: Ctx,
+  root: Record<string, unknown>,
+): TelemetryProjectConfig | undefined {
+  const table = root.telemetry;
+  if (table === undefined) return undefined;
+  if (!isTable(table)) {
+    ctx.add("telemetry", "must be a table");
+    return undefined;
+  }
+  const enabled = ctx.optionalBool(table, "enabled", "telemetry", true);
+  return { enabled };
+}
+
 /**
  * Deep-merge two TOML tables, with `override` winning: nested tables merge
  * recursively; arrays and scalars from `override` replace those in `base`. Used
@@ -485,20 +628,52 @@ export function deepMerge(
 }
 
 /**
- * Parse a repo config layered over optional global account settings (repo wins),
- * then validate the merged result. A TOML syntax error in either document is
- * reported at the root path.
+ * Parse a repo config layered over optional global account settings (`repo` wins
+ * over `global`) and optional per-repo deployment config (`deployment` wins over
+ * `repo`), then validate the merged result.
+ *
+ * Precedence: built-in defaults < global < repo < deployment.
+ * Exception: `[telemetry].enabled = false` in any layer disables telemetry
+ * (most restrictive wins).
  */
-export function parseMergedConfig(repoToml: string, globalToml?: string): Result<GhostrailConfig> {
+export function parseMergedConfig(
+  repoToml: string,
+  globalToml?: string,
+  deploymentToml?: string,
+): Result<GhostrailConfig> {
   const repo = parseTomlTable(repoToml, "config");
   if (!repo.ok) return repo;
-  if (globalToml === undefined) return validateConfigObject(repo.value);
-  const global = parseTomlTable(globalToml, "global settings");
-  if (!global.ok) return global;
-  return validateConfigObject(deepMerge(global.value, repo.value));
+
+  let merged: Record<string, unknown> = repo.value;
+  const telemetryDisabled = [repo.value];
+
+  if (globalToml !== undefined) {
+    const global = parseTomlTable(globalToml, "global settings");
+    if (!global.ok) return global;
+    merged = deepMerge(global.value, merged);
+    telemetryDisabled.push(global.value);
+  }
+
+  if (deploymentToml !== undefined) {
+    const deployment = parseTomlTable(deploymentToml, "deployment config");
+    if (!deployment.ok) return deployment;
+    merged = deepMerge(merged, deployment.value);
+    telemetryDisabled.push(deployment.value);
+  }
+
+  // Telemetry opt-out is most-restrictive-wins across layers.
+  const anyDisabled = telemetryDisabled.some(
+    (doc) => isTable(doc.telemetry) && doc.telemetry.enabled === false,
+  );
+  if (anyDisabled && isTable(merged.telemetry)) {
+    merged = { ...merged, telemetry: { ...merged.telemetry, enabled: false } };
+  }
+
+  return validateConfigObject(merged);
 }
 
-function parseTomlTable(toml: string, label: string): Result<Record<string, unknown>> {
+/** Parse raw TOML text into a top-level table, or return a root ConfigError. */
+export function parseTomlTable(toml: string, label: string): Result<Record<string, unknown>> {
   let root: unknown;
   try {
     root = parseToml(toml);

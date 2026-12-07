@@ -3,7 +3,7 @@ import { DEFAULT_RESPOND_EVERY_MS, parseConfig } from "../../src/config/index.js
 
 /**
  * A valid baseline config with NO `[respond]` block. Mirrors the shape of
- * `ghostrail.toml` / `examples/*.ghostrail.toml`: `[source]` uses `team = "..."`.
+ * `ghostrail.toml` / `templates/<name>/ghostrail.toml`: `[source]` uses `team = "..."`.
  * `[respond]` (and `[triage]`) are optional, so this parses on its own.
  */
 const BASELINE = `

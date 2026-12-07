@@ -41,6 +41,8 @@ export type RunEvent =
       name: string;
       exitCode: number;
       durationMs: number;
+      stdout?: string;
+      stderr?: string;
     }
   | { type: "pr_opened"; runId: string; ts: number; prNumber: number; prUrl: string }
   | { type: "artifact"; runId: string; ts: number; name: string; hash: string }
@@ -95,6 +97,8 @@ export interface GateStepRow {
   name: string;
   exitCode: number;
   durationMs: number;
+  stdout?: string;
+  stderr?: string;
 }
 
 export interface ArtifactRef {
@@ -234,7 +238,13 @@ export function applyEvent(row: RunRow, event: RunEvent): RunRow {
       if (event.tokensOut !== undefined) next.tokensOut = (next.tokensOut ?? 0) + event.tokensOut;
       break;
     case "gate_step":
-      next.gate.push({ name: event.name, exitCode: event.exitCode, durationMs: event.durationMs });
+      next.gate.push({
+        name: event.name,
+        exitCode: event.exitCode,
+        durationMs: event.durationMs,
+        ...(event.stdout === undefined ? {} : { stdout: event.stdout }),
+        ...(event.stderr === undefined ? {} : { stderr: event.stderr }),
+      });
       break;
     case "pr_opened":
       next.prNumber = event.prNumber;

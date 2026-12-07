@@ -73,6 +73,8 @@ export interface ExecOptions {
   env?: Record<string, string>;
   /** Kill the command and set `timedOut` after this many milliseconds. */
   timeoutMs?: number;
+  /** Optional text written to the child process stdin before closing stdin. */
+  stdin?: string;
 }
 
 /** The outcome of running a command in a workspace (the "result" verb). */

@@ -48,6 +48,9 @@ export function dockerExecArgs(
   options: ExecOptions = {},
 ): string[] {
   const args = ["exec"];
+  if (options.stdin !== undefined) {
+    args.push("-i");
+  }
   const workdir =
     options.cwd !== undefined ? `${CONTAINER_WORKDIR}/${options.cwd}` : CONTAINER_WORKDIR;
   args.push("-w", workdir);

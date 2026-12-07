@@ -65,6 +65,7 @@ commands = ["pnpm lint"]
   );
   git(repo, "add", "-A");
   git(repo, "commit", "--quiet", "-m", "init");
+  git(repo, "remote", "add", "origin", "https://github.com/example/repo.git");
   return repo;
 }
 
@@ -72,6 +73,12 @@ function okDeps() {
   return {
     probeClaudeAuth: vi.fn(async () => ({ kind: "ok" as const })),
     probeLinearAuth: vi.fn(async () => ({ kind: "ok" as const })),
+    probeVcs: vi.fn(async () => ({
+      gitAvailable: true,
+      hasOriginRemote: true,
+      worktreeDirWritable: true,
+      githubAuthAvailable: true,
+    })),
     isDockerAvailable: vi.fn(async () => true),
     isImagePresent: vi.fn(async () => true),
     buildClaudeProposal: vi.fn(async () => ({ missingPins: [] })),

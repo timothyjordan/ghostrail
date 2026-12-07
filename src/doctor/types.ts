@@ -5,10 +5,13 @@
 
 export type DoctorStatus = "pass" | "warn" | "fail";
 
+export type FactoryComponent = "tracker" | "agent" | "vcs" | "ci" | "pr-review" | "workflow";
+
 /** One check's outcome. `fix` is omitted for a check with nothing to do. */
 export interface DoctorCheck {
   id: string;
   label: string;
+  component?: FactoryComponent;
   status: DoctorStatus;
   detail: string;
   fix?: string;

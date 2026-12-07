@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 
 /**
- * The factory toolchain image tag. The cutover runbook and the example configs
+ * The factory toolchain image tag. The setup guide and example configs
  * already name this, so it is effectively part of the public surface.
  */
 export const DEFAULT_FACTORY_IMAGE = "ghostrail-factory:local";

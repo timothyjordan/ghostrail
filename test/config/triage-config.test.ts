@@ -3,7 +3,7 @@ import { parseConfig } from "../../src/config/index.js";
 
 /**
  * A valid baseline ghostrail config with NO `[triage]` table, modeled on the
- * shipped `ghostrail.toml` / `examples/*.ghostrail.toml` (note `[source]` uses
+ * shipped `ghostrail.toml` / `templates/<name>/ghostrail.toml` (note `[source]` uses
  * `team = "..."`). Tests append a `[triage]` block onto this to exercise the
  * optional triage stage in isolation.
  */

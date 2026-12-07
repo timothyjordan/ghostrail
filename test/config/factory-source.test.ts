@@ -56,7 +56,7 @@ describe("[factory].source clone-source field", () => {
     expect(result.value.factory.baseBranch).toBe("main");
   });
 
-  it.each([["https://github.com/o/r.git"], ["../echotime"], ["git@github.com:o/r.git"]])(
+  it.each([["https://github.com/o/r.git"], ["../sibling-repo"], ["git@github.com:o/r.git"]])(
     "round-trips the string source %j unchanged",
     (source) => {
       const result = parseConfig(baselineConfig(`source = "${source}"`));
@@ -67,12 +67,12 @@ describe("[factory].source clone-source field", () => {
   );
 
   it("keeps factory.name and factory.baseBranch parsing normally alongside source", () => {
-    const result = parseConfig(baselineConfig(`source = "../echotime"`));
+    const result = parseConfig(baselineConfig(`source = "../sibling-repo"`));
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.factory.name).toBe("ghostrail");
     expect(result.value.factory.baseBranch).toBe("main");
-    expect(result.value.factory.source).toBe("../echotime");
+    expect(result.value.factory.source).toBe("../sibling-repo");
   });
 
   it("fails with a factory.source error when source is a TOML integer", () => {

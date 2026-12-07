@@ -152,6 +152,7 @@ async function runRelease(
       item: RELEASE_ITEM,
       agent: config.agent,
       guardrails: config.guardrails,
+      passKind: "release",
     });
     await emitEvent(deps.events, {
       type: "agent_finished",

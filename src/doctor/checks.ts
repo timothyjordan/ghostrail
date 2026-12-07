@@ -6,9 +6,11 @@
  * specs/doctor-command.spec.md.
  */
 
+import type { AgentConnector, AuthProbeResult } from "../agent/connector.js";
 import { DEFAULT_CONTAINER_IMAGE } from "../backend/docker.js";
+import { checkIsolationPolicy } from "../backend/policy.js";
 import type { ConfigError } from "../config/result.js";
-import type { BackendKind } from "../config/schema.js";
+import type { BackendConfig, BackendKind } from "../config/schema.js";
 import type { RunRow } from "../store/events.js";
 import type { DoctorCheck } from "./types.js";
 
@@ -540,4 +542,281 @@ export function checkHistory(rows: readonly RunRow[]): DoctorCheck {
     };
   }
   return { id, label, status: "pass", detail: `recent runs: ${states}` };
+}
+
+export interface VcsFacts {
+  gitAvailable: boolean;
+  hasOriginRemote: boolean;
+  worktreeDirWritable: boolean;
+  githubAuthAvailable: boolean;
+  openPr: boolean;
+  quick?: boolean;
+}
+
+export function checkVcs(facts: VcsFacts): DoctorCheck {
+  const id = "component:vcs";
+  const label = "vcs & worktree";
+  const component = "vcs" as const;
+  if (!facts.gitAvailable) {
+    return {
+      id,
+      label,
+      component,
+      status: "fail",
+      detail: "git is not available on PATH",
+      fix: "install git and ensure `git --version` succeeds",
+    };
+  }
+  if (!facts.hasOriginRemote) {
+    return {
+      id,
+      label,
+      component,
+      status: "fail",
+      detail: "no origin git remote configured in this repository",
+      fix: "configure an origin remote with `git remote add origin <url>`",
+    };
+  }
+  if (!facts.worktreeDirWritable) {
+    return {
+      id,
+      label,
+      component,
+      status: "fail",
+      detail: "repository worktree directory is not writable",
+      fix: "check filesystem permissions on the repository and ghostrail state directory",
+    };
+  }
+  if (!facts.githubAuthAvailable) {
+    if (facts.quick) {
+      return {
+        id,
+        label,
+        component,
+        status: "warn",
+        detail: "no GH_TOKEN or GITHUB_TOKEN set; skipped `gh auth status` (--quick)",
+        fix: "run `ghostrail secrets-setup --write` to set GH_TOKEN or run `ghostrail doctor` without --quick",
+      };
+    }
+    return {
+      id,
+      label,
+      component,
+      status: facts.openPr ? "fail" : "warn",
+      detail: facts.openPr
+        ? "GitHub authentication is missing while [output].open_pr = true"
+        : "GitHub authentication is not configured (optional while [output].open_pr = false)",
+      fix: "run `ghostrail secrets-setup --write` to set GH_TOKEN or run `gh auth login`",
+    };
+  }
+  return {
+    id,
+    label,
+    component,
+    status: "pass",
+    detail: "git, origin remote, worktree directory, and GitHub auth are ready",
+  };
+}
+
+export interface CiFacts {
+  workflows: readonly string[];
+  hasRecentCheckRuns: boolean;
+}
+
+export function checkCi(facts: CiFacts): DoctorCheck {
+  const id = "component:ci";
+  const label = "ci checks";
+  const component = "ci" as const;
+  if (facts.workflows.length > 0) {
+    return {
+      id,
+      label,
+      component,
+      status: "pass",
+      detail: `CI workflow(s) detected: ${facts.workflows.join(", ")}`,
+    };
+  }
+  if (facts.hasRecentCheckRuns) {
+    return {
+      id,
+      label,
+      component,
+      status: "pass",
+      detail: "recent CI check runs detected on the default branch",
+    };
+  }
+  return {
+    id,
+    label,
+    component,
+    status: "warn",
+    detail:
+      "no CI workflow files or recent check runs detected; local [gate] still runs before push, while PR CI is required for green-gate verification",
+    fix: "add a GitHub Actions workflow under .github/workflows/ci.yml running your [gate].commands on pull_request",
+  };
+}
+
+export interface PrReviewFacts {
+  configuredReviewers: readonly string[];
+  detectedReviewers: readonly string[];
+}
+
+export function checkPrReview(facts: PrReviewFacts): DoctorCheck {
+  const id = "component:pr-review";
+  const label = "automated pr review";
+  const component = "pr-review" as const;
+  if (facts.configuredReviewers.length > 0) {
+    const detectedNote =
+      facts.detectedReviewers.length > 0
+        ? ` (detected: ${facts.detectedReviewers.join(", ")})`
+        : "";
+    return {
+      id,
+      label,
+      component,
+      status: "pass",
+      detail: `configured [review].reviewers: ${facts.configuredReviewers.join(", ")}${detectedNote}`,
+    };
+  }
+  if (facts.detectedReviewers.length > 0) {
+    const sample = facts.detectedReviewers.map((r) => `"${r}"`).join(", ");
+    return {
+      id,
+      label,
+      component,
+      status: "warn",
+      detail: `detected external PR reviewer(s) (${facts.detectedReviewers.join(", ")}) not listed in [review].reviewers`,
+      fix: `add [review] with reviewers = [${sample}] in ghostrail.toml so Ghostrail waits for and fixes their findings`,
+    };
+  }
+  return {
+    id,
+    label,
+    component,
+    status: "warn",
+    detail:
+      "no automated PR reviewer configured or detected; Ghostrail integrates via standard GitHub checks and reviews and does not bundle external reviewers",
+    fix: 'connect an external PR reviewer (such as RoboRev or CodeRabbit) on GitHub and list its check or bot login under [review].reviewers (e.g. reviewers = ["roborev"])',
+  };
+}
+
+export interface AgentsMdFacts {
+  hasAgentsMd: boolean;
+  hasReporig: boolean;
+  hasPrecedenceNote: boolean;
+}
+
+export function checkAgentsMd(facts: AgentsMdFacts): DoctorCheck {
+  const id = "component:agents-md";
+  const label = "agents & reporig";
+  const component = "workflow" as const;
+  if (!facts.hasAgentsMd) {
+    return {
+      id,
+      label,
+      component,
+      status: "warn",
+      detail: "no AGENTS.md found at the repository root",
+      fix: "run `reporig` (`npx reporig` or the reporig skill) to scaffold AGENTS.md workflow rules, verification commands, and agent guidance",
+    };
+  }
+  const reporigNote = facts.hasReporig ? " (reporig detected)" : "";
+  const precedenceNote = facts.hasPrecedenceNote
+    ? "with unattended factory precedence note"
+    : "runtime unattended preamble handles interactive-rule overrides automatically";
+  return {
+    id,
+    label,
+    component,
+    status: "pass",
+    detail: `AGENTS.md present${reporigNote}; ${precedenceNote}`,
+  };
+}
+
+/** Surface an advisory when a self-sandboxed agent is wrapped in a container backend. */
+export function checkIsolationAdvisory(
+  backend: BackendConfig,
+  connector: AgentConnector,
+): DoctorCheck {
+  const advisory = checkIsolationPolicy(backend, connector);
+  return {
+    id: "backend:isolation",
+    label: "isolation policy",
+    status: advisory.level === "warn" ? "warn" : "pass",
+    detail: advisory.detail,
+    ...(advisory.fix === undefined ? {} : { fix: advisory.fix }),
+  };
+}
+
+/** Check environment credentials for the active agent connector. */
+export function checkAgentAuthCredential(
+  connector: AgentConnector,
+  env: Record<string, string | undefined>,
+): DoctorCheck {
+  if (connector.kind === "claude-code") {
+    return checkClaudeAuthCredential(env.ANTHROPIC_API_KEY, env.CLAUDE_CODE_OAUTH_TOKEN);
+  }
+  const id = `credential:${connector.kind}-auth`;
+  const label = `credential (${connector.kind} auth)`;
+  const vars = connector.capabilities.authEnvVars;
+
+  for (const key of vars) {
+    if (classifyCredential(env[key]) === "blank") {
+      return {
+        id,
+        label,
+        status: "fail",
+        detail: `${key} is set but empty`,
+        fix: `unset ${key} or give it a real value`,
+      };
+    }
+  }
+
+  const setKey = vars.find((key) => classifyCredential(env[key]) === "set");
+  if (setKey !== undefined) {
+    return {
+      id,
+      label,
+      status: "pass",
+      detail: `using ${setKey}`,
+    };
+  }
+
+  return {
+    id,
+    label,
+    status: "warn",
+    detail: `no ${vars.join(" or ")} env var set (host CLI login may still work)`,
+    fix:
+      vars.length > 0
+        ? `set ${vars[0]} or sign in with \`${connector.capabilities.defaultBinary}\``
+        : `sign in with \`${connector.capabilities.defaultBinary}\``,
+  };
+}
+
+export type AgentProbeOutcome = { kind: "skipped" } | { kind: "result"; result: AuthProbeResult };
+
+/** Format a connector's auth probe outcome into a DoctorCheck. */
+export function checkAgentProbe(
+  connector: AgentConnector,
+  outcome: AgentProbeOutcome,
+  backendKind: BackendKind,
+): DoctorCheck {
+  const id = `probe:${connector.kind}-auth`;
+  const label = `probe (${connector.kind} auth)`;
+  if (outcome.kind === "skipped") {
+    return {
+      id,
+      label,
+      status: "warn",
+      detail: "skipped (--quick); presence of a credential does not mean it authenticates",
+    };
+  }
+  return {
+    id,
+    label,
+    status: outcome.result.status,
+    detail: `${outcome.result.detail} (${backendKind})`,
+    ...(outcome.result.fix === undefined ? {} : { fix: outcome.result.fix }),
+  };
 }

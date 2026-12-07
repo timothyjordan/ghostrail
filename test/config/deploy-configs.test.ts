@@ -18,9 +18,9 @@ describe("shipped deployment configs parse", () => {
   });
 
   it.each([
-    ["examples/echotime.ghostrail.toml", false],
-    ["examples/tjwrite.ghostrail.toml", true],
-    ["examples/research.ghostrail.toml", true],
+    ["ghostrail.example.toml", false],
+    ["templates/code/ghostrail.toml", false],
+    ["templates/content/ghostrail.toml", true],
   ])("%s parses (draft=%s)", async (path, draft) => {
     const result = parseConfig(await repoFile(path));
     expect(result.ok).toBe(true);
@@ -28,13 +28,11 @@ describe("shipped deployment configs parse", () => {
     expect(result.value.output.draft).toBe(draft);
   });
 
-  it("the content cutover configs stage shared artifacts and have no gate", async () => {
-    for (const path of ["examples/tjwrite.ghostrail.toml", "examples/research.ghostrail.toml"]) {
-      const result = parseConfig(await repoFile(path));
-      expect(result.ok).toBe(true);
-      if (!result.ok) return;
-      expect(result.value.artifacts.length).toBeGreaterThan(0);
-      expect(result.value.gate.commands).toEqual([]);
-    }
+  it("the content template has no gate commands and opens drafts", async () => {
+    const result = parseConfig(await repoFile("templates/content/ghostrail.toml"));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.output.draft).toBe(true);
+    expect(result.value.gate.commands).toEqual([]);
   });
 });

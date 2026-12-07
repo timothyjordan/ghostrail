@@ -91,6 +91,14 @@ export interface CheckRun {
   url?: string;
 }
 
+/** A formal PR review or automated review comment on a PR. */
+export interface PrReviewFinding {
+  author: string;
+  body: string;
+  createdAt: string;
+  state?: "changes_requested" | "commented" | "approved";
+}
+
 /** A PR's live state and CI checks, for the board's detail view. */
 export interface PrStatus {
   state: "open" | "closed" | "merged";
@@ -98,6 +106,8 @@ export interface PrStatus {
   mergedAt?: string;
   url: string;
   checks: CheckRun[];
+  /** True when the PR is currently a draft. */
+  isDraft?: boolean;
 }
 
 /**
@@ -138,6 +148,27 @@ export interface GitHost {
    * finished fixing (TJ-1684).
    */
   mergePr(prNumber: number, expectedHeadSha?: string): Promise<void>;
+  /** List formal PR reviews (state, body, author, timestamp) for a PR. */
+  listPrReviews?(prNumber: number): Promise<PrReviewFinding[]>;
+  /** Convert a draft PR to ready-for-review. Idempotent if already ready. */
+  markPrReady?(prNumber: number): Promise<void>;
+  /** Request review from one or more GitHub logins on a PR. */
+  requestReviewers?(prNumber: number, logins: readonly string[]): Promise<void>;
+  /** List PRs (open, closed, or merged) whose head is `headBranch`. */
+  listPrsByBranch?(headBranch: string): Promise<BranchPrSummary[]>;
+  /** List recent PRs across all states in one request (for batched branch pruning). */
+  listAllPrs?(limit?: number): Promise<BranchPrSummary[]>;
+}
+
+/** Summary of a PR associated with a head branch, used for branch pruning. */
+export interface BranchPrSummary {
+  number: number;
+  state: "open" | "closed" | "merged";
+  headBranch: string;
+  /** Head commit SHA reported by the forge for this PR. */
+  headSha?: string;
+  /** ISO-8601 timestamp when merged, present when `state === "merged"`. */
+  mergedAt?: string;
 }
 
 /**

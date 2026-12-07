@@ -1,7 +1,7 @@
 # content
 
 A content factory: the agent writes a draft file, there is no code gate, and the
-PR opens as a draft for you to review. This is the `tjwrite`/`research` shape.
+PR opens as a draft for you to review. This fits writing and research repos.
 
 ## Setup
 1. `ghostrail init content` in your writing repo (or copy this folder in).
