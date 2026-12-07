@@ -169,13 +169,34 @@ export function formatForkSafetyError(
   result: Extract<ForkSafetyResult, { safe: false }>,
   deploymentPath: string,
 ): string {
+  const keys = new Set(result.inheritedKeys);
+  const slug = result.originSlug;
+  const snippetLines: string[] = [];
+
+  if (keys.has("factory.source")) {
+    const sourceVal = slug !== undefined ? `https://github.com/${slug}.git` : "<your-repo-url>";
+    snippetLines.push("[factory]", `source = ${JSON.stringify(sourceVal)}`, "");
+  }
+  if (keys.has("source.team") || keys.has("source.project") || keys.has("source.repo")) {
+    snippetLines.push("[source]", 'kind = "github-issues"');
+    if (slug !== undefined) snippetLines.push(`repo = ${JSON.stringify(slug)}`);
+    snippetLines.push("");
+  }
+  if (keys.has("review.notify_assignee")) {
+    snippetLines.push("[review]", 'notify_assignee = "<your-github-handle>"', "");
+  }
+
   const lines = [
     "refusing to run: committed ghostrail.toml appears to contain upstream deployment settings from another repository:",
     ...result.reasons.map((r) => `  - ${r}`),
     "",
-    "To configure this fork without modifying ghostrail.toml, write your local deployment overrides to:",
+    "To configure this fork without modifying ghostrail.toml, save your local overrides to:",
     `  ${deploymentPath}`,
-    "Or run `ghostrail init` to set up your own tracker and deployment config.",
+    "",
+    ...(snippetLines.length > 0
+      ? ["Example override:", ...snippetLines.map((line) => (line.length > 0 ? `  ${line}` : ""))]
+      : []),
+    "Then run `ghostrail config --effective` to verify the merged configuration.",
   ];
   return lines.join("\n");
 }

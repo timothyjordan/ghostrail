@@ -23,6 +23,36 @@ Ghostrail turns any repository into a config-driven software or content factory:
    `ghostrail watch`) so ticks, PR review responses, and triage run on a
    schedule.
 
+## Layered configuration and fork overrides
+
+Ghostrail merges configuration from four layers, lowest to highest precedence:
+
+```text
+built-in defaults < ~/.config/ghostrail/settings.toml < ghostrail.toml < ~/.config/ghostrail/repos/<repo-key>/config.toml
+```
+
+One exception: `[telemetry].enabled = false` in **any** layer wins (most-restrictive-wins), so a repository or operator opt-out cannot be silently re-enabled by another layer.
+
+The per-repo deployment file (`~/.config/ghostrail/repos/<repo-key>/config.toml`) is never committed to git. Use it to keep operator-specific settings (your tracker, notification handle, local budget, or fork URL) out of a shared `ghostrail.toml`.
+
+If you clone a fork whose committed `ghostrail.toml` still points at an upstream `[factory].source`, Ghostrail refuses to run `run`, `watch`, `triage`, `respond`, or `release` and prints the exact deployment path (`~/.config/ghostrail/repos/<repo-key>/config.toml`) and a starter override:
+
+```toml
+[factory]
+source = "https://github.com/your-org/your-fork.git"
+
+[source]
+kind = "github-issues"
+repo = "your-org/your-fork"
+
+[review]
+notify_assignee = "your-github-handle"
+```
+
+If you use Linear instead of GitHub Issues, override `source.team` and `source.project` in `[source]`.
+
+Run `ghostrail config --effective` (or `--json`) to inspect the merged values, see which layer supplied every key, and view the active config paths. Run `ghostrail doctor` to verify fork safety alongside credentials and tools.
+
 ## Eligibility: labels vs a bot user
 
 The `[source].eligible` filter is cumulative (team + project + state + label +

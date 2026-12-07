@@ -40,6 +40,8 @@ Every key below is read and validated in
 against that code, not against the illustrative templates under
 [`templates/`](./templates), which drift.
 
+Configuration layers merge as `defaults < ~/.config/ghostrail/settings.toml < ghostrail.toml < ~/.config/ghostrail/repos/<repo-key>/config.toml` (with `[telemetry].enabled = false` in any layer winning). Run `ghostrail config --effective` to inspect the merged values and which layer set each key, and see [`docs/setup.md`](./docs/setup.md#layered-configuration-and-fork-overrides) for per-repo deployment overrides on forks.
+
 A few things apply across every table, worth knowing before you read them:
 
 - **Durations are strings.** `timeout` and `claim_ttl` are parsed by a small
