@@ -182,9 +182,14 @@ export function parseCommentList(stdout: string): PrComment[] {
     if (row === null || typeof row !== "object") continue;
     const record = row as Record<string, unknown>;
     const author = (record.author as { login?: unknown } | undefined)?.login;
-    const { body, createdAt } = record;
+    const { body, createdAt, authorAssociation } = record;
     if (typeof author === "string" && typeof body === "string" && typeof createdAt === "string") {
-      result.push({ author, body, createdAt });
+      result.push({
+        author,
+        body,
+        createdAt,
+        ...(typeof authorAssociation === "string" ? { authorAssociation } : {}),
+      });
     }
   }
   return result;

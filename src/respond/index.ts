@@ -39,6 +39,7 @@ export {
 } from "./merge.js";
 export {
   MERGE_COMMAND_PHRASE,
+  TRUSTED_AUTHOR_ASSOCIATIONS,
   isMergeCommand,
   latestTimestamp,
   type SelectOptions,

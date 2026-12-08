@@ -116,8 +116,12 @@ export interface RespondConfig {
   guardrails: Guardrails;
   /** Optional `[review]` green-gate configuration. */
   review?: ReviewGateConfig;
-  /** Optional `[gate].commands` run before pushing an automated green-gate fix. */
+  /** Optional `[gate].commands` run before pushing respond or automated green-gate fixes. */
   gateCommands?: readonly string[];
+  /** Optional GitHub author associations allowed to trigger respond actions. */
+  allowedAssociations?: readonly string[];
+  /** Optional author logins explicitly allowed regardless of authorAssociation. */
+  allowedAuthors?: readonly string[];
 }
 
 export type RespondState = "responded" | "blocked" | "noop" | "failed";
@@ -279,6 +283,10 @@ async function freshCommentsFor(
     selfLogins: config.selfLogins,
     marker: GHOSTRAIL_MARKER,
     ...(since === undefined ? {} : { since }),
+    ...(config.allowedAssociations === undefined
+      ? {}
+      : { allowedAssociations: config.allowedAssociations }),
+    ...(config.allowedAuthors === undefined ? {} : { allowedAuthors: config.allowedAuthors }),
   });
 }
 
@@ -512,7 +520,7 @@ async function respondToPr(
       status: outcome.status,
       ...(outcome.costUsd === undefined ? {} : { costUsd: outcome.costUsd }),
     });
-    const result = await routeRespond(deps, pr, workspace, outcome, logger);
+    const result = await routeRespond(deps, config, pr, workspace, outcome, logger);
     await emitEvent(deps.events, {
       type: "outcome",
       runId,
@@ -777,7 +785,7 @@ async function runGreenGateForPr(
       ...currentState,
       fixAttempts: nextAttempts,
     });
-    return routeRespond(deps, pr, workspace, outcome, logger);
+    return routeRespond(deps, config, pr, workspace, outcome, logger);
   } finally {
     if (workspace !== undefined) {
       try {
@@ -791,6 +799,7 @@ async function runGreenGateForPr(
 
 async function routeRespond(
   deps: RespondDeps,
+  config: RespondConfig,
   pr: OpenPr,
   workspace: Workspace,
   outcome: AgentOutcome,
@@ -813,6 +822,34 @@ async function routeRespond(
       return { prNumber: pr.number, state: "noop" };
 
     case "done": {
+      if (
+        deps.gate !== undefined &&
+        config.gateCommands !== undefined &&
+        config.gateCommands.length > 0
+      ) {
+        const gateResult = await deps.gate.run({
+          backend: deps.backend,
+          workspace,
+          commands: config.gateCommands,
+          timeoutMs: config.guardrails.timeoutMs,
+        });
+        if (!gateResult.passed) {
+          const failedSteps = gateResult.steps
+            .filter((s) => s.exitCode !== 0)
+            .map((s) => `\`${s.name}\` (exit ${s.exitCode})`)
+            .join(", ");
+          const detail = failedSteps.length > 0 ? `: ${failedSteps}` : "";
+          const summary = `gate failed${detail}`;
+          await deps.host.postComment(
+            pr.number,
+            markedComment(
+              `The factory could not push changes for the latest feedback because the local gate failed${detail}.`,
+            ),
+          );
+          logger.warn(`respond #${pr.number}: ${summary}`);
+          return { prNumber: pr.number, state: "failed", summary };
+        }
+      }
       const committed = await commitAndPush(
         deps.backend,
         workspace,

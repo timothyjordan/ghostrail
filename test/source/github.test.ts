@@ -115,7 +115,7 @@ describe("GitHub Issues pure helpers", () => {
       "--limit",
       "10",
       "--json",
-      "number,title,url,body,assignees,labels",
+      "number,title,url,body,assignees,labels,authorAssociation",
       "--label",
       "factory",
       "--label",
@@ -132,7 +132,7 @@ describe("GitHub Issues pure helpers", () => {
       "--limit",
       "5",
       "--json",
-      "number,title,url,body,assignees,labels",
+      "number,title,url,body,assignees,labels,authorAssociation",
       "--assignee",
       "@me",
     ]);
@@ -145,7 +145,7 @@ describe("GitHub Issues pure helpers", () => {
       "--limit",
       "20",
       "--json",
-      "number,title,url,body,assignees,labels",
+      "number,title,url,body,assignees,labels,authorAssociation",
       "--label",
       "auto",
       "--assignee",
@@ -192,6 +192,22 @@ describe("GitHub Issues pure helpers", () => {
     expect(parseGitHubIssues("{}")).toEqual([]);
   });
 
+  it("filters untrusted authorAssociation values in parseGitHubIssues", () => {
+    const raw = JSON.stringify([
+      { number: 1, title: "Owner issue", authorAssociation: "OWNER" },
+      { number: 2, title: "Member issue", authorAssociation: "MEMBER" },
+      { number: 3, title: "Collaborator issue", authorAssociation: "COLLABORATOR" },
+      { number: 4, title: "Lowercase member", authorAssociation: "member" },
+      { number: 5, title: "Omitted association" },
+      { number: 6, title: "External none", authorAssociation: "NONE" },
+      { number: 7, title: "First timer", authorAssociation: "FIRST_TIME_CONTRIBUTOR" },
+      { number: 8, title: "External contributor", authorAssociation: "CONTRIBUTOR" },
+      { number: 9, title: "Mannequin", authorAssociation: "MANNEQUIN" },
+    ]);
+
+    expect(parseGitHubIssues(raw).map((issue) => issue.number)).toEqual([1, 2, 3, 4, 5]);
+  });
+
   it("parses comments with fallback author and tolerates malformed payloads", () => {
     const raw = JSON.stringify({
       comments: [
@@ -205,6 +221,74 @@ describe("GitHub Issues pure helpers", () => {
       { author: "unknown", body: "Ghost", createdAt: "2026-01-02T00:00:00Z" },
     ]);
     expect(parseGitHubComments("bad")).toEqual([]);
+  });
+
+  it("filters untrusted authorAssociation values in parseGitHubComments", () => {
+    const raw = JSON.stringify({
+      comments: [
+        {
+          author: { login: "owner-user" },
+          body: "From owner",
+          createdAt: "2026-01-01T00:00:00Z",
+          authorAssociation: "OWNER",
+        },
+        {
+          author: { login: "member-user" },
+          body: "From member",
+          createdAt: "2026-01-02T00:00:00Z",
+          authorAssociation: "MEMBER",
+        },
+        {
+          author: { login: "collab-user" },
+          body: "From collaborator",
+          createdAt: "2026-01-03T00:00:00Z",
+          authorAssociation: "COLLABORATOR",
+        },
+        {
+          author: { login: "lower-collab" },
+          body: "Lowercase collaborator",
+          createdAt: "2026-01-04T00:00:00Z",
+          authorAssociation: "collaborator",
+        },
+        {
+          author: { login: "legacy-fixture" },
+          body: "Omitted association",
+          createdAt: "2026-01-05T00:00:00Z",
+        },
+        {
+          author: { login: "external-none" },
+          body: "Untrusted none",
+          createdAt: "2026-01-06T00:00:00Z",
+          authorAssociation: "NONE",
+        },
+        {
+          author: { login: "first-timer" },
+          body: "Untrusted first time",
+          createdAt: "2026-01-07T00:00:00Z",
+          authorAssociation: "FIRST_TIME_CONTRIBUTOR",
+        },
+        {
+          author: { login: "ext-contrib" },
+          body: "Untrusted contributor",
+          createdAt: "2026-01-08T00:00:00Z",
+          authorAssociation: "CONTRIBUTOR",
+        },
+        {
+          author: { login: "mannequin" },
+          body: "Untrusted mannequin",
+          createdAt: "2026-01-09T00:00:00Z",
+          authorAssociation: "MANNEQUIN",
+        },
+      ],
+    });
+
+    expect(parseGitHubComments(raw).map((comment) => comment.author)).toEqual([
+      "owner-user",
+      "member-user",
+      "collab-user",
+      "lower-collab",
+      "legacy-fixture",
+    ]);
   });
 
   it("parses issue ownership and viewer login safely", () => {

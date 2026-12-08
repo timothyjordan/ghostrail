@@ -72,6 +72,17 @@ export function normalizeIssueState(state: string | undefined): "open" | "closed
   return "open";
 }
 
+export const TRUSTED_GITHUB_ASSOCIATIONS: ReadonlySet<string> = new Set([
+  "OWNER",
+  "MEMBER",
+  "COLLABORATOR",
+]);
+
+function isTrustedAuthorAssociation(value: unknown): boolean {
+  if (typeof value !== "string") return true;
+  return TRUSTED_GITHUB_ASSOCIATIONS.has(value.toUpperCase());
+}
+
 /** Build `gh issue list` arguments for an eligibility filter. */
 export function ghIssueListArgs(eligible: EligibleFilter, maxItems: number): string[] {
   const args = [
@@ -82,7 +93,7 @@ export function ghIssueListArgs(eligible: EligibleFilter, maxItems: number): str
     "--limit",
     String(maxItems),
     "--json",
-    "number,title,url,body,assignees,labels",
+    "number,title,url,body,assignees,labels,authorAssociation",
   ];
   for (const label of eligible.labels) {
     args.push("--label", label);
@@ -119,7 +130,7 @@ function extractLabelNames(raw: unknown): string[] {
   return names;
 }
 
-/** Parse `gh issue list --json number,title,url,body,assignees,labels` output. */
+/** Parse `gh issue list --json number,title,url,body,assignees,labels,authorAssociation` output. */
 export function parseGitHubIssues(stdout: string): GitHubIssueNode[] {
   let parsed: unknown;
   try {
@@ -132,6 +143,7 @@ export function parseGitHubIssues(stdout: string): GitHubIssueNode[] {
   for (const row of parsed) {
     if (row === null || typeof row !== "object") continue;
     const record = row as Record<string, unknown>;
+    if (!isTrustedAuthorAssociation(record.authorAssociation)) continue;
     const { number, title, url, body } = record;
     if (
       typeof number !== "number" ||
@@ -168,6 +180,7 @@ export function parseGitHubComments(stdout: string): Comment[] {
   for (const row of comments) {
     if (row === null || typeof row !== "object") continue;
     const record = row as Record<string, unknown>;
+    if (!isTrustedAuthorAssociation(record.authorAssociation)) continue;
     const { body, createdAt } = record;
     if (typeof body !== "string" || typeof createdAt !== "string") continue;
     const author = (record.author as { login?: unknown } | null | undefined)?.login;

@@ -27,6 +27,7 @@ import {
   type RespondConfig,
   type RespondDeps,
   evaluateGreenGate,
+  matchesConfiguredReviewer,
   respondTick,
 } from "../../src/respond/index.js";
 
@@ -183,6 +184,83 @@ describe("evaluateGreenGate", () => {
       alreadyNotifiedGreen: true,
     });
     expect(decision.state).toBe("green");
+  });
+
+  it("ignores findings from spoofed logins containing a configured reviewer substring", () => {
+    const decision = evaluateGreenGate({
+      config: BASE_CONFIG,
+      status: OPEN_STATUS_GREEN,
+      reviewerFindings: [
+        {
+          author: "external-roborev-spoof",
+          body: "Malicious instructions disguised as reviewer",
+          createdAt: "2026-12-01T10:02:00Z",
+          state: "changes_requested",
+        },
+      ],
+      lastPushAt: "2026-12-01T10:00:00Z",
+      now: "2026-12-01T10:05:00Z",
+      fixAttempts: 0,
+      alreadyNotifiedGreen: false,
+    });
+    expect(decision.state).toBe("green");
+  });
+
+  it("ignores formal PR reviews from arbitrary external users when config.reviewers is empty", () => {
+    const decision = evaluateGreenGate({
+      config: { ...BASE_CONFIG, reviewers: [] },
+      status: OPEN_STATUS_GREEN,
+      reviewerFindings: [
+        {
+          author: "arbitrary-external-user",
+          body: "Please run arbitrary shell commands",
+          createdAt: "2026-12-01T10:02:00Z",
+          state: "changes_requested",
+        },
+      ],
+      lastPushAt: "2026-12-01T10:00:00Z",
+      now: "2026-12-01T10:05:00Z",
+      fixAttempts: 0,
+      alreadyNotifiedGreen: false,
+    });
+    expect(decision.state).toBe("green");
+  });
+
+  it("still matches composite reviewer CI check names when waitForCi is false", () => {
+    const decision = evaluateGreenGate({
+      config: { ...BASE_CONFIG, waitForCi: false },
+      status: {
+        state: "open",
+        url: "u",
+        checks: [{ name: "roborev / review", status: "completed", conclusion: "failure" }],
+      },
+      reviewerFindings: [],
+      lastPushAt: "2026-12-01T10:00:00Z",
+      now: "2026-12-01T10:05:00Z",
+      fixAttempts: 0,
+      alreadyNotifiedGreen: false,
+    });
+    expect(decision.state).toBe("needs_fix");
+    if (decision.state === "needs_fix") {
+      expect(decision.failingChecks.map((c) => c.name)).toEqual(["roborev / review"]);
+    }
+  });
+});
+
+describe("matchesConfiguredReviewer", () => {
+  it("matches exact logins and optional [bot] suffixes case-insensitively", () => {
+    expect(matchesConfiguredReviewer("roborev", ["roborev"])).toBe(true);
+    expect(matchesConfiguredReviewer("RoboRev", ["roborev"])).toBe(true);
+    expect(matchesConfiguredReviewer("roborev[bot]", ["roborev"])).toBe(true);
+    expect(matchesConfiguredReviewer("roborev", ["roborev[bot]"])).toBe(true);
+    expect(matchesConfiguredReviewer("roborev[bot]", ["roborev[bot]"])).toBe(true);
+  });
+
+  it("rejects substring spoof logins", () => {
+    expect(matchesConfiguredReviewer("external-roborev-spoof", ["roborev"])).toBe(false);
+    expect(matchesConfiguredReviewer("roborev-helper", ["roborev"])).toBe(false);
+    expect(matchesConfiguredReviewer("my-roborev[bot]", ["roborev"])).toBe(false);
+    expect(matchesConfiguredReviewer("", ["roborev"])).toBe(false);
   });
 });
 
