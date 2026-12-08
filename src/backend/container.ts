@@ -10,6 +10,7 @@ import {
   defaultWarn,
   originPushUrlArgs,
   originUrlArgs,
+  resolveRemoteUrl,
   setOriginArgs,
 } from "./attach.js";
 import {
@@ -214,7 +215,10 @@ export class ContainerBackend implements Backend {
       // authenticates the real URL from the forwarded token. When `repoPath` is
       // already a URL this `git -C` fails and origin is left exactly as it is.
       const sourceOrigin = await spawnCollect(originUrlArgs(spec.repoPath));
-      const originUrl = sourceOrigin.exitCode === 0 ? sourceOrigin.stdout.trim() : "";
+      const originUrl =
+        sourceOrigin.exitCode === 0
+          ? resolveRemoteUrl(sourceOrigin.stdout.trim(), spec.repoPath)
+          : "";
       const repointed = originUrl !== "" && originUrl !== spec.repoPath;
       if (repointed) {
         const setUrl = await spawnCollect(setOriginArgs(hostClone, originUrl));
@@ -228,7 +232,9 @@ export class ContainerBackend implements Backend {
       // When `repoPath` is already a URL (repointed is false), the clone came
       // directly from the remote so no extra fetch is needed. "attach" fetches
       // the existing PR branch (TJ-1675).
-      const effectiveOrigin = repointed ? originUrl : spec.repoPath;
+      const effectiveOrigin = repointed
+        ? originUrl
+        : resolveRemoteUrl(spec.repoPath, process.cwd());
       const branch =
         spec.mode === "attach"
           ? await attachToBranch(hostClone, spec.branch, {
@@ -327,7 +333,7 @@ export class ContainerBackend implements Backend {
         : undefined;
       const pushOriginUrl =
         sourcePushOrigin !== undefined && sourcePushOrigin.exitCode === 0
-          ? sourcePushOrigin.stdout.trim()
+          ? resolveRemoteUrl(sourcePushOrigin.stdout.trim(), spec.repoPath)
           : "";
       const effectivePushOrigin =
         pushOriginUrl !== "" && pushOriginUrl !== spec.repoPath ? pushOriginUrl : effectiveOrigin;

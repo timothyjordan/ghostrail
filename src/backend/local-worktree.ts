@@ -11,6 +11,7 @@ import {
   originPushUrlArgs,
   originUrlArgs,
   resolveFetchedBase,
+  resolveRemoteUrl,
   setOriginArgs,
 } from "./attach.js";
 import { CLONE_TOKEN_ENV, cloneCredentialArgs } from "./git-credentials.js";
@@ -133,7 +134,10 @@ export class LocalWorktreeBackend implements Backend {
       // origin, matching ContainerBackend, so create mode fetches from the real
       // remote and publish pushes to it (TJ-1703).
       const sourceOrigin = await spawnCollect(originUrlArgs(spec.repoPath));
-      const originUrl = sourceOrigin.exitCode === 0 ? sourceOrigin.stdout.trim() : "";
+      const originUrl =
+        sourceOrigin.exitCode === 0
+          ? resolveRemoteUrl(sourceOrigin.stdout.trim(), spec.repoPath)
+          : "";
       const repointed = originUrl !== "" && originUrl !== spec.repoPath;
       if (repointed) {
         const setUrl = await spawnCollect(setOriginArgs(dir, originUrl));
@@ -146,7 +150,9 @@ export class LocalWorktreeBackend implements Backend {
       // Attach fetches the branch rather than assuming a local ref survived the
       // clone (TJ-1675); create fetches the base branch when origin was
       // repointed from a local checkout (TJ-1703).
-      const effectiveOrigin = repointed ? originUrl : spec.repoPath;
+      const effectiveOrigin = repointed
+        ? originUrl
+        : resolveRemoteUrl(spec.repoPath, process.cwd());
       const checkout =
         spec.mode === "attach"
           ? await attachToBranch(dir, spec.branch, { originUrl: effectiveOrigin, token })
@@ -161,7 +167,10 @@ export class LocalWorktreeBackend implements Backend {
         throw new Error(`local-clone checkout failed: ${checkout.stderr.trim()}`);
       }
       const sourcePushOrigin = await spawnCollect(originPushUrlArgs(spec.repoPath));
-      const pushOriginUrl = sourcePushOrigin.exitCode === 0 ? sourcePushOrigin.stdout.trim() : "";
+      const pushOriginUrl =
+        sourcePushOrigin.exitCode === 0
+          ? resolveRemoteUrl(sourcePushOrigin.stdout.trim(), spec.repoPath)
+          : "";
       const effectivePushOrigin =
         repointed && pushOriginUrl !== "" && pushOriginUrl !== spec.repoPath
           ? pushOriginUrl
@@ -188,10 +197,15 @@ export class LocalWorktreeBackend implements Backend {
     // (TJ-1703). If there is no `origin` remote, branch directly from local.
     let baseRef = spec.baseBranch;
     const sourceOrigin = await spawnCollect(originUrlArgs(spec.repoPath));
-    const originUrl = sourceOrigin.exitCode === 0 ? sourceOrigin.stdout.trim() : "";
+    const originUrl =
+      sourceOrigin.exitCode === 0
+        ? resolveRemoteUrl(sourceOrigin.stdout.trim(), spec.repoPath)
+        : "";
     const sourcePushOrigin = await spawnCollect(originPushUrlArgs(spec.repoPath));
     const pushOriginUrl =
-      sourcePushOrigin.exitCode === 0 ? sourcePushOrigin.stdout.trim() : originUrl;
+      sourcePushOrigin.exitCode === 0
+        ? resolveRemoteUrl(sourcePushOrigin.stdout.trim(), spec.repoPath)
+        : originUrl;
     if (spec.mode !== "attach" && originUrl !== "") {
       baseRef = await resolveFetchedBase(spec.repoPath, spec.baseBranch, {
         originUrl,

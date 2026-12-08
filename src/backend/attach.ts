@@ -1,3 +1,4 @@
+import { isAbsolute, resolve } from "node:path";
 import process from "node:process";
 import { CLONE_TOKEN_ENV, cloneCredentialArgs } from "./git-credentials.js";
 import { spawnCollect } from "./proc.js";
@@ -64,6 +65,25 @@ export function originUrlArgs(repoPath: string): string[] {
 /** Read the origin push URL of the repo (falls back to the fetch URL when pushurl is unset). */
 export function originPushUrlArgs(repoPath: string): string[] {
   return ["git", "-C", repoPath, "remote", "get-url", "--push", "origin"];
+}
+
+/**
+ * Resolve a git remote URL read from `repoPath` so relative local paths
+ * (such as `../upstream.git`) remain valid when used from another working
+ * directory (for example, a temporary clone or bundle-push bare repo).
+ *
+ * Remote URLs (`scheme://...`), scp-style remotes (`[user@]host:path`), and
+ * absolute filesystem paths are returned unchanged.
+ */
+export function resolveRemoteUrl(url: string, repoPath: string): string {
+  if (url === "") return "";
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(url)) return url;
+  if (/^[a-zA-Z]:[\\/]/.test(url)) return url;
+  const colonIdx = url.indexOf(":");
+  const slashIdx = url.indexOf("/");
+  if (colonIdx > 0 && (slashIdx === -1 || colonIdx < slashIdx)) return url;
+  if (isAbsolute(url)) return url;
+  return resolve(repoPath, url);
 }
 
 /** Point a clone's `origin` at `url`. */

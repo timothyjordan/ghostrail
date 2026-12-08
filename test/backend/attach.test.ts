@@ -5,6 +5,7 @@ import {
   checkoutNewArgs,
   fetchBranchArgs,
   originUrlArgs,
+  resolveRemoteUrl,
   setOriginArgs,
 } from "../../src/backend/attach.js";
 
@@ -92,5 +93,29 @@ describe("attach arg builders", () => {
     const args = checkoutFetchedArgs("/c", "feature/x");
     expect(args[args.length - 1]).toBe("FETCH_HEAD");
     expect(args[args.length - 2]).toBe("feature/x");
+  });
+
+  it("resolves relative local remote paths against repoPath while preserving URLs, scp remotes, and absolute paths", () => {
+    expect(resolveRemoteUrl("", "/work/repo")).toBe("");
+    expect(resolveRemoteUrl("../upstream.git", "/work/repo")).toBe("/work/upstream.git");
+    expect(resolveRemoteUrl("./sub/origin.git", "/work/repo")).toBe("/work/repo/sub/origin.git");
+    expect(resolveRemoteUrl("origin.git", "/work/repo")).toBe("/work/repo/origin.git");
+    expect(resolveRemoteUrl("./dir:colon/origin.git", "/work/repo")).toBe(
+      "/work/repo/dir:colon/origin.git",
+    );
+    expect(resolveRemoteUrl("/abs/upstream.git", "/work/repo")).toBe("/abs/upstream.git");
+    expect(resolveRemoteUrl("https://github.com/org/repo.git", "/work/repo")).toBe(
+      "https://github.com/org/repo.git",
+    );
+    expect(resolveRemoteUrl("ssh://git@github.com/org/repo.git", "/work/repo")).toBe(
+      "ssh://git@github.com/org/repo.git",
+    );
+    expect(resolveRemoteUrl("file:///abs/upstream.git", "/work/repo")).toBe(
+      "file:///abs/upstream.git",
+    );
+    expect(resolveRemoteUrl("git@github.com:org/repo.git", "/work/repo")).toBe(
+      "git@github.com:org/repo.git",
+    );
+    expect(resolveRemoteUrl("myhost:repo.git", "/work/repo")).toBe("myhost:repo.git");
   });
 });

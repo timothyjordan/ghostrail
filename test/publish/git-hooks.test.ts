@@ -329,4 +329,65 @@ describe("GitHubPublisher git hooks and forwardEnv isolation", () => {
       await rm(tempRoot, { recursive: true, force: true });
     }
   }, 20_000);
+
+  it("resolves relative remote.origin.pushurl against source repoPath in LocalWorktreeBackend.pushBranch", async () => {
+    const tempRoot = await mkdtemp(join(tmpdir(), "ghostrail-rel-pushurl-"));
+    const fetchBare = join(tempRoot, "fetch-bare.git");
+    const pushBare = join(tempRoot, "push-bare.git");
+    const sourceWork = join(tempRoot, "source-work");
+    const localBackend = new LocalWorktreeBackend({ onWarn: () => {} });
+    let ws: Workspace | undefined;
+
+    try {
+      await run(["git", "init", "-q", "--bare", "-b", "main", fetchBare]);
+      await run(["git", "init", "-q", "--bare", "-b", "main", pushBare]);
+      await run(["git", "clone", "-q", fetchBare, sourceWork]);
+      await run(["git", "-C", sourceWork, "config", "user.email", "test@ghostrail.dev"]);
+      await run(["git", "-C", sourceWork, "config", "user.name", "Ghostrail Test"]);
+      await writeFile(join(sourceWork, "BASE.txt"), "base\n", "utf8");
+      await run(["git", "-C", sourceWork, "add", "-A"]);
+      await run(["git", "-C", sourceWork, "commit", "-q", "-m", "init"]);
+      await run(["git", "-C", sourceWork, "push", "-q", "origin", "main"]);
+      // Configure a relative sibling path for both fetch and push remotes.
+      await run(["git", "-C", sourceWork, "remote", "set-url", "origin", "../fetch-bare.git"]);
+      await run([
+        "git",
+        "-C",
+        sourceWork,
+        "remote",
+        "set-url",
+        "--push",
+        "origin",
+        "../push-bare.git",
+      ]);
+
+      ws = await localBackend.provision({
+        repoPath: sourceWork,
+        baseBranch: "main",
+        branch: "fix/rel-pushurl-test",
+      });
+
+      await run(["git", "-C", ws.ref, "config", "user.email", "test@ghostrail.dev"]);
+      await run(["git", "-C", ws.ref, "config", "user.name", "Ghostrail Test"]);
+      await writeWorkspaceFile(localBackend, ws, "REL.txt", "landed via relative pushurl\n");
+      await run(["git", "-C", ws.ref, "add", "-A"]);
+      await run(["git", "-C", ws.ref, "commit", "-q", "-m", "test relative pushurl"]);
+
+      const pushed = await localBackend.pushBranch(ws, { branch: ws.branch });
+      expect(pushed.exitCode).toBe(0);
+
+      const onPush = await spawnCollect([
+        "git",
+        "-C",
+        pushBare,
+        "show",
+        "fix/rel-pushurl-test:REL.txt",
+      ]);
+      expect(onPush.exitCode).toBe(0);
+      expect(onPush.stdout).toContain("landed via relative pushurl");
+    } finally {
+      if (ws !== undefined) await localBackend.teardown(ws);
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  }, 20_000);
 });
