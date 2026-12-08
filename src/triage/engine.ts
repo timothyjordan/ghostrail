@@ -5,6 +5,7 @@ import type { AgentConfig, GhostrailConfig } from "../config/schema.js";
 import { stageArtifacts } from "../global/stage.js";
 import type { GlobalStore } from "../global/store.js";
 import { branchName } from "../loop/branch.js";
+import { type RunBudget, createRunBudget } from "../loop/budget.js";
 import { writeCommentThread } from "../loop/comments.js";
 import { mapWithConcurrency } from "../loop/concurrency.js";
 import type { Agent, Lock, Logger, TriageSource, WorkItem } from "../loop/ports.js";
@@ -151,9 +152,17 @@ export async function triageTick(
     const eligible = await deps.source.listEligible();
     const items = eligible.slice(0, config.guardrails.maxItemsPerRun);
     logger.info(`triage: discovered ${eligible.length} item(s), taking ${items.length}`);
-    const results = await mapWithConcurrency(items, config.guardrails.concurrency, (item) =>
-      triageItem(deps, config, triage.prompt, item, logger),
+    const budget = createRunBudget(
+      config.guardrails.maxCostUsdPerRun,
+      config.guardrails.budgetUsdPerItem,
     );
+    const results = await mapWithConcurrency(items, config.guardrails.concurrency, (item) => {
+      if (budget.exhausted()) {
+        logger.info(`${item.id}: tick budget exhausted, skipping`);
+        return Promise.resolve<TriageResult>({ itemId: item.id, state: "noop" });
+      }
+      return triageItem(deps, config, triage.prompt, item, logger, budget);
+    });
     return { lockAcquired: true, results };
   } finally {
     await deps.lock.release();
@@ -166,6 +175,7 @@ async function triageItem(
   prompt: string,
   item: WorkItem,
   logger: Logger,
+  budget: RunBudget,
 ): Promise<TriageResult> {
   let workspace: Workspace | undefined;
   const runId = randomUUID();
@@ -223,6 +233,7 @@ async function triageItem(
       guardrails: config.guardrails,
       passKind: "triage",
     });
+    budget.charge(outcome.costUsd);
     await emitEvent(deps.events, {
       type: "agent_finished",
       runId,

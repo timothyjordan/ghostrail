@@ -83,6 +83,8 @@ export interface ExecOptions {
   timeoutMs?: number;
   /** Optional text written to the child process stdin before closing stdin. */
   stdin?: string;
+  /** Maximum bytes buffered per stream (stdout/stderr) before further output is discarded. */
+  maxBufferBytes?: number;
 }
 
 /** The outcome of running a command in a workspace (the "result" verb). */

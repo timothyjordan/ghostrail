@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { writeWorkspaceFile } from "../backend/fs.js";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, Guardrails, ReviewGateConfig } from "../config/schema.js";
+import { type RunBudget, createRunBudget } from "../loop/budget.js";
 import { mapWithConcurrency } from "../loop/concurrency.js";
 import type {
   Agent,
@@ -244,28 +245,81 @@ export async function respondTick(
     ci: await resolveCiFixRequest(deps, pr, logger),
   }));
 
+  const budget = createRunBudget(
+    config.guardrails.maxCostUsdPerRun,
+    config.guardrails.budgetUsdPerItem,
+  );
+  const maxItems =
+    Number.isFinite(config.guardrails.maxItemsPerRun) && config.guardrails.maxItemsPerRun >= 0
+      ? Math.floor(config.guardrails.maxItemsPerRun)
+      : Number.POSITIVE_INFINITY;
+
   const mergeRequests = withFresh.filter(({ fresh }) => fresh.some((c) => isMergeCommand(c.body)));
   const normal = withFresh.filter(({ fresh }) => !fresh.some((c) => isMergeCommand(c.body)));
+  const normalActionable = normal.filter(
+    ({ fresh, ci }) => fresh.length > 0 || ci.actionable || config.review !== undefined,
+  );
+  const normalNoop = normal.filter(
+    ({ fresh, ci }) => fresh.length === 0 && !ci.actionable && config.review === undefined,
+  );
+
+  const selectedMerges = mergeRequests.slice(0, maxItems);
+  const remainingSlots = Math.max(0, maxItems - selectedMerges.length);
+  const selectedNormal = normalActionable.slice(0, remainingSlots);
+  const skippedByCap =
+    mergeRequests.length -
+    selectedMerges.length +
+    (normalActionable.length - selectedNormal.length);
+  if (skippedByCap > 0) {
+    logger.info(
+      `respond: max_items_per_run (${maxItems}) reached, deferring ${skippedByCap} PR(s) to the next tick`,
+    );
+  }
+
+  // Charge any agent run invoked during conflict resolution in merge passes.
+  const budgetedMergeDeps: RespondDeps = {
+    ...deps,
+    agent: {
+      run: async (ctx) => {
+        const outcome = await deps.agent.run(ctx);
+        budget.charge(outcome.costUsd);
+        return outcome;
+      },
+    },
+  };
 
   // Merge requests are pipelined one at a time regardless of the configured
   // concurrency: two of them racing the same base branch would only worsen the
   // conflict situation this feature exists to fix.
-  const mergeResults = await mapWithConcurrency(mergeRequests, 1, ({ pr, fresh }) =>
-    resolveConflictsAndMergeSafely(deps, config, pr, fresh, logger),
-  );
+  const mergeResults = await mapWithConcurrency(selectedMerges, 1, async ({ pr, fresh }) => {
+    if (budget.exhausted()) {
+      logger.info(
+        `respond #${pr.number}: run budget of $${config.guardrails.maxCostUsdPerRun} reached ($${budget.spentUsd().toFixed(2)} spent), leaving merge for the next tick`,
+      );
+      return undefined;
+    }
+    return resolveConflictsAndMergeSafely(budgetedMergeDeps, config, pr, fresh, logger);
+  });
   // Same helper the fix loop and triage use, on the same guardrail. Each PR is
   // an independent agent run of comparable cost and duration, so a sequential
   // pass took as long as the sum of them, and this is the pass a human is most
   // likely to be waiting on: it exists to answer review comments.
   const normalResults = await mapWithConcurrency(
-    normal,
+    selectedNormal,
     config.guardrails.concurrency,
-    ({ pr, fresh, ci }) => respondToPrSafely(deps, config, pr, fresh, ci, logger),
+    ({ pr, fresh, ci }) => respondToPrSafely(deps, config, pr, fresh, ci, logger, budget),
   );
+  const noopResults: RespondResult[] = normalNoop.map(({ pr }) => ({
+    prNumber: pr.number,
+    state: "noop",
+  }));
 
-  const byNumber = new Map(
-    [...mergeResults, ...normalResults].map((result) => [result.prNumber, result] as const),
-  );
+  const allResults = [
+    ...mergeResults.filter((r): r is RespondResult => r !== undefined),
+    ...normalResults.filter((r): r is RespondResult => r !== undefined),
+    ...noopResults,
+  ];
+  const byNumber = new Map(allResults.map((result) => [result.prNumber, result] as const));
   return prs
     .map((pr) => byNumber.get(pr.number))
     .filter((result): result is RespondResult => result !== undefined);
@@ -405,9 +459,10 @@ async function respondToPrSafely(
   fresh: readonly PrComment[],
   ci: CiFixRequest,
   logger: Logger,
-): Promise<RespondResult> {
+  budget: RunBudget,
+): Promise<RespondResult | undefined> {
   try {
-    return await respondToPr(deps, config, pr, fresh, ci, logger);
+    return await respondToPr(deps, config, pr, fresh, ci, logger, budget);
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : String(error);
     const message = redact(rawMessage, deps.secrets);
@@ -448,12 +503,20 @@ async function respondToPr(
   fresh: readonly PrComment[],
   ci: CiFixRequest,
   logger: Logger,
-): Promise<RespondResult> {
+  budget: RunBudget,
+): Promise<RespondResult | undefined> {
   if (fresh.length === 0 && !ci.actionable) {
     if (config.review !== undefined) {
-      return runGreenGateForPr(deps, config, config.review, pr, logger);
+      return runGreenGateForPr(deps, config, config.review, pr, logger, budget);
     }
     return { prNumber: pr.number, state: "noop" };
+  }
+
+  if (budget.exhausted()) {
+    logger.info(
+      `respond #${pr.number}: run budget of $${config.guardrails.maxCostUsdPerRun} reached ($${budget.spentUsd().toFixed(2)} spent), leaving it for the next tick`,
+    );
+    return undefined;
   }
 
   // The row this PR already has, if any: a respond pass is more work on the
@@ -517,6 +580,7 @@ async function respondToPr(
       guardrails: config.guardrails,
       passKind: "respond",
     });
+    budget.charge(outcome.costUsd);
     // Respond recorded no cost at all until now, so a pass spent money that
     // never showed up anywhere. On a continued row it adds to the item's
     // running total (TJ-1665), which is what makes that total mean "what this
@@ -596,14 +660,22 @@ async function runGreenGateForPr(
   reviewConfig: ReviewGateConfig,
   pr: OpenPr,
   logger: Logger,
-): Promise<RespondResult> {
+  budget: RunBudget,
+): Promise<RespondResult | undefined> {
   const now = (deps.now ?? (() => new Date().toISOString()))();
   const status = await deps.host.getPrStatus(pr.number);
   const prComments = await deps.host.listComments(pr.number);
   const formalReviews = (await deps.host.listPrReviews?.(pr.number)) ?? [];
 
-  const hasReadyMarker = prComments.some((c) => c.body.includes(GREEN_GATE_READY_MARKER));
-  const hasEscalatedMarker = prComments.some((c) => c.body.includes(GREEN_GATE_ESCALATED_MARKER));
+  const selfLogins = new Set(config.selfLogins.map((login) => login.toLowerCase()));
+  const isSelfComment = (c: PrComment): boolean =>
+    selfLogins.size > 0 && selfLogins.has(c.author.toLowerCase());
+  const hasReadyMarker = prComments.some(
+    (c) => isSelfComment(c) && c.body.includes(GREEN_GATE_READY_MARKER),
+  );
+  const hasEscalatedMarker = prComments.some(
+    (c) => isSelfComment(c) && c.body.includes(GREEN_GATE_ESCALATED_MARKER),
+  );
 
   const stored = await deps.greenGateStore?.get(pr.number);
   const currentState = stored ?? {
@@ -710,6 +782,13 @@ async function runGreenGateForPr(
   }
 
   // decision.state === "needs_fix"
+  if (budget.exhausted()) {
+    logger.info(
+      `respond #${pr.number}: run budget of $${config.guardrails.maxCostUsdPerRun} reached ($${budget.spentUsd().toFixed(2)} spent), leaving green-gate fix for the next tick`,
+    );
+    return undefined;
+  }
+
   const existingRunId = await findExistingRunId(deps, pr, logger);
   const runId = existingRunId ?? randomUUID();
   const item: WorkItem = {
@@ -740,6 +819,7 @@ async function runGreenGateForPr(
       guardrails: config.guardrails,
       passKind: "respond",
     });
+    budget.charge(outcome.costUsd);
 
     await emitEvent(deps.events, {
       type: "agent_finished",

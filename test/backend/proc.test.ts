@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { dockerExecArgs } from "../../src/backend/docker.js";
-import { spawnCollect } from "../../src/backend/proc.js";
+import { DEFAULT_MAX_BUFFER_BYTES, spawnCollect } from "../../src/backend/proc.js";
 
 describe("spawnCollect stdin support", () => {
   it("delivers UTF-8 stdin text to the child process and closes stdin", async () => {
@@ -24,6 +24,37 @@ describe("spawnCollect stdin support", () => {
     const result = await spawnCollect(["true"], { stdin: largePayload });
     expect(result.exitCode).toBe(0);
     expect(result.timedOut).toBe(false);
+  });
+});
+
+describe("spawnCollect maxBufferBytes cap", () => {
+  it("defaults DEFAULT_MAX_BUFFER_BYTES to 16 MiB", () => {
+    expect(DEFAULT_MAX_BUFFER_BYTES).toBe(16 * 1024 * 1024);
+  });
+
+  it("caps stdout at maxBufferBytes while draining the rest without deadlocking", async () => {
+    const result = await spawnCollect(["node", "-e", 'process.stdout.write("a".repeat(4096))'], {
+      maxBufferBytes: 1024,
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.timedOut).toBe(false);
+    expect(Buffer.byteLength(result.stdout, "utf8")).toBe(1024);
+    expect(result.stdout).toBe("a".repeat(1024));
+  });
+
+  it("caps stderr independently at maxBufferBytes", async () => {
+    const result = await spawnCollect(
+      [
+        "node",
+        "-e",
+        'process.stdout.write("o".repeat(4096)); process.stderr.write("e".repeat(4096));',
+      ],
+      { maxBufferBytes: 1024 },
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.timedOut).toBe(false);
+    expect(result.stdout).toBe("o".repeat(1024));
+    expect(result.stderr).toBe("e".repeat(1024));
   });
 });
 

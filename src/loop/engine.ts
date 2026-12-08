@@ -63,6 +63,8 @@ export interface LoopDeps {
   claudeProfileDir?: string;
   /** Secret values to redact from persisted or posted output, outcomes, and errors. */
   secrets?: readonly string[];
+  /** Optional allowlist of comment authors whose recurrence markers are trusted. */
+  trustedRecurrenceAuthors?: readonly string[];
 }
 
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
@@ -152,13 +154,17 @@ interface DueItems {
  * read yields the branch tag that keeps this cycle off the previous cycle's
  * branch (TJ-1689).
  */
-async function filterDue(source: Source, items: WorkItem[]): Promise<DueItems> {
+async function filterDue(
+  source: Source,
+  items: WorkItem[],
+  trustedAuthors?: ReadonlySet<string>,
+): Promise<DueItems> {
   const now = new Date();
   const checked = await Promise.all(
     items.map(async (item) => {
       const recurrence = parseRecurrence(issueText(item));
       if (recurrence === undefined) return { item, due: true, scheduledAt: undefined };
-      const scheduledAt = lastScheduledAt(await source.listComments(item));
+      const scheduledAt = lastScheduledAt(await source.listComments(item), trustedAuthors);
       return { item, due: isDue(scheduledAt, now), scheduledAt };
     }),
   );
@@ -239,7 +245,15 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
   let results: RunResult[] = [];
   try {
     const eligible = await deps.source.listEligible();
-    const { items: due, cycleTags } = await filterDue(deps.source, eligible);
+    const trustedRecurrenceAuthors =
+      deps.trustedRecurrenceAuthors === undefined
+        ? undefined
+        : new Set(deps.trustedRecurrenceAuthors.map((author) => author.toLowerCase()));
+    const { items: due, cycleTags } = await filterDue(
+      deps.source,
+      eligible,
+      trustedRecurrenceAuthors,
+    );
     if (due.length < eligible.length) {
       logger.info(`${eligible.length - due.length} recurring item(s) not yet due, skipping`);
     }

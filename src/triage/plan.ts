@@ -4,6 +4,9 @@
  * {@link TriageSource}. The agent never mutates the tracker directly.
  */
 
+/** Maximum number of sub-issues a single triage split plan may propose. */
+export const MAX_TRIAGE_SUB_ISSUES = 20;
+
 /** One proposed sub-issue in a split plan. */
 export interface SubIssuePlan {
   title: string;
@@ -51,7 +54,7 @@ function parseSubIssue(raw: unknown, index: number): SubIssuePlan | string {
         return `subIssues[${index}].dependsOn must be earlier indices (0..${index - 1})`;
       }
     }
-    out.dependsOn = dependsOn as number[];
+    out.dependsOn = [...new Set(dependsOn as number[])];
   }
   return out;
 }
@@ -80,6 +83,11 @@ export function parseTriagePlan(raw: string): ParsedPlan {
     const { subIssues } = value;
     if (!Array.isArray(subIssues) || subIssues.length === 0) {
       return invalid('a "split" plan needs a non-empty subIssues array');
+    }
+    if (subIssues.length > MAX_TRIAGE_SUB_ISSUES) {
+      return invalid(
+        `a "split" plan may have at most ${MAX_TRIAGE_SUB_ISSUES} subIssues (got ${subIssues.length})`,
+      );
     }
     const parsed: SubIssuePlan[] = [];
     for (let i = 0; i < subIssues.length; i++) {

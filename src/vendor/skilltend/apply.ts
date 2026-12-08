@@ -10,6 +10,42 @@ import { type SkillTarget, skillDir } from "./paths.js";
 import { type TargetPlan, planFile, planLink } from "./plan.js";
 import type { SkillIdentity } from "./registry.js";
 
+/** Max ancestor levels above managedPath to check when scopeRoot is absent or disjoint. */
+const MAX_ANCESTOR_DEPTH = 3;
+
+async function hasSymlinkComponent(
+  managedPath: string,
+  scopeRoot: string | undefined,
+  fs: FsFacade,
+): Promise<boolean> {
+  const absTarget = path.resolve(managedPath);
+
+  if (scopeRoot !== undefined) {
+    const absRoot = path.resolve(scopeRoot);
+    const rel = path.relative(absRoot, absTarget);
+    if (rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+      const segments = rel.split(path.sep).filter((s) => s.length > 0);
+      let cursor = absRoot;
+      for (const segment of segments) {
+        cursor = path.join(cursor, segment);
+        const st = await fs.lstat(cursor);
+        if (st?.isSymbolicLink) return true;
+      }
+      return false;
+    }
+  }
+
+  let cursor = absTarget;
+  for (let depth = 0; depth <= MAX_ANCESTOR_DEPTH; depth++) {
+    const st = await fs.lstat(cursor);
+    if (st?.isSymbolicLink) return true;
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  return false;
+}
+
 /** Inspect each target and decide what installing `content` would do. Read-only. */
 export async function planTargets(
   targets: readonly SkillTarget[],
@@ -36,11 +72,9 @@ export async function planTargets(
 
     // copy / canonical: a real SKILL.md file.
     const current = await fs.readFile(target.managedPath);
-    // A symlink anywhere on the way would make us write through to someone
-    // else's file, so treat it as one.
-    const fileStat = await fs.lstat(target.managedPath);
-    const dirStat = await fs.lstat(path.dirname(target.managedPath));
-    const isSymlink = Boolean(fileStat?.isSymbolicLink) || Boolean(dirStat?.isSymbolicLink);
+    // A symlink anywhere on the way from scopeRoot to managedPath would make us
+    // write through to someone else's file, so treat it as a symlink conflict.
+    const isSymlink = await hasSymlinkComponent(target.managedPath, target.scopeRoot, fs);
     plans.push(planFile({ skill, target, fetched: content, current, isSymlink, force }));
   }
   return plans;

@@ -36,6 +36,8 @@ export interface SkillTarget {
   managedPath: string;
   /** link only: absolute canonical skill directory the symlink points at. */
   linkTo?: string;
+  /** Optional scope root boundary (e.g. home or repo cwd) for ancestor symlink checks. */
+  scopeRoot?: string;
 }
 
 /** `<skillsDir>/<name>/SKILL.md`. */

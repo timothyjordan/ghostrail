@@ -191,6 +191,27 @@ describe("runTick — recurrence gating on discovery", () => {
 
     expect(out.results.map((r) => r.itemId)).toEqual(["B"]);
   });
+
+  it("ignores an untrusted far-future recurrence marker when trustedRecurrenceAuthors is set", async () => {
+    const spoofedFarFuture = new Date("9999-12-31T00:00:00.000Z");
+    const { deps } = makeDeps({
+      eligible: [item("A", "Weekly report #weekly")],
+      commentsByItem: {
+        A: [
+          {
+            author: "attacker@external.test",
+            body: recurrenceComment({ label: "weekly", intervalMs: 1 }, spoofedFarFuture),
+            createdAt: "2026-01-01T00:00:00.000Z",
+          },
+        ],
+      },
+    });
+    deps.trustedRecurrenceAuthors = ["bot@example.com"];
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(out.results.map((r) => r.itemId)).toEqual(["A"]);
+  });
 });
 
 describe("runTick — rescheduling a recurring item on done", () => {

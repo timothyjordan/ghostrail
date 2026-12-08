@@ -132,6 +132,52 @@ describe("parseComments", () => {
     expect(parseComments(data)).toEqual([{ author: "Bob", body: "keep", createdAt: "t2" }]);
   });
 
+  it("prefers immutable user.email over user.id and mutable user.displayName", () => {
+    const data = {
+      issue: {
+        comments: {
+          nodes: [
+            {
+              body: "from bot",
+              createdAt: "2026-01-01T00:00:00.000Z",
+              user: { id: "user-123", email: "bot@example.com", displayName: "Spoofed Name" },
+            },
+          ],
+        },
+      },
+    };
+
+    expect(parseComments(data)).toEqual([
+      { author: "bot@example.com", body: "from bot", createdAt: "2026-01-01T00:00:00.000Z" },
+    ]);
+  });
+
+  it("falls back to immutable user.id over mutable user.displayName when email is absent or empty", () => {
+    const data = {
+      issue: {
+        comments: {
+          nodes: [
+            {
+              body: "no email",
+              createdAt: "2026-01-01T00:00:00.000Z",
+              user: { id: "user-123", displayName: "Spoofed Name" },
+            },
+            {
+              body: "empty email",
+              createdAt: "2026-01-02T00:00:00.000Z",
+              user: { id: "user-456", email: "  ", displayName: "Spoofed Name" },
+            },
+          ],
+        },
+      },
+    };
+
+    expect(parseComments(data)).toEqual([
+      { author: "user-123", body: "no email", createdAt: "2026-01-01T00:00:00.000Z" },
+      { author: "user-456", body: "empty email", createdAt: "2026-01-02T00:00:00.000Z" },
+    ]);
+  });
+
   it("returns [] when nodes is not an array", () => {
     expect(parseComments({ issue: { comments: { nodes: "nope" } } })).toEqual([]);
   });
@@ -157,6 +203,7 @@ describe("LinearSource.listComments", () => {
     const call = fake.callFor("IssueComments");
     expect(call).toBeDefined();
     expect(call?.variables.id).toBe("TJ-77");
+    expect(call?.query).toContain("user { id email displayName }");
 
     expect(comments).toEqual([
       { author: "Ann", body: "hi", createdAt: "2026-01-01T00:00:00.000Z" },

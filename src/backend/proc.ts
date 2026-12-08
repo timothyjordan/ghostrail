@@ -23,6 +23,9 @@ export function splitStream(pending: string, chunk: string): { lines: string[]; 
 /** Said on stderr when a signal killed the command, which otherwise says nothing. */
 export const KILLED_BY_SIGNAL = "process was killed by signal";
 
+/** Default per-stream output buffer cap (16 MiB) to prevent OOM on runaway subprocesses. */
+export const DEFAULT_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
+
 /**
  * The shell's convention for a signal death, `128 + signum`, so a SIGKILL reads
  * as 137 exactly as `docker exec` and a shell already report it. Falls back to
@@ -90,18 +93,23 @@ export function spawnCollect(
       }
     };
 
-    let stdout = "";
-    let stderr = "";
+    const maxBufferBytes = options.maxBufferBytes ?? DEFAULT_MAX_BUFFER_BYTES;
+    const chunks: Record<"stdout" | "stderr", Buffer[]> = { stdout: [], stderr: [] };
+    const bytes: Record<"stdout" | "stderr", number> = { stdout: 0, stderr: 0 };
+    let extraStderr = "";
     let timedOut = false;
     let settled = false;
     const pending: Record<"stdout" | "stderr", string> = { stdout: "", stderr: "" };
 
     const onData = (which: "stdout" | "stderr") => (buf: Buffer) => {
-      const text = buf.toString("utf8");
-      if (which === "stdout") stdout += text;
-      else stderr += text;
+      const remaining = maxBufferBytes - bytes[which];
+      if (remaining > 0) {
+        const slice = buf.length <= remaining ? buf : buf.subarray(0, remaining);
+        chunks[which].push(slice);
+        bytes[which] += slice.length;
+      }
       if (options.onLog) {
-        const split = splitStream(pending[which], text);
+        const split = splitStream(pending[which], buf.toString("utf8"));
         pending[which] = split.pending;
         for (const line of split.lines) options.onLog({ stream: which, text: line });
       }
@@ -129,8 +137,8 @@ export function spawnCollect(
       }
       resolve({
         exitCode,
-        stdout,
-        stderr,
+        stdout: Buffer.concat(chunks.stdout).toString("utf8"),
+        stderr: Buffer.concat(chunks.stderr).toString("utf8") + extraStderr,
         durationMs: Date.now() - start,
         timedOut,
         ...(signal === undefined ? {} : { signal }),
@@ -138,7 +146,7 @@ export function spawnCollect(
     };
 
     child.on("error", (error) => {
-      stderr += `${error instanceof Error ? error.message : String(error)}\n`;
+      extraStderr += `${error instanceof Error ? error.message : String(error)}\n`;
       finish(127);
     });
     child.on("close", (code, signal) => {
@@ -147,7 +155,7 @@ export function spawnCollect(
       if (signal !== null) {
         // Both streams are usually empty here, so without a word on stderr the
         // failure would be reported with no reason at all.
-        stderr += `${KILLED_BY_SIGNAL} ${signal}\n`;
+        extraStderr += `${KILLED_BY_SIGNAL} ${signal}\n`;
         return finish(exitCodeForSignal(signal), signal);
       }
       finish(code ?? 0);

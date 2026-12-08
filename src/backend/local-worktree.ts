@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -88,6 +88,8 @@ export class LocalWorktreeBackend implements Backend {
   readonly kind = KIND;
   /** repoPath per workspace id, needed to remove the worktree at teardown. */
   private readonly repoByWorkspace = new Map<string, string>();
+  /** Owner-only mkdtemp parent dir per workspace id, removed at teardown. */
+  private readonly parentDirByWorkspace = new Map<string, string>();
   private readonly env: Record<string, string | undefined>;
   private readonly onWarn: (message: string) => void;
 
@@ -102,8 +104,8 @@ export class LocalWorktreeBackend implements Backend {
     assertNotGitOption("base branch", spec.baseBranch);
 
     const id = randomUUID();
-    const dir = join(tmpdir(), "ghostrail-wt", id);
-    await mkdir(join(tmpdir(), "ghostrail-wt"), { recursive: true });
+    const parentDir = await mkdtemp(join(tmpdir(), "ghostrail-wt-"));
+    const dir = join(parentDir, id);
     const token = this.env.GH_TOKEN ?? this.env.GITHUB_TOKEN;
 
     if (spec.clone === true) {
@@ -112,6 +114,7 @@ export class LocalWorktreeBackend implements Backend {
       const cloneOpts = token === undefined ? {} : { env: { [CLONE_TOKEN_ENV]: token } };
       const clone = await spawnCollect(localCloneArgs(spec.repoPath, dir, credArgs), cloneOpts);
       if (clone.exitCode !== 0) {
+        await rm(parentDir, { recursive: true, force: true });
         throw new Error(
           `local-clone provision failed: ${clone.stderr.trim() || clone.stdout.trim()}`,
         );
@@ -126,7 +129,7 @@ export class LocalWorktreeBackend implements Backend {
       if (repointed) {
         const setUrl = await spawnCollect(setOriginArgs(dir, originUrl));
         if (setUrl.exitCode !== 0) {
-          await rm(dir, { recursive: true, force: true });
+          await rm(parentDir, { recursive: true, force: true });
           throw new Error(`local-clone remote set-url origin failed: ${setUrl.stderr.trim()}`);
         }
       }
@@ -145,9 +148,10 @@ export class LocalWorktreeBackend implements Backend {
               onWarn: this.onWarn,
             });
       if (checkout.exitCode !== 0) {
-        await rm(dir, { recursive: true, force: true });
+        await rm(parentDir, { recursive: true, force: true });
         throw new Error(`local-clone checkout failed: ${checkout.stderr.trim()}`);
       }
+      this.parentDirByWorkspace.set(id, parentDir);
       return {
         id,
         backend: KIND,
@@ -181,12 +185,14 @@ export class LocalWorktreeBackend implements Backend {
       ...worktreeAddArgs(dir, spec.branch, baseRef, spec.mode),
     ]);
     if (result.exitCode !== 0) {
+      await rm(parentDir, { recursive: true, force: true });
       throw new Error(
         `local-worktree provision failed: ${result.stderr.trim() || result.stdout.trim()}`,
       );
     }
 
     this.repoByWorkspace.set(id, spec.repoPath);
+    this.parentDirByWorkspace.set(id, parentDir);
     // The agent runs on this host, so the profile is already reachable in place.
     return {
       id,
@@ -222,6 +228,11 @@ export class LocalWorktreeBackend implements Backend {
       this.repoByWorkspace.delete(workspace.id);
     }
     await rm(workspace.ref, { recursive: true, force: true });
+    const parentDir = this.parentDirByWorkspace.get(workspace.id);
+    if (parentDir !== undefined) {
+      this.parentDirByWorkspace.delete(workspace.id);
+      await rm(parentDir, { recursive: true, force: true });
+    }
   }
 
   private execOptions(workspace: Workspace, options: ExecOptions): ExecOptions {

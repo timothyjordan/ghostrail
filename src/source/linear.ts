@@ -297,7 +297,7 @@ const ISSUE_COMMENTS_QUERY = `
 query IssueComments($id: String!) {
   issue(id: $id) {
     comments(first: 100) {
-      nodes { body createdAt user { displayName } }
+      nodes { body createdAt user { id email displayName } }
     }
   }
 }`;
@@ -312,8 +312,19 @@ export function parseComments(data: Record<string, unknown>): Comment[] {
     const record = node as Record<string, unknown>;
     const { body, createdAt } = record;
     if (typeof body !== "string" || typeof createdAt !== "string") continue;
-    const author = (record.user as { displayName?: unknown } | null | undefined)?.displayName;
-    out.push({ author: typeof author === "string" ? author : "unknown", body, createdAt });
+    const user = record.user as
+      | { id?: unknown; email?: unknown; displayName?: unknown }
+      | null
+      | undefined;
+    const author =
+      typeof user?.email === "string" && user.email.trim().length > 0
+        ? user.email
+        : typeof user?.id === "string" && user.id.trim().length > 0
+          ? user.id
+          : typeof user?.displayName === "string"
+            ? user.displayName
+            : "unknown";
+    out.push({ author, body, createdAt });
   }
   return out;
 }

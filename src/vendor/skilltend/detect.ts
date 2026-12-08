@@ -55,11 +55,13 @@ function buildCopyTargets(
       byPath.set(file, { agents: [a.name], labels: [a.label] });
     }
   }
+  const scopeRoot = path.resolve(scope === "global" ? ctx.home : ctx.cwd);
   return [...byPath.entries()].map(([managedPath, v]) => ({
     kind: "copy" as const,
     agents: v.agents,
     label: v.labels.join(" + "),
     managedPath,
+    scopeRoot,
   }));
 }
 
@@ -74,6 +76,7 @@ function buildLinkTargets(
   ctx: PathCtx,
   skill: SkillIdentity,
 ): SkillTarget[] {
+  const scopeRoot = path.resolve(scope === "global" ? ctx.home : ctx.cwd);
   const shared = sharedSkillsDir(ctx, scope);
   const canonicalDir = skillDir(shared, skill);
   const canonicalFile = skillFile(shared, skill);
@@ -101,6 +104,7 @@ function buildLinkTargets(
     agents: ["shared"],
     label: direct.length ? `Shared + ${direct.join(" + ")}` : "Shared (.agents/skills)",
     managedPath: canonicalFile,
+    scopeRoot,
   };
   const linkTargets: SkillTarget[] = [...links.entries()].map(([managedPath, v]) => ({
     kind: "link" as const,
@@ -108,6 +112,7 @@ function buildLinkTargets(
     label: v.labels.join(" + "),
     managedPath,
     linkTo: canonicalDir,
+    scopeRoot,
   }));
   return [canonical, ...linkTargets];
 }
@@ -179,6 +184,7 @@ export function explicitTarget(dir: string, ctx: PathCtx, skill: SkillIdentity):
     agents: ["custom"],
     label: `custom target (${dir})`,
     managedPath: skillFile(skillsDir, skill),
+    scopeRoot: path.dirname(skillsDir),
   };
 }
 

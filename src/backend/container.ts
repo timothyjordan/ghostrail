@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -115,8 +115,8 @@ export class ContainerBackend implements Backend {
     const id = randomUUID();
     const name = `ghostrail-${id}`;
     const image = spec.image ?? DEFAULT_CONTAINER_IMAGE;
-    const hostClone = join(tmpdir(), "ghostrail-cc", id);
-    await mkdir(join(tmpdir(), "ghostrail-cc"), { recursive: true });
+    const cloneParent = await mkdtemp(join(tmpdir(), "ghostrail-cc-"));
+    const hostClone = join(cloneParent, id);
 
     try {
       const token = this.env.GH_TOKEN ?? this.env.GITHUB_TOKEN;
@@ -252,7 +252,7 @@ export class ContainerBackend implements Backend {
         ...(profilePath === undefined ? {} : { profilePath }),
       };
     } finally {
-      await rm(hostClone, { recursive: true, force: true });
+      await rm(cloneParent, { recursive: true, force: true });
     }
   }
 

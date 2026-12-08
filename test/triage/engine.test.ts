@@ -299,4 +299,35 @@ describe("triageTick", () => {
     expect(script).toContain("head -c 1048576");
     expect(readCall?.[2]).toEqual({ timeoutMs: 10_000 });
   });
+
+  it("stops starting new triage items once maxCostUsdPerRun is exhausted", async () => {
+    const source = makeSource();
+    source.listEligible = vi.fn(async () => [
+      { id: "TJ-1", title: "First" },
+      { id: "TJ-2", title: "Second" },
+      { id: "TJ-3", title: "Third" },
+    ]);
+    const backend = makeBackend(JSON.stringify({ status: "noop" }));
+    const agentRun = vi
+      .fn<Agent["run"]>()
+      .mockResolvedValueOnce({ status: "done", summary: "first", costUsd: 3 })
+      .mockResolvedValueOnce({ status: "done", summary: "second", costUsd: 2.5 })
+      .mockResolvedValueOnce({ status: "done", summary: "third", costUsd: 1 });
+    const deps = makeDeps({ source, backend, agent: { run: agentRun } });
+    const config = makeConfig();
+    config.guardrails.maxItemsPerRun = 3;
+    config.guardrails.maxCostUsdPerRun = 5;
+    config.guardrails.concurrency = 1;
+
+    const result = await triageTick(deps, config);
+
+    expect(result.lockAcquired).toBe(true);
+    expect(result.results).toEqual([
+      { itemId: "TJ-1", state: "noop" },
+      { itemId: "TJ-2", state: "noop" },
+      { itemId: "TJ-3", state: "noop" },
+    ]);
+    expect(agentRun).toHaveBeenCalledTimes(2);
+    expect(source.claim).toHaveBeenCalledTimes(2);
+  });
 });
