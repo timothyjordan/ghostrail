@@ -89,6 +89,7 @@ export async function writeWorkspaceFile(
   const script = lines.join("\n");
   const result = await backend.exec(workspace, ["sh", "-c", script], {
     timeoutMs: WORKSPACE_WRITE_TIMEOUT_MS,
+    forwardEnv: false,
   });
   if (result.exitCode !== 0 || result.timedOut) {
     throw new Error(

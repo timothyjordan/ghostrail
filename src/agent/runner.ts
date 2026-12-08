@@ -58,7 +58,7 @@ export async function readWorkspaceFile(
   const result = await backend.exec(
     workspace,
     ["sh", "-c", READ_WORKSPACE_FILE_SCRIPT, "_", path],
-    { timeoutMs: READ_WORKSPACE_FILE_TIMEOUT_MS },
+    { timeoutMs: READ_WORKSPACE_FILE_TIMEOUT_MS, forwardEnv: false },
   );
   return result.exitCode === 0 && !result.timedOut ? result.stdout : undefined;
 }
@@ -103,7 +103,9 @@ export class HeadlessAgentRunner implements Agent {
 
     let preamble = this.options.promptPreamble;
     if (preamble === undefined) {
-      const agentsMdCheck = await backend.exec(workspace, ["test", "-f", "AGENTS.md"]);
+      const agentsMdCheck = await backend.exec(workspace, ["test", "-f", "AGENTS.md"], {
+        forwardEnv: false,
+      });
       preamble = buildUnattendedPreamble({
         passKind: context.passKind ?? "resolve",
         resultPath: RESULT_PATH,
@@ -136,8 +138,16 @@ export class HeadlessAgentRunner implements Agent {
       ...(profileDir === undefined ? {} : { profileDir }),
     });
 
+    const agentForwardEnv =
+      context.passKind === "release"
+        ? Array.from(
+            new Set([...this.connector.capabilities.authEnvVars, "GH_TOKEN", "GITHUB_TOKEN"]),
+          )
+        : this.connector.capabilities.authEnvVars;
+
     const run = await backend.exec(workspace, invocation.command, {
       timeoutMs: guardrails.timeoutMs,
+      forwardEnv: agentForwardEnv,
       ...(invocation.env === undefined ? {} : { env: invocation.env }),
       ...(invocation.stdin === undefined ? {} : { stdin: invocation.stdin }),
     });

@@ -22,6 +22,7 @@ import {
   gitStageAllArgs,
   hasFailingCheck,
 } from "../publish/githost.js";
+import { redactSecrets } from "../secrets/redact.js";
 import { type EventSink, emitEvent } from "../store/events.js";
 import type { CiFixQueueStore } from "./ci-fix-queue.js";
 import type { GreenGateStore } from "./green-gate-store.js";
@@ -44,6 +45,10 @@ import type { WatermarkStore } from "./store.js";
 export const FEEDBACK_PATH = ".ghostrail/feedback.md";
 
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
+
+function redact(text: string, secrets?: readonly string[]): string {
+  return secrets !== undefined && secrets.length > 0 ? redactSecrets(text, secrets) : text;
+}
 
 export interface RespondDeps {
   repoPath: string;
@@ -89,6 +94,8 @@ export interface RespondDeps {
   greenGateStore?: GreenGateStore;
   /** Optional local gate runner verified before pushing a green-gate auto-fix. */
   gate?: Gate;
+  /** Secret values to redact from persisted events and posted PR comments. */
+  secrets?: readonly string[];
   /** Clock for green-gate settle-window evaluation; defaults to `new Date().toISOString()`. */
   now?: () => string;
 }
@@ -402,7 +409,8 @@ async function respondToPrSafely(
   try {
     return await respondToPr(deps, config, pr, fresh, ci, logger);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = redact(rawMessage, deps.secrets);
     logger.warn(`respond #${pr.number}: ${message}`);
     return { prNumber: pr.number, state: "failed", summary: message };
   }
@@ -521,17 +529,14 @@ async function respondToPr(
       ...(outcome.costUsd === undefined ? {} : { costUsd: outcome.costUsd }),
     });
     const result = await routeRespond(deps, config, pr, workspace, outcome, logger);
+    const summary = result.summary === undefined ? undefined : redact(result.summary, deps.secrets);
     await emitEvent(deps.events, {
       type: "outcome",
       runId,
       ts: Date.now(),
       state: result.state,
-      ...(result.state === "failed" && result.summary !== undefined
-        ? { error: result.summary }
-        : {}),
-      ...(result.state !== "failed" && result.summary !== undefined
-        ? { summary: result.summary }
-        : {}),
+      ...(result.state === "failed" && summary !== undefined ? { error: summary } : {}),
+      ...(result.state !== "failed" && summary !== undefined ? { summary } : {}),
     });
 
     if (result.state === "responded" && deps.greenGateStore !== undefined) {
@@ -559,7 +564,8 @@ async function respondToPr(
     }
     return result;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = redact(rawMessage, deps.secrets);
     logger.warn(`respond #${pr.number}: errored: ${message}`);
     await emitEvent(deps.events, {
       type: "outcome",
@@ -666,10 +672,13 @@ async function runGreenGateForPr(
     if (!alreadyEscalated) {
       await deps.host.postComment(
         pr.number,
-        renderGreenGateEscalatedComment(
-          decision.attempts,
-          decision.failingChecks,
-          decision.reviewFindings,
+        redact(
+          renderGreenGateEscalatedComment(
+            decision.attempts,
+            decision.failingChecks,
+            decision.reviewFindings,
+          ),
+          deps.secrets,
         ),
       );
       if (reviewConfig.notifyAssignee !== undefined) {
@@ -748,6 +757,7 @@ async function runGreenGateForPr(
           workspace,
           commands: config.gateCommands ?? [],
           timeoutMs: config.guardrails.timeoutMs,
+          ...(deps.secrets === undefined ? {} : { secrets: deps.secrets }),
         });
         if (!gateResult.passed) {
           await deps.greenGateStore?.set(pr.number, {
@@ -777,8 +787,9 @@ async function runGreenGateForPr(
       if (!committed) {
         return { prNumber: pr.number, state: "noop" };
       }
+      const summary = redact(outcome.summary, deps.secrets);
       logger.info(`respond #${pr.number}: pushed green-gate fix attempt ${nextAttempts}`);
-      return { prNumber: pr.number, state: "responded", summary: outcome.summary };
+      return { prNumber: pr.number, state: "responded", summary };
     }
 
     await deps.greenGateStore?.set(pr.number, {
@@ -806,20 +817,27 @@ async function routeRespond(
   logger: Logger,
 ): Promise<RespondResult> {
   switch (outcome.status) {
-    case "blocked":
-      await deps.host.postComment(pr.number, markedComment(outcome.questions));
-      return { prNumber: pr.number, state: "blocked", summary: outcome.questions };
+    case "blocked": {
+      const questions = redact(outcome.questions, deps.secrets);
+      await deps.host.postComment(pr.number, markedComment(questions));
+      return { prNumber: pr.number, state: "blocked", summary: questions };
+    }
 
-    case "failed":
+    case "failed": {
+      const error = redact(outcome.error, deps.secrets);
       await deps.host.postComment(
         pr.number,
-        markedComment(`The factory hit an error addressing the latest feedback: ${outcome.error}`),
+        markedComment(`The factory hit an error addressing the latest feedback: ${error}`),
       );
-      return { prNumber: pr.number, state: "failed", summary: outcome.error };
+      return { prNumber: pr.number, state: "failed", summary: error };
+    }
 
-    case "noop":
-      await deps.host.postComment(pr.number, markedComment(noopComment(outcome.reason)));
+    case "noop": {
+      const reason =
+        outcome.reason === undefined ? undefined : redact(outcome.reason, deps.secrets);
+      await deps.host.postComment(pr.number, markedComment(noopComment(reason)));
       return { prNumber: pr.number, state: "noop" };
+    }
 
     case "done": {
       if (
@@ -832,6 +850,7 @@ async function routeRespond(
           workspace,
           commands: config.gateCommands,
           timeoutMs: config.guardrails.timeoutMs,
+          ...(deps.secrets === undefined ? {} : { secrets: deps.secrets }),
         });
         if (!gateResult.passed) {
           const failedSteps = gateResult.steps
@@ -839,11 +858,14 @@ async function routeRespond(
             .map((s) => `\`${s.name}\` (exit ${s.exitCode})`)
             .join(", ");
           const detail = failedSteps.length > 0 ? `: ${failedSteps}` : "";
-          const summary = `gate failed${detail}`;
+          const summary = redact(`gate failed${detail}`, deps.secrets);
           await deps.host.postComment(
             pr.number,
             markedComment(
-              `The factory could not push changes for the latest feedback because the local gate failed${detail}.`,
+              redact(
+                `The factory could not push changes for the latest feedback because the local gate failed${detail}.`,
+                deps.secrets,
+              ),
             ),
           );
           logger.warn(`respond #${pr.number}: ${summary}`);
@@ -862,9 +884,10 @@ async function routeRespond(
         );
         return { prNumber: pr.number, state: "noop" };
       }
-      await deps.host.postComment(pr.number, markedComment(outcome.summary));
+      const summary = redact(outcome.summary, deps.secrets);
+      await deps.host.postComment(pr.number, markedComment(summary));
       logger.info(`respond #${pr.number}: pushed an update`);
-      return { prNumber: pr.number, state: "responded", summary: outcome.summary };
+      return { prNumber: pr.number, state: "responded", summary };
     }
   }
 }

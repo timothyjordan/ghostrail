@@ -79,6 +79,23 @@ export interface BuildContext {
   ghRunner?: GhRunner;
 }
 
+/**
+ * Host credential names forwarded into containers by default.
+ * Deliberately excludes `LINEAR_API_KEY` because Linear API calls run on the
+ * host and containers must never receive tracker credentials.
+ */
+export const CONTAINER_DEFAULT_FORWARD_ENV: readonly string[] = DEFAULT_FORWARD_ENV.filter(
+  (key) => key !== "LINEAR_API_KEY",
+);
+
+/** Resolve the host env var names forwarded into a container for `agentKind`. */
+export function containerForwardEnv(agentKind: GhostrailConfig["agent"]["kind"]): string[] {
+  const connector = getAgentConnector(agentKind);
+  return Array.from(
+    new Set([...CONTAINER_DEFAULT_FORWARD_ENV, ...(connector?.capabilities.authEnvVars ?? [])]),
+  ).filter((key) => key !== "LINEAR_API_KEY");
+}
+
 /** Construct the isolation backend named by the config. */
 export function buildBackend(config: GhostrailConfig, logger?: Logger): Backend {
   const onWarn = logger === undefined ? undefined : (message: string) => logger.warn(message);
@@ -86,10 +103,7 @@ export function buildBackend(config: GhostrailConfig, logger?: Logger): Backend 
     case "local-worktree":
       return new LocalWorktreeBackend(onWarn === undefined ? {} : { onWarn });
     case "container": {
-      const connector = getAgentConnector(config.agent.kind);
-      const forwardEnv = Array.from(
-        new Set([...DEFAULT_FORWARD_ENV, ...(connector?.capabilities.authEnvVars ?? [])]),
-      );
+      const forwardEnv = containerForwardEnv(config.agent.kind);
       return new ContainerBackend({
         forwardEnv,
         ...(onWarn === undefined ? {} : { onWarn }),
@@ -243,7 +257,7 @@ export function buildRespondDeps(
     watermarks: new FileWatermarkStore(join(ctx.stateDir, "watermarks.json")),
     ciFixQueue: new FileCiFixQueueStore(join(ctx.stateDir, "ci-fix-queue.json")),
     greenGateStore: new FileGreenGateStore(join(ctx.stateDir, "green-gate.json")),
-    gate: new CommandGate(),
+    gate: new CommandGate(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),
     baseBranch: config.factory.baseBranch,
     // The same image the fix loop runs in. Omitted, the container backend uses
     // its own default, which carries no git and no agent (TJ-1680).
@@ -256,6 +270,7 @@ export function buildRespondDeps(
     runs: respondStore,
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
+    ...(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),
   };
   const respondConfig: RespondConfig = {
     label: "ghostrail",
@@ -293,6 +308,7 @@ export function buildReleaseDeps(
     ...(config.backend.image === undefined ? {} : { image: config.backend.image }),
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
+    ...(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),
   };
   const releaseConfig: ReleaseRunConfig = {
     agent: { ...config.agent, prompt: config.release.prompt },

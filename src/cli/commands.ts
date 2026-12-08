@@ -905,6 +905,7 @@ export async function cmdRespond(
     ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
     ...(repoSlug === undefined ? {} : { repoSlug }),
     logger: makeLogger(streams, secrets),
+    secrets,
   });
 
   const results = await respondTick(deps, respondConfig);
@@ -965,6 +966,7 @@ export async function cmdRelease(
     ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
     ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
     logger: makeLogger(streams, secrets),
+    secrets,
   });
 
   const result = await releaseNow(deps, releaseConfig);

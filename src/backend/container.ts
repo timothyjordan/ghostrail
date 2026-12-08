@@ -81,19 +81,22 @@ export class ContainerBackend implements Backend {
     this.onWarn = options.onWarn ?? defaultWarn;
   }
 
-  /** The forwarded keys that are actually set, as a KEY=VALUE env map. */
-  private forwardedEnv(): Record<string, string> {
+  /** The forwarded keys that are actually set, optionally intersected with an allowlist. */
+  private forwardedEnv(allowlist?: readonly string[] | false): Record<string, string> {
+    if (allowlist === false) return {};
+    const allowed = allowlist === undefined ? undefined : new Set(allowlist);
     const out: Record<string, string> = {};
     for (const key of this.forwardEnv) {
+      if (allowed !== undefined && !allowed.has(key)) continue;
       const value = this.env[key];
       if (value !== undefined) out[key] = value;
     }
     return out;
   }
 
-  /** Merge forwarded host env under the call's own env. */
-  private withForwardedEnv(options: ExecOptions): ExecOptions {
-    const forwarded = this.forwardedEnv();
+  /** Merge forwarded host env under the call's own env, respecting `options.forwardEnv`. */
+  withForwardedEnv(options: ExecOptions = {}): ExecOptions {
+    const forwarded = this.forwardedEnv(options.forwardEnv);
     if (Object.keys(forwarded).length === 0) return options;
     return { ...options, env: { ...forwarded, ...options.env } };
   }
@@ -260,6 +263,7 @@ export class ContainerBackend implements Backend {
   ): Promise<ExecResult> {
     const opts = this.withForwardedEnv(options);
     return spawnCollect(["docker", ...dockerExecArgs(workspace.ref, command, opts)], {
+      ...(opts.env === undefined ? {} : { env: opts.env }),
       ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
       ...(opts.stdin === undefined ? {} : { stdin: opts.stdin }),
     });
@@ -275,6 +279,7 @@ export class ContainerBackend implements Backend {
     const args = dockerExecArgs(workspace.ref, command, opts);
     return spawnCollect(["docker", ...args], {
       onLog,
+      ...(opts.env === undefined ? {} : { env: opts.env }),
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
       ...(opts.stdin === undefined ? {} : { stdin: opts.stdin }),
     });

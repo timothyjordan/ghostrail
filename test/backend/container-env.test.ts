@@ -106,3 +106,52 @@ suite("container backend env forwarding", () => {
     expect(result.stdout).toBe("from-call");
   }, 120_000);
 });
+
+describe("ContainerBackend.withForwardedEnv scoping", () => {
+  const backend = new ContainerBackend({
+    forwardEnv: ["ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"],
+    env: {
+      ANTHROPIC_API_KEY: "sk-ant-123",
+      GH_TOKEN: "ghp-123",
+      UNRELATED: "nope",
+    },
+  });
+
+  it("forwards all configured set secrets when forwardEnv is omitted", () => {
+    const opts = backend.withForwardedEnv({});
+    expect(opts.env).toEqual({
+      ANTHROPIC_API_KEY: "sk-ant-123",
+      GH_TOKEN: "ghp-123",
+    });
+  });
+
+  it("forwards zero host secrets when forwardEnv is false while keeping explicit env", () => {
+    const opts = backend.withForwardedEnv({
+      forwardEnv: false,
+      env: { CUSTOM: "ok" },
+    });
+    expect(opts.env).toEqual({ CUSTOM: "ok" });
+
+    const bare = backend.withForwardedEnv({ forwardEnv: false });
+    expect(bare.env).toBeUndefined();
+  });
+
+  it("forwards only the intersection of configured forwardEnv and per-call allowlist", () => {
+    const opts = backend.withForwardedEnv({
+      forwardEnv: ["ANTHROPIC_API_KEY", "UNRELATED"],
+      env: { EXTRA: "1" },
+    });
+    expect(opts.env).toEqual({
+      ANTHROPIC_API_KEY: "sk-ant-123",
+      EXTRA: "1",
+    });
+  });
+
+  it("lets explicit options.env override forwarded values", () => {
+    const opts = backend.withForwardedEnv({
+      forwardEnv: ["ANTHROPIC_API_KEY"],
+      env: { ANTHROPIC_API_KEY: "override" },
+    });
+    expect(opts.env).toEqual({ ANTHROPIC_API_KEY: "override" });
+  });
+});

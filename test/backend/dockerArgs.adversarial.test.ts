@@ -48,13 +48,13 @@ describe("dockerExecArgs", () => {
     expect(dockerExecArgs("c", ["echo", "hi"])).toEqual(["exec", "-w", "/work", "c", "echo", "hi"]);
   });
 
-  it("resolves cwd under /work and pairs a single env entry", () => {
+  it("resolves cwd under /work and emits -e KEY without value for a single env entry", () => {
     expect(dockerExecArgs("c", ["ls"], { cwd: "sub", env: { A: "1" } })).toEqual([
       "exec",
       "-w",
       "/work/sub",
       "-e",
-      "A=1",
+      "A",
       "c",
       "ls",
     ]);
@@ -78,20 +78,40 @@ describe("dockerExecArgs", () => {
     ]);
   });
 
-  it("preserves env insertion order, pairing each as -e K=V", () => {
+  it("preserves env insertion order, emitting -e KEY without =VALUE", () => {
     expect(dockerExecArgs("c", ["run"], { env: { B: "2", A: "1", C: "3" } })).toEqual([
       "exec",
       "-w",
       "/work",
       "-e",
-      "B=2",
+      "B",
       "-e",
-      "A=1",
+      "A",
       "-e",
-      "C=3",
+      "C",
       "c",
       "run",
     ]);
+  });
+
+  it("never exposes secret values in docker exec argv", () => {
+    const args = dockerExecArgs("c", ["run"], {
+      env: { ANTHROPIC_API_KEY: "sk-ant-super-secret", GH_TOKEN: "ghp_secret123" },
+    });
+    expect(args).toEqual([
+      "exec",
+      "-w",
+      "/work",
+      "-e",
+      "ANTHROPIC_API_KEY",
+      "-e",
+      "GH_TOKEN",
+      "c",
+      "run",
+    ]);
+    expect(args.join(" ")).not.toContain("sk-ant-super-secret");
+    expect(args.join(" ")).not.toContain("ghp_secret123");
+    expect(args.some((arg) => arg.includes("="))).toBe(false);
   });
 
   it("orders working directory before env flags before name before command", () => {
@@ -105,9 +125,9 @@ describe("dockerExecArgs", () => {
       "-w",
       "/work/app/src",
       "-e",
-      "PATH=/bin",
+      "PATH",
       "-e",
-      "HOME=/root",
+      "HOME",
       "box",
       "node",
       "index.js",

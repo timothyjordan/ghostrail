@@ -262,7 +262,9 @@ describe("readWorkspaceFile symlink rejection, bounds, and timeout", () => {
 
     const result = await readWorkspaceFile(stubBackend, workspace, RESULT_PATH);
     expect(result).toBeUndefined();
-    expect(recordedOptions).toEqual([{ timeoutMs: READ_WORKSPACE_FILE_TIMEOUT_MS }]);
+    expect(recordedOptions).toEqual([
+      { timeoutMs: READ_WORKSPACE_FILE_TIMEOUT_MS, forwardEnv: false },
+    ]);
 
     // Unsafe paths are rejected before invoking backend.exec at all.
     exec.mockClear();

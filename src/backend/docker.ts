@@ -40,7 +40,9 @@ export function dockerRunArgs(name: string, image: string): string[] {
 /**
  * Build `docker exec` args to run `command` inside container `name`.
  * A relative `options.cwd` is resolved under {@link CONTAINER_WORKDIR}; each
- * `options.env` entry becomes a `-e KEY=VALUE` flag, in insertion order.
+ * `options.env` key becomes a `-e KEY` flag (name only, never `KEY=VALUE`, so
+ * secret values never appear in the host `docker` CLI argv and are inherited
+ * from the `docker` child process environment instead), in insertion order.
  */
 export function dockerExecArgs(
   name: string,
@@ -55,8 +57,8 @@ export function dockerExecArgs(
     options.cwd !== undefined ? `${CONTAINER_WORKDIR}/${options.cwd}` : CONTAINER_WORKDIR;
   args.push("-w", workdir);
   if (options.env) {
-    for (const [key, value] of Object.entries(options.env)) {
-      args.push("-e", `${key}=${value}`);
+    for (const key of Object.keys(options.env)) {
+      args.push("-e", key);
     }
   }
   args.push(name, ...command);

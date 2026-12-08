@@ -71,6 +71,14 @@ export interface ExecOptions {
   cwd?: string;
   /** Extra environment variables for the command. */
   env?: Record<string, string>;
+  /**
+   * Control backend-level host secret forwarding for this call.
+   * - `false`: forward zero host secrets.
+   * - `readonly string[]`: forward only the intersection of the backend's
+   *   configured `forwardEnv` and this allowlist.
+   * - `undefined`: use the backend's default `forwardEnv` list.
+   */
+  forwardEnv?: readonly string[] | false;
   /** Kill the command and set `timedOut` after this many milliseconds. */
   timeoutMs?: number;
   /** Optional text written to the child process stdin before closing stdin. */
