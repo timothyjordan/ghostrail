@@ -8,6 +8,7 @@ import {
   attachToBranch,
   createBranch,
   defaultWarn,
+  originPushUrlArgs,
   originUrlArgs,
   setOriginArgs,
 } from "./attach.js";
@@ -321,7 +322,16 @@ export class ContainerBackend implements Backend {
         profilePath = CONTAINER_PROFILE_DIR;
       }
 
-      this.originUrlByWorkspace.set(id, effectiveOrigin);
+      const sourcePushOrigin = repointed
+        ? await spawnCollect(originPushUrlArgs(spec.repoPath))
+        : undefined;
+      const pushOriginUrl =
+        sourcePushOrigin !== undefined && sourcePushOrigin.exitCode === 0
+          ? sourcePushOrigin.stdout.trim()
+          : "";
+      const effectivePushOrigin =
+        pushOriginUrl !== "" && pushOriginUrl !== spec.repoPath ? pushOriginUrl : effectiveOrigin;
+      this.originUrlByWorkspace.set(id, effectivePushOrigin);
       if (thinBase !== undefined) {
         this.baseShaByWorkspace.set(id, thinBase.baseSha);
         this.objectsDirByWorkspace.set(id, thinBase.objectsDir);

@@ -8,6 +8,7 @@ import {
   attachToBranch,
   createBranch,
   defaultWarn,
+  originPushUrlArgs,
   originUrlArgs,
   resolveFetchedBase,
   setOriginArgs,
@@ -159,8 +160,14 @@ export class LocalWorktreeBackend implements Backend {
         await rm(parentDir, { recursive: true, force: true });
         throw new Error(`local-clone checkout failed: ${checkout.stderr.trim()}`);
       }
+      const sourcePushOrigin = await spawnCollect(originPushUrlArgs(spec.repoPath));
+      const pushOriginUrl = sourcePushOrigin.exitCode === 0 ? sourcePushOrigin.stdout.trim() : "";
+      const effectivePushOrigin =
+        repointed && pushOriginUrl !== "" && pushOriginUrl !== spec.repoPath
+          ? pushOriginUrl
+          : effectiveOrigin;
       this.parentDirByWorkspace.set(id, parentDir);
-      this.originUrlByWorkspace.set(id, effectiveOrigin);
+      this.originUrlByWorkspace.set(id, effectivePushOrigin);
       const thinBase = await resolveThinBundleBase(dir, spec.repoPath);
       if (thinBase !== undefined) {
         this.baseShaByWorkspace.set(id, thinBase.baseSha);
@@ -182,6 +189,9 @@ export class LocalWorktreeBackend implements Backend {
     let baseRef = spec.baseBranch;
     const sourceOrigin = await spawnCollect(originUrlArgs(spec.repoPath));
     const originUrl = sourceOrigin.exitCode === 0 ? sourceOrigin.stdout.trim() : "";
+    const sourcePushOrigin = await spawnCollect(originPushUrlArgs(spec.repoPath));
+    const pushOriginUrl =
+      sourcePushOrigin.exitCode === 0 ? sourcePushOrigin.stdout.trim() : originUrl;
     if (spec.mode !== "attach" && originUrl !== "") {
       baseRef = await resolveFetchedBase(spec.repoPath, spec.baseBranch, {
         originUrl,
@@ -205,8 +215,8 @@ export class LocalWorktreeBackend implements Backend {
 
     this.repoByWorkspace.set(id, spec.repoPath);
     this.parentDirByWorkspace.set(id, parentDir);
-    if (originUrl !== "") {
-      this.originUrlByWorkspace.set(id, originUrl);
+    if (pushOriginUrl !== "") {
+      this.originUrlByWorkspace.set(id, pushOriginUrl);
     }
     const thinBase = await resolveThinBundleBase(dir, spec.repoPath);
     if (thinBase !== undefined) {

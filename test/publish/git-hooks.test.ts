@@ -269,4 +269,64 @@ describe("GitHubPublisher git hooks and forwardEnv isolation", () => {
       await rm(tempRoot, { recursive: true, force: true });
     }
   }, 20_000);
+
+  it("honors remote.origin.pushurl captured at provision time in LocalWorktreeBackend.pushBranch", async () => {
+    const tempRoot = await mkdtemp(join(tmpdir(), "ghostrail-pushurl-"));
+    const fetchBare = join(tempRoot, "fetch-bare.git");
+    const pushBare = join(tempRoot, "push-bare.git");
+    const sourceWork = join(tempRoot, "source-work");
+    const localBackend = new LocalWorktreeBackend({ onWarn: () => {} });
+    let ws: Workspace | undefined;
+
+    try {
+      await run(["git", "init", "-q", "--bare", "-b", "main", fetchBare]);
+      await run(["git", "init", "-q", "--bare", "-b", "main", pushBare]);
+      await run(["git", "clone", "-q", fetchBare, sourceWork]);
+      await run(["git", "-C", sourceWork, "config", "user.email", "test@ghostrail.dev"]);
+      await run(["git", "-C", sourceWork, "config", "user.name", "Ghostrail Test"]);
+      await writeFile(join(sourceWork, "BASE.txt"), "base\n", "utf8");
+      await run(["git", "-C", sourceWork, "add", "-A"]);
+      await run(["git", "-C", sourceWork, "commit", "-q", "-m", "init"]);
+      await run(["git", "-C", sourceWork, "push", "-q", "origin", "main"]);
+      await run(["git", "-C", sourceWork, "remote", "set-url", "--push", "origin", pushBare]);
+
+      ws = await localBackend.provision({
+        repoPath: sourceWork,
+        baseBranch: "main",
+        branch: "fix/pushurl-test",
+      });
+
+      await run(["git", "-C", ws.ref, "config", "user.email", "test@ghostrail.dev"]);
+      await run(["git", "-C", ws.ref, "config", "user.name", "Ghostrail Test"]);
+      await writeWorkspaceFile(localBackend, ws, "PUSHURL.txt", "landed on pushurl\n");
+      await run(["git", "-C", ws.ref, "add", "-A"]);
+      await run(["git", "-C", ws.ref, "commit", "-q", "-m", "test pushurl"]);
+
+      const pushed = await localBackend.pushBranch(ws, { branch: ws.branch });
+      expect(pushed.exitCode).toBe(0);
+
+      // Branch landed on pushBare, not fetchBare.
+      const onPush = await spawnCollect([
+        "git",
+        "-C",
+        pushBare,
+        "show",
+        "fix/pushurl-test:PUSHURL.txt",
+      ]);
+      expect(onPush.exitCode).toBe(0);
+      expect(onPush.stdout).toContain("landed on pushurl");
+
+      const onFetch = await spawnCollect([
+        "git",
+        "-C",
+        fetchBare,
+        "show",
+        "fix/pushurl-test:PUSHURL.txt",
+      ]);
+      expect(onFetch.exitCode).not.toBe(0);
+    } finally {
+      if (ws !== undefined) await localBackend.teardown(ws);
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

@@ -61,6 +61,11 @@ export function originUrlArgs(repoPath: string): string[] {
   return ["git", "-C", repoPath, "remote", "get-url", "origin"];
 }
 
+/** Read the origin push URL of the repo (falls back to the fetch URL when pushurl is unset). */
+export function originPushUrlArgs(repoPath: string): string[] {
+  return ["git", "-C", repoPath, "remote", "get-url", "--push", "origin"];
+}
+
 /** Point a clone's `origin` at `url`. */
 export function setOriginArgs(dir: string, url: string): string[] {
   assertNotGitOption("remote URL", url);
