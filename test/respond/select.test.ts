@@ -33,6 +33,26 @@ describe("selectNewComments", () => {
     expect(result).toEqual([human]);
   });
 
+  it("excludes comments whose immutable authorId matches selfLogins, case-insensitively", () => {
+    const bot = comment({
+      author: "Ghostrail Display Name",
+      authorId: "Bot@Example.com",
+      body: "auto reply without marker",
+      createdAt: "2026-01-02T00:00:00Z",
+    });
+    const human = comment({
+      author: "Alice",
+      authorId: "alice@example.com",
+      body: "please fix",
+      createdAt: "2026-01-03T00:00:00Z",
+    });
+    const result = selectNewComments([bot, human], {
+      selfLogins: ["bot@example.com"],
+      marker: "<!-- ghostrail -->",
+    });
+    expect(result).toEqual([human]);
+  });
+
   it("excludes comments whose body contains the marker (substring)", () => {
     const marked = comment({
       author: "bob",

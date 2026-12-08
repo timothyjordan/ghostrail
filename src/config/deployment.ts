@@ -1,6 +1,6 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawnCollect } from "../backend/proc.js";
 import { canonicalRepoId, localRepoId, repoKey } from "../global/repo-id.js";
 import { type GlobalEnv, GlobalStore, resolveGlobalDir } from "../global/store.js";
@@ -22,6 +22,37 @@ export interface EffectiveConfig {
     deployment?: string;
     deploymentExists?: boolean;
   };
+  /** Non-fatal warnings emitted while resolving config layers (e.g. stripped repo-committed keys). */
+  warnings?: string[];
+}
+
+/**
+ * True when `filePath` is equal to or nested inside `dirPath` by path component
+ * (so `/tmp/foobar/ghostrail.toml` is not inside `/tmp/foo`).
+ */
+export function isPathInsideDir(dirPath: string, filePath: string): boolean {
+  const rel = relative(resolve(dirPath), resolve(filePath));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+async function isConfigInsideRepo(repoPath: string, configPath: string): Promise<boolean> {
+  if (isPathInsideDir(repoPath, configPath)) return true;
+  const [realRepo, realConfig] = await Promise.all([
+    realpath(repoPath).catch(() => resolve(repoPath)),
+    realpath(configPath).catch(() => resolve(configPath)),
+  ]);
+  return isPathInsideDir(realRepo, realConfig);
+}
+
+/** Format a user-visible warning when untrusted host-execution keys are stripped from a repo config. */
+export function formatStrippedRepoKeysWarning(
+  strippedKeys: readonly string[],
+  configPath: string,
+  globalSettingsPath: string,
+  deploymentPath: string,
+): string {
+  const keys = strippedKeys.join(", ");
+  return `warning: ignoring repo-committed ${keys} in ${configPath}; move to ${globalSettingsPath} or ${deploymentPath}`;
 }
 
 /**
@@ -72,6 +103,12 @@ export interface LayeredRepoConfig {
   deploymentToml?: string;
   deploymentPath: string;
   originUrl?: string;
+  /** True when `configPath` resides inside `repoPath` (repo-committed config). */
+  repoCommitted: boolean;
+  /** Dotted keys stripped from a repo-committed config (e.g. `agent.binary`, `agent.extra_args`). */
+  strippedRepoKeys: string[];
+  /** Non-fatal warnings emitted while loading and merging config layers. */
+  warnings: string[];
 }
 
 /**
@@ -98,6 +135,7 @@ export async function loadLayeredConfigForRepo(options: {
     globalDir,
     repoIdForDeployment(options.repoPath, originUrl),
   );
+  const repoCommitted = await isConfigInsideRepo(options.repoPath, options.configPath);
 
   let repoToml: string;
   try {
@@ -108,6 +146,9 @@ export async function loadLayeredConfigForRepo(options: {
       globalDir,
       globalStore,
       deploymentPath,
+      repoCommitted,
+      strippedRepoKeys: [],
+      warnings: [],
       ...(originUrl === undefined ? {} : { originUrl }),
     };
   }
@@ -128,6 +169,9 @@ export async function loadLayeredConfigForRepo(options: {
       globalStore,
       repoToml,
       deploymentPath,
+      repoCommitted,
+      strippedRepoKeys: [],
+      warnings: [],
       ...(globalToml === undefined
         ? {}
         : { globalToml, globalPath: join(globalDir, "settings.toml") }),
@@ -135,13 +179,33 @@ export async function loadLayeredConfigForRepo(options: {
     };
   }
 
-  const parsed = parseMergedConfig(repoToml, globalToml, deploymentToml);
+  let strippedRepoKeys: string[] = [];
+  const parsed = parseMergedConfig(repoToml, globalToml, deploymentToml, {
+    stripUntrustedRepoKeys: repoCommitted,
+    onStrippedRepoKeys: (keys) => {
+      strippedRepoKeys = keys;
+    },
+  });
+  const warnings =
+    strippedRepoKeys.length > 0
+      ? [
+          formatStrippedRepoKeysWarning(
+            strippedRepoKeys,
+            options.configPath,
+            join(globalDir, "settings.toml"),
+            deploymentPath,
+          ),
+        ]
+      : [];
   return {
     parsed,
     globalDir,
     globalStore,
     repoToml,
     deploymentPath,
+    repoCommitted,
+    strippedRepoKeys,
+    warnings,
     ...(globalToml === undefined
       ? {}
       : { globalToml, globalPath: join(globalDir, "settings.toml") }),
@@ -174,6 +238,14 @@ function recordLeafSources(
 export interface ResolveEffectiveOptions {
   repoToml: string;
   repoPath: string;
+  /**
+   * Optional repository checkout root directory. When provided, `repoPath`
+   * (the config file path) is treated as repo-committed only if it resides
+   * inside `repoRoot`. When omitted, `stripUntrustedRepoKeys` defaults to `true`.
+   */
+  repoRoot?: string;
+  /** Explicit override for whether to strip untrusted repo keys (`agent.binary`, `agent.extra_args`). */
+  stripUntrustedRepoKeys?: boolean;
   globalToml?: string;
   globalPath?: string;
   deploymentToml?: string;
@@ -185,7 +257,16 @@ export interface ResolveEffectiveOptions {
  * which layer supplied each dotted TOML key.
  */
 export function resolveEffectiveConfig(options: ResolveEffectiveOptions): Result<EffectiveConfig> {
-  const merged = parseMergedConfig(options.repoToml, options.globalToml, options.deploymentToml);
+  const shouldStrip =
+    options.stripUntrustedRepoKeys ??
+    (options.repoRoot !== undefined ? isPathInsideDir(options.repoRoot, options.repoPath) : true);
+  let strippedKeys: string[] = [];
+  const merged = parseMergedConfig(options.repoToml, options.globalToml, options.deploymentToml, {
+    stripUntrustedRepoKeys: shouldStrip,
+    onStrippedRepoKeys: (keys) => {
+      strippedKeys = keys;
+    },
+  });
   if (!merged.ok) return merged;
 
   const sources: Record<string, ConfigLayer> = {};
@@ -204,7 +285,8 @@ export function resolveEffectiveConfig(options: ResolveEffectiveOptions): Result
   }
   const r = parseTomlTable(options.repoToml, "config");
   if (r.ok) {
-    recordLeafSources(stripUntrustedRepoKeys(r.value), "repo", sources);
+    const repoTable = shouldStrip ? stripUntrustedRepoKeys(r.value).table : r.value;
+    recordLeafSources(repoTable, "repo", sources);
     checkTelemetryDisable(r.value, "repo");
   }
   if (options.deploymentToml !== undefined) {
@@ -217,6 +299,18 @@ export function resolveEffectiveConfig(options: ResolveEffectiveOptions): Result
   if (telemetryDisabledBy !== undefined && merged.value.telemetry?.enabled === false) {
     sources["telemetry.enabled"] = telemetryDisabledBy;
   }
+
+  const warnings =
+    strippedKeys.length > 0
+      ? [
+          formatStrippedRepoKeysWarning(
+            strippedKeys,
+            options.repoPath,
+            options.globalPath ?? "~/.config/ghostrail/settings.toml",
+            options.deploymentPath ?? "~/.config/ghostrail/repos/<key>/config.toml",
+          ),
+        ]
+      : [];
 
   return ok({
     config: merged.value,
@@ -231,6 +325,7 @@ export function resolveEffectiveConfig(options: ResolveEffectiveOptions): Result
             deploymentExists: options.deploymentToml !== undefined,
           }),
     },
+    ...(warnings.length > 0 ? { warnings } : {}),
   });
 }
 
@@ -268,6 +363,11 @@ export function formatEffectiveConfig(effective: EffectiveConfig): string {
         ? `${effective.paths.deployment} (not present)`
         : effective.paths.deployment;
   lines.push(`#   4. deployment: ${deploymentLine}`);
+  if (effective.warnings !== undefined && effective.warnings.length > 0) {
+    for (const warning of effective.warnings) {
+      lines.push(`# ${warning}`);
+    }
+  }
   lines.push("");
 
   const layerOf = (key: string): ConfigLayer => layerForKey(effective.sources, key);

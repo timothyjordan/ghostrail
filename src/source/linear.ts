@@ -317,14 +317,21 @@ export function parseComments(data: Record<string, unknown>): Comment[] {
       | null
       | undefined;
     const author =
+      typeof user?.displayName === "string" && user.displayName.trim().length > 0
+        ? user.displayName
+        : "unknown";
+    const authorId =
       typeof user?.email === "string" && user.email.trim().length > 0
-        ? user.email
+        ? user.email.trim()
         : typeof user?.id === "string" && user.id.trim().length > 0
-          ? user.id
-          : typeof user?.displayName === "string"
-            ? user.displayName
-            : "unknown";
-    out.push({ author, body, createdAt });
+          ? user.id.trim()
+          : undefined;
+    out.push({
+      author,
+      ...(authorId === undefined ? {} : { authorId }),
+      body,
+      createdAt,
+    });
   }
   return out;
 }

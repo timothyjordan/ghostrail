@@ -41,12 +41,17 @@ export function selectNewComments(
   );
   return comments.filter((comment) => {
     const login = comment.author.toLowerCase();
-    if (self.has(login)) return false;
+    const authorId = comment.authorId?.toLowerCase();
+    if (self.has(login) || (authorId !== undefined && self.has(authorId))) return false;
     if (comment.body.includes(options.marker)) return false;
     if (options.since !== undefined && comment.createdAt <= options.since) return false;
     if (comment.authorAssociation !== undefined) {
       const assoc = comment.authorAssociation.toUpperCase();
-      if (!allowedAssociations.has(assoc) && !allowedAuthors.has(login)) {
+      if (
+        !allowedAssociations.has(assoc) &&
+        !allowedAuthors.has(login) &&
+        (authorId === undefined || !allowedAuthors.has(authorId))
+      ) {
         return false;
       }
     }

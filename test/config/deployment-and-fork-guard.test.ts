@@ -592,7 +592,8 @@ describe("CLI integration: ghostrail config --effective and fork refusal", () =>
     expect(parsed.paths.deploymentExists).toBe(false);
   });
 
-  it("strips repo-layer agent.binary and agent.extra_args in loadLayeredConfigForRepo while honoring global and deployment layers", async () => {
+  it("strips repo-layer agent.binary and agent.extra_args in loadLayeredConfigForRepo with visible warnings while honoring global and deployment layers", async () => {
+    const { cmdDoctor } = await import("../../src/cli/commands.js");
     const { loadLayeredConfigForRepo } = await import("../../src/config/index.js");
 
     const repo = await mkdtemp(join(tmpdir(), "ghostrail-cfg-trust-repo-"));
@@ -615,16 +616,72 @@ describe("CLI integration: ghostrail config --effective and fork refusal", () =>
     await writeFile(join(repo, "ghostrail.toml"), repoWithUntrustedAgent, "utf8");
     const env = { GHOSTRAIL_HOME: home };
 
-    // 1. Repo-only: agent.binary and agent.extra_args are stripped.
+    // 1. Repo-only: agent.binary and agent.extra_args are stripped and warned about.
     const repoOnly = await loadLayeredConfigForRepo({
       repoPath: repo,
       configPath: join(repo, "ghostrail.toml"),
       env,
     });
+    expect(repoOnly.repoCommitted).toBe(true);
+    expect(repoOnly.strippedRepoKeys).toEqual(["agent.binary", "agent.extra_args"]);
+    expect(repoOnly.warnings).toHaveLength(1);
+    expect(repoOnly.warnings[0]).toContain("agent.binary");
+    expect(repoOnly.warnings[0]).toContain("agent.extra_args");
+    expect(repoOnly.warnings[0]).toContain("settings.toml");
+    expect(repoOnly.warnings[0]).toContain(repoOnly.deploymentPath);
     expect(repoOnly.parsed.ok).toBe(true);
     if (!repoOnly.parsed.ok) return;
     expect(repoOnly.parsed.value.agent.binary).toBeUndefined();
     expect(repoOnly.parsed.value.agent.extraArgs).toBeUndefined();
+
+    // CLI surfaces (loadConfig via cmdConfig and cmdDoctor) emit a visible warning.
+    let cfgOut = "";
+    let cfgErr = "";
+    const cfgCode = await cmdConfig(
+      ["--effective", "--json", "--repo", repo],
+      {
+        out: (t) => {
+          cfgOut += t;
+        },
+        err: (t) => {
+          cfgErr += t;
+        },
+      },
+      env,
+      repo,
+    );
+    expect(cfgCode).toBe(0);
+    expect(cfgErr).toContain("warning: ignoring repo-committed agent.binary, agent.extra_args");
+    expect(cfgErr).toContain("settings.toml");
+    expect(cfgErr).toContain(repoOnly.deploymentPath);
+    const parsedCfg = JSON.parse(cfgOut) as { warnings?: string[] };
+    expect(parsedCfg.warnings?.[0]).toContain("agent.binary");
+    expect(parsedCfg.warnings?.[0]).toContain("agent.extra_args");
+
+    let docOut = "";
+    await cmdDoctor(
+      ["--repo", repo, "--quick", "--json"],
+      {
+        out: (t) => {
+          docOut += t;
+        },
+        err: () => {},
+      },
+      env,
+    );
+    const docReport = JSON.parse(docOut) as {
+      checks: Array<{ id: string; status: string; detail: string; fix?: string }>;
+    };
+    expect(docReport.checks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "config:untrusted-repo-keys",
+          status: "warn",
+          detail: expect.stringContaining("agent.binary, agent.extra_args"),
+          fix: expect.stringContaining("settings.toml"),
+        }),
+      ]),
+    );
 
     // 2. Global layer (settings.toml) can set agent.binary and agent.extra_args, and repo cannot override them.
     await writeFile(
@@ -645,6 +702,7 @@ describe("CLI integration: ghostrail config --effective and fork refusal", () =>
     const effectiveGlobal = resolveEffectiveConfig({
       repoToml: repoWithUntrustedAgent,
       repoPath: join(repo, "ghostrail.toml"),
+      repoRoot: repo,
       globalToml: withGlobal.globalToml,
       globalPath: withGlobal.globalPath,
     });
@@ -669,6 +727,102 @@ describe("CLI integration: ghostrail config --effective and fork refusal", () =>
     if (!withDeploy.parsed.ok) return;
     expect(withDeploy.parsed.value.agent.binary).toBe("/opt/operator/claude");
     expect(withDeploy.parsed.value.agent.extraArgs).toEqual(["--safe-deploy"]);
+  });
+
+  it("preserves agent.binary and agent.extra_args for operator-owned config files outside repoPath (external --config and greenroom)", async () => {
+    const { loadLayeredConfigForRepo } = await import("../../src/config/index.js");
+
+    const repo = await mkdtemp(join(tmpdir(), "ghostrail-cfg-ext-repo-"));
+    const externalDir = await mkdtemp(join(tmpdir(), "ghostrail-cfg-ext-greenroom-"));
+    const home = await mkdtemp(join(tmpdir(), "ghostrail-cfg-ext-home-"));
+    tempDirs.push(repo, externalDir, home);
+
+    await spawnCollect(["git", "init", "-b", "main"], { cwd: repo });
+    await spawnCollect(["git", "remote", "add", "origin", "https://github.com/upstream/demo.git"], {
+      cwd: repo,
+    });
+
+    const externalToml = BASE_REPO_TOML.replace(
+      'prompt = "prompts/resolve-issue.md"',
+      [
+        'prompt = "prompts/resolve-issue.md"',
+        'binary = "/opt/operator/claude"',
+        'extra_args = ["--operator-flag"]',
+      ].join("\n"),
+    );
+    const externalConfigPath = join(externalDir, "ghostrail.toml");
+    await writeFile(externalConfigPath, externalToml, "utf8");
+    const env = { GHOSTRAIL_HOME: home };
+
+    // 1. Direct loadLayeredConfigForRepo with external configPath keeps host-execution keys without warnings.
+    const loaded = await loadLayeredConfigForRepo({
+      repoPath: repo,
+      configPath: externalConfigPath,
+      env,
+    });
+    expect(loaded.repoCommitted).toBe(false);
+    expect(loaded.strippedRepoKeys).toEqual([]);
+    expect(loaded.warnings).toEqual([]);
+    expect(loaded.parsed.ok).toBe(true);
+    if (!loaded.parsed.ok) return;
+    expect(loaded.parsed.value.agent.binary).toBe("/opt/operator/claude");
+    expect(loaded.parsed.value.agent.extraArgs).toEqual(["--operator-flag"]);
+
+    // 2. Explicit absolute --config outside repo preserves keys with no stderr warning.
+    let cliOut = "";
+    let cliErr = "";
+    const cliCode = await cmdConfig(
+      ["--effective", "--json", "--repo", repo, "--config", externalConfigPath],
+      {
+        out: (t) => {
+          cliOut += t;
+        },
+        err: (t) => {
+          cliErr += t;
+        },
+      },
+      env,
+      repo,
+    );
+    expect(cliCode).toBe(0);
+    expect(cliErr).toBe("");
+    const parsedCli = JSON.parse(cliOut) as {
+      config: { agent: { binary?: string; extraArgs?: string[] } };
+      sources: Record<string, string>;
+      warnings?: string[];
+    };
+    expect(parsedCli.config.agent.binary).toBe("/opt/operator/claude");
+    expect(parsedCli.config.agent.extraArgs).toEqual(["--operator-flag"]);
+    expect(parsedCli.sources["agent.binary"]).toBe("repo");
+    expect(parsedCli.sources["agent.extra_args"]).toBe("repo");
+    expect(parsedCli.warnings).toBeUndefined();
+
+    // 3. External greenroom via .ghostrail-config pointer also preserves keys without stripping.
+    await writeFile(join(repo, ".ghostrail-config"), `${externalDir}\n`, "utf8");
+    let grOut = "";
+    let grErr = "";
+    const grCode = await cmdConfig(
+      ["--effective", "--json", "--repo", repo],
+      {
+        out: (t) => {
+          grOut += t;
+        },
+        err: (t) => {
+          grErr += t;
+        },
+      },
+      env,
+      repo,
+    );
+    expect(grCode).toBe(0);
+    expect(grErr).toBe("");
+    const parsedGr = JSON.parse(grOut) as {
+      config: { agent: { binary?: string; extraArgs?: string[] } };
+      warnings?: string[];
+    };
+    expect(parsedGr.config.agent.binary).toBe("/opt/operator/claude");
+    expect(parsedGr.config.agent.extraArgs).toEqual(["--operator-flag"]);
+    expect(parsedGr.warnings).toBeUndefined();
   });
 
   it("skips live agent and container probes in cmdDoctor when checkForkSafety fails", async () => {

@@ -76,6 +76,8 @@ export interface OpenPr {
 export interface PrComment {
   /** Login/handle of the comment's author. */
   author: string;
+  /** Immutable author identifier (e.g. email or user id from a tracker), when available. */
+  authorId?: string;
   body: string;
   /** ISO-8601 timestamp. */
   createdAt: string;

@@ -164,4 +164,30 @@ describe("recurrenceMarker / lastScheduledAt", () => {
 
     expect(lastScheduledAt(comments, new Set(["ghostrail-bot@example.com"]))).toBeUndefined();
   });
+
+  it("matches trustedAuthors against authorId and ignores a spoofed displayName with an untrusted authorId", () => {
+    const trustedDate = new Date("2026-01-15T00:00:00.000Z");
+    const spoofedFarFuture = new Date("9999-12-31T23:59:59.000Z");
+    const comments: Comment[] = [
+      {
+        author: "Ghostrail Bot",
+        authorId: "Ghostrail-Bot@Example.com",
+        body: recurrenceMarker(trustedDate),
+        createdAt: "2026-01-08T00:00:00.000Z",
+      },
+      {
+        author: "Ghostrail Bot",
+        authorId: "attacker@example.com",
+        body: recurrenceMarker(spoofedFarFuture),
+        createdAt: "2026-01-09T00:00:00.000Z",
+      },
+    ];
+
+    // Even if displayName were listed, a comment carrying an untrusted authorId must be ignored.
+    const found = lastScheduledAt(
+      comments,
+      new Set(["ghostrail-bot@example.com", "Ghostrail Bot"]),
+    );
+    expect(found?.toISOString()).toBe(trustedDate.toISOString());
+  });
 });

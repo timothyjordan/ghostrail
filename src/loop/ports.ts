@@ -26,8 +26,10 @@ export interface WorkItem {
 
 /** A comment on a tracker item (shape shared with PR comments). */
 export interface Comment {
-  /** Author handle/name. */
+  /** Author handle/name for display. */
   author: string;
+  /** Immutable author identifier (e.g. email or user id) used for trust checks. */
+  authorId?: string;
   body: string;
   /** ISO-8601 timestamp. */
   createdAt: string;

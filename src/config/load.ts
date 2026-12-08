@@ -697,21 +697,42 @@ export function deepMerge(
   return result;
 }
 
+export interface StripUntrustedResult {
+  table: Record<string, unknown>;
+  strippedKeys: string[];
+}
+
 /**
  * Strip host-execution keys (`agent.binary`, `agent.extra_args`) from a
  * repository-committed config table so untrusted repos cannot override host
  * executable paths or inject arbitrary CLI flags. Operator-owned `global` and
- * `deployment` layers may still set them.
+ * `deployment` layers (and external operator-owned `--config` / greenroom files)
+ * may still set them.
  */
-export function stripUntrustedRepoKeys(table: Record<string, unknown>): Record<string, unknown> {
-  if (!isTable(table.agent)) return table;
-  if (!("binary" in table.agent) && !("extra_args" in table.agent)) return table;
+export function stripUntrustedRepoKeys(table: Record<string, unknown>): StripUntrustedResult {
+  if (!isTable(table.agent)) return { table, strippedKeys: [] };
+  const strippedKeys: string[] = [];
+  if ("binary" in table.agent) strippedKeys.push("agent.binary");
+  if ("extra_args" in table.agent) strippedKeys.push("agent.extra_args");
+  if (strippedKeys.length === 0) return { table, strippedKeys };
   const { binary: _binary, extra_args: _extraArgs, ...safeAgent } = table.agent;
   if (Object.keys(safeAgent).length === 0) {
     const { agent: _agent, ...rest } = table;
-    return rest;
+    return { table: rest, strippedKeys };
   }
-  return { ...table, agent: safeAgent };
+  return { table: { ...table, agent: safeAgent }, strippedKeys };
+}
+
+export interface ParseMergedConfigOptions {
+  /**
+   * Whether to strip host-execution keys (`agent.binary`, `agent.extra_args`)
+   * from the repo layer. Defaults to `true` (safe default for repo-committed
+   * configs); pass `false` only for operator-owned config files located outside
+   * the repository checkout.
+   */
+  stripUntrustedRepoKeys?: boolean;
+  /** Optional callback receiving the dotted key names stripped from the repo layer. */
+  onStrippedRepoKeys?: (keys: string[]) => void;
 }
 
 /**
@@ -721,7 +742,7 @@ export function stripUntrustedRepoKeys(table: Record<string, unknown>): Record<s
  *
  * Precedence: built-in defaults < global < repo < deployment.
  * Security: `agent.binary` and `agent.extra_args` are stripped from the repo
- * layer so only operator-owned `global` and `deployment` layers can set them.
+ * layer by default so only operator-owned layers can set them.
  * Exception: `[telemetry].enabled = false` in any layer disables telemetry
  * (most restrictive wins).
  */
@@ -729,12 +750,19 @@ export function parseMergedConfig(
   repoToml: string,
   globalToml?: string,
   deploymentToml?: string,
+  options?: ParseMergedConfigOptions,
 ): Result<GhostrailConfig> {
   const repo = parseTomlTable(repoToml, "config");
   if (!repo.ok) return repo;
 
-  const sanitizedRepo = stripUntrustedRepoKeys(repo.value);
-  let merged: Record<string, unknown> = sanitizedRepo;
+  const shouldStrip = options?.stripUntrustedRepoKeys ?? true;
+  const stripped = shouldStrip
+    ? stripUntrustedRepoKeys(repo.value)
+    : { table: repo.value, strippedKeys: [] };
+  if (stripped.strippedKeys.length > 0) {
+    options?.onStrippedRepoKeys?.(stripped.strippedKeys);
+  }
+  let merged: Record<string, unknown> = stripped.table;
   const telemetryDisabled = [repo.value];
 
   if (globalToml !== undefined) {

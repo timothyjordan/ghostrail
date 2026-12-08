@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { renderComments } from "../../src/loop/comments.js";
 import type { Comment, WorkItem } from "../../src/loop/ports.js";
 import { LinearSource, parseComments } from "../../src/source/linear.js";
 import type { LinearRequester } from "../../src/source/linear.js";
@@ -132,7 +133,7 @@ describe("parseComments", () => {
     expect(parseComments(data)).toEqual([{ author: "Bob", body: "keep", createdAt: "t2" }]);
   });
 
-  it("prefers immutable user.email over user.id and mutable user.displayName", () => {
+  it("keeps displayName as author, stores immutable user.email in authorId, and does not leak email in renderComments", () => {
     const data = {
       issue: {
         comments: {
@@ -140,19 +141,29 @@ describe("parseComments", () => {
             {
               body: "from bot",
               createdAt: "2026-01-01T00:00:00.000Z",
-              user: { id: "user-123", email: "bot@example.com", displayName: "Spoofed Name" },
+              user: { id: "user-123", email: "bot@example.com", displayName: "Ghostrail Bot" },
             },
           ],
         },
       },
     };
 
-    expect(parseComments(data)).toEqual([
-      { author: "bot@example.com", body: "from bot", createdAt: "2026-01-01T00:00:00.000Z" },
+    const parsed = parseComments(data);
+    expect(parsed).toEqual([
+      {
+        author: "Ghostrail Bot",
+        authorId: "bot@example.com",
+        body: "from bot",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
     ]);
+
+    const rendered = renderComments(parsed);
+    expect(rendered).toContain("> from @Ghostrail Bot at 2026-01-01T00:00:00.000Z");
+    expect(rendered).not.toContain("bot@example.com");
   });
 
-  it("falls back to immutable user.id over mutable user.displayName when email is absent or empty", () => {
+  it("falls back to immutable user.id in authorId when email is absent or empty while keeping displayName as author", () => {
     const data = {
       issue: {
         comments: {
@@ -160,12 +171,12 @@ describe("parseComments", () => {
             {
               body: "no email",
               createdAt: "2026-01-01T00:00:00.000Z",
-              user: { id: "user-123", displayName: "Spoofed Name" },
+              user: { id: "user-123", displayName: "Display One" },
             },
             {
               body: "empty email",
               createdAt: "2026-01-02T00:00:00.000Z",
-              user: { id: "user-456", email: "  ", displayName: "Spoofed Name" },
+              user: { id: "user-456", email: "  ", displayName: "Display Two" },
             },
           ],
         },
@@ -173,8 +184,18 @@ describe("parseComments", () => {
     };
 
     expect(parseComments(data)).toEqual([
-      { author: "user-123", body: "no email", createdAt: "2026-01-01T00:00:00.000Z" },
-      { author: "user-456", body: "empty email", createdAt: "2026-01-02T00:00:00.000Z" },
+      {
+        author: "Display One",
+        authorId: "user-123",
+        body: "no email",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        author: "Display Two",
+        authorId: "user-456",
+        body: "empty email",
+        createdAt: "2026-01-02T00:00:00.000Z",
+      },
     ]);
   });
 

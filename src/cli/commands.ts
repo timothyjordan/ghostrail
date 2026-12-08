@@ -262,6 +262,7 @@ interface LoadedConfig {
   deploymentToml?: string;
   deploymentPath: string;
   originUrl?: string;
+  repoCommitted: boolean;
 }
 
 /**
@@ -320,6 +321,9 @@ async function loadConfig(
     }
     return undefined;
   }
+  for (const warning of layered.warnings) {
+    streams.err(`${warning}\n`);
+  }
   // Only set when the config actually used lives outside the repo: the
   // default (in-repo) case must read the agent's prompt from the provisioned
   // workspace exactly as it always has.
@@ -331,6 +335,7 @@ async function loadConfig(
     configPath,
     repoToml: layered.repoToml ?? "",
     deploymentPath: layered.deploymentPath,
+    repoCommitted: layered.repoCommitted,
     ...(layered.globalToml === undefined ? {} : { globalToml: layered.globalToml }),
     ...(layered.globalPath === undefined ? {} : { globalPath: layered.globalPath }),
     ...(layered.deploymentToml === undefined ? {} : { deploymentToml: layered.deploymentToml }),
@@ -3599,6 +3604,16 @@ export async function cmdDoctor(
     });
   }
 
+  if (layered.strippedRepoKeys.length > 0) {
+    report.checks.push({
+      id: "config:untrusted-repo-keys",
+      label: "Repo config trust",
+      status: "warn",
+      detail: `ignored repo-committed ${layered.strippedRepoKeys.join(", ")} in ${configPath}`,
+      fix: `move ${layered.strippedRepoKeys.join(", ")} to ${join(layered.globalDir, "settings.toml")} or ${layered.deploymentPath}`,
+    });
+  }
+
   const passCount = report.checks.filter((c) => c.status === "pass").length;
   const warnCount = report.checks.filter((c) => c.status === "warn").length;
   const failChecks = report.checks.filter((c) => c.status === "fail");
@@ -3933,6 +3948,8 @@ export async function cmdConfig(
   const effective = resolveEffectiveConfig({
     repoToml: loaded.repoToml,
     repoPath: loaded.configPath,
+    repoRoot: flags.repo,
+    stripUntrustedRepoKeys: loaded.repoCommitted,
     ...(loaded.globalToml === undefined ? {} : { globalToml: loaded.globalToml }),
     ...(loaded.globalPath === undefined ? {} : { globalPath: loaded.globalPath }),
     ...(loaded.deploymentToml === undefined ? {} : { deploymentToml: loaded.deploymentToml }),
