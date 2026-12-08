@@ -177,11 +177,20 @@ Enables `ghostrail respond`. Omit the whole section to leave it disabled.
 | --- | --- | --- | --- | --- |
 | `prompt` | string | path to a prompt file, relative to the config | none | yes, if `[respond]` is present |
 | `ignore_authors` | array of strings | comment authors respond never acts on | `[]` | no |
+| `allowed_authors` | array of strings | GitHub logins always trusted to trigger respond passes and merge commands | `[]` | no |
+| `allowed_associations` | array of strings | GitHub `authorAssociation` values trusted to trigger respond passes and merge commands | `["OWNER", "MEMBER", "COLLABORATOR"]` | no |
 | `every` | string | duration, or `"off"` | `"5m"` | no |
 
 Respond skips a comment when it carries ghostrail's hidden marker (so it never
-answers itself) or when its author is on the ignore list. The list it actually
-uses is the union of three things:
+answers itself), when its author is on the ignore list, or when it is a GitHub
+comment whose author is neither listed in `allowed_authors` nor holds an
+`authorAssociation` in `allowed_associations` (default `OWNER`, `MEMBER`,
+`COLLABORATOR`). Comments from other GitHub author associations (such as `NONE`,
+`CONTRIBUTOR`, or `FIRST_TIME_CONTRIBUTOR`) are ignored for both respond passes
+and `resolve conflicts and merge` commands unless the author is added to
+`allowed_authors` or their association is added to `allowed_associations`.
+
+The ignore list respond actually uses is the union of three things:
 
 1. Built-in defaults for the source kind. A `linear` source ignores `linear`,
    because the Linear GitHub integration posts a linkback comment on every
