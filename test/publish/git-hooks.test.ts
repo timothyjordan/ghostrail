@@ -186,7 +186,7 @@ describe("GitHubPublisher git hooks and forwardEnv isolation", () => {
     }
   }, 20_000);
 
-  it("preserves operator GIT_CONFIG_GLOBAL on LocalWorktreeBackend.pushBranch when GH_TOKEN is unset while still blocking repo-local credential.helper", async () => {
+  it("preserves operator GIT_CONFIG_GLOBAL on LocalWorktreeBackend clone-mode pushBranch when GH_TOKEN is unset while still blocking repo-local credential.helper", async () => {
     const tempRoot = await mkdtemp(join(tmpdir(), "ghostrail-global-cfg-"));
     const realBare = join(tempRoot, "real-bare.git");
     const sourceWork = join(tempRoot, "source-work");
@@ -229,6 +229,7 @@ describe("GitHubPublisher git hooks and forwardEnv isolation", () => {
         repoPath: sourceWork,
         baseBranch: "main",
         branch: "fix/global-config-test",
+        clone: true,
       });
 
       await run(["git", "-C", ws.ref, "config", "user.email", "test@ghostrail.dev"]);
@@ -265,6 +266,89 @@ describe("GitHubPublisher git hooks and forwardEnv isolation", () => {
 
       // Repo-local credential.helper never ran.
       expect(await exists(localHelperMarker)).toBe(false);
+    } finally {
+      if (ws !== undefined) await localBackend.teardown(ws);
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("honors repo-local config and includeIf gitdir on LocalWorktreeBackend worktree-mode pushBranch while disabling hooks", async () => {
+    const tempRoot = await mkdtemp(join(tmpdir(), "ghostrail-wt-includeif-"));
+    const realBare = join(tempRoot, "real-bare.git");
+    const sourceWork = join(tempRoot, "source-work");
+    const globalConfig = join(tempRoot, "operator.gitconfig");
+    const workScopedConfig = join(tempRoot, "work-scoped.gitconfig");
+    const hookMarker = join(tempRoot, "pre-push-hook-ran");
+    const aliasOrigin = "https://work-alias.invalid/repo.git";
+
+    const envWithoutTokens: Record<string, string | undefined> = {
+      ...process.env,
+      GH_TOKEN: undefined,
+      GITHUB_TOKEN: undefined,
+      GIT_CONFIG_GLOBAL: globalConfig,
+    };
+    const localBackend = new LocalWorktreeBackend({
+      env: envWithoutTokens,
+      onWarn: () => {},
+    });
+    let ws: Workspace | undefined;
+
+    try {
+      await run(["git", "init", "-q", "--bare", "-b", "main", realBare]);
+      await run(["git", "clone", "-q", realBare, sourceWork]);
+      await run(["git", "-C", sourceWork, "config", "user.email", "test@ghostrail.dev"]);
+      await run(["git", "-C", sourceWork, "config", "user.name", "Ghostrail Test"]);
+      await writeFile(join(sourceWork, "BASE.txt"), "base\n", "utf8");
+      await run(["git", "-C", sourceWork, "add", "-A"]);
+      await run(["git", "-C", sourceWork, "commit", "-q", "-m", "init"]);
+      await run(["git", "-C", sourceWork, "push", "-q", "origin", "main"]);
+
+      // Configure an includeIf gitdir block that ONLY matches when git runs inside
+      // sourceWork (it would NOT match a temporary bare repo under /tmp).
+      await writeFile(
+        workScopedConfig,
+        `[url ${JSON.stringify(realBare)}]\n\tinsteadOf = ${aliasOrigin}\n`,
+        "utf8",
+      );
+      await writeFile(
+        globalConfig,
+        `[includeIf "gitdir:${sourceWork}/"]\n\tpath = ${workScopedConfig}\n`,
+        "utf8",
+      );
+      await run(["git", "-C", sourceWork, "remote", "set-url", "origin", aliasOrigin]);
+
+      // Plant a pre-push hook in sourceWork; core.hooksPath=/dev/null must block it.
+      const hooksDir = join(sourceWork, ".git", "hooks");
+      await mkdir(hooksDir, { recursive: true });
+      const prePushHook = join(hooksDir, "pre-push");
+      await writeFile(prePushHook, `#!/bin/sh\ntouch ${JSON.stringify(hookMarker)}\nexit 1\n`);
+      await chmod(prePushHook, 0o755);
+
+      ws = await localBackend.provision({
+        repoPath: sourceWork,
+        baseBranch: "main",
+        branch: "fix/worktree-includeif-test",
+      });
+
+      await run(["git", "-C", ws.ref, "config", "user.email", "test@ghostrail.dev"]);
+      await run(["git", "-C", ws.ref, "config", "user.name", "Ghostrail Test"]);
+      await writeWorkspaceFile(localBackend, ws, "WORKTREE_CFG.txt", "pushed via includeIf\n");
+      await run(["git", "-C", ws.ref, "add", "-A"]);
+      await run(["git", "-C", ws.ref, "commit", "-q", "-m", "test includeIf"]);
+
+      const pushed = await localBackend.pushBranch(ws, { branch: ws.branch });
+      expect(pushed.exitCode).toBe(0);
+
+      const show = await spawnCollect([
+        "git",
+        "-C",
+        realBare,
+        "show",
+        "fix/worktree-includeif-test:WORKTREE_CFG.txt",
+      ]);
+      expect(show.exitCode).toBe(0);
+      expect(show.stdout).toContain("pushed via includeIf");
+      expect(await exists(hookMarker)).toBe(false);
     } finally {
       if (ws !== undefined) await localBackend.teardown(ws);
       await rm(tempRoot, { recursive: true, force: true });

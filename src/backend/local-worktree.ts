@@ -277,6 +277,61 @@ export class LocalWorktreeBackend implements Backend {
       };
     }
 
+    const repoPath = this.repoByWorkspace.get(workspace.id);
+    if (repoPath !== undefined) {
+      // Worktree mode: refs are shared with the operator's own repo at
+      // `repoPath`. Push directly from `repoPath` with hooks disabled so
+      // repo-local config (such as `core.sshCommand` or per-repo credentials)
+      // and `includeIf "gitdir:..."` sections keep working, while clearing
+      // `credential.helper` whenever an inline GitHub token helper applies.
+      assertNotGitOption("remote URL", originUrl);
+      const token = this.env.GH_TOKEN || this.env.GITHUB_TOKEN || undefined;
+      const credArgs = cloneCredentialArgs(originUrl, token !== undefined);
+      const refspec = `refs/heads/${options.branch}:refs/heads/${options.branch}`;
+      const pushEnv: Record<string, string> = {
+        ...(this.env.HOME === undefined ? {} : { HOME: this.env.HOME }),
+        ...(this.env.XDG_CONFIG_HOME === undefined
+          ? {}
+          : { XDG_CONFIG_HOME: this.env.XDG_CONFIG_HOME }),
+        ...(this.env.GIT_CONFIG_GLOBAL === undefined
+          ? {}
+          : { GIT_CONFIG_GLOBAL: this.env.GIT_CONFIG_GLOBAL }),
+        ...(this.env.GIT_CONFIG_SYSTEM === undefined
+          ? {}
+          : { GIT_CONFIG_SYSTEM: this.env.GIT_CONFIG_SYSTEM }),
+        ...(this.env.GIT_CONFIG_NOSYSTEM === undefined
+          ? {}
+          : { GIT_CONFIG_NOSYSTEM: this.env.GIT_CONFIG_NOSYSTEM }),
+        ...(this.env.SSH_AUTH_SOCK === undefined ? {} : { SSH_AUTH_SOCK: this.env.SSH_AUTH_SOCK }),
+        ...(this.env.SSH_AGENT_PID === undefined ? {} : { SSH_AGENT_PID: this.env.SSH_AGENT_PID }),
+        ...(this.env.GIT_SSH === undefined ? {} : { GIT_SSH: this.env.GIT_SSH }),
+        ...(this.env.GIT_SSH_COMMAND === undefined
+          ? {}
+          : { GIT_SSH_COMMAND: this.env.GIT_SSH_COMMAND }),
+        GIT_TERMINAL_PROMPT: "0",
+        ...(credArgs.length > 0 && token !== undefined ? { [CLONE_TOKEN_ENV]: token } : {}),
+      };
+      return await spawnCollect(
+        [
+          "git",
+          "-C",
+          repoPath,
+          "-c",
+          "core.hooksPath=/dev/null",
+          "-c",
+          "core.fsmonitor=false",
+          ...(credArgs.length > 0 ? ["-c", "credential.helper="] : []),
+          ...credArgs,
+          "push",
+          ...(options.force === true ? ["--force"] : []),
+          "--",
+          originUrl,
+          refspec,
+        ],
+        { env: pushEnv },
+      );
+    }
+
     const baseSha = this.baseShaByWorkspace.get(workspace.id);
     const objectsDir = this.objectsDirByWorkspace.get(workspace.id);
     const hostTempDir = await mkdtemp(join(tmpdir(), "ghostrail-wt-bundle-"));

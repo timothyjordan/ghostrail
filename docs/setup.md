@@ -149,10 +149,12 @@ fetch. Both the private-repo clone and HTTPS GitHub pushes in container mode
 authenticate on the host with a per-run git credential helper that reads
 `GH_TOKEN`/`GITHUB_TOKEN` from the host environment (or use ambient SSH when
 `origin` is an SSH URL), so `origin` stays a clean URL. On the `local-worktree`
-backend, host pushes also honor the operator's global git credential helper
-(such as `gh auth setup-git`) and global git config when neither `GH_TOKEN` nor
-`GITHUB_TOKEN` is set. Use a plain `https://github.com/owner/repo.git` as
-`source`.
+backend, worktree pushes run directly from the operator's repo with hooks
+disabled (preserving repo-local git config such as `core.sshCommand`,
+`includeIf` rules, and global credential helpers like `gh auth setup-git`),
+while clone-mode (`source`) pushes use the host bundle path with global git
+config preserved when neither `GH_TOKEN` nor `GITHUB_TOKEN` is set. Use a plain
+`https://github.com/owner/repo.git` as `source`.
 
 A composed ghostrail Claude profile (see `ghostrail claude-setup`) works on
 the container path too: it is copied into the container at provision, outside the
