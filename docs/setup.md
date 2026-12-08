@@ -140,15 +140,19 @@ time. `gh pr create` also runs on the host and targets the repo explicitly with
 `--repo owner/repo` (derived from `source`, or the local `origin`), so the PR
 opens even with no local checkout.
 
-No token goes in the `source` URL, and `GH_TOKEN`/`GITHUB_TOKEN` is never
-forwarded into agent containers for pushes. Both the private-repo clone and
-HTTPS GitHub pushes in container mode authenticate on the host with a per-run
-git credential helper that reads `GH_TOKEN`/`GITHUB_TOKEN` from the host
-environment (or use ambient SSH when `origin` is an SSH URL), so `origin` stays
-a clean URL. On the `local-worktree` backend, host pushes also honor the
-operator's global git credential helper (such as `gh auth setup-git`) and global
-git config when neither `GH_TOKEN` nor `GITHUB_TOKEN` is set. Use a plain
-`https://github.com/owner/repo.git` as `source`.
+No token goes in the `source` URL. Ghostrail's own publish, respond, and merge
+pushes run on the host from a verified git bundle, so `GH_TOKEN`/`GITHUB_TOKEN`
+is not forwarded into agent containers for those pushes. Release passes still
+forward `GH_TOKEN`/`GITHUB_TOKEN` to the agent so it can push the release commit
+and tags, and the merge flow forwards the token for its pre-agent base-branch
+fetch. Both the private-repo clone and HTTPS GitHub pushes in container mode
+authenticate on the host with a per-run git credential helper that reads
+`GH_TOKEN`/`GITHUB_TOKEN` from the host environment (or use ambient SSH when
+`origin` is an SSH URL), so `origin` stays a clean URL. On the `local-worktree`
+backend, host pushes also honor the operator's global git credential helper
+(such as `gh auth setup-git`) and global git config when neither `GH_TOKEN` nor
+`GITHUB_TOKEN` is set. Use a plain `https://github.com/owner/repo.git` as
+`source`.
 
 A composed ghostrail Claude profile (see `ghostrail claude-setup`) works on
 the container path too: it is copied into the container at provision, outside the
