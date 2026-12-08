@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import {
+  assertNotGitOption,
   attachToBranch,
   createBranch,
   defaultWarn,
@@ -32,6 +33,16 @@ import type {
 } from "./types.js";
 
 const KIND = "container";
+
+/** Build `git clone` argv with `--` terminator before positional arguments. */
+export function containerCloneArgs(
+  repoPath: string,
+  hostClone: string,
+  credArgs: readonly string[] = [],
+): string[] {
+  assertNotGitOption("repository path", repoPath);
+  return ["git", ...credArgs, "clone", "--quiet", "--", repoPath, hostClone];
+}
 
 async function docker(args: readonly string[], timeoutMs?: number): Promise<ExecResult> {
   return spawnCollect(["docker", ...args], timeoutMs === undefined ? {} : { timeoutMs });
@@ -94,6 +105,10 @@ export class ContainerBackend implements Backend {
   }
 
   async provision(spec: ProvisionSpec): Promise<Workspace> {
+    assertNotGitOption("repository path", spec.repoPath);
+    assertNotGitOption("branch", spec.branch);
+    assertNotGitOption("base branch", spec.baseBranch);
+
     const id = randomUUID();
     const name = `ghostrail-${id}`;
     const image = spec.image ?? DEFAULT_CONTAINER_IMAGE;
@@ -105,7 +120,7 @@ export class ContainerBackend implements Backend {
       const credArgs = cloneCredentialArgs(spec.repoPath, token !== undefined);
       const cloneOpts = token === undefined ? {} : { env: { [CLONE_TOKEN_ENV]: token } };
       const clone = await spawnCollect(
-        ["git", ...credArgs, "clone", "--quiet", spec.repoPath, hostClone],
+        containerCloneArgs(spec.repoPath, hostClone, credArgs),
         cloneOpts,
       );
       if (clone.exitCode !== 0) throw new Error(`git clone failed: ${clone.stderr.trim()}`);

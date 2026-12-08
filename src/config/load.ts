@@ -187,8 +187,16 @@ function validateFactory(ctx: Ctx, root: Record<string, unknown>): FactoryConfig
     return { name: "", baseBranch: DEFAULT_BASE_BRANCH };
   }
   const name = ctx.requiredString(table, "name", "factory") ?? "";
-  const baseBranch = ctx.optionalString(table, "base_branch", "factory") ?? DEFAULT_BASE_BRANCH;
-  const source = ctx.optionalString(table, "source", "factory");
+  let baseBranch = ctx.optionalString(table, "base_branch", "factory") ?? DEFAULT_BASE_BRANCH;
+  if (baseBranch.startsWith("-")) {
+    ctx.add("factory.base_branch", 'must not start with "-"');
+    baseBranch = DEFAULT_BASE_BRANCH;
+  }
+  let source = ctx.optionalString(table, "source", "factory");
+  if (source?.startsWith("-")) {
+    ctx.add("factory.source", 'must not start with "-"');
+    source = undefined;
+  }
   return source === undefined ? { name, baseBranch } : { name, baseBranch, source };
 }
 
@@ -628,11 +636,30 @@ export function deepMerge(
 }
 
 /**
+ * Strip host-execution keys (`agent.binary`, `agent.extra_args`) from a
+ * repository-committed config table so untrusted repos cannot override host
+ * executable paths or inject arbitrary CLI flags. Operator-owned `global` and
+ * `deployment` layers may still set them.
+ */
+export function stripUntrustedRepoKeys(table: Record<string, unknown>): Record<string, unknown> {
+  if (!isTable(table.agent)) return table;
+  if (!("binary" in table.agent) && !("extra_args" in table.agent)) return table;
+  const { binary: _binary, extra_args: _extraArgs, ...safeAgent } = table.agent;
+  if (Object.keys(safeAgent).length === 0) {
+    const { agent: _agent, ...rest } = table;
+    return rest;
+  }
+  return { ...table, agent: safeAgent };
+}
+
+/**
  * Parse a repo config layered over optional global account settings (`repo` wins
  * over `global`) and optional per-repo deployment config (`deployment` wins over
  * `repo`), then validate the merged result.
  *
  * Precedence: built-in defaults < global < repo < deployment.
+ * Security: `agent.binary` and `agent.extra_args` are stripped from the repo
+ * layer so only operator-owned `global` and `deployment` layers can set them.
  * Exception: `[telemetry].enabled = false` in any layer disables telemetry
  * (most restrictive wins).
  */
@@ -644,7 +671,8 @@ export function parseMergedConfig(
   const repo = parseTomlTable(repoToml, "config");
   if (!repo.ok) return repo;
 
-  let merged: Record<string, unknown> = repo.value;
+  const sanitizedRepo = stripUntrustedRepoKeys(repo.value);
+  let merged: Record<string, unknown> = sanitizedRepo;
   const telemetryDisabled = [repo.value];
 
   if (globalToml !== undefined) {

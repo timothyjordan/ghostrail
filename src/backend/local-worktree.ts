@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import {
+  assertNotGitOption,
   attachToBranch,
   createBranch,
   defaultWarn,
@@ -23,6 +24,16 @@ import type {
 } from "./types.js";
 
 const KIND = "local-worktree";
+
+/** Build `git clone` argv with `--` terminator before positional arguments. */
+export function localCloneArgs(
+  repoPath: string,
+  dir: string,
+  credArgs: readonly string[] = [],
+): string[] {
+  assertNotGitOption("repository path", repoPath);
+  return ["git", ...credArgs, "clone", "--quiet", "--", repoPath, dir];
+}
 
 /**
  * The argv for `git worktree add`, after the `-C <repo>` that selects the
@@ -86,6 +97,10 @@ export class LocalWorktreeBackend implements Backend {
   }
 
   async provision(spec: ProvisionSpec): Promise<Workspace> {
+    assertNotGitOption("repository path", spec.repoPath);
+    assertNotGitOption("branch", spec.branch);
+    assertNotGitOption("base branch", spec.baseBranch);
+
     const id = randomUUID();
     const dir = join(tmpdir(), "ghostrail-wt", id);
     await mkdir(join(tmpdir(), "ghostrail-wt"), { recursive: true });
@@ -95,10 +110,7 @@ export class LocalWorktreeBackend implements Backend {
       // A fresh full clone (repoPath may be a remote URL); teardown just deletes it.
       const credArgs = cloneCredentialArgs(spec.repoPath, token !== undefined);
       const cloneOpts = token === undefined ? {} : { env: { [CLONE_TOKEN_ENV]: token } };
-      const clone = await spawnCollect(
-        ["git", ...credArgs, "clone", "--quiet", spec.repoPath, dir],
-        cloneOpts,
-      );
+      const clone = await spawnCollect(localCloneArgs(spec.repoPath, dir, credArgs), cloneOpts);
       if (clone.exitCode !== 0) {
         throw new Error(
           `local-clone provision failed: ${clone.stderr.trim() || clone.stdout.trim()}`,

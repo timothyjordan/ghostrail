@@ -77,7 +77,7 @@ describe("doctor multi-connector support and isolation advisory", () => {
     expect(report.checks.find((c) => c.id === "backend:isolation")).toBeUndefined();
   });
 
-  it("emits backend:isolation warning when a self-sandboxed agent is wrapped in container", async () => {
+  it("does not emit a backend:isolation warning when a self-sandboxed agent uses container", async () => {
     const report = await runDoctor(
       {
         repoPath,
@@ -96,10 +96,7 @@ describe("doctor multi-connector support and isolation advisory", () => {
       },
     );
 
-    const isolation = report.checks.find((c) => c.id === "backend:isolation");
-    expect(isolation?.status).toBe("warn");
-    expect(isolation?.detail).toContain("antigravity already provides its own sandbox");
-    expect(isolation?.fix).toBe('set [backend] kind = "local-worktree"');
+    expect(report.checks.find((c) => c.id === "backend:isolation")).toBeUndefined();
   });
 
   it("builds container probe with -i and forwarded auth env for stdin-based codex connector", () => {

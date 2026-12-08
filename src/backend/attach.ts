@@ -49,6 +49,13 @@ export function defaultWarn(message: string): void {
   process.stderr.write(`[warn] ${message}\n`);
 }
 
+/** Reject values starting with `-` so git cannot parse them as option flags. */
+export function assertNotGitOption(label: string, value: string): void {
+  if (value.startsWith("-")) {
+    throw new Error(`Invalid git ${label}: must not start with "-" (got ${JSON.stringify(value)})`);
+  }
+}
+
 /** Read the origin URL of the repo being cloned from. */
 export function originUrlArgs(repoPath: string): string[] {
   return ["git", "-C", repoPath, "remote", "get-url", "origin"];
@@ -56,6 +63,7 @@ export function originUrlArgs(repoPath: string): string[] {
 
 /** Point a clone's `origin` at `url`. */
 export function setOriginArgs(dir: string, url: string): string[] {
+  assertNotGitOption("remote URL", url);
   return ["git", "-C", dir, "remote", "set-url", "origin", url];
 }
 
@@ -73,7 +81,8 @@ export function fetchBranchArgs(
   branch: string,
   credArgs: readonly string[] = [],
 ): string[] {
-  return ["git", ...credArgs, "-C", dir, "fetch", "--quiet", "origin", branch];
+  assertNotGitOption("branch", branch);
+  return ["git", ...credArgs, "-C", dir, "fetch", "--quiet", "--", "origin", branch];
 }
 
 /**
@@ -113,11 +122,13 @@ export async function fetchBranch(
  * copy of it.
  */
 export function checkoutFetchedArgs(dir: string, branch: string): string[] {
+  assertNotGitOption("branch", branch);
   return ["git", "-C", dir, "checkout", "-B", branch, "FETCH_HEAD"];
 }
 
 /** Check out an existing local branch, the fallback when no remote has it. */
 export function checkoutLocalArgs(dir: string, branch: string): string[] {
+  assertNotGitOption("branch", branch);
   return ["git", "-C", dir, "checkout", branch];
 }
 
@@ -144,6 +155,8 @@ export async function attachToBranch(
 
 /** Create `branch` off `baseBranch`, for `mode: "create"`. */
 export function checkoutNewArgs(dir: string, branch: string, baseBranch: string): string[] {
+  assertNotGitOption("branch", branch);
+  assertNotGitOption("base branch", baseBranch);
   return ["git", "-C", dir, "checkout", "-B", branch, baseBranch];
 }
 

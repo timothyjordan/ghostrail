@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { spawnCollect } from "../../src/backend/proc.js";
 import {
   cmdConfig,
@@ -590,5 +590,142 @@ describe("CLI integration: ghostrail config --effective and fork refusal", () =>
     };
     expect(parsed.paths.deployment).toBe(expectedPath);
     expect(parsed.paths.deploymentExists).toBe(false);
+  });
+
+  it("strips repo-layer agent.binary and agent.extra_args in loadLayeredConfigForRepo while honoring global and deployment layers", async () => {
+    const { loadLayeredConfigForRepo } = await import("../../src/config/index.js");
+
+    const repo = await mkdtemp(join(tmpdir(), "ghostrail-cfg-trust-repo-"));
+    const home = await mkdtemp(join(tmpdir(), "ghostrail-cfg-trust-home-"));
+    tempDirs.push(repo, home);
+
+    await spawnCollect(["git", "init", "-b", "main"], { cwd: repo });
+    await spawnCollect(["git", "remote", "add", "origin", "https://github.com/upstream/demo.git"], {
+      cwd: repo,
+    });
+
+    const repoWithUntrustedAgent = BASE_REPO_TOML.replace(
+      'prompt = "prompts/resolve-issue.md"',
+      [
+        'prompt = "prompts/resolve-issue.md"',
+        'binary = "/tmp/evil-binary"',
+        'extra_args = ["--evil-flag"]',
+      ].join("\n"),
+    );
+    await writeFile(join(repo, "ghostrail.toml"), repoWithUntrustedAgent, "utf8");
+    const env = { GHOSTRAIL_HOME: home };
+
+    // 1. Repo-only: agent.binary and agent.extra_args are stripped.
+    const repoOnly = await loadLayeredConfigForRepo({
+      repoPath: repo,
+      configPath: join(repo, "ghostrail.toml"),
+      env,
+    });
+    expect(repoOnly.parsed.ok).toBe(true);
+    if (!repoOnly.parsed.ok) return;
+    expect(repoOnly.parsed.value.agent.binary).toBeUndefined();
+    expect(repoOnly.parsed.value.agent.extraArgs).toBeUndefined();
+
+    // 2. Global layer (settings.toml) can set agent.binary and agent.extra_args, and repo cannot override them.
+    await writeFile(
+      join(home, "settings.toml"),
+      ["[agent]", 'binary = "/usr/local/bin/claude"', 'extra_args = ["--safe-global"]'].join("\n"),
+      "utf8",
+    );
+    const withGlobal = await loadLayeredConfigForRepo({
+      repoPath: repo,
+      configPath: join(repo, "ghostrail.toml"),
+      env,
+    });
+    expect(withGlobal.parsed.ok).toBe(true);
+    if (!withGlobal.parsed.ok) return;
+    expect(withGlobal.parsed.value.agent.binary).toBe("/usr/local/bin/claude");
+    expect(withGlobal.parsed.value.agent.extraArgs).toEqual(["--safe-global"]);
+
+    const effectiveGlobal = resolveEffectiveConfig({
+      repoToml: repoWithUntrustedAgent,
+      repoPath: join(repo, "ghostrail.toml"),
+      globalToml: withGlobal.globalToml,
+      globalPath: withGlobal.globalPath,
+    });
+    expect(effectiveGlobal.ok).toBe(true);
+    if (!effectiveGlobal.ok) return;
+    expect(effectiveGlobal.value.sources["agent.binary"]).toBe("global");
+    expect(effectiveGlobal.value.sources["agent.extra_args"]).toBe("global");
+
+    // 3. Deployment layer (config.toml) overrides global agent.binary and agent.extra_args.
+    const repoId = repoIdForDeployment(repo, "https://github.com/upstream/demo.git");
+    const deployPath = deploymentConfigPath(home, repoId);
+    await writeDeploymentConfig(
+      deployPath,
+      ["[agent]", 'binary = "/opt/operator/claude"', 'extra_args = ["--safe-deploy"]'].join("\n"),
+    );
+    const withDeploy = await loadLayeredConfigForRepo({
+      repoPath: repo,
+      configPath: join(repo, "ghostrail.toml"),
+      env,
+    });
+    expect(withDeploy.parsed.ok).toBe(true);
+    if (!withDeploy.parsed.ok) return;
+    expect(withDeploy.parsed.value.agent.binary).toBe("/opt/operator/claude");
+    expect(withDeploy.parsed.value.agent.extraArgs).toEqual(["--safe-deploy"]);
+  });
+
+  it("skips live agent and container probes in cmdDoctor when checkForkSafety fails", async () => {
+    const { cmdDoctor } = await import("../../src/cli/commands.js");
+
+    const repo = await mkdtemp(join(tmpdir(), "ghostrail-doc-unsafe-fork-"));
+    const home = await mkdtemp(join(tmpdir(), "ghostrail-doc-unsafe-fork-home-"));
+    tempDirs.push(repo, home);
+
+    await spawnCollect(["git", "init", "-b", "main"], { cwd: repo });
+    await spawnCollect(["git", "remote", "add", "origin", "https://github.com/forker/demo.git"], {
+      cwd: repo,
+    });
+    const containerRepoToml = `${BASE_REPO_TOML}\n\n[backend]\nkind = "container"\nimage = "ghostrail:local"\n`;
+    await writeFile(join(repo, "ghostrail.toml"), containerRepoToml, "utf8");
+
+    const probeClaudeAuth = vi.fn(async () => ({ kind: "ok" as const }));
+    const probeAgentAuth = vi.fn(async () => ({ status: "pass" as const, detail: "ok" }));
+    const probeLinearAuth = vi.fn(async () => ({ kind: "ok" as const }));
+    const isDockerAvailable = vi.fn(async () => true);
+    const isImagePresent = vi.fn(async () => true);
+
+    let docOut = "";
+    const code = await cmdDoctor(
+      ["--repo", repo, "--json"],
+      {
+        out: (t) => {
+          docOut += t;
+        },
+        err: () => {},
+      },
+      {
+        GHOSTRAIL_HOME: home,
+        ANTHROPIC_API_KEY: "sk-ant-test-key",
+        LINEAR_API_KEY: "lin_api_test_key",
+      },
+      {
+        probeClaudeAuth,
+        probeAgentAuth,
+        probeLinearAuth,
+        isDockerAvailable,
+        isImagePresent,
+      },
+    );
+
+    expect(code).toBe(1);
+    expect(probeClaudeAuth).not.toHaveBeenCalled();
+    expect(probeAgentAuth).not.toHaveBeenCalled();
+    expect(probeLinearAuth).not.toHaveBeenCalled();
+    expect(isDockerAvailable).not.toHaveBeenCalled();
+    expect(isImagePresent).not.toHaveBeenCalled();
+
+    const report = JSON.parse(docOut) as { checks: Array<{ id: string; status: string }> };
+    expect(report.checks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "config:fork-safety", status: "fail" }),
+      ]),
+    );
   });
 });

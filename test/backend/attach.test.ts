@@ -22,6 +22,7 @@ describe("attach arg builders", () => {
       "/clone",
       "fetch",
       "--quiet",
+      "--",
       "origin",
       "ghostrail/tj-1599-cron-issues",
     ]);

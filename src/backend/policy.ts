@@ -20,18 +20,17 @@ export function resolveDefaultBackendKind(connector: AgentConnector): BackendKin
 /**
  * Evaluate whether the configured backend matches the agent's sandboxing model.
  *
- * Explicit `container` opt-ins are honored, but wrapping a self-sandboxed agent
- * in a Docker container triggers an advisory warning.
+ * Explicit `container` opt-ins are honored as `ok`: stronger OS-level isolation
+ * is always acceptable and must not be discouraged in favor of `local-worktree`.
  */
 export function checkIsolationPolicy(
   backend: BackendConfig,
   connector: AgentConnector,
 ): IsolationAdvisory {
-  if (backend.kind === "container" && connector.capabilities.selfSandboxed) {
+  if (backend.kind === "container") {
     return {
-      level: "warn",
-      detail: `${connector.kind} already provides its own sandbox; wrapping it in a Docker container adds overhead and may break host CLI auth`,
-      fix: 'set [backend] kind = "local-worktree"',
+      level: "ok",
+      detail: `container isolation enabled for ${connector.kind}`,
     };
   }
   return {

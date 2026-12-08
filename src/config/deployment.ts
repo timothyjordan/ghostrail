@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { spawnCollect } from "../backend/proc.js";
 import { canonicalRepoId, localRepoId, repoKey } from "../global/repo-id.js";
 import { type GlobalEnv, GlobalStore, resolveGlobalDir } from "../global/store.js";
-import { parseMergedConfig, parseTomlTable } from "./load.js";
+import { parseMergedConfig, parseTomlTable, stripUntrustedRepoKeys } from "./load.js";
 import { type Result, err, ok } from "./result.js";
 import type { GhostrailConfig } from "./schema.js";
 
@@ -204,7 +204,7 @@ export function resolveEffectiveConfig(options: ResolveEffectiveOptions): Result
   }
   const r = parseTomlTable(options.repoToml, "config");
   if (r.ok) {
-    recordLeafSources(r.value, "repo", sources);
+    recordLeafSources(stripUntrustedRepoKeys(r.value), "repo", sources);
     checkTelemetryDisable(r.value, "repo");
   }
   if (options.deploymentToml !== undefined) {

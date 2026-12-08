@@ -3448,6 +3448,18 @@ export async function cmdDoctor(
   const layered = await loadDoctorConfig(flags.repo, configPath, env);
   const config = layered.parsed;
 
+  const forkCheck =
+    layered.repoToml !== undefined
+      ? checkForkSafety({
+          repoToml: layered.repoToml,
+          ...(layered.deploymentToml === undefined
+            ? {}
+            : { deploymentToml: layered.deploymentToml }),
+          ...(layered.originUrl === undefined ? {} : { originUrl: layered.originUrl }),
+        })
+      : undefined;
+  const forkUnsafe = forkCheck !== undefined && !forkCheck.safe;
+
   const claudeProfileDir = await resolveClaudeProfile(env);
   const state = await stateDirFor(flags.repo, config.ok ? config.value : undefined, env);
   const historyRows = await new FileStore(state.dir).listRuns();
@@ -3457,7 +3469,7 @@ export async function cmdDoctor(
       repoPath: flags.repo,
       config,
       env,
-      quick: flags.quick,
+      quick: flags.quick || forkUnsafe,
       claudeProfileDir,
       claudeSourceHome: env.HOME ?? homedir(),
       historyRows,
@@ -3465,21 +3477,14 @@ export async function cmdDoctor(
     deps,
   );
 
-  if (layered.repoToml !== undefined) {
-    const forkCheck = checkForkSafety({
-      repoToml: layered.repoToml,
-      ...(layered.deploymentToml === undefined ? {} : { deploymentToml: layered.deploymentToml }),
-      ...(layered.originUrl === undefined ? {} : { originUrl: layered.originUrl }),
+  if (forkCheck !== undefined && !forkCheck.safe) {
+    report.checks.push({
+      id: "config:fork-safety",
+      label: "Fork safety",
+      status: "fail",
+      detail: forkCheck.reasons.join("; "),
+      fix: formatForkSafetyError(forkCheck, layered.deploymentPath),
     });
-    if (!forkCheck.safe) {
-      report.checks.push({
-        id: "config:fork-safety",
-        label: "Fork safety",
-        status: "fail",
-        detail: forkCheck.reasons.join("; "),
-        fix: formatForkSafetyError(forkCheck, layered.deploymentPath),
-      });
-    }
   }
 
   const passCount = report.checks.filter((c) => c.status === "pass").length;
