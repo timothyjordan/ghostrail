@@ -30,9 +30,15 @@ const ok = (stdout = ""): ExecResult => ({
 /** A backend whose `claude` invocation ends however `claudeResult` says. */
 function fakeBackend(claudeResult: ExecResult): Backend {
   const exec = vi.fn(async (_ws: Workspace, command: readonly string[]) => {
-    if (command[0] === "cat" && command[1] === "p.md") return ok("work on {{id}}");
+    const target =
+      command[0] === "cat"
+        ? command[1]
+        : command[0] === "sh" && command[1] === "-c" && command[3] === "_"
+          ? command[4]
+          : undefined;
+    if (target === "p.md") return ok("work on {{id}}");
     // No result document: a killed run never got as far as writing one.
-    if (command[0] === "cat" && (command[1] ?? "").endsWith("result.json")) {
+    if (target?.endsWith("result.json")) {
       return { ...ok(), exitCode: 1 };
     }
     if (command[0] === "claude") return claudeResult;

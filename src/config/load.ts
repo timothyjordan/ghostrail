@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import { TomlError, parse as parseToml } from "smol-toml";
 import { parseDuration } from "./duration.js";
 import { type ConfigError, type Result, err, ok } from "./result.js";
@@ -38,6 +39,25 @@ import {
   type TelemetryProjectConfig,
   type TriageConfig,
 } from "./schema.js";
+
+const SAFE_ARTIFACT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/** True when `value` is a safe single-segment artifact filename without `..`. */
+export function isSafeArtifactName(value: string): boolean {
+  return SAFE_ARTIFACT_NAME_RE.test(value) && !value.includes("..");
+}
+
+/**
+ * True when `value` is a non-empty relative path with no NUL bytes, no leading
+ * `/` or `\`, and no `..` path segments.
+ */
+export function isSafeRelativePromptPath(value: string): boolean {
+  if (value.length === 0) return false;
+  if (value.includes("\0")) return false;
+  if (isAbsolute(value) || value.startsWith("/") || value.startsWith("\\")) return false;
+  if (value.split(/[\\/]/).includes("..")) return false;
+  return true;
+}
 
 /** True for a plain object (a TOML table), excluding arrays and null. */
 function isTable(value: unknown): value is Record<string, unknown> {
@@ -276,8 +296,16 @@ function validateAgent(ctx: Ctx, root: Record<string, unknown>): AgentConfig {
       ctx.add("agent.kind", `expected one of ${AGENT_KINDS.join(", ")}`);
     }
   }
-  const prompt = ctx.requiredString(table, "prompt", "agent") ?? "";
-  const retryPrompt = ctx.optionalString(table, "retry_prompt", "agent");
+  let prompt = ctx.requiredString(table, "prompt", "agent") ?? "";
+  if (prompt.length > 0 && !isSafeRelativePromptPath(prompt)) {
+    ctx.add("agent.prompt", 'must be a relative path without ".." segments or NUL bytes');
+    prompt = "";
+  }
+  let retryPrompt = ctx.optionalString(table, "retry_prompt", "agent");
+  if (retryPrompt !== undefined && !isSafeRelativePromptPath(retryPrompt)) {
+    ctx.add("agent.retry_prompt", 'must be a relative path without ".." segments or NUL bytes');
+    retryPrompt = undefined;
+  }
   const allowedTools = ctx.stringArray(table, "allowed_tools", "agent") ?? [
     ...DEFAULT_ALLOWED_TOOLS,
   ];
@@ -445,7 +473,21 @@ function validateOutput(ctx: Ctx, root: Record<string, unknown>): OutputConfig {
 }
 
 function validateArtifacts(ctx: Ctx, root: Record<string, unknown>): string[] {
-  return ctx.stringArray(root, "artifacts", "") ?? [];
+  const raw = ctx.stringArray(root, "artifacts", "");
+  if (raw === undefined) return [];
+  const valid: string[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    if (entry === undefined || !isSafeArtifactName(entry)) {
+      ctx.add(
+        `artifacts[${i}]`,
+        `must be a safe single-segment filename matching ${SAFE_ARTIFACT_NAME_RE} without ".."`,
+      );
+    } else {
+      valid.push(entry);
+    }
+  }
+  return valid;
 }
 
 /**
@@ -522,7 +564,11 @@ function validateRespond(
     ctx.add("respond", "must be a table");
     return undefined;
   }
-  const prompt = ctx.requiredString(table, "prompt", "respond") ?? "";
+  let prompt = ctx.requiredString(table, "prompt", "respond") ?? "";
+  if (prompt.length > 0 && !isSafeRelativePromptPath(prompt)) {
+    ctx.add("respond.prompt", 'must be a relative path without ".." segments or NUL bytes');
+    prompt = "";
+  }
   const ignoreAuthors = ctx.stringArray(table, "ignore_authors", "respond") ?? [];
   const everyMs = validateEvery(ctx, table, "respond", DEFAULT_RESPOND_EVERY_MS);
   return everyMs === undefined ? { prompt, ignoreAuthors } : { prompt, ignoreAuthors, everyMs };
@@ -536,7 +582,11 @@ function validateTriage(ctx: Ctx, root: Record<string, unknown>): TriageConfig |
     ctx.add("triage", "must be a table");
     return undefined;
   }
-  const prompt = ctx.requiredString(table, "prompt", "triage") ?? "";
+  let prompt = ctx.requiredString(table, "prompt", "triage") ?? "";
+  if (prompt.length > 0 && !isSafeRelativePromptPath(prompt)) {
+    ctx.add("triage.prompt", 'must be a relative path without ".." segments or NUL bytes');
+    prompt = "";
+  }
   const eligible = validateEligible(ctx, table);
   const everyMs = validateEvery(ctx, table, "triage", DEFAULT_TRIAGE_EVERY_MS);
   return everyMs === undefined ? { prompt, eligible } : { prompt, eligible, everyMs };
@@ -554,7 +604,11 @@ function validateRelease(ctx: Ctx, root: Record<string, unknown>): ReleaseConfig
     ctx.add("release", "must be a table");
     return undefined;
   }
-  const prompt = ctx.requiredString(table, "prompt", "release") ?? "";
+  let prompt = ctx.requiredString(table, "prompt", "release") ?? "";
+  if (prompt.length > 0 && !isSafeRelativePromptPath(prompt)) {
+    ctx.add("release.prompt", 'must be a relative path without ".." segments or NUL bytes');
+    prompt = "";
+  }
   return { prompt };
 }
 

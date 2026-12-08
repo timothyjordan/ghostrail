@@ -1,5 +1,5 @@
 export { ContainerBackend } from "./container.js";
-export { writeWorkspaceFile } from "./fs.js";
+export { assertSafeWorkspaceRelativePath, writeWorkspaceFile } from "./fs.js";
 export {
   CONTAINER_WORKDIR,
   DEFAULT_CONTAINER_IMAGE,

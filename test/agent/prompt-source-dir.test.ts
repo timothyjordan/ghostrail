@@ -38,14 +38,21 @@ interface ExecCall {
   options?: ExecOptions;
 }
 
+function readTarget(command: readonly string[]): string | undefined {
+  if (command[0] === "cat") return command[1];
+  if (command[0] === "sh" && command[1] === "-c" && command[3] === "_") return command[4];
+  return undefined;
+}
+
 function fakeBackend(promptFromWorkspace: string): { backend: Backend; calls: ExecCall[] } {
   const calls: ExecCall[] = [];
   const exec = vi.fn(async (_ws: Workspace, command: readonly string[], options?: ExecOptions) => {
     calls.push({ command, options });
-    if (command[0] === "cat" && command[1] === "prompts/resolve-issue.md") {
+    const target = readTarget(command);
+    if (target === "prompts/resolve-issue.md") {
       return ok(promptFromWorkspace);
     }
-    if (command[0] === "cat" && (command[1] ?? "").endsWith("result.json")) {
+    if (target?.endsWith("result.json")) {
       return ok('{"status":"noop"}');
     }
     return ok();
@@ -107,8 +114,7 @@ describe("ClaudeCodeAgent without promptSourceDir (default, non-greenroom)", () 
 
     expect(outcome.status).toBe("noop");
     expect(promptArg(calls)).toContain("from workspace");
-    const catCalls = calls.filter((c) => c.command[0] === "cat");
-    expect(catCalls.some((c) => c.command[1] === "prompts/resolve-issue.md")).toBe(true);
+    expect(calls.some((c) => readTarget(c.command) === "prompts/resolve-issue.md")).toBe(true);
   });
 });
 
@@ -138,8 +144,7 @@ describe("ClaudeCodeAgent with promptSourceDir (greenroom)", () => {
     expect(outcome.status).toBe("noop");
     expect(promptArg(calls)).toContain("from greenroom");
     expect(promptArg(calls)).not.toContain("from workspace");
-    const catCalls = calls.filter((c) => c.command[0] === "cat");
-    expect(catCalls.some((c) => c.command[1] === "prompts/resolve-issue.md")).toBe(false);
+    expect(calls.some((c) => readTarget(c.command) === "prompts/resolve-issue.md")).toBe(false);
   });
 
   it("fails naming the host path when the prompt is missing there, with no workspace fallback", async () => {

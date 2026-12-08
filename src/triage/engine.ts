@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { assertSafeWorkspaceRelativePath } from "../backend/fs.js";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, GhostrailConfig } from "../config/schema.js";
 import { stageArtifacts } from "../global/stage.js";
@@ -89,13 +90,30 @@ export function triageSummary(result: TriageResult): string | undefined {
     : `Split into ${count}: ${created.join(", ")}.`;
 }
 
+const MAX_WORKSPACE_READ_BYTES = 1_048_576;
+const WORKSPACE_READ_TIMEOUT_MS = 10_000;
+
 async function readWorkspaceFile(
   backend: Backend,
   workspace: Workspace,
   path: string,
 ): Promise<string | undefined> {
-  const result = await backend.exec(workspace, ["cat", path]);
-  return result.exitCode === 0 ? result.stdout : undefined;
+  assertSafeWorkspaceRelativePath(path);
+  const script = [
+    'p="$1"',
+    'd="./$p"',
+    "while :; do",
+    '  [ ! -L "$d" ] || exit 1',
+    '  parent="$(dirname "$d")"',
+    '  [ "$parent" = "$d" ] || [ "$parent" = "." ] && break',
+    '  d="$parent"',
+    "done",
+    `[ ! -L "./$p" ] && [ -f "./$p" ] && head -c ${MAX_WORKSPACE_READ_BYTES} "./$p"`,
+  ].join("\n");
+  const result = await backend.exec(workspace, ["sh", "-c", script, "_", path], {
+    timeoutMs: WORKSPACE_READ_TIMEOUT_MS,
+  });
+  return result.exitCode === 0 && !result.timedOut ? result.stdout : undefined;
 }
 
 async function ignoreErrors(action: () => Promise<unknown>): Promise<void> {

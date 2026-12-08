@@ -82,11 +82,17 @@ function fakeBackend(cfg: FakeBackendConfig = {}) {
       options?: ExecOptions,
     ): Promise<ExecResult> => {
       calls.push({ command, options });
-      if (command[0] === "cat" && command[1] === agentConfig.prompt) {
+      const target =
+        command[0] === "cat"
+          ? command[1]
+          : command[0] === "sh" && command[1] === "-c" && command[3] === "_"
+            ? command[4]
+            : undefined;
+      if (target === agentConfig.prompt) {
         if (cfg.promptContent === undefined) return { ...ok(), exitCode: 1 };
         return ok(cfg.promptContent);
       }
-      if (command[0] === "cat" && command[1] === RESULT_PATH) {
+      if (target === RESULT_PATH) {
         if (cfg.resultContent === undefined) return { ...ok(), exitCode: 1 };
         return ok(cfg.resultContent);
       }

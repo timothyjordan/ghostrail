@@ -35,13 +35,19 @@ interface ExecCall {
   options?: ExecOptions;
 }
 
-/** A backend that answers the agent's `cat` reads and records every exec. */
+/** A backend that answers workspace file reads and records every exec. */
 function fakeBackend(): { backend: Backend; calls: ExecCall[] } {
   const calls: ExecCall[] = [];
   const exec = vi.fn(async (_ws: Workspace, command: readonly string[], options?: ExecOptions) => {
     calls.push({ command, options });
-    if (command[0] === "cat" && command[1] === "p.md") return ok("work on {{id}}");
-    if (command[0] === "cat" && (command[1] ?? "").endsWith("result.json")) {
+    const target =
+      command[0] === "cat"
+        ? command[1]
+        : command[0] === "sh" && command[1] === "-c" && command[3] === "_"
+          ? command[4]
+          : undefined;
+    if (target === "p.md") return ok("work on {{id}}");
+    if (target?.endsWith("result.json")) {
       return ok('{"status":"noop"}');
     }
     return ok();

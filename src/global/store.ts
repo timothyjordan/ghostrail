@@ -1,5 +1,5 @@
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { type Ghostrail, REGISTRY_FILE, parseRegistry, renderRegistry } from "./registry.js";
 
 export interface GlobalEnv {
@@ -22,6 +22,19 @@ export function resolveGlobalDir(env: GlobalEnv, homedir: string): string {
       ? env.XDG_CONFIG_HOME
       : join(homedir, ".config");
   return join(base, "ghostrail");
+}
+
+const SAFE_ARTIFACT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/**
+ * True when `name` is a single safe filename segment without path separators,
+ * NUL bytes, or `..` traversal sequences.
+ */
+export function isSafeArtifactName(name: string): boolean {
+  if (!SAFE_ARTIFACT_NAME_RE.test(name)) return false;
+  if (name.includes("..")) return false;
+  if (name.includes("/") || name.includes("\\") || name.includes("\0")) return false;
+  return true;
 }
 
 /** Normalize an artifact name to its `.md` file name. */
@@ -90,9 +103,17 @@ export class GlobalStore {
 
   /** An artifact's contents by name (with or without `.md`), or undefined. */
   async readArtifact(name: string): Promise<string | undefined> {
+    if (!isSafeArtifactName(name)) return undefined;
+    const artifactsRoot = resolve(this.dir, "artifacts");
     for (const candidate of new Set([name, artifactFileName(name)])) {
+      if (!isSafeArtifactName(candidate)) continue;
+      const target = resolve(artifactsRoot, candidate);
+      const rel = relative(artifactsRoot, target);
+      if (rel.length === 0 || rel.startsWith("..") || isAbsolute(rel)) {
+        continue;
+      }
       try {
-        return await readFile(join(this.dir, "artifacts", candidate), "utf8");
+        return await readFile(target, "utf8");
       } catch {
         // try the next candidate
       }

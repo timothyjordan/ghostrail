@@ -60,8 +60,14 @@ describe("ClaudeCodeAgent retry prompt selection (TJ-1575)", () => {
       kind: "stub",
       provision: async () => ws,
       exec: async (_ws, cmd): Promise<ExecResult> => {
-        if (cmd[0] === "cat" && cmd[1] !== undefined) {
-          const content = files[cmd[1]];
+        const target =
+          cmd[0] === "cat"
+            ? cmd[1]
+            : cmd[0] === "sh" && cmd[1] === "-c" && cmd[3] === "_"
+              ? cmd[4]
+              : undefined;
+        if (target !== undefined) {
+          const content = files[target];
           return content === undefined
             ? { exitCode: 1, stdout: "", stderr: "not found", durationMs: 1, timedOut: false }
             : { exitCode: 0, stdout: content, stderr: "", durationMs: 1, timedOut: false };

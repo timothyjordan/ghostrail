@@ -44,13 +44,16 @@ function makeConfigNoTriage(): GhostrailConfig {
 }
 
 /**
- * A backend whose exec returns the given plan text for `cat TRIAGE_PLAN_PATH`
+ * A backend whose exec returns the given plan text for reads of TRIAGE_PLAN_PATH
  * and a generic ok result otherwise. provision returns a Workspace; stream and
  * teardown are stubs. All are vi.fn so callers can assert on them.
  */
 function makeBackend(planStdout: string): Backend {
   const exec = vi.fn(async (_ws: Workspace, command: readonly string[]): Promise<ExecResult> => {
-    if (command.length === 2 && command[0] === "cat" && command[1] === TRIAGE_PLAN_PATH) {
+    if (
+      (command.length === 2 && command[0] === "cat" && command[1] === TRIAGE_PLAN_PATH) ||
+      (command[0] === "sh" && command[1] === "-c" && command[4] === TRIAGE_PLAN_PATH)
+    ) {
       return { exitCode: 0, stdout: planStdout, stderr: "", durationMs: 1, timedOut: false };
     }
     return ok;
@@ -272,5 +275,28 @@ describe("triageTick", () => {
         Array.isArray(call[1]) && (call[1] as string[]).join(" ").includes(COMMENTS_PATH),
     );
     expect(writeCall).toBeUndefined();
+  });
+
+  it("reads the triage plan with symlink rejection, 1 MiB byte cap, and explicit timeout", async () => {
+    const source = makeSource();
+    const backend = makeBackend(JSON.stringify({ status: "noop" }));
+    const deps = makeDeps({ source, backend });
+
+    await triageTick(deps, makeConfig());
+
+    const exec = backend.exec as unknown as ReturnType<typeof vi.fn>;
+    const readCall = exec.mock.calls.find(
+      (call: unknown[]) =>
+        Array.isArray(call[1]) &&
+        call[1][0] === "sh" &&
+        call[1][1] === "-c" &&
+        call[1][4] === TRIAGE_PLAN_PATH,
+    );
+    expect(readCall).toBeDefined();
+    const script = (readCall?.[1] as string[])[2] ?? "";
+    expect(script).toContain("[ ! -L");
+    expect(script).toContain("[ -f");
+    expect(script).toContain("head -c 1048576");
+    expect(readCall?.[2]).toEqual({ timeoutMs: 10_000 });
   });
 });
