@@ -1,4 +1,5 @@
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
+import { isCrossOriginWrite } from "../dashboard/routes.js";
 import type { RunControl } from "../loop/control.js";
 import type { PrStatus } from "../publish/githost.js";
 import type { CiFixQueueStore } from "../respond/ci-fix-queue.js";
@@ -174,7 +175,11 @@ async function handle(
   const route = parseRoute(url.pathname);
   switch (route.kind) {
     case "page":
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "x-frame-options": "DENY",
+        "content-security-policy": "frame-ancestors 'none'",
+      });
       res.end(PAGE_HTML);
       return;
     case "runs": {
@@ -228,6 +233,10 @@ async function handle(
         sendJson(res, 405, { error: "use POST" });
         return;
       }
+      if (isCrossOriginWrite(req.headers)) {
+        sendJson(res, 403, { error: "cross-origin writes are refused" });
+        return;
+      }
       const row = await store.getRun(route.id);
       if (row === undefined) {
         sendJson(res, 404, { error: "not found" });
@@ -254,6 +263,10 @@ async function handle(
       // global at compile time and threw at runtime.
       const control = options.control;
       if (req.method === "POST") {
+        if (isCrossOriginWrite(req.headers)) {
+          sendJson(res, 403, { error: "cross-origin writes are refused" });
+          return;
+        }
         let payload: unknown;
         try {
           payload = JSON.parse(await readBody(req));

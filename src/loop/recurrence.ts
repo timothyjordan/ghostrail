@@ -91,10 +91,20 @@ export function recurrenceComment(recurrence: Recurrence, scheduledAt: Date): st
 /**
  * The most recent "next eligible" timestamp recorded across `comments`, or
  * undefined if none carry the marker (or none parse as a valid date).
+ * When `trustedAuthors` is provided, comments whose author (matched
+ * case-insensitively) is not in the set are ignored.
  */
-export function lastScheduledAt(comments: readonly Comment[]): Date | undefined {
+export function lastScheduledAt(
+  comments: readonly Comment[],
+  trustedAuthors?: ReadonlySet<string>,
+): Date | undefined {
+  const allowed =
+    trustedAuthors === undefined
+      ? undefined
+      : new Set([...trustedAuthors].map((author) => author.toLowerCase()));
   let latest: Date | undefined;
   for (const comment of comments) {
+    if (allowed !== undefined && !allowed.has(comment.author.toLowerCase())) continue;
     const match = RECUR_MARKER_RE.exec(comment.body);
     if (match === null) continue;
     const iso = match[1];

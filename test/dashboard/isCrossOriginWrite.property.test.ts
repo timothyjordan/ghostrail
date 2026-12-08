@@ -72,17 +72,15 @@ const nonSameOriginSite = fc
   )
   .filter((v) => v.length > 0 && v.trim().toLowerCase() !== "same-origin");
 
-/** Header names that are neither of the two signals, under any casing. */
+/** Header names that are none of the checked signals, under any casing. */
 const unrelatedHeaderName = fc
   .oneof(
     fc.constantFrom(
-      "host",
       "accept",
       "accept-encoding",
       "user-agent",
       "content-length",
       "cookie",
-      "origin",
       "referer",
       "sec-fetch-mode",
       "sec-fetch-dest",
@@ -94,7 +92,12 @@ const unrelatedHeaderName = fc
   )
   .filter((name) => {
     const lower = name.toLowerCase();
-    return lower !== "sec-fetch-site" && lower !== "content-type";
+    return (
+      lower !== "sec-fetch-site" &&
+      lower !== "content-type" &&
+      lower !== "origin" &&
+      lower !== "host"
+    );
   });
 
 const unrelatedHeaders = fc.dictionary(unrelatedHeaderName, fc.string(), { maxKeys: 6 });
@@ -102,12 +105,31 @@ const unrelatedHeaders = fc.dictionary(unrelatedHeaderName, fc.string(), { maxKe
 /** Anything at all that could show up in a headers object. */
 const arbitraryHeaders = fc.dictionary(
   fc.oneof(
-    fc.constantFrom("sec-fetch-site", "Sec-Fetch-Site", "content-type", "Content-Type", "host"),
+    fc.constantFrom(
+      "sec-fetch-site",
+      "Sec-Fetch-Site",
+      "content-type",
+      "Content-Type",
+      "origin",
+      "Origin",
+      "host",
+      "Host",
+    ),
     fc.string(),
   ),
   fc.oneof(
     fc.string(),
-    fc.constantFrom(...FORM_TYPES, "application/json", "same-origin", "cross-site", "none"),
+    fc.constantFrom(
+      ...FORM_TYPES,
+      "application/json",
+      "same-origin",
+      "cross-site",
+      "none",
+      "http://127.0.0.1:5051",
+      "http://untrusted.example",
+      "127.0.0.1:5051",
+      "null",
+    ),
     fc.array(fc.string(), { maxLength: 3 }),
     fc.constant(undefined),
   ),
