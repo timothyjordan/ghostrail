@@ -1,0 +1,62 @@
+---
+import Footer from "../components/Footer.astro";
+import Header from "../components/Header.astro";
+import BaseLayout from "../layouts/BaseLayout.astro";
+---
+
+<BaseLayout
+  title="Privacy Policy — Ghostrail"
+  description="Ghostrail privacy policy. Static website with no user accounts, no stored Linear tokens, and local-first software factory execution."
+  canonicalPath="/privacy"
+>
+  <Header active="privacy" />
+
+  <main id="main-content" class="container legal-page prose">
+    <h1>Privacy Policy</h1>
+    <p class="legal-date tabular">Last updated: 2026-12-07</p>
+
+    <h2>Local-first by design</h2>
+    <p>
+      Ghostrail is an open-source CLI software factory that runs on your own hardware by default.
+      Your source code, prompts, run store, and tracker credentials stay in your local environment.
+    </p>
+
+    <h2>This website (ghostrail.dev)</h2>
+    <p>
+      <code>ghostrail.dev</code> is a static documentation and project website hosted on Cloudflare
+      Pages. It does not offer user accounts, does not set advertising cookies, and does not run a
+      backend server that stores OAuth tokens or personal credentials.
+    </p>
+
+    <h2>Third-party integrations (Linear &amp; GitHub)</h2>
+    <p>
+      When you configure Ghostrail to connect to Linear or GitHub, API requests go directly from
+      your machine (or your self-hosted runner) to those providers using credentials you control.
+      Ghostrail's maintainers never receive or store your Linear or GitHub tokens.
+    </p>
+
+    <h2>Contact</h2>
+    <p>
+      Questions about privacy or security can be opened via the{" "}
+      <a href="https://github.com/timothyjordan/ghostrail/issues" target="_blank" rel="noopener noreferrer">
+        GitHub issue tracker
+      </a>{" "}
+      or emailed to <a href="mailto:timothy@timothyjordan.com">timothy@timothyjordan.com</a>.
+    </p>
+  </main>
+
+  <Footer />
+</BaseLayout>
+
+<style>
+  .legal-page {
+    padding-top: 3rem;
+  }
+
+  .legal-date {
+    font-family: var(--font-mono);
+    font-size: 0.85rem;
+    color: var(--ink-muted);
+    margin-bottom: 2rem;
+  }
+</style>

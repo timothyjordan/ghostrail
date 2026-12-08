@@ -12,6 +12,9 @@
       "coverage/**",
       ".agents/**",
       ".claude/**",
+      "website/dist/**",
+      "website/.astro/**",
+      "website/node_modules/**",
       "test/fixtures/linear-schema.graphql"
     ]
   },

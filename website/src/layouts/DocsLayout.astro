@@ -1,0 +1,195 @@
+---
+import Footer from "../components/Footer.astro";
+import Header from "../components/Header.astro";
+import { type DocPage, loadDocPages } from "../lib/docs";
+import BaseLayout from "./BaseLayout.astro";
+
+interface Props {
+  doc: DocPage;
+}
+
+const { doc } = Astro.props;
+const allDocs = loadDocPages();
+const canonicalPath = doc.slug ? `/docs/${doc.slug}` : "/docs";
+---
+
+<BaseLayout
+  title={`${doc.title} — Ghostrail Docs`}
+  description={doc.description}
+  canonicalPath={canonicalPath}
+  lastUpdated={doc.lastUpdated}
+  markdownAlternate={doc.mdEndpoint}
+>
+  <Header active="docs" />
+
+  <main id="main-content" class="container docs-shell">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <div class="sidebar-block">
+        <h2>Documentation</h2>
+        <ul>
+          {
+            allDocs.map((item) => {
+              const href = item.slug ? `/docs/${item.slug}` : "/docs";
+              const isActive = item.slug === doc.slug;
+              return (
+                <li>
+                  <a href={href} class:list={[{ active: isActive }]}>
+                    {item.navTitle}
+                  </a>
+                </li>
+              );
+            })
+          }
+        </ul>
+      </div>
+
+      <div class="sidebar-block agent-block">
+        <h2>Raw Markdown</h2>
+        <a href={doc.mdEndpoint} class="raw-md-link">
+          <code>{doc.mdEndpoint}</code>
+        </a>
+        <p class="sidebar-meta tabular">Updated {doc.lastUpdated}</p>
+      </div>
+    </aside>
+
+    <article class="docs-article prose">
+      <Fragment set:html={doc.html} />
+    </article>
+
+    {
+      doc.headings.length > 0 && (
+        <aside class="docs-toc" aria-label="On this page">
+          <h2>On this page</h2>
+          <ul>
+            {doc.headings.map((h) => (
+              <li class:list={[`depth-${h.depth}`]}>
+                <a href={`#${h.id}`}>{h.text}</a>
+              </li>
+            ))}
+          </ul>
+        </aside>
+      )
+    }
+  </main>
+
+  <Footer />
+</BaseLayout>
+
+<style>
+  .docs-shell {
+    display: grid;
+    grid-template-columns: 230px minmax(0, 1fr) 210px;
+    gap: clamp(1.5rem, 3.2vw, 3rem);
+    padding-top: 2.5rem;
+    align-items: start;
+  }
+
+  .docs-sidebar,
+  .docs-toc {
+    position: sticky;
+    top: 2rem;
+  }
+
+  .sidebar-block + .sidebar-block {
+    margin-top: 1.75rem;
+    padding-top: 1.4rem;
+    border-top: 1px solid var(--border-timber);
+  }
+
+  .docs-sidebar h2,
+  .docs-toc h2 {
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: var(--ink-primary);
+    margin-bottom: 0.75rem;
+  }
+
+  .docs-sidebar ul,
+  .docs-toc ul {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    gap: 0.45rem;
+  }
+
+  .docs-sidebar a {
+    display: block;
+    padding: 0.42rem 0.7rem;
+    border-radius: 7px;
+    color: var(--ink-secondary);
+    text-decoration: none;
+    font-size: 0.91rem;
+  }
+
+  .docs-sidebar a:hover {
+    color: var(--ink-primary);
+    background: rgba(27, 21, 18, 0.7);
+  }
+
+  .docs-sidebar a.active {
+    background: var(--bg-timber-elevated);
+    border: 1px solid var(--border-brass);
+    color: var(--lantern-bright);
+    font-weight: 600;
+  }
+
+  .raw-md-link {
+    display: inline-block;
+    padding: 0.35rem 0.65rem !important;
+    background: var(--bg-rail-slot);
+    border: 1px solid var(--border-timber);
+    border-radius: 7px;
+    color: var(--lantern-bright) !important;
+    font-size: 0.84rem !important;
+  }
+
+  .sidebar-meta {
+    margin: 0.6rem 0 0;
+    font-size: 0.78rem;
+    color: var(--ink-muted);
+    font-family: var(--font-mono);
+  }
+
+  .docs-article {
+    min-width: 0;
+  }
+
+  .docs-toc a {
+    color: var(--ink-muted);
+    text-decoration: none;
+    font-size: 0.84rem;
+    line-height: 1.45;
+    display: block;
+  }
+
+  .docs-toc a:hover {
+    color: var(--lantern-bright);
+  }
+
+  .docs-toc li.depth-3 {
+    padding-left: 0.85rem;
+  }
+
+  @media (max-width: 1080px) {
+    .docs-shell {
+      grid-template-columns: 210px minmax(0, 1fr);
+    }
+
+    .docs-toc {
+      display: none;
+    }
+  }
+
+  @media (max-width: 780px) {
+    .docs-shell {
+      grid-template-columns: 1fr;
+    }
+
+    .docs-sidebar {
+      position: static;
+      padding-bottom: 1.5rem;
+      border-bottom: 1px solid var(--border-timber);
+    }
+  }
+</style>

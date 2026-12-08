@@ -1,0 +1,142 @@
+---
+import GhostMark from "./GhostMark.astro";
+---
+
+<footer class="site-footer">
+  <div class="container footer-grid">
+    <div class="footer-brand">
+      <a href="/" class="brand-row">
+        <GhostMark size={28} />
+        <span class="brand-title">Ghostrail</span>
+      </a>
+      <p class="footer-tagline">
+        Open source software factory for coding agents. One light left on, on rails that hold.
+      </p>
+      <p class="footer-license">Apache-2.0 License &middot; Node.js &ge; 22 &middot; Local-first by default</p>
+    </div>
+
+    <div class="footer-columns">
+      <div class="footer-col">
+        <h3>Documentation</h3>
+        <ul>
+          <li><a href="/docs">Overview &amp; Quickstart</a></li>
+          <li><a href="/docs/setup">Setup Guide</a></li>
+          <li><a href="/docs/ticks">How a Tick Works</a></li>
+          <li><a href="/docs/backends">Isolation Backends</a></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h3>For Coding Agents</h3>
+        <ul>
+          <li><a href="/llms.txt">llms.txt</a></li>
+          <li><a href="/sitemap.md">sitemap.md</a></li>
+          <li><a href="/index.md">index.md</a></li>
+          <li><a href="/SPEC.md">SPEC.md</a></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h3>Project &amp; Legal</h3>
+        <ul>
+          <li>
+            <a
+              href="https://github.com/timothyjordan/ghostrail"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              GitHub Repository
+            </a>
+          </li>
+          <li><a href="/privacy">Privacy</a></li>
+          <li><a href="/terms">Terms</a></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<style>
+  .site-footer {
+    border-top: 1px solid var(--border-timber);
+    background: var(--bg-void);
+    padding: 3.5rem 0 4rem;
+    margin-top: 5rem;
+  }
+
+  .footer-grid {
+    display: grid;
+    grid-template-columns: minmax(220px, 1.15fr) minmax(0, 2fr);
+    gap: 2.5rem;
+    align-items: start;
+  }
+
+  .brand-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    color: var(--ink-primary);
+    text-decoration: none;
+  }
+
+  .brand-title {
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: 1.15rem;
+  }
+
+  .footer-tagline {
+    color: var(--ink-secondary);
+    margin: 0.85rem 0 0.5rem;
+    max-width: 34ch;
+    font-size: 0.94rem;
+  }
+
+  .footer-license {
+    color: var(--ink-muted);
+    font-size: 0.82rem;
+    margin: 0;
+    font-family: var(--font-mono);
+  }
+
+  .footer-columns {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.75rem;
+  }
+
+  .footer-col h3 {
+    font-size: 0.88rem;
+    font-weight: 700;
+    color: var(--ink-primary);
+    margin-bottom: 0.8rem;
+  }
+
+  .footer-col ul {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    gap: 0.5rem;
+  }
+
+  .footer-col a {
+    color: var(--ink-secondary);
+    text-decoration: none;
+    font-size: 0.9rem;
+  }
+
+  .footer-col a:hover {
+    color: var(--lantern-bright);
+  }
+
+  @media (max-width: 780px) {
+    .footer-grid {
+      grid-template-columns: 1fr;
+    }
+
+    .footer-columns {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+</style>

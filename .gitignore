@@ -25,3 +25,13 @@ coverage/
 test-results/
 playwright-report/
 blob-report/
+
+# Astro website build cache
+.astro/
+
+# Impeccable ephemeral runtime directories (keep config.json, surfaces/, design.json)
+.impeccable/mocks/
+.impeccable/review/
+.impeccable/questions/
+.impeccable/config.local.json
+

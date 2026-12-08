@@ -1,0 +1,20 @@
+---
+import DocsLayout from "../../layouts/DocsLayout.astro";
+import { type DocPage, loadDocPages } from "../../lib/docs";
+
+export function getStaticPaths() {
+  const docs = loadDocPages();
+  return docs.map((doc) => ({
+    params: { slug: doc.slug || undefined },
+    props: { doc },
+  }));
+}
+
+interface Props {
+  doc: DocPage;
+}
+
+const { doc } = Astro.props;
+---
+
+<DocsLayout doc={doc} />
