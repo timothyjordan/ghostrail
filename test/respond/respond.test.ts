@@ -123,7 +123,9 @@ describe("respondTick", () => {
     const cmds = exec.mock.calls.map((c) => (c[1] as string[]).join(" "));
     expect(cmds.some((c) => c.startsWith("git -c core.hooksPath=/dev/null commit"))).toBe(true);
     expect(
-      cmds.some((c) => c.startsWith("git -c core.hooksPath=/dev/null push origin fix/x")),
+      cmds.some((c) =>
+        c.startsWith("git -c core.hooksPath=/dev/null -c credential.helper= push origin fix/x"),
+      ),
     ).toBe(true);
     // Posted a summary carrying the marker.
     expect(posted[0]?.body).toContain("done tweaking");

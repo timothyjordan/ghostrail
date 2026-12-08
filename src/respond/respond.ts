@@ -1028,11 +1028,14 @@ export async function commitAndPush(
     forwardEnv: false,
   });
   if (commit.exitCode !== 0) return false;
-  const push = await backend.exec(
-    workspace,
-    ["git", ...GIT_NO_HOOKS, "push", "origin", workspace.branch],
-    { forwardEnv: GIT_NETWORK_ENV },
-  );
+  const push =
+    backend.pushBranch !== undefined
+      ? await backend.pushBranch(workspace, { branch: workspace.branch })
+      : await backend.exec(
+          workspace,
+          ["git", ...GIT_NO_HOOKS, "-c", "credential.helper=", "push", "origin", workspace.branch],
+          { forwardEnv: GIT_NETWORK_ENV },
+        );
   if (push.exitCode !== 0) {
     throw new Error(`git push failed: ${push.stderr.trim() || push.stdout.trim()}`);
   }

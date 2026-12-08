@@ -280,11 +280,22 @@ async function runMerge(
       return { prNumber: pr.number, state: "failed", summary: body };
     }
   } else if (merge.status === "merged") {
-    const push = await deps.backend.exec(
-      workspace,
-      ["git", ...GIT_NO_HOOKS, "push", "origin", workspace.branch],
-      { forwardEnv: GIT_NETWORK_ENV },
-    );
+    const push =
+      deps.backend.pushBranch !== undefined
+        ? await deps.backend.pushBranch(workspace, { branch: workspace.branch })
+        : await deps.backend.exec(
+            workspace,
+            [
+              "git",
+              ...GIT_NO_HOOKS,
+              "-c",
+              "credential.helper=",
+              "push",
+              "origin",
+              workspace.branch,
+            ],
+            { forwardEnv: GIT_NETWORK_ENV },
+          );
     if (push.exitCode !== 0) {
       throw new Error(`git push failed: ${push.stderr.trim() || push.stdout.trim()}`);
     }

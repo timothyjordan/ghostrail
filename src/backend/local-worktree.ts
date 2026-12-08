@@ -14,12 +14,14 @@ import {
 } from "./attach.js";
 import { CLONE_TOKEN_ENV, cloneCredentialArgs } from "./git-credentials.js";
 import { spawnCollect } from "./proc.js";
+import { pushFromBundle } from "./push-bundle.js";
 import type {
   Backend,
   ExecOptions,
   ExecResult,
   LogLine,
   ProvisionSpec,
+  PushBranchOptions,
   Workspace,
 } from "./types.js";
 
@@ -90,6 +92,8 @@ export class LocalWorktreeBackend implements Backend {
   private readonly repoByWorkspace = new Map<string, string>();
   /** Owner-only mkdtemp parent dir per workspace id, removed at teardown. */
   private readonly parentDirByWorkspace = new Map<string, string>();
+  /** Trusted `origin` URL captured at provision time per workspace id. */
+  private readonly originUrlByWorkspace = new Map<string, string>();
   private readonly env: Record<string, string | undefined>;
   private readonly onWarn: (message: string) => void;
 
@@ -152,6 +156,7 @@ export class LocalWorktreeBackend implements Backend {
         throw new Error(`local-clone checkout failed: ${checkout.stderr.trim()}`);
       }
       this.parentDirByWorkspace.set(id, parentDir);
+      this.originUrlByWorkspace.set(id, effectiveOrigin);
       return {
         id,
         backend: KIND,
@@ -166,16 +171,14 @@ export class LocalWorktreeBackend implements Backend {
     // tip without mutating the checkout's own local branch or working tree
     // (TJ-1703). If there is no `origin` remote, branch directly from local.
     let baseRef = spec.baseBranch;
-    if (spec.mode !== "attach") {
-      const sourceOrigin = await spawnCollect(originUrlArgs(spec.repoPath));
-      const originUrl = sourceOrigin.exitCode === 0 ? sourceOrigin.stdout.trim() : "";
-      if (originUrl !== "") {
-        baseRef = await resolveFetchedBase(spec.repoPath, spec.baseBranch, {
-          originUrl,
-          token,
-          onWarn: this.onWarn,
-        });
-      }
+    const sourceOrigin = await spawnCollect(originUrlArgs(spec.repoPath));
+    const originUrl = sourceOrigin.exitCode === 0 ? sourceOrigin.stdout.trim() : "";
+    if (spec.mode !== "attach" && originUrl !== "") {
+      baseRef = await resolveFetchedBase(spec.repoPath, spec.baseBranch, {
+        originUrl,
+        token,
+        onWarn: this.onWarn,
+      });
     }
 
     const result = await spawnCollect([
@@ -193,6 +196,9 @@ export class LocalWorktreeBackend implements Backend {
 
     this.repoByWorkspace.set(id, spec.repoPath);
     this.parentDirByWorkspace.set(id, parentDir);
+    if (originUrl !== "") {
+      this.originUrlByWorkspace.set(id, originUrl);
+    }
     // The agent runs on this host, so the profile is already reachable in place.
     return {
       id,
@@ -220,7 +226,64 @@ export class LocalWorktreeBackend implements Backend {
     return spawnCollect(command, { ...this.execOptions(workspace, options), onLog });
   }
 
+  async pushBranch(workspace: Workspace, options: PushBranchOptions): Promise<ExecResult> {
+    assertNotGitOption("branch", options.branch);
+    const originUrl = this.originUrlByWorkspace.get(workspace.id);
+    if (originUrl === undefined || originUrl === "") {
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: `No trusted origin URL recorded for workspace ${workspace.id}`,
+        durationMs: 0,
+        timedOut: false,
+      };
+    }
+
+    const hostTempDir = await mkdtemp(join(tmpdir(), "ghostrail-wt-bundle-"));
+    const bundlePath = join(hostTempDir, "push.bundle");
+    try {
+      const bundle = await spawnCollect(
+        [
+          "git",
+          "-C",
+          workspace.ref,
+          "-c",
+          "core.hooksPath=/dev/null",
+          "-c",
+          "core.fsmonitor=false",
+          "-c",
+          "credential.helper=",
+          "bundle",
+          "create",
+          bundlePath,
+          `refs/heads/${options.branch}`,
+        ],
+        {
+          forwardEnv: false,
+          env: {
+            GH_TOKEN: "",
+            GITHUB_TOKEN: "",
+            [CLONE_TOKEN_ENV]: "",
+            GIT_TERMINAL_PROMPT: "0",
+          },
+        },
+      );
+      if (bundle.exitCode !== 0) return bundle;
+
+      return await pushFromBundle({
+        bundlePath,
+        originUrl,
+        branch: options.branch,
+        ...(options.force === undefined ? {} : { force: options.force }),
+        env: this.env,
+      });
+    } finally {
+      await rm(hostTempDir, { recursive: true, force: true });
+    }
+  }
+
   async teardown(workspace: Workspace): Promise<void> {
+    this.originUrlByWorkspace.delete(workspace.id);
     const repoPath = this.repoByWorkspace.get(workspace.id);
     if (repoPath !== undefined) {
       await spawnCollect(["git", "-C", repoPath, "worktree", "remove", "--force", workspace.ref]);

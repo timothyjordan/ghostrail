@@ -112,6 +112,14 @@ export interface LogLine {
   text: string;
 }
 
+/** Options for {@link Backend.pushBranch}. */
+export interface PushBranchOptions {
+  /** Local branch name (without `refs/heads/`) to push to the trusted `origin`. */
+  branch: string;
+  /** Force-push when true. */
+  force?: boolean;
+}
+
 /** A pluggable isolation backend. */
 export interface Backend {
   readonly kind: string;
@@ -130,6 +138,13 @@ export interface Backend {
     onLog: (line: LogLine) => void,
     options?: ExecOptions,
   ): Promise<ExecResult>;
+  /**
+   * Push `options.branch` from the workspace to its trusted `origin` remote.
+   * Backends that extract commits via a git bundle push from a clean host-side
+   * bare repository so neither untrusted repo config/hooks nor container
+   * binaries ever execute with host git tokens.
+   */
+  pushBranch?(workspace: Workspace, options: PushBranchOptions): Promise<ExecResult>;
   /** Destroy the workspace and its resources. Idempotent: a second call is a no-op. */
   teardown(workspace: Workspace): Promise<void>;
 }

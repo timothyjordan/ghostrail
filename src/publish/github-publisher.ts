@@ -1,4 +1,4 @@
-import type { Backend, Workspace } from "../backend/types.js";
+import type { Backend, ExecResult, Workspace } from "../backend/types.js";
 import type { Publisher, PullRequest, PullRequestContent, WorkItem } from "../loop/ports.js";
 import type { GitHost } from "./githost.js";
 import { commitMessage, gitStageAllArgs, isNonFastForward, prBody } from "./githost.js";
@@ -92,11 +92,23 @@ export class GitHubPublisher implements Publisher {
    * for a lease to check and it would refuse. The open-PR check is the safety
    * gate, and it runs before anything is overwritten.
    */
+  private async execPush(workspace: Workspace, force: boolean): Promise<ExecResult> {
+    if (this.backend.pushBranch !== undefined) {
+      return this.backend.pushBranch(workspace, { branch: workspace.branch, force });
+    }
+    const args = force
+      ? ["push", "--force", "-u", "origin", workspace.branch]
+      : ["push", "-u", "origin", workspace.branch];
+    return this.backend.exec(
+      workspace,
+      ["git", ...GIT_NO_HOOKS, "-c", "credential.helper=", ...args],
+      { forwardEnv: GIT_NETWORK_ENV },
+    );
+  }
+
   private async push(workspace: Workspace): Promise<void> {
     const args = ["push", "-u", "origin", workspace.branch];
-    const result = await this.backend.exec(workspace, ["git", ...GIT_NO_HOOKS, ...args], {
-      forwardEnv: GIT_NETWORK_ENV,
-    });
+    const result = await this.execPush(workspace, false);
     if (result.exitCode === 0) return;
 
     const output = `${result.stderr}\n${result.stdout}`;
@@ -113,11 +125,12 @@ export class GitHubPublisher implements Publisher {
       );
     }
 
-    await this.git(
-      workspace,
-      ["push", "--force", "-u", "origin", workspace.branch],
-      GIT_NETWORK_ENV,
-    );
+    const forceResult = await this.execPush(workspace, true);
+    if (forceResult.exitCode !== 0) {
+      throw new Error(
+        `git push --force -u origin ${workspace.branch} failed: ${forceResult.stderr.trim() || forceResult.stdout.trim()}`,
+      );
+    }
   }
 
   private async git(

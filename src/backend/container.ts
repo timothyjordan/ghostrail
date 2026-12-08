@@ -23,12 +23,14 @@ import {
 } from "./docker.js";
 import { CLONE_TOKEN_ENV, cloneCredentialArgs } from "./git-credentials.js";
 import { spawnCollect } from "./proc.js";
+import { pushFromBundle } from "./push-bundle.js";
 import type {
   Backend,
   ExecOptions,
   ExecResult,
   LogLine,
   ProvisionSpec,
+  PushBranchOptions,
   Workspace,
 } from "./types.js";
 
@@ -84,6 +86,8 @@ export class ContainerBackend implements Backend {
   private readonly forwardEnv: readonly string[];
   private readonly env: Record<string, string | undefined>;
   private readonly onWarn: (message: string) => void;
+  /** Trusted `origin` URL captured at provision time per workspace id. */
+  private readonly originUrlByWorkspace = new Map<string, string>();
 
   constructor(options: ContainerBackendOptions = {}) {
     this.forwardEnv = options.forwardEnv ?? [];
@@ -311,6 +315,7 @@ export class ContainerBackend implements Backend {
         profilePath = CONTAINER_PROFILE_DIR;
       }
 
+      this.originUrlByWorkspace.set(id, effectiveOrigin);
       return {
         id,
         backend: KIND,
@@ -351,7 +356,58 @@ export class ContainerBackend implements Backend {
     });
   }
 
+  async pushBranch(workspace: Workspace, options: PushBranchOptions): Promise<ExecResult> {
+    assertNotGitOption("branch", options.branch);
+    const originUrl = this.originUrlByWorkspace.get(workspace.id);
+    if (originUrl === undefined || originUrl === "") {
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: `No trusted origin URL recorded for workspace ${workspace.id}`,
+        durationMs: 0,
+        timedOut: false,
+      };
+    }
+
+    const containerBundlePath = `/tmp/ghostrail-push-${randomUUID()}.bundle`;
+    const hostTempDir = await mkdtemp(join(tmpdir(), "ghostrail-cp-bundle-"));
+    const hostBundlePath = join(hostTempDir, "push.bundle");
+    try {
+      const bundle = await this.exec(
+        workspace,
+        [
+          "git",
+          "-c",
+          "core.hooksPath=/dev/null",
+          "bundle",
+          "create",
+          containerBundlePath,
+          `refs/heads/${options.branch}`,
+        ],
+        { forwardEnv: false },
+      );
+      if (bundle.exitCode !== 0) return bundle;
+
+      const cpOut = await docker(["cp", `${workspace.ref}:${containerBundlePath}`, hostBundlePath]);
+      if (cpOut.exitCode !== 0) return cpOut;
+
+      return await pushFromBundle({
+        bundlePath: hostBundlePath,
+        originUrl,
+        branch: options.branch,
+        ...(options.force === undefined ? {} : { force: options.force }),
+        env: this.env,
+      });
+    } finally {
+      await this.exec(workspace, ["rm", "-f", containerBundlePath], { forwardEnv: false }).catch(
+        () => {},
+      );
+      await rm(hostTempDir, { recursive: true, force: true });
+    }
+  }
+
   async teardown(workspace: Workspace): Promise<void> {
+    this.originUrlByWorkspace.delete(workspace.id);
     await docker(dockerRmArgs(workspace.ref));
   }
 }
