@@ -307,6 +307,30 @@ describe("respondTick external author rejection", () => {
       expect(mergePr).not.toHaveBeenCalled();
     });
   }
+
+  it("allows a NONE-association comment from an allowedAuthors login to trigger a respond pass", async () => {
+    const { host, posted } = fakeHost([
+      {
+        author: "TrustedContractor",
+        body: "please fix typo",
+        createdAt: "2026-03-01T00:00:01Z",
+        authorAssociation: "NONE",
+      },
+    ]);
+    const { backend } = fakeBackend();
+    const deps = makeDeps(host, backend, { status: "done", summary: "fixed typo" });
+
+    const results = await respondTick(deps, {
+      ...baseConfig,
+      allowedAuthors: ["trustedcontractor"],
+    });
+
+    expect(results).toEqual([{ prNumber: PR.number, state: "responded", summary: "fixed typo" }]);
+    expect(backend.provision).toHaveBeenCalledOnce();
+    expect(deps.agent.run).toHaveBeenCalledOnce();
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body).toContain("fixed typo");
+  });
 });
 
 describe("routeRespond local gate enforcement", () => {

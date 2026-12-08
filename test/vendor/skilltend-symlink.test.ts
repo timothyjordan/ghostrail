@@ -148,4 +148,46 @@ describe("planTargets ancestor symlink detection", () => {
     expect(plans[0]?.action).toBe("create");
     expect(plans[0]?.isSymlink).toBe(false);
   });
+
+  it("allows create and update through a symlinked ~/.claude in global scope (dotfile managers)", async () => {
+    const dotfilesClaude = path.join(outside, "dotfiles-claude");
+    await mkdir(dotfilesClaude, { recursive: true });
+    await symlink(dotfilesClaude, path.join(root, ".claude"));
+
+    const ctx: PathCtx = { home: root, cwd: root, env: {} };
+    const globalTargets = buildTargets([claudeAgent()], "global", ctx, SKILL, "copy");
+
+    const createPlans = await planTargets(globalTargets, SKILL_BODY, SKILL, nodeFs, false);
+    expect(createPlans).toHaveLength(1);
+    expect(createPlans[0]?.action).toBe("create");
+    expect(createPlans[0]?.isSymlink).toBe(false);
+
+    const created = await applyPlans(createPlans, SKILL_BODY, nodeFs);
+    expect(created.created).toHaveLength(1);
+    expect(created.conflicts).toHaveLength(0);
+
+    const updatedBody = SKILL_BODY.replace("version: 1.0.0", "version: 2.0.0");
+    const updatePlans = await planTargets(globalTargets, updatedBody, SKILL, nodeFs, false);
+    expect(updatePlans).toHaveLength(1);
+    expect(updatePlans[0]?.action).toBe("update");
+    expect(updatePlans[0]?.isSymlink).toBe(false);
+
+    const updated = await applyPlans(updatePlans, updatedBody, nodeFs);
+    expect(updated.updated).toHaveLength(1);
+    expect(updated.conflicts).toHaveLength(0);
+  });
+
+  it("still conflicts on a symlinked skill directory or SKILL.md in global scope", async () => {
+    const skillsDir = path.join(root, ".claude", "skills");
+    await mkdir(skillsDir, { recursive: true });
+    await symlink(outside, path.join(skillsDir, SKILL.name));
+
+    const ctx: PathCtx = { home: root, cwd: root, env: {} };
+    const globalTargets = buildTargets([claudeAgent()], "global", ctx, SKILL, "copy");
+
+    const plans = await planTargets(globalTargets, SKILL_BODY, SKILL, nodeFs, false);
+    expect(plans).toHaveLength(1);
+    expect(plans[0]?.action).toBe("conflict");
+    expect(plans[0]?.isSymlink).toBe(true);
+  });
 });

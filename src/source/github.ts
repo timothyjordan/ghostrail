@@ -93,7 +93,7 @@ export function ghIssueListArgs(eligible: EligibleFilter, maxItems: number): str
     "--limit",
     String(maxItems),
     "--json",
-    "number,title,url,body,assignees,labels,authorAssociation",
+    "number,title,url,body,assignees,labels",
   ];
   for (const label of eligible.labels) {
     args.push("--label", label);
@@ -130,7 +130,7 @@ function extractLabelNames(raw: unknown): string[] {
   return names;
 }
 
-/** Parse `gh issue list --json number,title,url,body,assignees,labels,authorAssociation` output. */
+/** Parse `gh issue list --json number,title,url,body,assignees,labels` output. */
 export function parseGitHubIssues(stdout: string): GitHubIssueNode[] {
   let parsed: unknown;
   try {

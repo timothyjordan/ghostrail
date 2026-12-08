@@ -6,7 +6,7 @@
 import path from "node:path";
 import { parseSkillVersion } from "./frontmatter.js";
 import type { FsFacade } from "./fsFacade.js";
-import { type SkillTarget, skillDir } from "./paths.js";
+import { type Scope, type SkillTarget, skillDir } from "./paths.js";
 import { type TargetPlan, planFile, planLink } from "./plan.js";
 import type { SkillIdentity } from "./registry.js";
 
@@ -16,9 +16,23 @@ const MAX_ANCESTOR_DEPTH = 3;
 async function hasSymlinkComponent(
   managedPath: string,
   scopeRoot: string | undefined,
+  scope: Scope | undefined,
   fs: FsFacade,
 ): Promise<boolean> {
   const absTarget = path.resolve(managedPath);
+
+  // In global scope, users commonly manage ~/.claude, ~/.agents, or ~/.codex
+  // via dotfile-manager symlinks. Always guard the skill file and its own
+  // skill directory, but do not reject symlinked agent config ancestors.
+  if (scope === "global") {
+    const skillDirPath = path.dirname(absTarget);
+    const candidates = skillDirPath === absTarget ? [absTarget] : [absTarget, skillDirPath];
+    for (const candidate of candidates) {
+      const st = await fs.lstat(candidate);
+      if (st?.isSymbolicLink) return true;
+    }
+    return false;
+  }
 
   if (scopeRoot !== undefined) {
     const absRoot = path.resolve(scopeRoot);
@@ -72,9 +86,16 @@ export async function planTargets(
 
     // copy / canonical: a real SKILL.md file.
     const current = await fs.readFile(target.managedPath);
-    // A symlink anywhere on the way from scopeRoot to managedPath would make us
-    // write through to someone else's file, so treat it as a symlink conflict.
-    const isSymlink = await hasSymlinkComponent(target.managedPath, target.scopeRoot, fs);
+    // In local (project) scope, a symlink anywhere on the way from scopeRoot
+    // to managedPath could redirect writes outside an untrusted repo; in global
+    // scope, only the skill directory and SKILL.md itself are checked so
+    // dotfile-manager symlinks on ~/.claude, ~/.agents, or ~/.codex still work.
+    const isSymlink = await hasSymlinkComponent(
+      target.managedPath,
+      target.scopeRoot,
+      target.scope,
+      fs,
+    );
     plans.push(planFile({ skill, target, fetched: content, current, isSymlink, force }));
   }
   return plans;

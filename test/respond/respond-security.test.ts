@@ -676,4 +676,70 @@ describe("Wave 6A: respondTick maxItemsPerRun and maxCostUsdPerRun guardrails", 
     expect(results).toHaveLength(1);
     expect(results[0]?.prNumber).toBe(41);
   });
+
+  it("does not let green/pending green-gate PRs starve PRs with fresh human comments", async () => {
+    const pr1 = makePr(1);
+    const pr2 = makePr(2);
+    const humanComment: PrComment = {
+      author: "alice",
+      authorAssociation: "MEMBER",
+      body: "please rename this helper",
+      createdAt: "2026-12-01T10:02:00Z",
+    };
+
+    const greenGateStore = new MemoryGreenGateStore();
+    await greenGateStore.set(pr1.number, {
+      fixAttempts: 0,
+      lastPushAt: "2026-12-01T10:00:00Z",
+      notifiedGreen: true,
+      notifiedEscalated: false,
+    });
+
+    const host: GitHost = {
+      openPr: async () => ({ number: 0, url: "" }),
+      listOpenPrs: async () => [pr1, pr2],
+      findOpenPrByBranch: async () => undefined,
+      listComments: async (prNumber) => (prNumber === pr2.number ? [humanComment] : []),
+      postComment: vi.fn(async () => {}),
+      getPrStatus: async (prNumber) => greenStatus(prNumber === pr1.number ? pr1 : pr2),
+      mergePr: async () => {},
+      listPrReviews: async () => [],
+    };
+
+    const { backend, provision } = makeBackend();
+    const agentRun = vi.fn(
+      async (_ctx: AgentContext): Promise<AgentOutcome> => ({
+        status: "done",
+        summary: "renamed helper",
+        costUsd: 0.2,
+      }),
+    );
+
+    const results = await respondTick(
+      {
+        repoPath: "/repo",
+        host,
+        backend,
+        agent: { run: agentRun },
+        watermarks: new MemoryWatermarkStore(),
+        greenGateStore,
+        baseBranch: "main",
+        now: () => "2026-12-01T10:05:00Z",
+      },
+      {
+        label: "ghostrail",
+        selfLogins: ["ghostrail-bot"],
+        agent: AGENT_CONFIG,
+        guardrails: { ...BASE_GUARDRAILS, maxItemsPerRun: 1, maxCostUsdPerRun: 100 },
+        review: BASE_REVIEW,
+      },
+    );
+
+    expect(agentRun).toHaveBeenCalledTimes(1);
+    expect(provision).toHaveBeenCalledTimes(1);
+    expect(results).toEqual([
+      { prNumber: pr1.number, state: "noop" },
+      { prNumber: pr2.number, state: "responded", summary: "renamed helper" },
+    ]);
+  });
 });

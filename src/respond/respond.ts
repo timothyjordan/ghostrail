@@ -256,25 +256,26 @@ export async function respondTick(
 
   const mergeRequests = withFresh.filter(({ fresh }) => fresh.some((c) => isMergeCommand(c.body)));
   const normal = withFresh.filter(({ fresh }) => !fresh.some((c) => isMergeCommand(c.body)));
-  const normalActionable = normal.filter(
-    ({ fresh, ci }) => fresh.length > 0 || ci.actionable || config.review !== undefined,
-  );
-  const normalNoop = normal.filter(
-    ({ fresh, ci }) => fresh.length === 0 && !ci.actionable && config.review === undefined,
-  );
+  const directNormal = normal.filter(({ fresh, ci }) => fresh.length > 0 || ci.actionable);
+  const greenGateOnly =
+    config.review !== undefined
+      ? normal.filter(({ fresh, ci }) => fresh.length === 0 && !ci.actionable)
+      : [];
+  const normalNoop =
+    config.review === undefined
+      ? normal.filter(({ fresh, ci }) => fresh.length === 0 && !ci.actionable)
+      : [];
 
-  const selectedMerges = mergeRequests.slice(0, maxItems);
-  const remainingSlots = Math.max(0, maxItems - selectedMerges.length);
-  const selectedNormal = normalActionable.slice(0, remainingSlots);
-  const skippedByCap =
-    mergeRequests.length -
-    selectedMerges.length +
-    (normalActionable.length - selectedNormal.length);
-  if (skippedByCap > 0) {
-    logger.info(
-      `respond: max_items_per_run (${maxItems}) reached, deferring ${skippedByCap} PR(s) to the next tick`,
-    );
-  }
+  let agentRunsStarted = 0;
+  let deferredByCap = 0;
+  const tryClaimAgentSlot = (): boolean => {
+    if (agentRunsStarted >= maxItems) {
+      deferredByCap += 1;
+      return false;
+    }
+    agentRunsStarted += 1;
+    return true;
+  };
 
   // Charge any agent run invoked during conflict resolution in merge passes.
   const budgetedMergeDeps: RespondDeps = {
@@ -291,24 +292,39 @@ export async function respondTick(
   // Merge requests are pipelined one at a time regardless of the configured
   // concurrency: two of them racing the same base branch would only worsen the
   // conflict situation this feature exists to fix.
-  const mergeResults = await mapWithConcurrency(selectedMerges, 1, async ({ pr, fresh }) => {
+  const mergeResults = await mapWithConcurrency(mergeRequests, 1, async ({ pr, fresh }) => {
     if (budget.exhausted()) {
       logger.info(
         `respond #${pr.number}: run budget of $${config.guardrails.maxCostUsdPerRun} reached ($${budget.spentUsd().toFixed(2)} spent), leaving merge for the next tick`,
       );
       return undefined;
     }
+    if (!tryClaimAgentSlot()) {
+      return undefined;
+    }
     return resolveConflictsAndMergeSafely(budgetedMergeDeps, config, pr, fresh, logger);
   });
-  // Same helper the fix loop and triage use, on the same guardrail. Each PR is
-  // an independent agent run of comparable cost and duration, so a sequential
-  // pass took as long as the sum of them, and this is the pass a human is most
-  // likely to be waiting on: it exists to answer review comments.
-  const normalResults = await mapWithConcurrency(
-    selectedNormal,
+  // Prioritize PRs with fresh human comments or queued CI fixes ahead of
+  // green-gate-only PRs so cheap status checks never starve human feedback.
+  const directResults = await mapWithConcurrency(
+    directNormal,
     config.guardrails.concurrency,
-    ({ pr, fresh, ci }) => respondToPrSafely(deps, config, pr, fresh, ci, logger, budget),
+    ({ pr, fresh, ci }) =>
+      respondToPrSafely(deps, config, pr, fresh, ci, logger, budget, tryClaimAgentSlot),
   );
+  // Cheap green-gate status checks (pending/green/escalated) always run without
+  // consuming an item slot; only green-gate `needs_fix` agent runs consume a slot.
+  const greenGateResults = await mapWithConcurrency(
+    greenGateOnly,
+    config.guardrails.concurrency,
+    ({ pr, fresh, ci }) =>
+      respondToPrSafely(deps, config, pr, fresh, ci, logger, budget, tryClaimAgentSlot),
+  );
+  if (deferredByCap > 0) {
+    logger.info(
+      `respond: max_items_per_run (${maxItems}) reached, deferring ${deferredByCap} PR(s) to the next tick`,
+    );
+  }
   const noopResults: RespondResult[] = normalNoop.map(({ pr }) => ({
     prNumber: pr.number,
     state: "noop",
@@ -316,7 +332,8 @@ export async function respondTick(
 
   const allResults = [
     ...mergeResults.filter((r): r is RespondResult => r !== undefined),
-    ...normalResults.filter((r): r is RespondResult => r !== undefined),
+    ...directResults.filter((r): r is RespondResult => r !== undefined),
+    ...greenGateResults.filter((r): r is RespondResult => r !== undefined),
     ...noopResults,
   ];
   const byNumber = new Map(allResults.map((result) => [result.prNumber, result] as const));
@@ -460,9 +477,10 @@ async function respondToPrSafely(
   ci: CiFixRequest,
   logger: Logger,
   budget: RunBudget,
+  tryClaimAgentSlot: () => boolean,
 ): Promise<RespondResult | undefined> {
   try {
-    return await respondToPr(deps, config, pr, fresh, ci, logger, budget);
+    return await respondToPr(deps, config, pr, fresh, ci, logger, budget, tryClaimAgentSlot);
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : String(error);
     const message = redact(rawMessage, deps.secrets);
@@ -504,10 +522,11 @@ async function respondToPr(
   ci: CiFixRequest,
   logger: Logger,
   budget: RunBudget,
+  tryClaimAgentSlot: () => boolean,
 ): Promise<RespondResult | undefined> {
   if (fresh.length === 0 && !ci.actionable) {
     if (config.review !== undefined) {
-      return runGreenGateForPr(deps, config, config.review, pr, logger, budget);
+      return runGreenGateForPr(deps, config, config.review, pr, logger, budget, tryClaimAgentSlot);
     }
     return { prNumber: pr.number, state: "noop" };
   }
@@ -516,6 +535,9 @@ async function respondToPr(
     logger.info(
       `respond #${pr.number}: run budget of $${config.guardrails.maxCostUsdPerRun} reached ($${budget.spentUsd().toFixed(2)} spent), leaving it for the next tick`,
     );
+    return undefined;
+  }
+  if (!tryClaimAgentSlot()) {
     return undefined;
   }
 
@@ -661,6 +683,7 @@ async function runGreenGateForPr(
   pr: OpenPr,
   logger: Logger,
   budget: RunBudget,
+  tryClaimAgentSlot: () => boolean,
 ): Promise<RespondResult | undefined> {
   const now = (deps.now ?? (() => new Date().toISOString()))();
   const status = await deps.host.getPrStatus(pr.number);
@@ -786,6 +809,9 @@ async function runGreenGateForPr(
     logger.info(
       `respond #${pr.number}: run budget of $${config.guardrails.maxCostUsdPerRun} reached ($${budget.spentUsd().toFixed(2)} spent), leaving green-gate fix for the next tick`,
     );
+    return undefined;
+  }
+  if (!tryClaimAgentSlot()) {
     return undefined;
   }
 

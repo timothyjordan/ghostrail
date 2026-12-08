@@ -52,6 +52,11 @@ export interface Source {
    * recurring item's `done` outcome so it can run again on its schedule).
    */
   reset(item: WorkItem): Promise<void>;
+  /**
+   * Optional identifiers (e.g. email, user id, or login) of the acting bot
+   * account whose recurrence markers on tracker comments are trusted.
+   */
+  getTrustedAuthors?(): Promise<readonly string[]>;
 }
 
 /** A sub-issue to create under a parent during triage. */

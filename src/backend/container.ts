@@ -69,6 +69,16 @@ export interface ContainerBackendOptions {
   onWarn?: (message: string) => void;
 }
 
+/**
+ * Env var names that alter the host `docker` CLI's own behavior (contexts,
+ * config lookup, binary resolution, daemon targeting) and therefore must
+ * always be passed inline (`-e KEY=VALUE`) rather than via the host `docker`
+ * child process environment.
+ */
+function isHostDockerEnvKey(key: string): boolean {
+  return key === "HOME" || key === "PATH" || key.startsWith("DOCKER_");
+}
+
 export class ContainerBackend implements Backend {
   readonly kind = KIND;
   private readonly forwardEnv: readonly string[];
@@ -99,6 +109,63 @@ export class ContainerBackend implements Backend {
     const forwarded = this.forwardedEnv(options.forwardEnv);
     if (Object.keys(forwarded).length === 0) return options;
     return { ...options, env: { ...forwarded, ...options.env } };
+  }
+
+  /**
+   * Partition container env vars into:
+   * - `inlineEnv`: passed via `-e KEY=VALUE` in `docker exec` argv so non-secret
+   *   caller overrides (like `HOME`, `CLAUDE_CONFIG_DIR`, `PATH`, `DOCKER_*`)
+   *   never overwrite the host `docker` CLI's own environment.
+   * - `forwardedSecrets`: passed via `-e KEY` (name-only) + `spawnCollect`
+   *   child `env` so secret values never appear in `docker` argv.
+   */
+  splitExecEnv(options: ExecOptions = {}): {
+    inlineEnv: Record<string, string>;
+    forwardedSecrets: Record<string, string>;
+  } {
+    const forwarded = this.forwardedEnv(options.forwardEnv);
+    const forwardedSet = new Set(this.forwardEnv);
+    const inlineEnv: Record<string, string> = {};
+    const forwardedSecrets: Record<string, string> = {};
+
+    for (const [key, value] of Object.entries(forwarded)) {
+      if (isHostDockerEnvKey(key)) {
+        inlineEnv[key] = value;
+      } else {
+        forwardedSecrets[key] = value;
+      }
+    }
+
+    if (options.env) {
+      for (const [key, value] of Object.entries(options.env)) {
+        if (forwardedSet.has(key) && !isHostDockerEnvKey(key)) {
+          forwardedSecrets[key] = value;
+        } else {
+          inlineEnv[key] = value;
+        }
+      }
+    }
+
+    return { inlineEnv, forwardedSecrets };
+  }
+
+  /** Build the `docker exec` argv and host child process `env` for a command. */
+  buildExecInvocation(
+    workspace: Workspace,
+    command: readonly string[],
+    options: ExecOptions = {},
+  ): { args: string[]; childEnv?: Record<string, string> } {
+    const { inlineEnv, forwardedSecrets } = this.splitExecEnv(options);
+    const secretKeys = Object.keys(forwardedSecrets);
+    const args = dockerExecArgs(workspace.ref, command, {
+      ...options,
+      env: inlineEnv,
+      envByName: secretKeys,
+    });
+    return {
+      args,
+      ...(secretKeys.length === 0 ? {} : { childEnv: forwardedSecrets }),
+    };
   }
 
   /** True if the Docker CLI and daemon are reachable. */
@@ -261,11 +328,11 @@ export class ContainerBackend implements Backend {
     command: readonly string[],
     options: ExecOptions = {},
   ): Promise<ExecResult> {
-    const opts = this.withForwardedEnv(options);
-    return spawnCollect(["docker", ...dockerExecArgs(workspace.ref, command, opts)], {
-      ...(opts.env === undefined ? {} : { env: opts.env }),
-      ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
-      ...(opts.stdin === undefined ? {} : { stdin: opts.stdin }),
+    const { args, childEnv } = this.buildExecInvocation(workspace, command, options);
+    return spawnCollect(["docker", ...args], {
+      ...(childEnv === undefined ? {} : { env: childEnv }),
+      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+      ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
     });
   }
 
@@ -275,13 +342,12 @@ export class ContainerBackend implements Backend {
     onLog: (line: LogLine) => void,
     options: ExecOptions = {},
   ): Promise<ExecResult> {
-    const opts = this.withForwardedEnv(options);
-    const args = dockerExecArgs(workspace.ref, command, opts);
+    const { args, childEnv } = this.buildExecInvocation(workspace, command, options);
     return spawnCollect(["docker", ...args], {
       onLog,
-      ...(opts.env === undefined ? {} : { env: opts.env }),
+      ...(childEnv === undefined ? {} : { env: childEnv }),
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-      ...(opts.stdin === undefined ? {} : { stdin: opts.stdin }),
+      ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
     });
   }
 

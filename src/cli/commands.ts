@@ -122,7 +122,7 @@ import {
 import { GhHost, parseRepoSlug } from "../publish/gh.js";
 import type { GitHost } from "../publish/githost.js";
 import { releaseNow, releaseTick, requestRelease } from "../release/release.js";
-import { resolveIgnoredAuthors } from "../respond/authors.js";
+import { parseAuthorList, resolveIgnoredAuthors } from "../respond/authors.js";
 import { FileCiFixQueueStore } from "../respond/ci-fix-queue.js";
 import { respondTick } from "../respond/respond.js";
 import {
@@ -471,7 +471,18 @@ export async function prepareLoop(
     secrets,
     logger,
   };
-  const deps = buildLoopDeps(config, ctx);
+  const envSelfLogins = parseAuthorList(env.GHOSTRAIL_SELF_LOGINS);
+  const baseDeps = buildLoopDeps(config, ctx);
+  const deps: LoopDeps =
+    envSelfLogins.length > 0
+      ? {
+          ...baseDeps,
+          trustedRecurrenceAuthors: [
+            ...(baseDeps.trustedRecurrenceAuthors ?? []),
+            ...envSelfLogins,
+          ],
+        }
+      : baseDeps;
   return { config, deps, secrets, stateDir: state.dir, ctx, logger };
 }
 

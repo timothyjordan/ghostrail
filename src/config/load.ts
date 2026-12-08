@@ -570,8 +570,16 @@ function validateRespond(
     prompt = "";
   }
   const ignoreAuthors = ctx.stringArray(table, "ignore_authors", "respond") ?? [];
+  const allowedAuthors = ctx.stringArray(table, "allowed_authors", "respond");
+  const allowedAssociations = ctx.stringArray(table, "allowed_associations", "respond");
   const everyMs = validateEvery(ctx, table, "respond", DEFAULT_RESPOND_EVERY_MS);
-  return everyMs === undefined ? { prompt, ignoreAuthors } : { prompt, ignoreAuthors, everyMs };
+  return {
+    prompt,
+    ignoreAuthors,
+    ...(allowedAuthors === undefined ? {} : { allowedAuthors }),
+    ...(allowedAssociations === undefined ? {} : { allowedAssociations }),
+    ...(everyMs === undefined ? {} : { everyMs }),
+  };
 }
 
 /** Validate the optional `[triage]` block; undefined when absent. */

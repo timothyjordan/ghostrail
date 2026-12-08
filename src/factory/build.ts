@@ -284,6 +284,12 @@ export function buildRespondDeps(
     guardrails: config.guardrails,
     ...(config.review === undefined ? {} : { review: config.review }),
     gateCommands: config.gate.commands,
+    ...(config.respond?.allowedAuthors === undefined
+      ? {}
+      : { allowedAuthors: config.respond.allowedAuthors }),
+    ...(config.respond?.allowedAssociations === undefined
+      ? {}
+      : { allowedAssociations: config.respond.allowedAssociations }),
   };
   return { deps, config: respondConfig };
 }

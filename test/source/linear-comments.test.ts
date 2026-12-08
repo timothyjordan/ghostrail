@@ -220,3 +220,34 @@ describe("LinearSource.listComments", () => {
     expect(fake.ops()).toEqual(["IssueComments"]);
   });
 });
+
+describe("LinearSource.getTrustedAuthors", () => {
+  it("returns viewer email and id from Bootstrap and caches the lookup", async () => {
+    let calls = 0;
+    const requester: LinearRequester = async (query) => {
+      calls++;
+      expect(query).toContain("viewer { id email }");
+      return {
+        viewer: { id: "viewer-123", email: "bot@example.com" },
+        teams: { nodes: [{ id: "team-1" }] },
+        workflowStates: { nodes: [] },
+      };
+    };
+    const source = new LinearSource(requester, { team: "TJ", eligible: { labels: [] } });
+
+    expect(await source.getTrustedAuthors()).toEqual(["bot@example.com", "viewer-123"]);
+    expect(await source.getTrustedAuthors()).toEqual(["bot@example.com", "viewer-123"]);
+    expect(calls).toBe(1);
+  });
+
+  it("falls back to [viewer.id] when viewer email is absent", async () => {
+    const requester: LinearRequester = async () => ({
+      viewer: { id: "viewer-456" },
+      teams: { nodes: [{ id: "team-1" }] },
+      workflowStates: { nodes: [] },
+    });
+    const source = new LinearSource(requester, { team: "TJ", eligible: { labels: [] } });
+
+    expect(await source.getTrustedAuthors()).toEqual(["viewer-456"]);
+  });
+});

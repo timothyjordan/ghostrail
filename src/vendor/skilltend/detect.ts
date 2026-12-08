@@ -61,6 +61,7 @@ function buildCopyTargets(
     agents: v.agents,
     label: v.labels.join(" + "),
     managedPath,
+    scope,
     scopeRoot,
   }));
 }
@@ -104,6 +105,7 @@ function buildLinkTargets(
     agents: ["shared"],
     label: direct.length ? `Shared + ${direct.join(" + ")}` : "Shared (.agents/skills)",
     managedPath: canonicalFile,
+    scope,
     scopeRoot,
   };
   const linkTargets: SkillTarget[] = [...links.entries()].map(([managedPath, v]) => ({
@@ -112,6 +114,7 @@ function buildLinkTargets(
     label: v.labels.join(" + "),
     managedPath,
     linkTo: canonicalDir,
+    scope,
     scopeRoot,
   }));
   return [canonical, ...linkTargets];

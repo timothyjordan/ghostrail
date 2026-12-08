@@ -277,7 +277,7 @@ describe("triageTick", () => {
     expect(writeCall).toBeUndefined();
   });
 
-  it("reads the triage plan with symlink rejection, 1 MiB byte cap, and explicit timeout", async () => {
+  it("reads the triage plan with symlink rejection, 1 MiB byte cap, forwardEnv: false, and explicit timeout", async () => {
     const source = makeSource();
     const backend = makeBackend(JSON.stringify({ status: "noop" }));
     const deps = makeDeps({ source, backend });
@@ -297,7 +297,7 @@ describe("triageTick", () => {
     expect(script).toContain("[ ! -L");
     expect(script).toContain("[ -f");
     expect(script).toContain("head -c 1048576");
-    expect(readCall?.[2]).toEqual({ timeoutMs: 10_000 });
+    expect(readCall?.[2]).toEqual({ timeoutMs: 10_000, forwardEnv: false });
   });
 
   it("stops starting new triage items once maxCostUsdPerRun is exhausted", async () => {

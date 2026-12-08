@@ -6,6 +6,7 @@ import {
   type BuildContext,
   buildBackend,
   buildLoopDeps,
+  buildRespondDeps,
   buildSource,
 } from "../../src/factory/build.js";
 import type { Lock } from "../../src/loop/index.js";
@@ -116,5 +117,23 @@ describe("buildLoopDeps", () => {
     expect(typeof deps.gate.run).toBe("function");
     expect(typeof deps.publisher.openPullRequest).toBe("function");
     expect(deps.lock).toBe(lock);
+  });
+});
+
+describe("buildRespondDeps", () => {
+  it("forwards respond.allowedAuthors and respond.allowedAssociations when configured", () => {
+    const { config } = buildRespondDeps(
+      makeConfig({
+        respond: {
+          prompt: "prompts/respond.md",
+          ignoreAuthors: [],
+          allowedAuthors: ["contractor-1"],
+          allowedAssociations: ["OWNER", "CONTRIBUTOR"],
+        },
+      }),
+      ctx,
+    );
+    expect(config.allowedAuthors).toEqual(["contractor-1"]);
+    expect(config.allowedAssociations).toEqual(["OWNER", "CONTRIBUTOR"]);
   });
 });

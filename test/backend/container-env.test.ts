@@ -155,3 +155,114 @@ describe("ContainerBackend.withForwardedEnv scoping", () => {
     expect(opts.env).toEqual({ ANTHROPIC_API_KEY: "override" });
   });
 });
+
+describe("ContainerBackend.buildExecInvocation host CLI env isolation", () => {
+  const workspace: Workspace = {
+    id: "ws-1",
+    backend: "container",
+    ref: "ghostrail-test",
+    branch: "work/test",
+  };
+
+  it("keeps HOME out of host docker CLI child env while passing forwarded secrets by name only", () => {
+    const backend = new ContainerBackend({
+      forwardEnv: ["ANTHROPIC_API_KEY", "GH_TOKEN"],
+      env: {
+        ANTHROPIC_API_KEY: "sk-ant-super-secret",
+        GH_TOKEN: "ghp_secret123",
+      },
+    });
+
+    const { args, childEnv } = backend.buildExecInvocation(workspace, ["claude", "-p", "hi"], {
+      env: {
+        HOME: "/ghostrail-profile",
+        CLAUDE_CONFIG_DIR: "/ghostrail-profile/.claude",
+        DOCKER_HOST: "unix:///ignored-inside-container.sock",
+        PATH: "/usr/local/bin:/usr/bin:/bin",
+      },
+    });
+
+    expect(childEnv).toEqual({
+      ANTHROPIC_API_KEY: "sk-ant-super-secret",
+      GH_TOKEN: "ghp_secret123",
+    });
+    expect(childEnv).not.toHaveProperty("HOME");
+    expect(childEnv).not.toHaveProperty("CLAUDE_CONFIG_DIR");
+    expect(childEnv).not.toHaveProperty("DOCKER_HOST");
+    expect(childEnv).not.toHaveProperty("PATH");
+
+    expect(args).toEqual([
+      "exec",
+      "-w",
+      "/work",
+      "-e",
+      "HOME=/ghostrail-profile",
+      "-e",
+      "CLAUDE_CONFIG_DIR=/ghostrail-profile/.claude",
+      "-e",
+      "DOCKER_HOST=unix:///ignored-inside-container.sock",
+      "-e",
+      "PATH=/usr/local/bin:/usr/bin:/bin",
+      "-e",
+      "ANTHROPIC_API_KEY",
+      "-e",
+      "GH_TOKEN",
+      "ghostrail-test",
+      "claude",
+      "-p",
+      "hi",
+    ]);
+    expect(args.join(" ")).not.toContain("sk-ant-super-secret");
+    expect(args.join(" ")).not.toContain("ghp_secret123");
+  });
+
+  it("keeps per-call overrides of forwarded secret keys in childEnv and out of docker argv", () => {
+    const backend = new ContainerBackend({
+      forwardEnv: ["MY_SECRET"],
+      env: { MY_SECRET: "from-host" },
+    });
+
+    const { args, childEnv } = backend.buildExecInvocation(workspace, ["env"], {
+      env: { MY_SECRET: "from-call", HOME: "/ghostrail-profile" },
+    });
+
+    expect(childEnv).toEqual({ MY_SECRET: "from-call" });
+    expect(args).toEqual([
+      "exec",
+      "-w",
+      "/work",
+      "-e",
+      "HOME=/ghostrail-profile",
+      "-e",
+      "MY_SECRET",
+      "ghostrail-test",
+      "env",
+    ]);
+    expect(args.join(" ")).not.toContain("from-call");
+    expect(args.join(" ")).not.toContain("from-host");
+  });
+
+  it("omits childEnv when only non-secret inline env is provided", () => {
+    const backend = new ContainerBackend({
+      forwardEnv: ["ANTHROPIC_API_KEY"],
+      env: { ANTHROPIC_API_KEY: "sk-ant-secret" },
+    });
+
+    const { args, childEnv } = backend.buildExecInvocation(workspace, ["echo", "ok"], {
+      forwardEnv: false,
+      env: { HOME: "/ghostrail-profile" },
+    });
+
+    expect(childEnv).toBeUndefined();
+    expect(args).toEqual([
+      "exec",
+      "-w",
+      "/work",
+      "-e",
+      "HOME=/ghostrail-profile",
+      "ghostrail-test",
+      "echo",
+      "ok",
+    ]);
+  });
+});

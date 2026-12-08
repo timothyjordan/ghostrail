@@ -245,10 +245,22 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
   let results: RunResult[] = [];
   try {
     const eligible = await deps.source.listEligible();
+    const hasRecurring = eligible.some((item) => parseRecurrence(issueText(item)) !== undefined);
+    const resolvedAuthors: string[] = [];
+    if (deps.trustedRecurrenceAuthors !== undefined) {
+      for (const author of deps.trustedRecurrenceAuthors) {
+        const trimmed = author.trim();
+        if (trimmed.length > 0) resolvedAuthors.push(trimmed.toLowerCase());
+      }
+    }
+    if (hasRecurring && deps.source.getTrustedAuthors !== undefined) {
+      for (const author of await deps.source.getTrustedAuthors()) {
+        const trimmed = author.trim();
+        if (trimmed.length > 0) resolvedAuthors.push(trimmed.toLowerCase());
+      }
+    }
     const trustedRecurrenceAuthors =
-      deps.trustedRecurrenceAuthors === undefined
-        ? undefined
-        : new Set(deps.trustedRecurrenceAuthors.map((author) => author.toLowerCase()));
+      resolvedAuthors.length > 0 ? new Set(resolvedAuthors) : undefined;
     const { items: due, cycleTags } = await filterDue(
       deps.source,
       eligible,
