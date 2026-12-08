@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
@@ -119,6 +119,29 @@ export async function pushFromBundle(options: PushFromBundleOptions): Promise<Ex
   assertNotGitOption("remote URL", options.originUrl);
   assertNotGitOption("branch", options.branch);
 
+  // Guard against a container-side process swapping the bundle for a symlink
+  // or a directory (crafted git repository) before `docker cp` copies it out.
+  try {
+    const bundleStat = await lstat(options.bundlePath);
+    if (!bundleStat.isFile()) {
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: `Refusing to push from non-regular bundle path: ${options.bundlePath}`,
+        durationMs: 0,
+        timedOut: false,
+      };
+    }
+  } catch (err) {
+    return {
+      exitCode: 1,
+      stdout: "",
+      stderr: `Bundle path is not readable: ${err instanceof Error ? err.message : String(err)}`,
+      durationMs: 0,
+      timedOut: false,
+    };
+  }
+
   const sourceEnv = options.env ?? process.env;
   const token = sourceEnv.GH_TOKEN || sourceEnv.GITHUB_TOKEN || undefined;
   const preserveOperatorGitConfig = options.preserveOperatorGitConfig === true;
@@ -154,6 +177,26 @@ export async function pushFromBundle(options: PushFromBundleOptions): Promise<Ex
       await mkdir(infoDir, { recursive: true });
       await writeFile(join(infoDir, "alternates"), `${options.alternatesObjectsDir}\n`, "utf8");
     }
+
+    const verified = await spawnCollect(
+      [
+        "git",
+        "-C",
+        bareDir,
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "credential.helper=",
+        "bundle",
+        "verify",
+        "--quiet",
+        options.bundlePath,
+      ],
+      { env: cleanHostEnv },
+    );
+    if (verified.exitCode !== 0) return verified;
 
     const refspec = `refs/heads/${options.branch}:refs/heads/${options.branch}`;
     const fetched = await spawnCollect(

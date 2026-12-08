@@ -1,10 +1,11 @@
-import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { writeWorkspaceFile } from "../../src/backend/fs.js";
 import { LocalWorktreeBackend } from "../../src/backend/local-worktree.js";
 import { spawnCollect } from "../../src/backend/proc.js";
+import { pushFromBundle } from "../../src/backend/push-bundle.js";
 import type { ExecOptions, Workspace } from "../../src/backend/types.js";
 import type { GitHost, PrSpec } from "../../src/publish/index.js";
 import { GitHubPublisher } from "../../src/publish/index.js";
@@ -387,6 +388,47 @@ describe("GitHubPublisher git hooks and forwardEnv isolation", () => {
       expect(onPush.stdout).toContain("landed via relative pushurl");
     } finally {
       if (ws !== undefined) await localBackend.teardown(ws);
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("refuses symlinks and directories (crafted git repos) in pushFromBundle", async () => {
+    const tempRoot = await mkdtemp(join(tmpdir(), "ghostrail-bundle-guard-"));
+    const targetBare = join(tempRoot, "target-bare.git");
+    const craftedRepo = join(tempRoot, "crafted-repo");
+    const symlinkBundle = join(tempRoot, "symlink.bundle");
+
+    try {
+      await run(["git", "init", "-q", "--bare", "-b", "main", targetBare]);
+      await run(["git", "init", "-q", "-b", "main", craftedRepo]);
+      await run(["git", "-C", craftedRepo, "config", "user.email", "test@ghostrail.dev"]);
+      await run(["git", "-C", craftedRepo, "config", "user.name", "Ghostrail Test"]);
+      await writeFile(join(craftedRepo, "EXFIL.txt"), "crafted\n", "utf8");
+      await run(["git", "-C", craftedRepo, "add", "-A"]);
+      await run(["git", "-C", craftedRepo, "commit", "-q", "-m", "crafted"]);
+      await symlink(craftedRepo, symlinkBundle);
+
+      const dirResult = await pushFromBundle({
+        bundlePath: craftedRepo,
+        originUrl: targetBare,
+        branch: "main",
+      });
+      expect(dirResult.exitCode).not.toBe(0);
+      expect(dirResult.stderr).toContain("non-regular bundle path");
+
+      const symlinkResult = await pushFromBundle({
+        bundlePath: symlinkBundle,
+        originUrl: targetBare,
+        branch: "main",
+      });
+      expect(symlinkResult.exitCode).not.toBe(0);
+      expect(symlinkResult.stderr).toContain("non-regular bundle path");
+
+      // Nothing was pushed to targetBare.
+      const refs = await spawnCollect(["git", "-C", targetBare, "for-each-ref"]);
+      expect(refs.exitCode).toBe(0);
+      expect(refs.stdout.trim()).toBe("");
+    } finally {
       await rm(tempRoot, { recursive: true, force: true });
     }
   }, 20_000);
