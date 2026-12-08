@@ -113,8 +113,10 @@ describe("doctor multi-connector support and isolation advisory", () => {
       "--rm",
       "-i",
       "-e",
-      "OPENAI_API_KEY=sk-123",
+      "OPENAI_API_KEY",
     ]);
+    expect(inv.command.join(" ")).not.toContain("sk-123");
+    expect(inv.execOptions.env).toEqual({ OPENAI_API_KEY: "sk-123" });
     expect(inv.execOptions.stdin).toBeTruthy();
 
     const agyHost = agentProbeInvocation({
