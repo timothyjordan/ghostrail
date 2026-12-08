@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { parseConfig } from "../../src/config/index.js";
 import type { WorkItem } from "../../src/loop/ports.js";
+import {
+  isDue,
+  lastScheduledAt,
+  parseRecurrence,
+  recurrenceComment,
+} from "../../src/loop/recurrence.js";
 import type { GhRunner } from "../../src/publish/gh.js";
 import { GHOSTRAIL_MARKER } from "../../src/publish/githost.js";
 import {
@@ -30,7 +36,12 @@ interface FakeGhOptions {
   >;
   commentsByNumber?: Record<
     number,
-    Array<{ author?: { login?: string } | null; body: string; createdAt: string }>
+    Array<{
+      author?: { login?: string } | null;
+      body: string;
+      createdAt: string;
+      authorAssociation?: string;
+    }>
   >;
   failOn?: (args: readonly string[]) => string | undefined;
 }
@@ -932,6 +943,44 @@ describe("GitHubIssuesSource.reset", () => {
     await source.reset(item);
 
     expect(fake.calls.at(-1)).toEqual(["issue", "edit", "42", "--remove-label", "in-progress"]);
+  });
+});
+
+describe("GitHubIssuesSource.getTrustedAuthors", () => {
+  it("returns the authenticated viewer login so viewer-authored recurrence markers stay trusted even when GHOSTRAIL_SELF_LOGINS only lists other bots", async () => {
+    const recurrence = parseRecurrence("#weekly");
+    if (recurrence === undefined) throw new Error("expected #weekly recurrence");
+    const future = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const markerBody = recurrenceComment(recurrence, future);
+    const fake = makeFakeGh({
+      viewer: "Factory-Bot",
+      commentsByNumber: {
+        42: [
+          {
+            author: { login: "Factory-Bot" },
+            body: markerBody,
+            createdAt: new Date().toISOString(),
+            authorAssociation: "MEMBER",
+          },
+        ],
+      },
+    });
+    const source = new GitHubIssuesSource(fake.runner, {
+      repo: "o/r",
+      eligible: { labels: ["factory"], assignee: "unassigned" },
+    });
+
+    const sourceTrusted = await source.getTrustedAuthors();
+    expect(sourceTrusted).toEqual(["Factory-Bot"]);
+
+    // Merge with an unrelated GHOSTRAIL_SELF_LOGINS entry (e.g. coderabbitai).
+    const trustedAuthors = new Set(
+      ["coderabbitai", ...sourceTrusted].map((author) => author.toLowerCase()),
+    );
+    const comments = await source.listComments({ id: "GH-42", title: "Weekly audit #weekly" });
+    const scheduledAt = lastScheduledAt(comments, trustedAuthors);
+    expect(scheduledAt).toBeDefined();
+    expect(isDue(scheduledAt, new Date())).toBe(false);
   });
 });
 

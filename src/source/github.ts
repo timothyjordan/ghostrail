@@ -518,6 +518,14 @@ export class GitHubIssuesSource implements Source {
     this.priorAssigneesByIssue.delete(issueNumber);
   }
 
+  async getTrustedAuthors(): Promise<readonly string[]> {
+    try {
+      return [await this.ensureViewer()];
+    } catch {
+      return [];
+    }
+  }
+
   private async ensureViewer(): Promise<string> {
     if (this.viewerLogin !== undefined) return this.viewerLogin;
     const result = await this.execRaw(["api", "user", "--jq", ".login"]);
