@@ -144,6 +144,7 @@ export function buildSource(config: GhostrailConfig, ctx: BuildContext): Source 
       ...(repoSlug === undefined ? {} : { repo: repoSlug }),
       eligible: config.source.eligible,
       maxItems: config.guardrails.maxItemsPerRun,
+      ...(ctx.logger === undefined ? {} : { onWarn: (message) => ctx.logger?.warn(message) }),
     });
   }
   throw new Error(
@@ -235,6 +236,7 @@ export function buildTriageDeps(config: GhostrailConfig, ctx: BuildContext): Tri
     // Same store the fix loop writes to, so a triage pass shows up on the
     // board and the dashboard alongside the runs (TJ-1666).
     events: new FileStore(ctx.stateDir),
+    ...(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),
     ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),

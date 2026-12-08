@@ -3,6 +3,7 @@ import { writeWorkspaceFile } from "../backend/fs.js";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentOutcome, Logger, WorkItem } from "../loop/ports.js";
 import type { OpenPr, PrComment } from "../publish/githost.js";
+import { redactSecrets } from "../secrets/redact.js";
 import { emitEvent } from "../store/events.js";
 import {
   FEEDBACK_PATH,
@@ -14,6 +15,10 @@ import {
 } from "./respond.js";
 import { findExistingRunId } from "./run-id.js";
 import { latestTimestamp } from "./select.js";
+
+function redact(text: string, secrets?: readonly string[]): string {
+  return secrets !== undefined && secrets.length > 0 ? redactSecrets(text, secrets) : text;
+}
 
 /**
  * Parse `git diff --name-only --diff-filter=U` output into the paths still
@@ -157,7 +162,8 @@ export async function resolveConflictsAndMergeSafely(
   try {
     return await resolveConflictsAndMerge(deps, config, pr, fresh, logger);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = redact(rawMessage, deps.secrets);
     logger.warn(`merge #${pr.number}: ${message}`);
     return { prNumber: pr.number, state: "failed", summary: message };
   }
@@ -210,24 +216,22 @@ async function resolveConflictsAndMerge(
     });
 
     const result = await runMerge(deps, config, pr, workspace, logger);
+    const summary = result.summary === undefined ? undefined : redact(result.summary, deps.secrets);
     await emitEvent(deps.events, {
       type: "outcome",
       runId,
       ts: Date.now(),
       state: result.state,
-      ...(result.state === "failed" && result.summary !== undefined
-        ? { error: result.summary }
-        : {}),
-      ...(result.state !== "failed" && result.summary !== undefined
-        ? { summary: result.summary }
-        : {}),
+      ...(result.state === "failed" && summary !== undefined ? { error: summary } : {}),
+      ...(result.state !== "failed" && summary !== undefined ? { summary } : {}),
     });
 
     const mark = latestTimestamp(fresh);
     if (mark !== undefined) await deps.watermarks.set(pr.number, mark);
     return result;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = redact(rawMessage, deps.secrets);
     logger.warn(`merge #${pr.number}: errored: ${message}`);
     await emitEvent(deps.events, {
       type: "outcome",
@@ -297,7 +301,8 @@ async function runMerge(
             { forwardEnv: GIT_NETWORK_ENV },
           );
     if (push.exitCode !== 0) {
-      throw new Error(`git push failed: ${push.stderr.trim() || push.stdout.trim()}`);
+      const detail = redact(push.stderr.trim() || push.stdout.trim(), deps.secrets);
+      throw new Error(`git push failed: ${detail}`);
     }
   }
 
@@ -315,7 +320,8 @@ async function runMerge(
     // resolved and pushed, or already current); only the final `gh pr merge` call
     // failed, e.g. a required check that has not finished. That real progress
     // belongs in the comment, not a silent "failed" with nothing to show for it.
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = redact(rawMessage, deps.secrets);
     const body =
       merge.status === "conflict"
         ? `Resolved conflicts with \`${deps.baseBranch}\` and pushed, but merging the PR failed: ${message}`
@@ -341,16 +347,18 @@ async function postUnresolved(
   outcome: Exclude<AgentOutcome, { status: "done" }>,
 ): Promise<RespondResult> {
   if (outcome.status === "blocked") {
-    const body = `Could not resolve the conflicts with \`${baseBranch}\` automatically:\n\n${outcome.questions}`;
+    const questions = redact(outcome.questions, deps.secrets);
+    const body = `Could not resolve the conflicts with \`${baseBranch}\` automatically:\n\n${questions}`;
     await deps.host.postComment(pr.number, markedComment(body));
-    return { prNumber: pr.number, state: "blocked", summary: outcome.questions };
+    return { prNumber: pr.number, state: "blocked", summary: questions };
   }
   if (outcome.status === "failed") {
-    const body = `The factory hit an error resolving conflicts with \`${baseBranch}\`: ${outcome.error}`;
+    const error = redact(outcome.error, deps.secrets);
+    const body = `The factory hit an error resolving conflicts with \`${baseBranch}\`: ${error}`;
     await deps.host.postComment(pr.number, markedComment(body));
-    return { prNumber: pr.number, state: "failed", summary: outcome.error };
+    return { prNumber: pr.number, state: "failed", summary: error };
   }
-  const reason = outcome.reason ?? "the agent made no changes";
+  const reason = redact(outcome.reason ?? "the agent made no changes", deps.secrets);
   const body = `Could not resolve the conflicts with \`${baseBranch}\`: ${reason}.`;
   await deps.host.postComment(pr.number, markedComment(body));
   return { prNumber: pr.number, state: "failed", summary: reason };

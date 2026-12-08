@@ -3,6 +3,8 @@ import type { Backend, ExecResult, ProvisionSpec, Workspace } from "../../src/ba
 import type { GhostrailConfig } from "../../src/config/index.js";
 import { COMMENTS_PATH } from "../../src/loop/comments.js";
 import type { Agent, AgentOutcome, Lock, TriageSource } from "../../src/loop/ports.js";
+import { REDACTION } from "../../src/secrets/redact.js";
+import type { RunEvent } from "../../src/store/index.js";
 import type { TriageResult } from "../../src/triage/apply.js";
 import { TRIAGE_PLAN_PATH, type TriageDeps, triageTick } from "../../src/triage/engine.js";
 
@@ -329,5 +331,110 @@ describe("triageTick", () => {
     ]);
     expect(agentRun).toHaveBeenCalledTimes(2);
     expect(source.claim).toHaveBeenCalledTimes(2);
+  });
+
+  it("redacts secrets from blocked questions, failed errors, caught errors, and triage plans", async () => {
+    const SECRET = "lin_api_superSecretTriageKey12345";
+
+    // 1. Blocked agent questions
+    {
+      const source = makeSource();
+      const events: RunEvent[] = [];
+      const deps = makeDeps({
+        source,
+        agent: makeAgent({ status: "blocked", questions: `Need ${SECRET} to clarify` }),
+        events: { emit: async (e) => void events.push(e) },
+        secrets: [SECRET],
+      });
+
+      await triageTick(deps, makeConfig());
+
+      const commentCall = (source.comment as ReturnType<typeof vi.fn>).mock.calls[0];
+      expect(commentCall?.[1]).not.toContain(SECRET);
+      expect(commentCall?.[1]).toContain(REDACTION);
+      expect(JSON.stringify(events)).not.toContain(SECRET);
+    }
+
+    // 2. Failed agent error
+    {
+      const source = makeSource();
+      const events: RunEvent[] = [];
+      const deps = makeDeps({
+        source,
+        agent: makeAgent({ status: "failed", error: `crashed with ${SECRET}` }),
+        events: { emit: async (e) => void events.push(e) },
+        secrets: [SECRET],
+      });
+
+      const tick = await triageTick(deps, makeConfig());
+
+      const commentCall = (source.comment as ReturnType<typeof vi.fn>).mock.calls[0];
+      expect(commentCall?.[1]).not.toContain(SECRET);
+      expect(commentCall?.[1]).toContain(REDACTION);
+      expect(tick.results[0]?.error).not.toContain(SECRET);
+      expect(tick.results[0]?.error).toContain(REDACTION);
+
+      const outcome = events.find((e) => e.type === "outcome");
+      expect(outcome).toBeDefined();
+      expect(JSON.stringify(outcome)).not.toContain(SECRET);
+      expect(JSON.stringify(outcome)).toContain(REDACTION);
+    }
+
+    // 3. Thrown exception during triage
+    {
+      const source = makeSource();
+      const events: RunEvent[] = [];
+      const deps = makeDeps({
+        source,
+        agent: {
+          run: vi.fn(async () => {
+            throw new Error(`boom with ${SECRET}`);
+          }),
+        },
+        events: { emit: async (e) => void events.push(e) },
+        secrets: [SECRET],
+      });
+
+      const tick = await triageTick(deps, makeConfig());
+
+      expect(tick.results[0]?.error).not.toContain(SECRET);
+      expect(tick.results[0]?.error).toContain(REDACTION);
+      const outcome = events.find((e) => e.type === "outcome");
+      expect(outcome).toBeDefined();
+      expect(JSON.stringify(outcome)).not.toContain(SECRET);
+      expect(JSON.stringify(outcome)).toContain(REDACTION);
+    }
+
+    // 4. Split plan with secret in reason, title, and description
+    {
+      const source = makeSource();
+      const planJson = JSON.stringify({
+        status: "split",
+        reason: `split note with ${SECRET}`,
+        subIssues: [
+          {
+            title: `Fix leak of ${SECRET}`,
+            description: `Details containing ${SECRET}`,
+          },
+        ],
+      });
+      const deps = makeDeps({
+        source,
+        backend: makeBackend(planJson),
+        secrets: [SECRET],
+      });
+
+      await triageTick(deps, makeConfig());
+
+      const createCall = (source.createSubIssue as ReturnType<typeof vi.fn>).mock.calls[0];
+      expect(createCall?.[1]?.title).not.toContain(SECRET);
+      expect(createCall?.[1]?.title).toContain(REDACTION);
+      expect(createCall?.[1]?.description).not.toContain(SECRET);
+      expect(createCall?.[1]?.description).toContain(REDACTION);
+
+      const commentCall = (source.comment as ReturnType<typeof vi.fn>).mock.calls[0];
+      expect(commentCall?.[1]).not.toContain(SECRET);
+      expect(commentCall?.[1]).toContain(REDACTION);
+    }
   });
 });

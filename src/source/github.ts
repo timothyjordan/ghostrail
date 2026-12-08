@@ -32,6 +32,8 @@ export interface GitHubIssuesSourceOptions {
   /** Optional pre-resolved viewer login (skips `gh api user`). */
   viewerLogin?: string;
   maxItems?: number;
+  /** Optional warning sink (defaults to stderr). */
+  onWarn?: (message: string) => void;
 }
 
 interface ResolvedOptions {
@@ -40,6 +42,13 @@ interface ResolvedOptions {
   inProgressLabel?: string;
   humanAssignee?: string;
   maxItems: number;
+}
+
+const ISSUES_PER_PAGE = 100;
+const MAX_ISSUE_PAGES = 10;
+
+function defaultWarn(message: string): void {
+  process.stderr.write(`[warn] ${message}\n`);
 }
 
 /** Format a GitHub issue number as a ghostrail work item id (e.g. `42` -> `"GH-42"`). */
@@ -109,6 +118,31 @@ export function ghIssueListArgs(eligible: EligibleFilter, maxItems: number): str
   return args;
 }
 
+/** Build the `gh api` endpoint path and query string for listing issues. */
+export function ghIssuesApiEndpoint(
+  repoPath: string,
+  eligible: EligibleFilter,
+  page: number,
+  perPage: number = ISSUES_PER_PAGE,
+  resolvedAssignee?: string,
+): string {
+  const params = new URLSearchParams();
+  params.set("state", normalizeIssueState(eligible.state));
+  params.set("per_page", String(perPage));
+  params.set("page", String(page));
+  if (eligible.labels.length > 0) {
+    params.set("labels", eligible.labels.join(","));
+  }
+  if (eligible.assignee === "unassigned" || eligible.assignee === "none") {
+    params.set("assignee", "none");
+  } else if (resolvedAssignee !== undefined) {
+    params.set("assignee", resolvedAssignee);
+  } else if (eligible.assignee !== undefined) {
+    params.set("assignee", eligible.assignee);
+  }
+  return `repos/${repoPath}/issues?${params.toString()}`;
+}
+
 function extractLogins(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const logins: string[] = [];
@@ -124,11 +158,71 @@ function extractLabelNames(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const names: string[] = [];
   for (const entry of raw) {
+    if (typeof entry === "string") {
+      if (entry.length > 0) names.push(entry);
+      continue;
+    }
     if (entry === null || typeof entry !== "object") continue;
     const name = (entry as { name?: unknown }).name;
     if (typeof name === "string" && name.length > 0) names.push(name);
   }
   return names;
+}
+
+function parseGitHubApiIssuesPage(stdout: string): { rawCount: number; issues: GitHubIssueNode[] } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return { rawCount: 0, issues: [] };
+  }
+  if (!Array.isArray(parsed)) return { rawCount: 0, issues: [] };
+  const issues: GitHubIssueNode[] = [];
+  for (const row of parsed) {
+    if (row === null || typeof row !== "object") continue;
+    const record = row as Record<string, unknown>;
+    // GitHub's REST /issues endpoint includes pull requests; skip them.
+    if (record.pull_request !== undefined && record.pull_request !== null) continue;
+    const { number, title, body } = record;
+    if (
+      typeof number !== "number" ||
+      !Number.isSafeInteger(number) ||
+      number <= 0 ||
+      typeof title !== "string"
+    ) {
+      continue;
+    }
+    const url =
+      typeof record.html_url === "string" && record.html_url.length > 0
+        ? record.html_url
+        : typeof record.url === "string" && record.url.length > 0
+          ? record.url
+          : undefined;
+    const trimmedBody = typeof body === "string" ? body.trim() : "";
+    const rawAssociation =
+      typeof record.author_association === "string"
+        ? record.author_association
+        : typeof record.authorAssociation === "string"
+          ? record.authorAssociation
+          : undefined;
+    const authorAssociation =
+      rawAssociation !== undefined && rawAssociation.length > 0 ? rawAssociation : undefined;
+    const assignees = extractLogins(record.assignees);
+    if (assignees.length === 0 && record.assignee !== null && typeof record.assignee === "object") {
+      const single = (record.assignee as { login?: unknown }).login;
+      if (typeof single === "string" && single.length > 0) assignees.push(single);
+    }
+    issues.push({
+      number,
+      title,
+      ...(url === undefined ? {} : { url }),
+      ...(trimmedBody.length > 0 ? { body: trimmedBody } : {}),
+      assignees,
+      labels: extractLabelNames(record.labels),
+      ...(authorAssociation === undefined ? {} : { authorAssociation }),
+    });
+  }
+  return { rawCount: parsed.length, issues };
 }
 
 /** Parse `gh issue list --json number,title,url,body,assignees,labels` output. */
@@ -246,6 +340,7 @@ export function parseViewerLogin(stdout: string): string | undefined {
 export class GitHubIssuesSource implements Source {
   private readonly run: GhRunner;
   private readonly opts: ResolvedOptions;
+  private readonly onWarn: (message: string) => void;
   private viewerLogin?: string;
   private readonly priorAssigneesByIssue = new Map<number, string[]>();
 
@@ -258,30 +353,63 @@ export class GitHubIssuesSource implements Source {
       ...(opts.humanAssignee === undefined ? {} : { humanAssignee: opts.humanAssignee }),
       maxItems: opts.maxItems ?? 50,
     };
+    this.onWarn = opts.onWarn ?? defaultWarn;
     if (opts.viewerLogin !== undefined && opts.viewerLogin.length > 0) {
       this.viewerLogin = opts.viewerLogin;
     }
   }
 
   async listEligible(): Promise<WorkItem[]> {
-    const result = await this.execRepo(ghIssueListArgs(this.opts.eligible, this.opts.maxItems));
-    const issues = parseGitHubIssues(result.stdout);
-    const filtered =
-      this.opts.eligible.assignee === "unassigned"
-        ? issues.filter((issue) => issue.assignees.length === 0)
-        : issues;
+    if (this.opts.maxItems <= 0) return [];
+    const repoPath = this.opts.repo ?? "{owner}/{repo}";
+    const resolvedAssignee =
+      this.opts.eligible.assignee === "me" ? await this.ensureViewer() : undefined;
+    const requireUnassigned =
+      this.opts.eligible.assignee === "unassigned" || this.opts.eligible.assignee === "none";
+
     const trusted: GitHubIssueNode[] = [];
-    for (const issue of filtered) {
-      const association =
-        issue.authorAssociation ?? (await this.fetchIssueAuthorAssociation(issue.number));
-      if (
-        association === undefined ||
-        !TRUSTED_GITHUB_ASSOCIATIONS.has(association.toUpperCase())
-      ) {
-        continue;
+    let skippedUntrusted = 0;
+
+    for (let page = 1; page <= MAX_ISSUE_PAGES; page += 1) {
+      const endpoint = ghIssuesApiEndpoint(
+        repoPath,
+        this.opts.eligible,
+        page,
+        ISSUES_PER_PAGE,
+        resolvedAssignee,
+      );
+      const result = await this.execRaw(["api", endpoint]);
+      const { rawCount, issues } = parseGitHubApiIssuesPage(result.stdout);
+
+      for (const issue of issues) {
+        if (requireUnassigned && issue.assignees.length > 0) {
+          continue;
+        }
+        if (
+          issue.authorAssociation === undefined ||
+          !TRUSTED_GITHUB_ASSOCIATIONS.has(issue.authorAssociation.toUpperCase())
+        ) {
+          skippedUntrusted += 1;
+          continue;
+        }
+        trusted.push(issue);
+        if (trusted.length >= this.opts.maxItems) {
+          break;
+        }
       }
-      trusted.push(issue);
+
+      if (trusted.length >= this.opts.maxItems || rawCount < ISSUES_PER_PAGE) {
+        break;
+      }
     }
+
+    if (skippedUntrusted > 0) {
+      const noun = skippedUntrusted === 1 ? "issue" : "issues";
+      this.onWarn(
+        `GitHub Issues: skipped ${skippedUntrusted} eligible ${noun} with untrusted author_association`,
+      );
+    }
+
     return trusted.map((issue) => ({
       id: formatIssueId(issue.number),
       title: issue.title,
@@ -399,22 +527,6 @@ export class GitHubIssuesSource implements Source {
     }
     this.viewerLogin = login;
     return login;
-  }
-
-  private async fetchIssueAuthorAssociation(issueNumber: number): Promise<string | undefined> {
-    const repoPath = this.opts.repo ?? "{owner}/{repo}";
-    try {
-      const result = await this.execRaw([
-        "api",
-        `repos/${repoPath}/issues/${issueNumber}`,
-        "--jq",
-        ".author_association",
-      ]);
-      const association = result.stdout.trim();
-      return association.length > 0 ? association : undefined;
-    } catch {
-      return undefined;
-    }
   }
 
   private async viewIssueOwnership(issueNumber: number): Promise<GitHubIssueOwnership> {

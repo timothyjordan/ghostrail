@@ -7,6 +7,7 @@ import {
   GitHubIssuesSource,
   formatIssueId,
   ghIssueListArgs,
+  ghIssuesApiEndpoint,
   normalizeIssueState,
   parseGitHubComments,
   parseGitHubIssues,
@@ -18,6 +19,7 @@ import {
 interface FakeGhOptions {
   viewer?: string;
   listPayload?: unknown;
+  listPages?: Record<number, unknown[]>;
   ownershipByNumber?: Record<
     number,
     {
@@ -30,7 +32,6 @@ interface FakeGhOptions {
     number,
     Array<{ author?: { login?: string } | null; body: string; createdAt: string }>
   >;
-  authorAssociationByNumber?: Record<number, string>;
   failOn?: (args: readonly string[]) => string | undefined;
 }
 
@@ -55,11 +56,15 @@ function makeFakeGh(opts: FakeGhOptions = {}): {
     }
 
     if (argv[0] === "api" && typeof argv[1] === "string") {
-      const issueMatch = /^repos\/.+\/issues\/(\d+)$/.exec(argv[1]);
-      if (issueMatch?.[1] !== undefined) {
-        const issueNumber = Number(issueMatch[1]);
-        const association = opts.authorAssociationByNumber?.[issueNumber] ?? "OWNER";
-        return { exitCode: 0, stdout: `${association}\n`, stderr: "" };
+      const issuesListMatch = /^repos\/.+\/issues(?:\?(.*))?$/.exec(argv[1]);
+      if (issuesListMatch !== null) {
+        const params = new URLSearchParams(issuesListMatch[1] ?? "");
+        const page = Number(params.get("page") ?? "1");
+        if (opts.listPages !== undefined) {
+          return { exitCode: 0, stdout: JSON.stringify(opts.listPages[page] ?? []), stderr: "" };
+        }
+        const payload = page === 1 ? (opts.listPayload ?? []) : [];
+        return { exitCode: 0, stdout: JSON.stringify(payload), stderr: "" };
       }
     }
 
@@ -318,34 +323,68 @@ describe("GitHub Issues pure helpers", () => {
     expect(parseViewerLogin("   ")).toBeUndefined();
     expect(parseViewerLogin("{bad")).toBeUndefined();
   });
+
+  it("builds gh api issues endpoints for state, labels, page, and assignee modes", () => {
+    expect(
+      ghIssuesApiEndpoint("o/r", { labels: ["factory", "bug"], assignee: "unassigned" }, 1, 100),
+    ).toBe("repos/o/r/issues?state=open&per_page=100&page=1&labels=factory%2Cbug&assignee=none");
+
+    expect(
+      ghIssuesApiEndpoint(
+        "{owner}/{repo}",
+        { state: "closed", labels: [], assignee: "me" },
+        2,
+        100,
+        "factory-bot",
+      ),
+    ).toBe("repos/{owner}/{repo}/issues?state=closed&per_page=100&page=2&assignee=factory-bot");
+
+    expect(ghIssuesApiEndpoint("o/r", { labels: ["auto"], assignee: "octocat" }, 1, 100)).toBe(
+      "repos/o/r/issues?state=open&per_page=100&page=1&labels=auto&assignee=octocat",
+    );
+  });
 });
 
 describe("GitHubIssuesSource.listEligible", () => {
-  it("lists eligible issues mapped to WorkItem[] and scopes with --repo", async () => {
+  it("lists eligible issues mapped to WorkItem[] via gh api and scopes to repo", async () => {
     const fake = makeFakeGh({
       listPayload: [
         {
           number: 42,
           title: "Add dark mode",
-          url: "https://github.com/o/r/issues/42",
+          html_url: "https://github.com/o/r/issues/42",
+          url: "https://api.github.com/repos/o/r/issues/42",
           body: "Please add dark mode.",
           assignees: [],
           labels: [{ name: "factory" }],
+          author_association: "OWNER",
         },
         {
           number: 43,
           title: "No body issue",
-          url: "https://github.com/o/r/issues/43",
+          html_url: "https://github.com/o/r/issues/43",
           body: "   ",
           assignees: [],
           labels: [{ name: "factory" }],
+          author_association: "MEMBER",
+        },
+        {
+          number: 44,
+          title: "Open pull request",
+          html_url: "https://github.com/o/r/pull/44",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          author_association: "OWNER",
+          pull_request: { url: "https://api.github.com/repos/o/r/pulls/44" },
         },
       ],
     });
+    const warnings: string[] = [];
     const source = new GitHubIssuesSource(fake.runner, {
       repo: "o/r",
       eligible: { labels: ["factory"], assignee: "unassigned" },
       maxItems: 5,
+      onWarn: (message) => warnings.push(message),
     });
 
     const items = await source.listEligible();
@@ -363,53 +402,187 @@ describe("GitHubIssuesSource.listEligible", () => {
         url: "https://github.com/o/r/issues/43",
       },
     ]);
-    expect(fake.calls).toHaveLength(3);
-    expect(fake.calls[0]).toContain("--repo");
-    expect(fake.calls[0]).toContain("o/r");
-    expect(fake.calls[0]).toContain("--label");
-    expect(fake.calls[0]).toContain("factory");
-    expect(fake.calls[0]).toContain("no:assignee");
-    expect(fake.calls[1]).toEqual(["api", "repos/o/r/issues/42", "--jq", ".author_association"]);
-    expect(fake.calls[2]).toEqual(["api", "repos/o/r/issues/43", "--jq", ".author_association"]);
+    expect(warnings).toEqual([]);
+    expect(fake.calls).toEqual([
+      ["api", "repos/o/r/issues?state=open&per_page=100&page=1&labels=factory&assignee=none"],
+    ]);
   });
 
   it("defensively filters out assigned issues when assignee is unassigned", async () => {
     const fake = makeFakeGh({
       listPayload: [
-        { number: 1, title: "Open", assignees: [] },
-        { number: 2, title: "Already taken", assignees: [{ login: "someone" }] },
+        { number: 1, title: "Open", assignees: [], author_association: "OWNER" },
+        {
+          number: 2,
+          title: "Already taken",
+          assignees: [{ login: "someone" }],
+          author_association: "OWNER",
+        },
       ],
     });
     const source = new GitHubIssuesSource(fake.runner, {
       eligible: { labels: ["factory"], assignee: "unassigned" },
+      onWarn: () => {},
     });
 
     const items = await source.listEligible();
     expect(items).toEqual([{ id: "GH-1", title: "Open" }]);
   });
 
-  it("verifies author_association via gh api and fails closed for untrusted or failed lookups", async () => {
+  it("does not starve older trusted issues when newest maxItems issues are from untrusted authors", async () => {
     const fake = makeFakeGh({
       listPayload: [
-        { number: 101, title: "Owner issue", assignees: [], labels: [{ name: "factory" }] },
-        { number: 102, title: "Collaborator issue", assignees: [], labels: [{ name: "factory" }] },
-        { number: 103, title: "Outside author", assignees: [], labels: [{ name: "factory" }] },
-        { number: 104, title: "First timer", assignees: [], labels: [{ name: "factory" }] },
-        { number: 105, title: "Lookup failure", assignees: [], labels: [{ name: "factory" }] },
-        { number: 106, title: "Empty lookup", assignees: [], labels: [{ name: "factory" }] },
+        {
+          number: 204,
+          title: "External spam 1",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          author_association: "NONE",
+        },
+        {
+          number: 203,
+          title: "External spam 2",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          author_association: "NONE",
+        },
+        {
+          number: 202,
+          title: "External spam 3",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          author_association: "NONE",
+        },
+        {
+          number: 201,
+          title: "Trusted older issue",
+          html_url: "https://github.com/o/r/issues/201",
+          body: "Fix the real bug.",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          author_association: "MEMBER",
+        },
       ],
-      authorAssociationByNumber: {
-        101: "OWNER",
-        102: "COLLABORATOR",
-        103: "NONE",
-        104: "FIRST_TIME_CONTRIBUTOR",
-        106: "",
-      },
-      failOn: (args) =>
-        args[0] === "api" && args[1]?.endsWith("/issues/105") ? "HTTP 403 rate limit" : undefined,
     });
+    const warnings: string[] = [];
+    const source = new GitHubIssuesSource(fake.runner, {
+      repo: "o/r",
+      eligible: { labels: ["factory"], assignee: "unassigned" },
+      maxItems: 3,
+      onWarn: (message) => warnings.push(message),
+    });
+
+    const items = await source.listEligible();
+
+    expect(items).toEqual([
+      {
+        id: "GH-201",
+        title: "Trusted older issue",
+        url: "https://github.com/o/r/issues/201",
+        description: "Fix the real bug.",
+      },
+    ]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("3");
+    expect(warnings[0]).toMatch(/untrusted author_association/i);
+  });
+
+  it("paginates across pages until maxItems trusted issues are collected", async () => {
+    const page1 = Array.from({ length: 100 }, (_, index) => ({
+      number: 1000 - index,
+      title: `Untrusted #${1000 - index}`,
+      assignees: [],
+      labels: [{ name: "factory" }],
+      author_association: "CONTRIBUTOR",
+    }));
+    const page2 = [
+      {
+        number: 500,
+        title: "Trusted on page 2",
+        assignees: [],
+        labels: [{ name: "factory" }],
+        author_association: "COLLABORATOR",
+      },
+      {
+        number: 499,
+        title: "Second trusted on page 2",
+        assignees: [],
+        labels: [{ name: "factory" }],
+        author_association: "OWNER",
+      },
+    ];
+    const fake = makeFakeGh({
+      listPages: { 1: page1, 2: page2 },
+    });
+    const warnings: string[] = [];
+    const source = new GitHubIssuesSource(fake.runner, {
+      repo: "o/r",
+      eligible: { labels: ["factory"] },
+      maxItems: 1,
+      onWarn: (message) => warnings.push(message),
+    });
+
+    const items = await source.listEligible();
+
+    expect(items).toEqual([{ id: "GH-500", title: "Trusted on page 2" }]);
+    expect(fake.calls).toEqual([
+      ["api", "repos/o/r/issues?state=open&per_page=100&page=1&labels=factory"],
+      ["api", "repos/o/r/issues?state=open&per_page=100&page=2&labels=factory"],
+    ]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("100");
+  });
+
+  it("fails closed for untrusted, missing, or empty author_association and logs skipped count", async () => {
+    const fake = makeFakeGh({
+      listPayload: [
+        {
+          number: 101,
+          title: "Owner issue",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          author_association: "OWNER",
+        },
+        {
+          number: 102,
+          title: "Collaborator issue",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          author_association: "COLLABORATOR",
+        },
+        {
+          number: 103,
+          title: "Outside author",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          author_association: "NONE",
+        },
+        {
+          number: 104,
+          title: "First timer",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          author_association: "FIRST_TIME_CONTRIBUTOR",
+        },
+        {
+          number: 105,
+          title: "Missing association",
+          assignees: [],
+          labels: [{ name: "factory" }],
+        },
+        {
+          number: 106,
+          title: "Empty association",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          author_association: "",
+        },
+      ],
+    });
+    const warnings: string[] = [];
     const source = new GitHubIssuesSource(fake.runner, {
       eligible: { labels: ["factory"], assignee: "unassigned" },
+      onWarn: (message) => warnings.push(message),
     });
 
     const items = await source.listEligible();
@@ -418,30 +591,48 @@ describe("GitHubIssuesSource.listEligible", () => {
       { id: "GH-101", title: "Owner issue" },
       { id: "GH-102", title: "Collaborator issue" },
     ]);
-    expect(fake.calls[0]).toEqual(
-      ghIssueListArgs({ labels: ["factory"], assignee: "unassigned" }, 50),
-    );
-    expect(fake.calls[1]).toEqual([
-      "api",
-      "repos/{owner}/{repo}/issues/101",
-      "--jq",
-      ".author_association",
+    expect(fake.calls).toEqual([
+      [
+        "api",
+        "repos/{owner}/{repo}/issues?state=open&per_page=100&page=1&labels=factory&assignee=none",
+      ],
     ]);
-    expect(fake.calls[3]).toEqual([
-      "api",
-      "repos/{owner}/{repo}/issues/103",
-      "--jq",
-      ".author_association",
-    ]);
-    expect(fake.calls[5]).toEqual([
-      "api",
-      "repos/{owner}/{repo}/issues/105",
-      "--jq",
-      ".author_association",
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("4");
+  });
+
+  it("resolves viewer login for assignee=me when listing via gh api", async () => {
+    const fake = makeFakeGh({
+      viewer: "factory-bot",
+      listPayload: [
+        {
+          number: 7,
+          title: "Assigned to bot",
+          assignees: [{ login: "factory-bot" }],
+          labels: [{ name: "factory" }],
+          author_association: "MEMBER",
+        },
+      ],
+    });
+    const source = new GitHubIssuesSource(fake.runner, {
+      repo: "o/r",
+      eligible: { labels: ["factory"], assignee: "me" },
+      onWarn: () => {},
+    });
+
+    const items = await source.listEligible();
+
+    expect(items).toEqual([{ id: "GH-7", title: "Assigned to bot" }]);
+    expect(fake.calls).toEqual([
+      ["api", "user", "--jq", ".login"],
+      [
+        "api",
+        "repos/o/r/issues?state=open&per_page=100&page=1&labels=factory&assignee=factory-bot",
+      ],
     ]);
   });
 
-  it("omits --repo when no repo is configured and throws on gh failure", async () => {
+  it("uses {owner}/{repo} when no repo is configured and throws on gh failure", async () => {
     const fake = makeFakeGh({
       failOn: () => "auth required",
     });
@@ -450,7 +641,10 @@ describe("GitHubIssuesSource.listEligible", () => {
     });
 
     await expect(source.listEligible()).rejects.toThrow(/auth required/);
-    expect(fake.calls[0]).not.toContain("--repo");
+    expect(fake.calls[0]).toEqual([
+      "api",
+      "repos/{owner}/{repo}/issues?state=open&per_page=100&page=1",
+    ]);
   });
 });
 

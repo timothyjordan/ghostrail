@@ -16,6 +16,7 @@ import {
   renderConflictInstruction,
   respondTick,
 } from "../../src/respond/index.js";
+import { REDACTION } from "../../src/secrets/redact.js";
 import { type RunEvent, type RunRow, emptyRow } from "../../src/store/index.js";
 
 const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false };
@@ -564,5 +565,133 @@ describe("the merge pass provisions with the configured image", () => {
 
     expect(provisions).toHaveLength(1);
     expect(provisions[0]).toMatchObject({ image: "factory:local", mode: "attach" });
+  });
+});
+
+describe("the merge pass redacts secrets from comments, results, and events", () => {
+  const SECRET = "ghp_superSecretMergeToken987654";
+
+  function conflictBackend() {
+    return fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT");
+      if (cmd[0] === "git" && cmd[1] === "diff") return { ...ok, stdout: "src/app.ts\n" };
+      return ok;
+    });
+  }
+
+  it("redacts secrets from blocked agent questions in PR comment, summary, and outcome event", async () => {
+    const { host, posted } = fakeHost([trigger()], [PR]);
+    const { backend } = conflictBackend();
+    const { deps: d, events } = depsWithEvents(host, backend, {
+      status: "blocked",
+      questions: `Need token ${SECRET} to decide`,
+    });
+
+    const results = await respondTick({ ...d, secrets: [SECRET] }, config);
+
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body).not.toContain(SECRET);
+    expect(posted[0]?.body).toContain(REDACTION);
+    expect(results[0]?.summary).not.toContain(SECRET);
+    expect(results[0]?.summary).toContain(REDACTION);
+
+    const outcome = events.find((e) => e.type === "outcome");
+    expect(outcome).toBeDefined();
+    expect(JSON.stringify(outcome)).not.toContain(SECRET);
+    expect(JSON.stringify(outcome)).toContain(REDACTION);
+  });
+
+  it("redacts secrets from failed agent error in PR comment, summary, and outcome event", async () => {
+    const { host, posted } = fakeHost([trigger()], [PR]);
+    const { backend } = conflictBackend();
+    const { deps: d, events } = depsWithEvents(host, backend, {
+      status: "failed",
+      error: `auth failed with ${SECRET}`,
+    });
+
+    const results = await respondTick({ ...d, secrets: [SECRET] }, config);
+
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body).not.toContain(SECRET);
+    expect(posted[0]?.body).toContain(REDACTION);
+    expect(results[0]?.summary).not.toContain(SECRET);
+    expect(results[0]?.summary).toContain(REDACTION);
+
+    const outcome = events.find((e) => e.type === "outcome");
+    expect(outcome).toBeDefined();
+    expect(JSON.stringify(outcome)).not.toContain(SECRET);
+    expect(JSON.stringify(outcome)).toContain(REDACTION);
+  });
+
+  it("redacts secrets from noop agent reason in PR comment, summary, and outcome event", async () => {
+    const { host, posted } = fakeHost([trigger()], [PR]);
+    const { backend } = conflictBackend();
+    const { deps: d, events } = depsWithEvents(host, backend, {
+      status: "noop",
+      reason: `skipped because ${SECRET} was missing`,
+    });
+
+    const results = await respondTick({ ...d, secrets: [SECRET] }, config);
+
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body).not.toContain(SECRET);
+    expect(posted[0]?.body).toContain(REDACTION);
+    expect(results[0]?.summary).not.toContain(SECRET);
+    expect(results[0]?.summary).toContain(REDACTION);
+
+    const outcome = events.find((e) => e.type === "outcome");
+    expect(outcome).toBeDefined();
+    expect(JSON.stringify(outcome)).not.toContain(SECRET);
+    expect(JSON.stringify(outcome)).toContain(REDACTION);
+  });
+
+  it("redacts secrets from mergePr errors in PR comment, summary, and outcome event", async () => {
+    const { host, posted } = fakeHost([trigger()], [PR], {
+      mergeError: `API rejected bearer ${SECRET}`,
+    });
+    const { backend } = fakeBackend((cmd) =>
+      cmd[0] === "git" && cmd[1] === "rev-parse" ? { ...ok, stdout: "abc123" } : ok,
+    );
+    const { deps: d, events } = depsWithEvents(host, backend, { status: "noop" });
+
+    const results = await respondTick({ ...d, secrets: [SECRET] }, config);
+
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body).not.toContain(SECRET);
+    expect(posted[0]?.body).toContain(REDACTION);
+    expect(results[0]?.summary).not.toContain(SECRET);
+    expect(results[0]?.summary).toContain(REDACTION);
+
+    const outcome = events.find((e) => e.type === "outcome");
+    expect(outcome).toBeDefined();
+    expect(JSON.stringify(outcome)).not.toContain(SECRET);
+    expect(JSON.stringify(outcome)).toContain(REDACTION);
+  });
+
+  it("redacts secrets from git push failures in summary and outcome event", async () => {
+    const { host } = fakeHost([trigger()], [PR]);
+    let revParseCount = 0;
+    const { backend } = fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "rev-parse") {
+        revParseCount += 1;
+        return { ...ok, stdout: revParseCount === 1 ? "aaa111" : "bbb222" };
+      }
+      if (cmd[0] === "git" && cmd[1] === "push") {
+        return fail("", `fatal: https://x-access-token:${SECRET}@github.com/org/repo.git failed`);
+      }
+      return ok;
+    });
+    const { deps: d, events } = depsWithEvents(host, backend, { status: "noop" });
+
+    const results = await respondTick({ ...d, secrets: [SECRET] }, config);
+
+    expect(results[0]?.state).toBe("failed");
+    expect(results[0]?.summary).not.toContain(SECRET);
+    expect(results[0]?.summary).toContain(REDACTION);
+
+    const outcome = events.find((e) => e.type === "outcome");
+    expect(outcome).toBeDefined();
+    expect(JSON.stringify(outcome)).not.toContain(SECRET);
+    expect(JSON.stringify(outcome)).toContain(REDACTION);
   });
 });

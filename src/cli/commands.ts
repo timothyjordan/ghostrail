@@ -930,6 +930,7 @@ export async function cmdTriage(
     ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
     ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
     logger: makeLogger(streams, secrets),
+    secrets,
   });
 
   const result = await triageTick(deps, config);
