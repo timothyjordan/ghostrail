@@ -11,6 +11,7 @@ export interface GitHubIssueNode {
   body?: string;
   assignees: string[];
   labels: string[];
+  authorAssociation?: string;
 }
 
 /** Issue ownership metadata returned by `gh issue view --json author,assignees,labels`. */
@@ -154,6 +155,10 @@ export function parseGitHubIssues(stdout: string): GitHubIssueNode[] {
       continue;
     }
     const trimmedBody = typeof body === "string" ? body.trim() : "";
+    const authorAssociation =
+      typeof record.authorAssociation === "string" && record.authorAssociation.length > 0
+        ? record.authorAssociation
+        : undefined;
     issues.push({
       number,
       title,
@@ -161,6 +166,7 @@ export function parseGitHubIssues(stdout: string): GitHubIssueNode[] {
       ...(trimmedBody.length > 0 ? { body: trimmedBody } : {}),
       assignees: extractLogins(record.assignees),
       labels: extractLabelNames(record.labels),
+      ...(authorAssociation === undefined ? {} : { authorAssociation }),
     });
   }
   return issues;
@@ -264,7 +270,19 @@ export class GitHubIssuesSource implements Source {
       this.opts.eligible.assignee === "unassigned"
         ? issues.filter((issue) => issue.assignees.length === 0)
         : issues;
-    return filtered.map((issue) => ({
+    const trusted: GitHubIssueNode[] = [];
+    for (const issue of filtered) {
+      const association =
+        issue.authorAssociation ?? (await this.fetchIssueAuthorAssociation(issue.number));
+      if (
+        association === undefined ||
+        !TRUSTED_GITHUB_ASSOCIATIONS.has(association.toUpperCase())
+      ) {
+        continue;
+      }
+      trusted.push(issue);
+    }
+    return trusted.map((issue) => ({
       id: formatIssueId(issue.number),
       title: issue.title,
       ...(issue.url === undefined ? {} : { url: issue.url }),
@@ -381,6 +399,22 @@ export class GitHubIssuesSource implements Source {
     }
     this.viewerLogin = login;
     return login;
+  }
+
+  private async fetchIssueAuthorAssociation(issueNumber: number): Promise<string | undefined> {
+    const repoPath = this.opts.repo ?? "{owner}/{repo}";
+    try {
+      const result = await this.execRaw([
+        "api",
+        `repos/${repoPath}/issues/${issueNumber}`,
+        "--jq",
+        ".author_association",
+      ]);
+      const association = result.stdout.trim();
+      return association.length > 0 ? association : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   private async viewIssueOwnership(issueNumber: number): Promise<GitHubIssueOwnership> {

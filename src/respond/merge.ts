@@ -42,9 +42,14 @@ export function renderConflictInstruction(baseBranch: string, files: readonly st
   ].join("\n");
 }
 
+const GIT_NO_HOOKS = ["-c", "core.hooksPath=/dev/null"] as const;
+const GIT_NETWORK_ENV = ["GH_TOKEN", "GITHUB_TOKEN"] as const;
+
 /** The workspace's current commit, or undefined when git cannot report one. */
 async function headSha(backend: Backend, workspace: Workspace): Promise<string | undefined> {
-  const result = await backend.exec(workspace, ["git", "rev-parse", "HEAD"]);
+  const result = await backend.exec(workspace, ["git", ...GIT_NO_HOOKS, "rev-parse", "HEAD"], {
+    forwardEnv: false,
+  });
   if (result.exitCode !== 0) return undefined;
   const sha = result.stdout.trim();
   return sha.length > 0 ? sha : undefined;
@@ -66,26 +71,37 @@ async function mergeBaseIntoBranch(
   workspace: Workspace,
   baseBranch: string,
 ): Promise<MergeOutcome> {
-  const fetch = await backend.exec(workspace, ["git", "fetch", "origin", baseBranch]);
+  const fetch = await backend.exec(
+    workspace,
+    ["git", ...GIT_NO_HOOKS, "fetch", "origin", baseBranch],
+    { forwardEnv: GIT_NETWORK_ENV },
+  );
   if (fetch.exitCode !== 0) {
     throw new Error(
       `git fetch origin ${baseBranch} failed: ${fetch.stderr.trim() || fetch.stdout.trim()}`,
     );
   }
 
-  const before = await backend.exec(workspace, ["git", "rev-parse", "HEAD"]);
-  const merge = await backend.exec(workspace, [
-    "git",
-    "merge",
-    `origin/${baseBranch}`,
-    "--no-edit",
-  ]);
+  const before = await backend.exec(workspace, ["git", ...GIT_NO_HOOKS, "rev-parse", "HEAD"], {
+    forwardEnv: false,
+  });
+  const merge = await backend.exec(
+    workspace,
+    ["git", ...GIT_NO_HOOKS, "merge", `origin/${baseBranch}`, "--no-edit"],
+    { forwardEnv: false },
+  );
   if (merge.exitCode === 0) {
-    const after = await backend.exec(workspace, ["git", "rev-parse", "HEAD"]);
+    const after = await backend.exec(workspace, ["git", ...GIT_NO_HOOKS, "rev-parse", "HEAD"], {
+      forwardEnv: false,
+    });
     return { status: before.stdout.trim() === after.stdout.trim() ? "up-to-date" : "merged" };
   }
 
-  const unmerged = await backend.exec(workspace, ["git", "diff", "--name-only", "--diff-filter=U"]);
+  const unmerged = await backend.exec(
+    workspace,
+    ["git", ...GIT_NO_HOOKS, "diff", "--name-only", "--diff-filter=U"],
+    { forwardEnv: false },
+  );
   const files = parseUnmergedPaths(unmerged.stdout);
   if (files.length === 0) {
     throw new Error(
@@ -264,7 +280,11 @@ async function runMerge(
       return { prNumber: pr.number, state: "failed", summary: body };
     }
   } else if (merge.status === "merged") {
-    const push = await deps.backend.exec(workspace, ["git", "push", "origin", workspace.branch]);
+    const push = await deps.backend.exec(
+      workspace,
+      ["git", ...GIT_NO_HOOKS, "push", "origin", workspace.branch],
+      { forwardEnv: GIT_NETWORK_ENV },
+    );
     if (push.exitCode !== 0) {
       throw new Error(`git push failed: ${push.stderr.trim() || push.stdout.trim()}`);
     }

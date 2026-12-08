@@ -13,6 +13,9 @@ export interface PublisherOptions {
   draft?: boolean;
 }
 
+const GIT_NO_HOOKS = ["-c", "core.hooksPath=/dev/null"] as const;
+const GIT_NETWORK_ENV = ["GH_TOKEN", "GITHUB_TOKEN"] as const;
+
 /**
  * Opens the pull request for a green run and never merges. It commits the
  * agent's file changes and pushes the branch through the backend (so it works
@@ -44,12 +47,11 @@ export class GitHubPublisher implements Publisher {
   ): Promise<PullRequest> {
     const type = content.commitType ?? this.commitType;
     for (const args of gitStageAllArgs()) await this.git(workspace, args);
-    const commit = await this.backend.exec(workspace, [
-      "git",
-      "commit",
-      "-m",
-      commitMessage(item.id, item.title, type),
-    ]);
+    const commit = await this.backend.exec(
+      workspace,
+      ["git", ...GIT_NO_HOOKS, "commit", "-m", commitMessage(item.id, item.title, type)],
+      { forwardEnv: false },
+    );
     if (commit.exitCode !== 0) {
       throw new Error(
         `commit failed (no changes to commit?): ${commit.stderr.trim() || commit.stdout.trim()}`,
@@ -92,7 +94,9 @@ export class GitHubPublisher implements Publisher {
    */
   private async push(workspace: Workspace): Promise<void> {
     const args = ["push", "-u", "origin", workspace.branch];
-    const result = await this.backend.exec(workspace, ["git", ...args]);
+    const result = await this.backend.exec(workspace, ["git", ...GIT_NO_HOOKS, ...args], {
+      forwardEnv: GIT_NETWORK_ENV,
+    });
     if (result.exitCode === 0) return;
 
     const output = `${result.stderr}\n${result.stdout}`;
@@ -109,11 +113,21 @@ export class GitHubPublisher implements Publisher {
       );
     }
 
-    await this.git(workspace, ["push", "--force", "-u", "origin", workspace.branch]);
+    await this.git(
+      workspace,
+      ["push", "--force", "-u", "origin", workspace.branch],
+      GIT_NETWORK_ENV,
+    );
   }
 
-  private async git(workspace: Workspace, args: readonly string[]): Promise<void> {
-    const result = await this.backend.exec(workspace, ["git", ...args]);
+  private async git(
+    workspace: Workspace,
+    args: readonly string[],
+    forwardEnv: readonly string[] | false = false,
+  ): Promise<void> {
+    const result = await this.backend.exec(workspace, ["git", ...GIT_NO_HOOKS, ...args], {
+      forwardEnv,
+    });
     if (result.exitCode !== 0) {
       throw new Error(
         `git ${args.join(" ")} failed: ${result.stderr.trim() || result.stdout.trim()}`,

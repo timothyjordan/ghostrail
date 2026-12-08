@@ -30,6 +30,7 @@ interface FakeGhOptions {
     number,
     Array<{ author?: { login?: string } | null; body: string; createdAt: string }>
   >;
+  authorAssociationByNumber?: Record<number, string>;
   failOn?: (args: readonly string[]) => string | undefined;
 }
 
@@ -51,6 +52,15 @@ function makeFakeGh(opts: FakeGhOptions = {}): {
 
     if (argv[0] === "api" && argv[1] === "user") {
       return { exitCode: 0, stdout: `${viewer}\n`, stderr: "" };
+    }
+
+    if (argv[0] === "api" && typeof argv[1] === "string") {
+      const issueMatch = /^repos\/.+\/issues\/(\d+)$/.exec(argv[1]);
+      if (issueMatch?.[1] !== undefined) {
+        const issueNumber = Number(issueMatch[1]);
+        const association = opts.authorAssociationByNumber?.[issueNumber] ?? "OWNER";
+        return { exitCode: 0, stdout: `${association}\n`, stderr: "" };
+      }
     }
 
     if (argv[0] === "issue" && argv[1] === "list") {
@@ -353,12 +363,14 @@ describe("GitHubIssuesSource.listEligible", () => {
         url: "https://github.com/o/r/issues/43",
       },
     ]);
-    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls).toHaveLength(3);
     expect(fake.calls[0]).toContain("--repo");
     expect(fake.calls[0]).toContain("o/r");
     expect(fake.calls[0]).toContain("--label");
     expect(fake.calls[0]).toContain("factory");
     expect(fake.calls[0]).toContain("no:assignee");
+    expect(fake.calls[1]).toEqual(["api", "repos/o/r/issues/42", "--jq", ".author_association"]);
+    expect(fake.calls[2]).toEqual(["api", "repos/o/r/issues/43", "--jq", ".author_association"]);
   });
 
   it("defensively filters out assigned issues when assignee is unassigned", async () => {
@@ -374,6 +386,59 @@ describe("GitHubIssuesSource.listEligible", () => {
 
     const items = await source.listEligible();
     expect(items).toEqual([{ id: "GH-1", title: "Open" }]);
+  });
+
+  it("verifies author_association via gh api and fails closed for untrusted or failed lookups", async () => {
+    const fake = makeFakeGh({
+      listPayload: [
+        { number: 101, title: "Owner issue", assignees: [], labels: [{ name: "factory" }] },
+        { number: 102, title: "Collaborator issue", assignees: [], labels: [{ name: "factory" }] },
+        { number: 103, title: "Outside author", assignees: [], labels: [{ name: "factory" }] },
+        { number: 104, title: "First timer", assignees: [], labels: [{ name: "factory" }] },
+        { number: 105, title: "Lookup failure", assignees: [], labels: [{ name: "factory" }] },
+        { number: 106, title: "Empty lookup", assignees: [], labels: [{ name: "factory" }] },
+      ],
+      authorAssociationByNumber: {
+        101: "OWNER",
+        102: "COLLABORATOR",
+        103: "NONE",
+        104: "FIRST_TIME_CONTRIBUTOR",
+        106: "",
+      },
+      failOn: (args) =>
+        args[0] === "api" && args[1]?.endsWith("/issues/105") ? "HTTP 403 rate limit" : undefined,
+    });
+    const source = new GitHubIssuesSource(fake.runner, {
+      eligible: { labels: ["factory"], assignee: "unassigned" },
+    });
+
+    const items = await source.listEligible();
+
+    expect(items).toEqual([
+      { id: "GH-101", title: "Owner issue" },
+      { id: "GH-102", title: "Collaborator issue" },
+    ]);
+    expect(fake.calls[0]).toEqual(
+      ghIssueListArgs({ labels: ["factory"], assignee: "unassigned" }, 50),
+    );
+    expect(fake.calls[1]).toEqual([
+      "api",
+      "repos/{owner}/{repo}/issues/101",
+      "--jq",
+      ".author_association",
+    ]);
+    expect(fake.calls[3]).toEqual([
+      "api",
+      "repos/{owner}/{repo}/issues/103",
+      "--jq",
+      ".author_association",
+    ]);
+    expect(fake.calls[5]).toEqual([
+      "api",
+      "repos/{owner}/{repo}/issues/105",
+      "--jq",
+      ".author_association",
+    ]);
   });
 
   it("omits --repo when no repo is configured and throws on gh failure", async () => {

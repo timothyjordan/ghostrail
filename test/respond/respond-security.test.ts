@@ -628,13 +628,14 @@ describe("Wave 6A: respondTick maxItemsPerRun and maxCostUsdPerRun guardrails", 
     };
 
     const { backend, provision } = makeBackend((cmd) => {
-      if (cmd[0] === "git" && cmd[1] === "merge") {
+      const sub = cmd[0] === "git" && cmd[1] === "-c" ? cmd[3] : cmd[1];
+      if (cmd[0] === "git" && sub === "merge") {
         return { ...ok, exitCode: 1, stderr: "CONFLICT" };
       }
-      if (cmd[0] === "git" && cmd[1] === "diff") {
+      if (cmd[0] === "git" && sub === "diff") {
         return { ...ok, stdout: "src/app.ts\n" };
       }
-      if (cmd[0] === "git" && cmd[1] === "rev-parse") {
+      if (cmd[0] === "git" && sub === "rev-parse") {
         return { ...ok, stdout: "abc123\n" };
       }
       return ok;

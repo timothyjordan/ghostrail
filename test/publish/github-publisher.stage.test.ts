@@ -246,6 +246,26 @@ function declaredStagingCommands(): string[][] | undefined {
   });
 }
 
+/** Drop global git flags (like `-c core.hooksPath=/dev/null`) between `git` and the subcommand. */
+function stripGitGlobalFlags(command: readonly string[]): string[] {
+  if (command[0] !== "git") return [...command];
+  let i = 1;
+  while (i < command.length) {
+    const token = command[i];
+    if (token === undefined) break;
+    if (token === "-C" || token === "-c" || token === "--git-dir" || token === "--work-tree") {
+      i += 2;
+      continue;
+    }
+    if (token.startsWith("-")) {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  return ["git", ...command.slice(i)];
+}
+
 /* -------------------------------------------------------------------------- */
 /* Tests                                                                       */
 /* -------------------------------------------------------------------------- */
@@ -295,7 +315,7 @@ describe("GitHubPublisher.openPullRequest — staging", () => {
       return;
     }
     await publisher.openPullRequest(item, workspace, summary);
-    expect(stagingCommands(backend.commands)).toEqual(declared);
+    expect(stagingCommands(backend.commands).map(stripGitGlobalFlags)).toEqual(declared);
   });
 
   it("must not stage with a single `git add` carrying an `:(exclude)` pathspec", async () => {
@@ -360,7 +380,7 @@ describe("GitHubPublisher.openPullRequest — a failing staging invocation", () 
 
       expect(caught).toBeDefined();
       const message = caught instanceof Error ? caught.message : String(caught);
-      const failed = at(backend.commands, failAt);
+      const failed = stripGitGlobalFlags(at(backend.commands, failAt));
 
       // Names the failing command: every token of it shows up in the message.
       for (const token of failed) {

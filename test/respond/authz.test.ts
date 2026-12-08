@@ -50,9 +50,25 @@ const baseConfig: RespondConfig = {
   guardrails,
 };
 
+function gitSubcommand(cmd: readonly string[]): string | undefined {
+  if (cmd[0] !== "git") return cmd[1];
+  for (let i = 1; i < cmd.length; i++) {
+    const token = cmd[i];
+    if (token === undefined) break;
+    if (token === "-C" || token === "-c" || token === "--git-dir" || token === "--work-tree") {
+      i += 1;
+      continue;
+    }
+    if (token.startsWith("-")) continue;
+    return token;
+  }
+  return undefined;
+}
+
 function fakeBackend(callOrder?: string[]) {
   const exec = vi.fn(async (_ws: Workspace, cmd: readonly string[]): Promise<ExecResult> => {
-    callOrder?.push(`exec:${cmd.slice(0, 2).join(" ")}`);
+    const sub = gitSubcommand(cmd);
+    callOrder?.push(`exec:${cmd[0]}${sub === undefined ? "" : ` ${sub}`}`);
     return ok;
   });
   const teardown = vi.fn(async () => {});
@@ -376,7 +392,7 @@ describe("routeRespond local gate enforcement", () => {
     expect(gateIdx).toBeGreaterThanOrEqual(0);
     expect(commitIdx).toBeGreaterThan(gateIdx);
     expect(pushIdx).toBeGreaterThan(commitIdx);
-    expect(exec.mock.calls.some((c) => (c[1] as string[])[1] === "push")).toBe(true);
+    expect(exec.mock.calls.some((c) => gitSubcommand(c[1] as string[]) === "push")).toBe(true);
     expect(posted[0]?.body).toContain("fixed it");
   });
 
@@ -411,9 +427,9 @@ describe("routeRespond local gate enforcement", () => {
     expect(gate.run).toHaveBeenCalledOnce();
 
     // Never staged, committed, or pushed after gate failure.
-    const gitCmds = exec.mock.calls.map((c) => (c[1] as string[]).join(" "));
-    expect(gitCmds.some((c) => c.startsWith("git commit"))).toBe(false);
-    expect(gitCmds.some((c) => c.startsWith("git push"))).toBe(false);
+    const gitSubs = exec.mock.calls.map((c) => gitSubcommand(c[1] as string[]));
+    expect(gitSubs).not.toContain("commit");
+    expect(gitSubs).not.toContain("push");
 
     // Posted a marked gate-failure comment.
     expect(posted).toHaveLength(1);
@@ -443,6 +459,6 @@ describe("routeRespond local gate enforcement", () => {
 
     expect(results).toEqual([{ prNumber: PR.number, state: "responded", summary: "pushed" }]);
     expect(gate.run).not.toHaveBeenCalled();
-    expect(exec.mock.calls.some((c) => (c[1] as string[])[1] === "push")).toBe(true);
+    expect(exec.mock.calls.some((c) => gitSubcommand(c[1] as string[]) === "push")).toBe(true);
   });
 });

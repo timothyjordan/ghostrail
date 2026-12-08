@@ -1,0 +1,160 @@
+import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { writeWorkspaceFile } from "../../src/backend/fs.js";
+import { LocalWorktreeBackend } from "../../src/backend/local-worktree.js";
+import { spawnCollect } from "../../src/backend/proc.js";
+import type { ExecOptions, Workspace } from "../../src/backend/types.js";
+import type { GitHost, PrSpec } from "../../src/publish/index.js";
+import { GitHubPublisher } from "../../src/publish/index.js";
+
+async function run(command: string[]): Promise<void> {
+  const result = await spawnCollect(command);
+  if (result.exitCode !== 0) throw new Error(`${command.join(" ")}: ${result.stderr.trim()}`);
+}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function gitSubcommand(command: readonly string[]): string | undefined {
+  if (command[0] !== "git") return undefined;
+  for (let i = 1; i < command.length; i++) {
+    const token = command[i];
+    if (token === undefined) break;
+    if (token === "-C" || token === "-c" || token === "--git-dir" || token === "--work-tree") {
+      i += 1;
+      continue;
+    }
+    if (token.startsWith("-")) continue;
+    return token;
+  }
+  return undefined;
+}
+
+describe("GitHubPublisher git hooks and forwardEnv isolation", () => {
+  let bare: string;
+  let work: string;
+  let markerDir: string;
+  const backend = new LocalWorktreeBackend();
+  let workspace: Workspace;
+
+  beforeAll(async () => {
+    bare = await mkdtemp(join(tmpdir(), "ghostrail-hooks-bare-"));
+    work = await mkdtemp(join(tmpdir(), "ghostrail-hooks-work-"));
+    markerDir = await mkdtemp(join(tmpdir(), "ghostrail-hooks-markers-"));
+
+    await run(["git", "init", "-q", "--bare", "-b", "main", bare]);
+    await run(["git", "clone", "-q", bare, work]);
+    await run(["git", "-C", work, "config", "user.email", "test@ghostrail.dev"]);
+    await run(["git", "-C", work, "config", "user.name", "Ghostrail Test"]);
+    await writeFile(join(work, "BASE.txt"), "base\n", "utf8");
+    await run(["git", "-C", work, "add", "-A"]);
+    await run(["git", "-C", work, "commit", "-q", "-m", "init"]);
+    await run(["git", "-C", work, "push", "-q", "origin", "main"]);
+
+    workspace = await backend.provision({
+      repoPath: work,
+      baseBranch: "main",
+      branch: "fix/tj-hook-test",
+      clone: true,
+    });
+    await run(["git", "-C", workspace.ref, "config", "user.email", "test@ghostrail.dev"]);
+    await run(["git", "-C", workspace.ref, "config", "user.name", "Ghostrail Test"]);
+  }, 20_000);
+
+  afterAll(async () => {
+    if (workspace !== undefined) await backend.teardown(workspace);
+    await rm(bare, { recursive: true, force: true });
+    await rm(work, { recursive: true, force: true });
+    await rm(markerDir, { recursive: true, force: true });
+  });
+
+  it("commits and pushes without executing planted pre-commit or pre-push hooks and scopes forwardEnv", async () => {
+    const preCommitMarker = join(markerDir, "pre-commit-ran");
+    const prePushMarker = join(markerDir, "pre-push-ran");
+    const hooksDir = join(workspace.ref, ".git", "hooks");
+    await mkdir(hooksDir, { recursive: true });
+
+    const preCommitHook = join(hooksDir, "pre-commit");
+    const prePushHook = join(hooksDir, "pre-push");
+    await writeFile(
+      preCommitHook,
+      `#!/bin/sh\ntouch ${JSON.stringify(preCommitMarker)}\nexit 0\n`,
+      "utf8",
+    );
+    await writeFile(prePushHook, `#!/bin/sh\ntouch ${JSON.stringify(prePushMarker)}\nexit 0\n`);
+    await chmod(preCommitHook, 0o755);
+    await chmod(prePushHook, 0o755);
+
+    await writeWorkspaceFile(backend, workspace, "CHANGE.txt", "safe change\n");
+
+    const recorded: { command: readonly string[]; options: ExecOptions | undefined }[] = [];
+    const execSpy = vi.spyOn(backend, "exec").mockImplementation(async (ws, command, options) => {
+      recorded.push({ command: [...command], options });
+      return LocalWorktreeBackend.prototype.exec.call(backend, ws, command, options);
+    });
+
+    const host: GitHost = {
+      openPr: vi.fn(async (_spec: PrSpec) => ({
+        number: 11,
+        url: "https://github.com/o/r/pull/11",
+      })),
+      listOpenPrs: vi.fn(async () => []),
+      findOpenPrByBranch: vi.fn(async () => undefined),
+      listComments: vi.fn(async () => []),
+      postComment: vi.fn(async () => {}),
+      getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
+      mergePr: vi.fn(async () => {}),
+    };
+
+    try {
+      const publisher = new GitHubPublisher(backend, host, { baseBranch: "main" });
+      const pr = await publisher.openPullRequest(
+        { id: "TJ-99", title: "Ignore planted hooks", url: "http://tracker/TJ-99" },
+        workspace,
+        "Applied fix.",
+      );
+      expect(pr).toEqual({ number: 11, url: "https://github.com/o/r/pull/11" });
+    } finally {
+      execSpy.mockRestore();
+    }
+
+    // Neither planted hook executed.
+    expect(await exists(preCommitMarker)).toBe(false);
+    expect(await exists(prePushMarker)).toBe(false);
+
+    // The commit actually landed on the remote branch.
+    const show = await spawnCollect(["git", "-C", bare, "show", "fix/tj-hook-test:CHANGE.txt"]);
+    expect(show.exitCode).toBe(0);
+    expect(show.stdout).toContain("safe change");
+
+    // Verify commit and push invocations disable hooks and restrict forwardEnv.
+    const commitCall = recorded.find((c) => gitSubcommand(c.command) === "commit");
+    const pushCall = recorded.find((c) => gitSubcommand(c.command) === "push");
+    expect(commitCall).toBeDefined();
+    expect(pushCall).toBeDefined();
+
+    expect(commitCall?.command.slice(0, 3)).toEqual(["git", "-c", "core.hooksPath=/dev/null"]);
+    expect(commitCall?.options?.forwardEnv).toBe(false);
+
+    expect(pushCall?.command.slice(0, 3)).toEqual(["git", "-c", "core.hooksPath=/dev/null"]);
+    expect(pushCall?.options?.forwardEnv).toEqual(["GH_TOKEN", "GITHUB_TOKEN"]);
+
+    // Staging calls also disable hooks and forward zero host secrets.
+    const stageCalls = recorded.filter(
+      (c) => gitSubcommand(c.command) === "add" || gitSubcommand(c.command) === "reset",
+    );
+    expect(stageCalls.length).toBeGreaterThan(0);
+    for (const call of stageCalls) {
+      expect(call.command.slice(0, 3)).toEqual(["git", "-c", "core.hooksPath=/dev/null"]);
+      expect(call.options?.forwardEnv).toBe(false);
+    }
+  }, 20_000);
+});

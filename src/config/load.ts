@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path";
 import { TomlError, parse as parseToml } from "smol-toml";
+import { isSafeArtifactName } from "../global/store.js";
 import { parseDuration } from "./duration.js";
 import { type ConfigError, type Result, err, ok } from "./result.js";
 import {
@@ -39,13 +40,6 @@ import {
   type TelemetryProjectConfig,
   type TriageConfig,
 } from "./schema.js";
-
-const SAFE_ARTIFACT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-
-/** True when `value` is a safe single-segment artifact filename without `..`. */
-export function isSafeArtifactName(value: string): boolean {
-  return SAFE_ARTIFACT_NAME_RE.test(value) && !value.includes("..");
-}
 
 /**
  * True when `value` is a non-empty relative path with no NUL bytes, no leading
@@ -481,7 +475,7 @@ function validateArtifacts(ctx: Ctx, root: Record<string, unknown>): string[] {
     if (entry === undefined || !isSafeArtifactName(entry)) {
       ctx.add(
         `artifacts[${i}]`,
-        `must be a safe single-segment filename matching ${SAFE_ARTIFACT_NAME_RE} without ".."`,
+        'must be a safe single-segment filename without path separators, NUL bytes, or ".."',
       );
     } else {
       valid.push(entry);

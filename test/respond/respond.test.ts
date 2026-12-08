@@ -121,8 +121,10 @@ describe("respondTick", () => {
     expect(provisions[0]).toMatchObject({ branch: "fix/x", baseBranch: "fix/x", mode: "attach" });
     // Committed + pushed via the backend.
     const cmds = exec.mock.calls.map((c) => (c[1] as string[]).join(" "));
-    expect(cmds.some((c) => c.startsWith("git commit"))).toBe(true);
-    expect(cmds.some((c) => c.startsWith("git push origin fix/x"))).toBe(true);
+    expect(cmds.some((c) => c.startsWith("git -c core.hooksPath=/dev/null commit"))).toBe(true);
+    expect(
+      cmds.some((c) => c.startsWith("git -c core.hooksPath=/dev/null push origin fix/x")),
+    ).toBe(true);
     // Posted a summary carrying the marker.
     expect(posted[0]?.body).toContain("done tweaking");
     expect(posted[0]?.body).toContain(GHOSTRAIL_MARKER);
@@ -169,9 +171,10 @@ describe("respondTick", () => {
   it("treats a done outcome with no committable change as a noop", async () => {
     const { host, posted } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
     // git commit returns non-zero (nothing to commit); everything else succeeds.
-    const { backend } = fakeBackend((cmd) =>
-      cmd[0] === "git" && cmd[1] === "commit" ? { ...ok, exitCode: 1 } : ok,
-    );
+    const { backend } = fakeBackend((cmd) => {
+      const sub = cmd[0] === "git" && cmd[1] === "-c" ? cmd[3] : cmd[1];
+      return cmd[0] === "git" && sub === "commit" ? { ...ok, exitCode: 1 } : ok;
+    });
     const results = await respondTick(
       deps(host, backend, { status: "done", summary: "x" }),
       config,

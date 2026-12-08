@@ -1006,22 +1006,33 @@ async function routeRespond(
  * committed the same way an ordinary feedback change is: stage everything but
  * the scratch dir, then commit.
  */
+const GIT_NO_HOOKS = ["-c", "core.hooksPath=/dev/null"] as const;
+const GIT_NETWORK_ENV = ["GH_TOKEN", "GITHUB_TOKEN"] as const;
+
 export async function commitAndPush(
   backend: Backend,
   workspace: Workspace,
   message: string,
 ): Promise<boolean> {
   for (const args of gitStageAllArgs()) {
-    const staged = await backend.exec(workspace, ["git", ...args]);
+    const staged = await backend.exec(workspace, ["git", ...GIT_NO_HOOKS, ...args], {
+      forwardEnv: false,
+    });
     if (staged.exitCode !== 0) {
       throw new Error(
         `git ${args.join(" ")} failed: ${staged.stderr.trim() || staged.stdout.trim()}`,
       );
     }
   }
-  const commit = await backend.exec(workspace, ["git", "commit", "-m", message]);
+  const commit = await backend.exec(workspace, ["git", ...GIT_NO_HOOKS, "commit", "-m", message], {
+    forwardEnv: false,
+  });
   if (commit.exitCode !== 0) return false;
-  const push = await backend.exec(workspace, ["git", "push", "origin", workspace.branch]);
+  const push = await backend.exec(
+    workspace,
+    ["git", ...GIT_NO_HOOKS, "push", "origin", workspace.branch],
+    { forwardEnv: GIT_NETWORK_ENV },
+  );
   if (push.exitCode !== 0) {
     throw new Error(`git push failed: ${push.stderr.trim() || push.stdout.trim()}`);
   }

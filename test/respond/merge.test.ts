@@ -24,13 +24,34 @@ function fail(stdout = "", stderr = ""): ExecResult {
   return { exitCode: 1, stdout, stderr, durationMs: 1, timedOut: false };
 }
 
+/** Drop global git flags (like `-c core.hooksPath=/dev/null`) between `git` and the subcommand. */
+function stripGitGlobalFlags(cmd: readonly string[]): string[] {
+  if (cmd[0] !== "git") return [...cmd];
+  let i = 1;
+  while (i < cmd.length) {
+    const token = cmd[i];
+    if (token === undefined) break;
+    if (token === "-C" || token === "-c" || token === "--git-dir" || token === "--work-tree") {
+      i += 2;
+      continue;
+    }
+    if (token.startsWith("-")) {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  return ["git", ...cmd.slice(i)];
+}
+
 /** A backend whose `exec` dispatches on the git subcommand, so each test only names what it cares about. */
 function fakeBackend(execImpl?: (cmd: readonly string[]) => ExecResult) {
   const provisions: ProvisionSpec[] = [];
   const calls: string[][] = [];
   const exec = vi.fn(async (_ws: Workspace, cmd: readonly string[]): Promise<ExecResult> => {
-    calls.push([...cmd]);
-    return execImpl ? execImpl(cmd) : ok;
+    const normalized = stripGitGlobalFlags(cmd);
+    calls.push(normalized);
+    return execImpl ? execImpl(normalized) : ok;
   });
   const teardown = vi.fn(async () => {});
   const backend: Backend = {
