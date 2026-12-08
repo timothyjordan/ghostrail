@@ -134,15 +134,20 @@ The Dockerfile ships inside the npm package, so this works from an install with
 no checkout. From a repo checkout, `scripts/build-factory-image.sh` does the
 same thing and is what CI uses.
 
-Then `git push` runs from inside the container against the clone's real `origin`,
-and `gh pr create` runs on the host but targets the repo explicitly with
+Pushes run on the host from a git bundle of the workspace branch, using a fresh
+temporary bare repository and the trusted `origin` URL captured at provision
+time. `gh pr create` also runs on the host and targets the repo explicitly with
 `--repo owner/repo` (derived from `source`, or the local `origin`), so the PR
 opens even with no local checkout.
 
-No token goes in the `source` URL. The private-repo clone authenticates with a
-per-run git credential helper that reads `GH_TOKEN`/`GITHUB_TOKEN` from the
-environment, so `origin` stays a clean URL; the in-container push then uses the
-image's baked `gh` credential helper against the forwarded `GH_TOKEN`. Use a plain
+No token goes in the `source` URL, and `GH_TOKEN`/`GITHUB_TOKEN` is never
+forwarded into agent containers for pushes. Both the private-repo clone and
+HTTPS GitHub pushes in container mode authenticate on the host with a per-run
+git credential helper that reads `GH_TOKEN`/`GITHUB_TOKEN` from the host
+environment (or use ambient SSH when `origin` is an SSH URL), so `origin` stays
+a clean URL. On the `local-worktree` backend, host pushes also honor the
+operator's global git credential helper (such as `gh auth setup-git`) and global
+git config when neither `GH_TOKEN` nor `GITHUB_TOKEN` is set. Use a plain
 `https://github.com/owner/repo.git` as `source`.
 
 A composed ghostrail Claude profile (see `ghostrail claude-setup`) works on

@@ -14,7 +14,7 @@ import {
 } from "./attach.js";
 import { CLONE_TOKEN_ENV, cloneCredentialArgs } from "./git-credentials.js";
 import { spawnCollect } from "./proc.js";
-import { pushFromBundle } from "./push-bundle.js";
+import { pushFromBundle, resolveThinBundleBase } from "./push-bundle.js";
 import type {
   Backend,
   ExecOptions,
@@ -94,6 +94,10 @@ export class LocalWorktreeBackend implements Backend {
   private readonly parentDirByWorkspace = new Map<string, string>();
   /** Trusted `origin` URL captured at provision time per workspace id. */
   private readonly originUrlByWorkspace = new Map<string, string>();
+  /** Provisioned `HEAD` SHA per workspace id, used to build thin push bundles. */
+  private readonly baseShaByWorkspace = new Map<string, string>();
+  /** Local source repo `objects` directory per workspace id for thin bundle alternates. */
+  private readonly objectsDirByWorkspace = new Map<string, string>();
   private readonly env: Record<string, string | undefined>;
   private readonly onWarn: (message: string) => void;
 
@@ -157,6 +161,11 @@ export class LocalWorktreeBackend implements Backend {
       }
       this.parentDirByWorkspace.set(id, parentDir);
       this.originUrlByWorkspace.set(id, effectiveOrigin);
+      const thinBase = await resolveThinBundleBase(dir, spec.repoPath);
+      if (thinBase !== undefined) {
+        this.baseShaByWorkspace.set(id, thinBase.baseSha);
+        this.objectsDirByWorkspace.set(id, thinBase.objectsDir);
+      }
       return {
         id,
         backend: KIND,
@@ -199,6 +208,11 @@ export class LocalWorktreeBackend implements Backend {
     if (originUrl !== "") {
       this.originUrlByWorkspace.set(id, originUrl);
     }
+    const thinBase = await resolveThinBundleBase(dir, spec.repoPath);
+    if (thinBase !== undefined) {
+      this.baseShaByWorkspace.set(id, thinBase.baseSha);
+      this.objectsDirByWorkspace.set(id, thinBase.objectsDir);
+    }
     // The agent runs on this host, so the profile is already reachable in place.
     return {
       id,
@@ -239,10 +253,12 @@ export class LocalWorktreeBackend implements Backend {
       };
     }
 
+    const baseSha = this.baseShaByWorkspace.get(workspace.id);
+    const objectsDir = this.objectsDirByWorkspace.get(workspace.id);
     const hostTempDir = await mkdtemp(join(tmpdir(), "ghostrail-wt-bundle-"));
     const bundlePath = join(hostTempDir, "push.bundle");
-    try {
-      const bundle = await spawnCollect(
+    const createBundle = (refs: readonly string[]): Promise<ExecResult> =>
+      spawnCollect(
         [
           "git",
           "-C",
@@ -256,7 +272,7 @@ export class LocalWorktreeBackend implements Backend {
           "bundle",
           "create",
           bundlePath,
-          `refs/heads/${options.branch}`,
+          ...refs,
         ],
         {
           forwardEnv: false,
@@ -268,7 +284,20 @@ export class LocalWorktreeBackend implements Backend {
           },
         },
       );
-      if (bundle.exitCode !== 0) return bundle;
+
+    try {
+      const branchRef = `refs/heads/${options.branch}`;
+      let usedThinBundle = false;
+      if (baseSha !== undefined && objectsDir !== undefined) {
+        const thin = await createBundle([branchRef, `^${baseSha}`]);
+        if (thin.exitCode === 0) {
+          usedThinBundle = true;
+        }
+      }
+      if (!usedThinBundle) {
+        const full = await createBundle([branchRef]);
+        if (full.exitCode !== 0) return full;
+      }
 
       return await pushFromBundle({
         bundlePath,
@@ -276,6 +305,8 @@ export class LocalWorktreeBackend implements Backend {
         branch: options.branch,
         ...(options.force === undefined ? {} : { force: options.force }),
         env: this.env,
+        preserveOperatorGitConfig: true,
+        ...(usedThinBundle && objectsDir !== undefined ? { alternatesObjectsDir: objectsDir } : {}),
       });
     } finally {
       await rm(hostTempDir, { recursive: true, force: true });
@@ -284,6 +315,8 @@ export class LocalWorktreeBackend implements Backend {
 
   async teardown(workspace: Workspace): Promise<void> {
     this.originUrlByWorkspace.delete(workspace.id);
+    this.baseShaByWorkspace.delete(workspace.id);
+    this.objectsDirByWorkspace.delete(workspace.id);
     const repoPath = this.repoByWorkspace.get(workspace.id);
     if (repoPath !== undefined) {
       await spawnCollect(["git", "-C", repoPath, "worktree", "remove", "--force", workspace.ref]);

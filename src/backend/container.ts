@@ -23,7 +23,7 @@ import {
 } from "./docker.js";
 import { CLONE_TOKEN_ENV, cloneCredentialArgs } from "./git-credentials.js";
 import { spawnCollect } from "./proc.js";
-import { pushFromBundle } from "./push-bundle.js";
+import { pushFromBundle, resolveThinBundleBase } from "./push-bundle.js";
 import type {
   Backend,
   ExecOptions,
@@ -88,6 +88,10 @@ export class ContainerBackend implements Backend {
   private readonly onWarn: (message: string) => void;
   /** Trusted `origin` URL captured at provision time per workspace id. */
   private readonly originUrlByWorkspace = new Map<string, string>();
+  /** Provisioned `HEAD` SHA per workspace id, used to build thin push bundles. */
+  private readonly baseShaByWorkspace = new Map<string, string>();
+  /** Local source repo `objects` directory per workspace id for thin bundle alternates. */
+  private readonly objectsDirByWorkspace = new Map<string, string>();
 
   constructor(options: ContainerBackendOptions = {}) {
     this.forwardEnv = options.forwardEnv ?? [];
@@ -238,6 +242,8 @@ export class ContainerBackend implements Backend {
             });
       if (branch.exitCode !== 0) throw new Error(`git checkout failed: ${branch.stderr.trim()}`);
 
+      const thinBase = await resolveThinBundleBase(hostClone, spec.repoPath);
+
       const run = await docker(dockerRunArgs(name, image));
       if (run.exitCode !== 0) throw new Error(`docker run failed: ${run.stderr.trim()}`);
 
@@ -316,6 +322,10 @@ export class ContainerBackend implements Backend {
       }
 
       this.originUrlByWorkspace.set(id, effectiveOrigin);
+      if (thinBase !== undefined) {
+        this.baseShaByWorkspace.set(id, thinBase.baseSha);
+        this.objectsDirByWorkspace.set(id, thinBase.objectsDir);
+      }
       return {
         id,
         backend: KIND,
@@ -369,24 +379,31 @@ export class ContainerBackend implements Backend {
       };
     }
 
+    const baseSha = this.baseShaByWorkspace.get(workspace.id);
+    const objectsDir = this.objectsDirByWorkspace.get(workspace.id);
     const containerBundlePath = `/tmp/ghostrail-push-${randomUUID()}.bundle`;
     const hostTempDir = await mkdtemp(join(tmpdir(), "ghostrail-cp-bundle-"));
     const hostBundlePath = join(hostTempDir, "push.bundle");
-    try {
-      const bundle = await this.exec(
+    const createBundle = (refs: readonly string[]): Promise<ExecResult> =>
+      this.exec(
         workspace,
-        [
-          "git",
-          "-c",
-          "core.hooksPath=/dev/null",
-          "bundle",
-          "create",
-          containerBundlePath,
-          `refs/heads/${options.branch}`,
-        ],
+        ["git", "-c", "core.hooksPath=/dev/null", "bundle", "create", containerBundlePath, ...refs],
         { forwardEnv: false },
       );
-      if (bundle.exitCode !== 0) return bundle;
+
+    try {
+      const branchRef = `refs/heads/${options.branch}`;
+      let usedThinBundle = false;
+      if (baseSha !== undefined && objectsDir !== undefined) {
+        const thin = await createBundle([branchRef, `^${baseSha}`]);
+        if (thin.exitCode === 0) {
+          usedThinBundle = true;
+        }
+      }
+      if (!usedThinBundle) {
+        const full = await createBundle([branchRef]);
+        if (full.exitCode !== 0) return full;
+      }
 
       const cpOut = await docker(["cp", `${workspace.ref}:${containerBundlePath}`, hostBundlePath]);
       if (cpOut.exitCode !== 0) return cpOut;
@@ -397,6 +414,7 @@ export class ContainerBackend implements Backend {
         branch: options.branch,
         ...(options.force === undefined ? {} : { force: options.force }),
         env: this.env,
+        ...(usedThinBundle && objectsDir !== undefined ? { alternatesObjectsDir: objectsDir } : {}),
       });
     } finally {
       await this.exec(workspace, ["rm", "-f", containerBundlePath], { forwardEnv: false }).catch(
@@ -408,6 +426,8 @@ export class ContainerBackend implements Backend {
 
   async teardown(workspace: Workspace): Promise<void> {
     this.originUrlByWorkspace.delete(workspace.id);
+    this.baseShaByWorkspace.delete(workspace.id);
+    this.objectsDirByWorkspace.delete(workspace.id);
     await docker(dockerRmArgs(workspace.ref));
   }
 }

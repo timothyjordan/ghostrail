@@ -184,4 +184,89 @@ describe("GitHubPublisher git hooks and forwardEnv isolation", () => {
       expect(call.options?.forwardEnv).toBe(false);
     }
   }, 20_000);
+
+  it("preserves operator GIT_CONFIG_GLOBAL on LocalWorktreeBackend.pushBranch when GH_TOKEN is unset while still blocking repo-local credential.helper", async () => {
+    const tempRoot = await mkdtemp(join(tmpdir(), "ghostrail-global-cfg-"));
+    const realBare = join(tempRoot, "real-bare.git");
+    const sourceWork = join(tempRoot, "source-work");
+    const globalConfig = join(tempRoot, "operator.gitconfig");
+    const localHelperMarker = join(tempRoot, "local-helper-ran");
+    const aliasOrigin = "https://alias.invalid/repo.git";
+
+    const envWithoutTokens: Record<string, string | undefined> = {
+      ...process.env,
+      GH_TOKEN: undefined,
+      GITHUB_TOKEN: undefined,
+      GIT_CONFIG_GLOBAL: globalConfig,
+    };
+    const localBackend = new LocalWorktreeBackend({
+      env: envWithoutTokens,
+      onWarn: () => {},
+    });
+    let ws: Workspace | undefined;
+
+    try {
+      await run(["git", "init", "-q", "--bare", "-b", "main", realBare]);
+      await run(["git", "clone", "-q", realBare, sourceWork]);
+      await run(["git", "-C", sourceWork, "config", "user.email", "test@ghostrail.dev"]);
+      await run(["git", "-C", sourceWork, "config", "user.name", "Ghostrail Test"]);
+      await writeFile(join(sourceWork, "BASE.txt"), "base\n", "utf8");
+      await run(["git", "-C", sourceWork, "add", "-A"]);
+      await run(["git", "-C", sourceWork, "commit", "-q", "-m", "init"]);
+      await run(["git", "-C", sourceWork, "push", "-q", "origin", "main"]);
+
+      // Point sourceWork's origin at a synthetic alias URL that only works when
+      // the operator's GIT_CONFIG_GLOBAL url.<realBare>.insteadOf rewrite applies.
+      await run(["git", "-C", sourceWork, "remote", "set-url", "origin", aliasOrigin]);
+      await writeFile(
+        globalConfig,
+        `[url ${JSON.stringify(realBare)}]\n\tinsteadOf = ${aliasOrigin}\n`,
+        "utf8",
+      );
+
+      ws = await localBackend.provision({
+        repoPath: sourceWork,
+        baseBranch: "main",
+        branch: "fix/global-config-test",
+      });
+
+      await run(["git", "-C", ws.ref, "config", "user.email", "test@ghostrail.dev"]);
+      await run(["git", "-C", ws.ref, "config", "user.name", "Ghostrail Test"]);
+
+      // Plant a repo-local credential.helper in the workspace; it must never run.
+      await run([
+        "git",
+        "-C",
+        ws.ref,
+        "config",
+        "--local",
+        "credential.helper",
+        `!f(){ touch ${JSON.stringify(localHelperMarker)}; }; f`,
+      ]);
+
+      await writeWorkspaceFile(localBackend, ws, "GLOBAL_CONFIG.txt", "pushed via global cfg\n");
+      await run(["git", "-C", ws.ref, "add", "-A"]);
+      await run(["git", "-C", ws.ref, "commit", "-q", "-m", "test global config"]);
+
+      const pushed = await localBackend.pushBranch(ws, { branch: ws.branch });
+      expect(pushed.exitCode).toBe(0);
+
+      // Commit landed on realBare via the operator's GIT_CONFIG_GLOBAL rewrite.
+      const show = await spawnCollect([
+        "git",
+        "-C",
+        realBare,
+        "show",
+        "fix/global-config-test:GLOBAL_CONFIG.txt",
+      ]);
+      expect(show.exitCode).toBe(0);
+      expect(show.stdout).toContain("pushed via global cfg");
+
+      // Repo-local credential.helper never ran.
+      expect(await exists(localHelperMarker)).toBe(false);
+    } finally {
+      if (ws !== undefined) await localBackend.teardown(ws);
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  }, 20_000);
 });
