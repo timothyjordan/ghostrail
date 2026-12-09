@@ -285,6 +285,26 @@ const optionsArb = fc.record({
 /* Properties                                                           */
 /* ------------------------------------------------------------------ */
 
+/** Drop global git flags (like `-c core.hooksPath=/dev/null`) between `git` and the subcommand. */
+function stripGitGlobalFlags(command: readonly string[]): string[] {
+  if (command[0] !== "git") return [...command];
+  let i = 1;
+  while (i < command.length) {
+    const token = command[i];
+    if (token === undefined) break;
+    if (token === "-C" || token === "-c" || token === "--git-dir" || token === "--work-tree") {
+      i += 2;
+      continue;
+    }
+    if (token.startsWith("-")) {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  return ["git", ...command.slice(i)];
+}
+
 describe("GitHubPublisher (property)", () => {
   it("stages with every git invocation gitStageAllArgs() returns, in order, each prefixed with git", async () => {
     const expectedStaging = await stageArgsFromSubject();
@@ -300,7 +320,7 @@ describe("GitHubPublisher (property)", () => {
         for (const cmd of staging) expect(cmd[0]).toBe("git");
 
         if (expectedStaging) {
-          expect(staging.map((c) => c.slice(1))).toEqual(expectedStaging);
+          expect(staging.map((c) => stripGitGlobalFlags(c).slice(1))).toEqual(expectedStaging);
         }
       }),
       { seed: SEED, numRuns: 50 },
@@ -546,7 +566,7 @@ describe("GitHubPublisher (property)", () => {
           expect(failed).toBeDefined();
           if (failed === undefined) throw new Error("no git invocation was made to fail");
           // Names the failing git command...
-          expect(message.includes(failed.join(" "))).toBe(true);
+          expect(message.includes(stripGitGlobalFlags(failed).join(" "))).toBe(true);
           // ...and carries git's own output.
           expect(message.includes(marker)).toBe(true);
         },

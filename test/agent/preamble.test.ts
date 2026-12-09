@@ -80,7 +80,13 @@ describe("ClaudeCodeAgent preamble integration", () => {
       if (command[0] === "test" && command[2] === "AGENTS.md") {
         return hasAgentsMd ? ok() : fail();
       }
-      if (command[0] === "cat" && command[1] === "prompts/resolve-issue.md") {
+      const target =
+        command[0] === "cat"
+          ? command[1]
+          : command[0] === "sh" && command[1] === "-c" && command[3] === "_"
+            ? command[4]
+            : undefined;
+      if (target === "prompts/resolve-issue.md") {
         return ok("Resolve {{id}} cleanly.");
       }
       if (command[0] === "claude") {
@@ -88,7 +94,7 @@ describe("ClaudeCodeAgent preamble integration", () => {
         capturedPrompt = command[idx + 1] ?? "";
         return ok("{}");
       }
-      if (command[0] === "cat" && command[1] === RESULT_PATH) {
+      if (target === RESULT_PATH) {
         return ok('{"status":"noop","reason":"done"}');
       }
       return ok();

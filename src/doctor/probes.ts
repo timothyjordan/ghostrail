@@ -84,10 +84,10 @@ function forwardedClaudeAuth(env: Record<string, string | undefined>): Record<st
   return out;
 }
 
-/** `-e KEY=VALUE` flags for each forwarded env entry, in insertion order. */
+/** `-e KEY` flags for each forwarded env entry, in insertion order (values travel via child env). */
 function dockerEnvFlags(env: Record<string, string>): string[] {
   const flags: string[] = [];
-  for (const [key, value] of Object.entries(env)) flags.push("-e", `${key}=${value}`);
+  for (const key of Object.keys(env)) flags.push("-e", key);
   return flags;
 }
 
@@ -116,7 +116,7 @@ export function claudeProbeInvocation(options: ClaudeAuthProbeOptions): {
         options.image ?? DEFAULT_CONTAINER_IMAGE,
         ...claudeArgs,
       ],
-      execOptions: { timeoutMs },
+      execOptions: { env: forwarded, timeoutMs },
     };
   }
   return { command: claudeArgs, execOptions: { env: forwarded, timeoutMs } };
@@ -180,6 +180,7 @@ export function agentProbeInvocation(options: AgentAuthProbeOptions): {
     return {
       command: dockerArgs,
       execOptions: {
+        ...(Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
         timeoutMs,
         ...(inv.stdin === undefined ? {} : { stdin: inv.stdin }),
       },

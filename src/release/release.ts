@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, Guardrails } from "../config/schema.js";
 import type { Agent, AgentOutcome, Logger, WorkItem } from "../loop/ports.js";
+import { redactSecrets } from "../secrets/redact.js";
 import { type EventSink, emitEvent } from "../store/events.js";
 
 /**
@@ -13,6 +14,10 @@ import { type EventSink, emitEvent } from "../store/events.js";
  */
 
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
+
+function redact(text: string, secrets?: readonly string[]): string {
+  return secrets !== undefined && secrets.length > 0 ? redactSecrets(text, secrets) : text;
+}
 
 /** A release has no tracker item behind it; every run uses this fixed pair. */
 const RELEASE_ITEM: WorkItem = { id: "release", title: "cut a release" };
@@ -78,6 +83,8 @@ export interface ReleaseDeps {
   logger?: Logger;
   /** Optional run-event sink (the store). Omit to record nothing. */
   events?: EventSink;
+  /** Secret values to redact from persisted outcome and error output. */
+  secrets?: readonly string[];
   /** Where this ghostrail's state lives; the pending-request marker lives here too. */
   stateDir: string;
 }
@@ -97,18 +104,22 @@ export interface ReleaseResult {
   summary?: string;
 }
 
-function routeRelease(runId: string, outcome: AgentOutcome): ReleaseResult {
+function routeRelease(
+  runId: string,
+  outcome: AgentOutcome,
+  secrets?: readonly string[],
+): ReleaseResult {
   switch (outcome.status) {
     case "blocked":
-      return { runId, state: "blocked", summary: outcome.questions };
+      return { runId, state: "blocked", summary: redact(outcome.questions, secrets) };
     case "failed":
-      return { runId, state: "failed", summary: outcome.error };
+      return { runId, state: "failed", summary: redact(outcome.error, secrets) };
     case "noop":
       return outcome.reason === undefined
         ? { runId, state: "noop" }
-        : { runId, state: "noop", summary: outcome.reason };
+        : { runId, state: "noop", summary: redact(outcome.reason, secrets) };
     case "done":
-      return { runId, state: "released", summary: outcome.summary };
+      return { runId, state: "released", summary: redact(outcome.summary, secrets) };
   }
 }
 
@@ -162,23 +173,21 @@ async function runRelease(
       ...(outcome.costUsd === undefined ? {} : { costUsd: outcome.costUsd }),
     });
 
-    const result = routeRelease(runId, outcome);
+    const result = routeRelease(runId, outcome, deps.secrets);
+    const summary = result.summary === undefined ? undefined : redact(result.summary, deps.secrets);
     await emitEvent(deps.events, {
       type: "outcome",
       runId,
       ts: Date.now(),
       state: result.state,
-      ...(result.state === "failed" && result.summary !== undefined
-        ? { error: result.summary }
-        : {}),
-      ...(result.state !== "failed" && result.summary !== undefined
-        ? { summary: result.summary }
-        : {}),
+      ...(result.state === "failed" && summary !== undefined ? { error: summary } : {}),
+      ...(result.state !== "failed" && summary !== undefined ? { summary } : {}),
     });
     logger.info(`release: ${result.state}`);
     return result;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = redact(rawMessage, deps.secrets);
     logger.warn(`release: errored: ${message}`);
     await emitEvent(deps.events, {
       type: "outcome",

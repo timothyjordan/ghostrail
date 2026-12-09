@@ -50,8 +50,8 @@ export const PAGE_HTML = `<!doctype html>
 <table><thead><tr><th></th><th>Run</th><th>Item</th><th>State</th><th>Backend</th><th>Gate</th><th>PR</th><th>When</th></tr></thead>
 <tbody id="rows"></tbody></table>
 <script>
-const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => (
-  { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => (
+  { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
 ));
 // Every link on the board opens in a new tab. rel="noopener noreferrer" always
 // rides along with target="_blank": without it the opened page's script can
@@ -96,6 +96,7 @@ async function queueCiFix(runId, btn) {
   try {
     const res = await fetch("api/runs/" + encodeURIComponent(runId) + "/queue-ci-fix", {
       method: "POST",
+      headers: { "content-type": "application/json" },
     });
     if (!res.ok) throw new Error("queue failed");
     queuedCi.add(runId);

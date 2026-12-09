@@ -114,6 +114,16 @@ export interface RespondConfigSection {
    */
   ignoreAuthors: string[];
   /**
+   * Optional author logins explicitly allowed to trigger respond actions
+   * regardless of their GitHub `authorAssociation`.
+   */
+  allowedAuthors?: readonly string[];
+  /**
+   * Optional GitHub `authorAssociation` values allowed to trigger respond
+   * actions (defaults to OWNER, MEMBER, COLLABORATOR when omitted).
+   */
+  allowedAssociations?: readonly string[];
+  /**
    * How often `watch` runs this pass, in milliseconds. Undefined when
    * `every = "off"`, which keeps `ghostrail respond` working by hand while
    * leaving it out of the watch loop.

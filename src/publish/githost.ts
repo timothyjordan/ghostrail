@@ -76,9 +76,13 @@ export interface OpenPr {
 export interface PrComment {
   /** Login/handle of the comment's author. */
   author: string;
+  /** Immutable author identifier (e.g. email or user id from a tracker), when available. */
+  authorId?: string;
   body: string;
   /** ISO-8601 timestamp. */
   createdAt: string;
+  /** GitHub author association (e.g. "OWNER", "MEMBER", "COLLABORATOR", "NONE"), when available. */
+  authorAssociation?: string;
 }
 
 /** One CI check (a GitHub Actions run or a legacy commit status) on a PR's head commit. */

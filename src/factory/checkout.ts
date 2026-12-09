@@ -1,6 +1,7 @@
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import process from "node:process";
+import { assertNotGitOption } from "../backend/attach.js";
 import { CLONE_TOKEN_ENV, cloneCredentialArgs } from "../backend/git-credentials.js";
 import { spawnCollect } from "../backend/proc.js";
 
@@ -23,6 +24,16 @@ export const MANAGED_CHECKOUT_DIR = "checkout";
 /** Where a repo's managed clone lives, given its state directory. */
 export function managedCheckoutPath(stateDir: string): string {
   return join(stateDir, MANAGED_CHECKOUT_DIR);
+}
+
+/** Build `git clone --bare` argv with `--` terminator before positional arguments. */
+export function managedCloneArgs(
+  source: string,
+  path: string,
+  credArgs: readonly string[] = [],
+): string[] {
+  assertNotGitOption("source", source);
+  return ["git", ...credArgs, "clone", "--quiet", "--bare", "--", source, path];
 }
 
 /** Ready to use, or a reason the caller should fall back to the checkout. */
@@ -69,15 +80,18 @@ export async function ensureManagedCheckout(options: {
   env?: NodeJS.ProcessEnv;
 }): Promise<CheckoutResult> {
   const { stateDir, source, baseBranch } = options;
+  if (source.startsWith("-")) {
+    return { kind: "unavailable", reason: 'invalid source: must not start with "-"' };
+  }
+  if (baseBranch.startsWith("-")) {
+    return { kind: "unavailable", reason: 'invalid base branch: must not start with "-"' };
+  }
   const env = options.env ?? process.env;
   const path = managedCheckoutPath(stateDir);
   const cred = credentials(source, env);
 
   if (!(await isDir(path))) {
-    const clone = await spawnCollect(
-      ["git", ...cred.args, "clone", "--quiet", "--bare", source, path],
-      cred.options,
-    );
+    const clone = await spawnCollect(managedCloneArgs(source, path, cred.args), cred.options);
     if (clone.exitCode !== 0) {
       return { kind: "unavailable", reason: `clone failed: ${clone.stderr.trim()}` };
     }
@@ -95,7 +109,7 @@ export async function ensureManagedCheckout(options: {
   }
 
   const fetch = await spawnCollect(
-    ["git", "-C", path, ...cred.args, "fetch", "--quiet", "origin"],
+    ["git", "-C", path, ...cred.args, "fetch", "--quiet", "--", "origin"],
     cred.options,
   );
   if (fetch.exitCode !== 0) {

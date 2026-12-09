@@ -1,12 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { readWorkspaceFile } from "../agent/runner.js";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, GhostrailConfig } from "../config/schema.js";
 import { stageArtifacts } from "../global/stage.js";
 import type { GlobalStore } from "../global/store.js";
 import { branchName } from "../loop/branch.js";
+import { type RunBudget, createRunBudget } from "../loop/budget.js";
 import { writeCommentThread } from "../loop/comments.js";
 import { mapWithConcurrency } from "../loop/concurrency.js";
 import type { Agent, Lock, Logger, TriageSource, WorkItem } from "../loop/ports.js";
+import { redactSecrets } from "../secrets/redact.js";
 import { type EventSink, type RunEvent, TRIAGE_RUN_KIND } from "../store/events.js";
 import { type TriageResult, applyTriagePlan } from "./apply.js";
 import { parseTriagePlan } from "./plan.js";
@@ -16,6 +19,10 @@ export const TRIAGE_PLAN_PATH = ".ghostrail/triage.json";
 
 const BRANCH_PREFIX = "triage";
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
+
+function redact(text: string, secrets?: readonly string[]): string {
+  return secrets !== undefined && secrets.length > 0 ? redactSecrets(text, secrets) : text;
+}
 
 /** The result of a triage tick (one per item). */
 export interface TriageTickResult {
@@ -39,6 +46,8 @@ export interface TriageDeps {
    * dashboard like a fix-loop run does. Absent means "don't record".
    */
   events?: EventSink;
+  /** Secret values to redact from persisted events and posted tracker comments. */
+  secrets?: readonly string[];
 }
 
 /** Emit an event to the sink if present; recording never breaks a pass. */
@@ -56,14 +65,17 @@ async function recordOutcome(
   sink: EventSink | undefined,
   runId: string,
   result: TriageResult,
+  secrets?: readonly string[],
 ): Promise<void> {
-  const summary = triageSummary(result);
+  const rawSummary = triageSummary(result);
+  const summary = rawSummary === undefined ? undefined : redact(rawSummary, secrets);
+  const error = result.error === undefined ? undefined : redact(result.error, secrets);
   await emitEvent(sink, {
     type: "outcome",
     runId,
     ts: Date.now(),
     state: result.state,
-    ...(result.error === undefined ? {} : { error: result.error }),
+    ...(error === undefined ? {} : { error }),
     ...(summary === undefined ? {} : { summary }),
   });
 }
@@ -87,15 +99,6 @@ export function triageSummary(result: TriageResult): string | undefined {
   return created.length === 0
     ? `Split into ${count}.`
     : `Split into ${count}: ${created.join(", ")}.`;
-}
-
-async function readWorkspaceFile(
-  backend: Backend,
-  workspace: Workspace,
-  path: string,
-): Promise<string | undefined> {
-  const result = await backend.exec(workspace, ["cat", path]);
-  return result.exitCode === 0 ? result.stdout : undefined;
 }
 
 async function ignoreErrors(action: () => Promise<unknown>): Promise<void> {
@@ -133,9 +136,17 @@ export async function triageTick(
     const eligible = await deps.source.listEligible();
     const items = eligible.slice(0, config.guardrails.maxItemsPerRun);
     logger.info(`triage: discovered ${eligible.length} item(s), taking ${items.length}`);
-    const results = await mapWithConcurrency(items, config.guardrails.concurrency, (item) =>
-      triageItem(deps, config, triage.prompt, item, logger),
+    const budget = createRunBudget(
+      config.guardrails.maxCostUsdPerRun,
+      config.guardrails.budgetUsdPerItem,
     );
+    const results = await mapWithConcurrency(items, config.guardrails.concurrency, (item) => {
+      if (budget.exhausted()) {
+        logger.info(`${item.id}: tick budget exhausted, skipping`);
+        return Promise.resolve<TriageResult>({ itemId: item.id, state: "noop" });
+      }
+      return triageItem(deps, config, triage.prompt, item, logger, budget);
+    });
     return { lockAcquired: true, results };
   } finally {
     await deps.lock.release();
@@ -148,6 +159,7 @@ async function triageItem(
   prompt: string,
   item: WorkItem,
   logger: Logger,
+  budget: RunBudget,
 ): Promise<TriageResult> {
   let workspace: Workspace | undefined;
   const runId = randomUUID();
@@ -205,6 +217,7 @@ async function triageItem(
       guardrails: config.guardrails,
       passKind: "triage",
     });
+    budget.charge(outcome.costUsd);
     await emitEvent(deps.events, {
       type: "agent_finished",
       runId,
@@ -214,14 +227,15 @@ async function triageItem(
     });
 
     const result = await route(deps, item, workspace, outcome, logger);
-    await recordOutcome(deps.events, runId, result);
+    await recordOutcome(deps.events, runId, result, deps.secrets);
     return result;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = redact(rawMessage, deps.secrets);
     logger.warn(`${item.id}: triage errored, resetting: ${message}`);
     await ignoreErrors(() => deps.source.reset(item));
     const result: TriageResult = { itemId: item.id, state: "failed", error: message };
-    await recordOutcome(deps.events, runId, result);
+    await recordOutcome(deps.events, runId, result, deps.secrets);
     return result;
   } finally {
     if (workspace !== undefined) {
@@ -239,14 +253,16 @@ async function route(
 ): Promise<TriageResult> {
   if (outcome.status === "blocked") {
     logger.info(`${item.id}: triage blocked, handing back to a human`);
-    await deps.source.comment(item, outcome.questions ?? "Triage needs a decision.");
+    const questions = redact(outcome.questions ?? "Triage needs a decision.", deps.secrets);
+    await deps.source.comment(item, questions);
     await deps.source.reassignToHuman(item);
     return { itemId: item.id, state: "noop" };
   }
   if (outcome.status === "failed") {
-    await deps.source.comment(item, `Triage failed: ${outcome.error ?? "unknown error"}`);
+    const error = redact(outcome.error ?? "unknown error", deps.secrets);
+    await deps.source.comment(item, `Triage failed: ${error}`);
     await deps.source.reset(item);
-    return { itemId: item.id, state: "failed", error: outcome.error ?? "unknown error" };
+    return { itemId: item.id, state: "failed", error };
   }
 
   const raw = await readWorkspaceFile(deps.backend, workspace, TRIAGE_PLAN_PATH);
@@ -257,9 +273,10 @@ async function route(
   }
   const plan = parseTriagePlan(raw);
   if (plan.status === "invalid") {
-    await deps.source.comment(item, `Triage plan was invalid: ${plan.error}`);
+    const error = redact(plan.error, deps.secrets);
+    await deps.source.comment(item, `Triage plan was invalid: ${error}`);
     await deps.source.reset(item);
-    return { itemId: item.id, state: "failed", error: plan.error };
+    return { itemId: item.id, state: "failed", error };
   }
-  return applyTriagePlan(deps.source, item, plan, logger);
+  return applyTriagePlan(deps.source, item, plan, logger, deps.secrets);
 }

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { claudeCodeConnector } from "../../src/agent/connectors/claude-code.js";
+import { codexConnector } from "../../src/agent/connectors/codex.js";
 import {
+  agentProbeInvocation,
   claudeProbeInvocation,
   interpretClaudeProbe,
   probeLinearAuth,
@@ -22,8 +25,8 @@ describe("claudeProbeInvocation", () => {
     expect(execOptions.env).toEqual({ ANTHROPIC_API_KEY: "sk-real" });
   });
 
-  it("wraps claude in a disposable `docker run --rm` for the container backend", () => {
-    const { command } = claudeProbeInvocation({
+  it("wraps claude in a disposable `docker run --rm` for the container backend without secrets in argv", () => {
+    const { command, execOptions } = claudeProbeInvocation({
       backendKind: "container",
       image: "ghostrail-factory:local",
       env: { CLAUDE_CODE_OAUTH_TOKEN: "oauth-real" },
@@ -33,7 +36,7 @@ describe("claudeProbeInvocation", () => {
       "run",
       "--rm",
       "-e",
-      "CLAUDE_CODE_OAUTH_TOKEN=oauth-real",
+      "CLAUDE_CODE_OAUTH_TOKEN",
       "ghostrail-factory:local",
       "claude",
       "-p",
@@ -41,6 +44,8 @@ describe("claudeProbeInvocation", () => {
       "--output-format",
       "json",
     ]);
+    expect(command.join(" ")).not.toContain("oauth-real");
+    expect(execOptions.env).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "oauth-real" });
   });
 
   it("falls back to the alpine:3 default image when the container backend has none configured", () => {
@@ -60,6 +65,51 @@ describe("claudeProbeInvocation", () => {
       env: { ANTHROPIC_API_KEY: "   " },
     });
     expect(container.command).not.toContain("-e");
+    expect(container.execOptions.env).toEqual({});
+  });
+});
+
+describe("agentProbeInvocation", () => {
+  it("passes container secrets via execOptions.env and emits -e KEY without values in argv", () => {
+    const { command, execOptions } = agentProbeInvocation({
+      connector: claudeCodeConnector,
+      agent: { kind: "claude-code", prompt: "p.md", allowedTools: [] },
+      backendKind: "container",
+      image: "ghostrail-factory:local",
+      env: {
+        ANTHROPIC_API_KEY: "sk-ant-secret",
+        CLAUDE_CODE_OAUTH_TOKEN: "oauth-secret",
+        LINEAR_API_KEY: "lin-unrelated",
+      },
+    });
+    expect(command.slice(0, 8)).toEqual([
+      "docker",
+      "run",
+      "--rm",
+      "-e",
+      "ANTHROPIC_API_KEY",
+      "-e",
+      "CLAUDE_CODE_OAUTH_TOKEN",
+      "ghostrail-factory:local",
+    ]);
+    expect(command.join(" ")).not.toContain("sk-ant-secret");
+    expect(command.join(" ")).not.toContain("oauth-secret");
+    expect(execOptions.env).toEqual({
+      ANTHROPIC_API_KEY: "sk-ant-secret",
+      CLAUDE_CODE_OAUTH_TOKEN: "oauth-secret",
+    });
+  });
+
+  it("omits -e and execOptions.env for container probes when no secrets are set", () => {
+    const { command, execOptions } = agentProbeInvocation({
+      connector: codexConnector,
+      agent: { kind: "codex", prompt: "p.md", allowedTools: [] },
+      backendKind: "container",
+      image: "ghostrail-factory:local",
+      env: { OPENAI_API_KEY: "   " },
+    });
+    expect(command).not.toContain("-e");
+    expect(execOptions.env).toBeUndefined();
   });
 });
 

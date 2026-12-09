@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { renderComments } from "../../src/loop/comments.js";
 import type { Comment, WorkItem } from "../../src/loop/ports.js";
 import { LinearSource, parseComments } from "../../src/source/linear.js";
 import type { LinearRequester } from "../../src/source/linear.js";
@@ -132,6 +133,72 @@ describe("parseComments", () => {
     expect(parseComments(data)).toEqual([{ author: "Bob", body: "keep", createdAt: "t2" }]);
   });
 
+  it("keeps displayName as author, stores immutable user.email in authorId, and does not leak email in renderComments", () => {
+    const data = {
+      issue: {
+        comments: {
+          nodes: [
+            {
+              body: "from bot",
+              createdAt: "2026-01-01T00:00:00.000Z",
+              user: { id: "user-123", email: "bot@example.com", displayName: "Ghostrail Bot" },
+            },
+          ],
+        },
+      },
+    };
+
+    const parsed = parseComments(data);
+    expect(parsed).toEqual([
+      {
+        author: "Ghostrail Bot",
+        authorId: "bot@example.com",
+        body: "from bot",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
+    ]);
+
+    const rendered = renderComments(parsed);
+    expect(rendered).toContain("> from @Ghostrail Bot at 2026-01-01T00:00:00.000Z");
+    expect(rendered).not.toContain("bot@example.com");
+  });
+
+  it("falls back to immutable user.id in authorId when email is absent or empty while keeping displayName as author", () => {
+    const data = {
+      issue: {
+        comments: {
+          nodes: [
+            {
+              body: "no email",
+              createdAt: "2026-01-01T00:00:00.000Z",
+              user: { id: "user-123", displayName: "Display One" },
+            },
+            {
+              body: "empty email",
+              createdAt: "2026-01-02T00:00:00.000Z",
+              user: { id: "user-456", email: "  ", displayName: "Display Two" },
+            },
+          ],
+        },
+      },
+    };
+
+    expect(parseComments(data)).toEqual([
+      {
+        author: "Display One",
+        authorId: "user-123",
+        body: "no email",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        author: "Display Two",
+        authorId: "user-456",
+        body: "empty email",
+        createdAt: "2026-01-02T00:00:00.000Z",
+      },
+    ]);
+  });
+
   it("returns [] when nodes is not an array", () => {
     expect(parseComments({ issue: { comments: { nodes: "nope" } } })).toEqual([]);
   });
@@ -157,6 +224,7 @@ describe("LinearSource.listComments", () => {
     const call = fake.callFor("IssueComments");
     expect(call).toBeDefined();
     expect(call?.variables.id).toBe("TJ-77");
+    expect(call?.query).toContain("user { id email displayName }");
 
     expect(comments).toEqual([
       { author: "Ann", body: "hi", createdAt: "2026-01-01T00:00:00.000Z" },
@@ -171,5 +239,36 @@ describe("LinearSource.listComments", () => {
     await source.listComments({ id: "TJ-5", title: "y" });
 
     expect(fake.ops()).toEqual(["IssueComments"]);
+  });
+});
+
+describe("LinearSource.getTrustedAuthors", () => {
+  it("returns viewer email and id from Bootstrap and caches the lookup", async () => {
+    let calls = 0;
+    const requester: LinearRequester = async (query) => {
+      calls++;
+      expect(query).toContain("viewer { id email }");
+      return {
+        viewer: { id: "viewer-123", email: "bot@example.com" },
+        teams: { nodes: [{ id: "team-1" }] },
+        workflowStates: { nodes: [] },
+      };
+    };
+    const source = new LinearSource(requester, { team: "TJ", eligible: { labels: [] } });
+
+    expect(await source.getTrustedAuthors()).toEqual(["bot@example.com", "viewer-123"]);
+    expect(await source.getTrustedAuthors()).toEqual(["bot@example.com", "viewer-123"]);
+    expect(calls).toBe(1);
+  });
+
+  it("falls back to [viewer.id] when viewer email is absent", async () => {
+    const requester: LinearRequester = async () => ({
+      viewer: { id: "viewer-456" },
+      teams: { nodes: [{ id: "team-1" }] },
+      workflowStates: { nodes: [] },
+    });
+    const source = new LinearSource(requester, { team: "TJ", eligible: { labels: [] } });
+
+    expect(await source.getTrustedAuthors()).toEqual(["viewer-456"]);
   });
 });

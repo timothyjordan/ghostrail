@@ -249,7 +249,7 @@ export function parseIssueNodes(data: Record<string, unknown>): IssueNode[] {
 
 const BOOTSTRAP_QUERY = `
 query Bootstrap($teamKey: String!) {
-  viewer { id }
+  viewer { id email }
   teams(filter: { key: { eq: $teamKey } }) { nodes { id } }
   workflowStates(filter: { team: { key: { eq: $teamKey } } }) {
     nodes { id name }
@@ -297,7 +297,7 @@ const ISSUE_COMMENTS_QUERY = `
 query IssueComments($id: String!) {
   issue(id: $id) {
     comments(first: 100) {
-      nodes { body createdAt user { displayName } }
+      nodes { body createdAt user { id email displayName } }
     }
   }
 }`;
@@ -312,8 +312,26 @@ export function parseComments(data: Record<string, unknown>): Comment[] {
     const record = node as Record<string, unknown>;
     const { body, createdAt } = record;
     if (typeof body !== "string" || typeof createdAt !== "string") continue;
-    const author = (record.user as { displayName?: unknown } | null | undefined)?.displayName;
-    out.push({ author: typeof author === "string" ? author : "unknown", body, createdAt });
+    const user = record.user as
+      | { id?: unknown; email?: unknown; displayName?: unknown }
+      | null
+      | undefined;
+    const author =
+      typeof user?.displayName === "string" && user.displayName.trim().length > 0
+        ? user.displayName
+        : "unknown";
+    const authorId =
+      typeof user?.email === "string" && user.email.trim().length > 0
+        ? user.email.trim()
+        : typeof user?.id === "string" && user.id.trim().length > 0
+          ? user.id.trim()
+          : undefined;
+    out.push({
+      author,
+      ...(authorId === undefined ? {} : { authorId }),
+      body,
+      createdAt,
+    });
   }
   return out;
 }
@@ -394,6 +412,7 @@ export function lastAssigneeBeforeBot(history: HistoryEntry[], botId: string): s
 /** Resolved, cached identifiers for the acting user, the team, and its states. */
 interface Bootstrap {
   viewerId: string;
+  viewerEmail?: string;
   teamId: string;
   stateIdByName: Map<string, string>;
 }
@@ -603,10 +622,21 @@ export class LinearSource implements TriageSource {
     });
   }
 
+  async getTrustedAuthors(): Promise<readonly string[]> {
+    const { viewerId, viewerEmail } = await this.ensureBootstrap();
+    const authors: string[] = [];
+    if (viewerEmail !== undefined) authors.push(viewerEmail);
+    const trimmedId = viewerId.trim();
+    if (trimmedId.length > 0 && !authors.includes(trimmedId)) {
+      authors.push(trimmedId);
+    }
+    return authors;
+  }
+
   private async ensureBootstrap(): Promise<Bootstrap> {
     if (this.bootstrap !== undefined) return this.bootstrap;
     const data = await this.request(BOOTSTRAP_QUERY, { teamKey: this.opts.team });
-    const viewer = data.viewer as { id?: unknown } | undefined;
+    const viewer = data.viewer as { id?: unknown; email?: unknown } | undefined;
     const states = (data.workflowStates as { nodes?: unknown } | undefined)?.nodes;
     const stateIdByName = new Map<string, string>();
     if (Array.isArray(states)) {
@@ -618,10 +648,19 @@ export class LinearSource implements TriageSource {
       }
     }
     if (typeof viewer?.id !== "string") throw new Error("Linear bootstrap: no viewer id");
+    const viewerEmail =
+      typeof viewer.email === "string" && viewer.email.trim().length > 0
+        ? viewer.email.trim()
+        : undefined;
     const teamNodes = (data.teams as { nodes?: unknown } | undefined)?.nodes;
     const firstTeam = Array.isArray(teamNodes) ? (teamNodes[0] as { id?: unknown }) : undefined;
     const teamId = typeof firstTeam?.id === "string" ? firstTeam.id : "";
-    this.bootstrap = { viewerId: viewer.id, teamId, stateIdByName };
+    this.bootstrap = {
+      viewerId: viewer.id,
+      ...(viewerEmail === undefined ? {} : { viewerEmail }),
+      teamId,
+      stateIdByName,
+    };
     return this.bootstrap;
   }
 

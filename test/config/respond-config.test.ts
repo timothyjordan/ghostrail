@@ -120,3 +120,44 @@ describe("[respond].ignore_authors", () => {
     expect(result.errors.some((error) => error.path === "respond.prompt")).toBe(true);
   });
 });
+
+describe("[respond].allowed_authors and [respond].allowed_associations", () => {
+  it("omits both fields when absent", () => {
+    const result = parseConfig(withRespond("prompts/respond.md"));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.respond?.allowedAuthors).toBeUndefined();
+    expect(result.value.respond?.allowedAssociations).toBeUndefined();
+  });
+
+  it("parses allowed_authors and allowed_associations string arrays", () => {
+    const toml = `${BASELINE}\n[respond]\nprompt = "prompts/respond.md"\nallowed_authors = ["contractor-1", "reviewer-2"]\nallowed_associations = ["OWNER", "CONTRIBUTOR"]\n`;
+    const result = parseConfig(toml);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.respond?.allowedAuthors).toEqual(["contractor-1", "reviewer-2"]);
+    expect(result.value.respond?.allowedAssociations).toEqual(["OWNER", "CONTRIBUTOR"]);
+  });
+
+  it("rejects non-array or invalid entries for allowed_authors and allowed_associations", () => {
+    const badAuthors = parseConfig(
+      `${BASELINE}\n[respond]\nprompt = "prompts/respond.md"\nallowed_authors = "contractor-1"\n`,
+    );
+    expect(badAuthors.ok).toBe(false);
+    if (!badAuthors.ok) {
+      expect(badAuthors.errors.some((error) => error.path === "respond.allowed_authors")).toBe(
+        true,
+      );
+    }
+
+    const badAssocs = parseConfig(
+      `${BASELINE}\n[respond]\nprompt = "prompts/respond.md"\nallowed_associations = ["OWNER", ""]\n`,
+    );
+    expect(badAssocs.ok).toBe(false);
+    if (!badAssocs.ok) {
+      expect(badAssocs.errors.some((error) => error.path === "respond.allowed_associations")).toBe(
+        true,
+      );
+    }
+  });
+});

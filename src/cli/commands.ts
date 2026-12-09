@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { access, mkdir, readFile, readdir, rm, rmdir, stat, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -122,7 +122,7 @@ import {
 import { GhHost, parseRepoSlug } from "../publish/gh.js";
 import type { GitHost } from "../publish/githost.js";
 import { releaseNow, releaseTick, requestRelease } from "../release/release.js";
-import { resolveIgnoredAuthors } from "../respond/authors.js";
+import { parseAuthorList, resolveIgnoredAuthors } from "../respond/authors.js";
 import { FileCiFixQueueStore } from "../respond/ci-fix-queue.js";
 import { respondTick } from "../respond/respond.js";
 import {
@@ -262,6 +262,7 @@ interface LoadedConfig {
   deploymentToml?: string;
   deploymentPath: string;
   originUrl?: string;
+  repoCommitted: boolean;
 }
 
 /**
@@ -320,6 +321,9 @@ async function loadConfig(
     }
     return undefined;
   }
+  for (const warning of layered.warnings) {
+    streams.err(`${warning}\n`);
+  }
   // Only set when the config actually used lives outside the repo: the
   // default (in-repo) case must read the agent's prompt from the provisioned
   // workspace exactly as it always has.
@@ -331,6 +335,7 @@ async function loadConfig(
     configPath,
     repoToml: layered.repoToml ?? "",
     deploymentPath: layered.deploymentPath,
+    repoCommitted: layered.repoCommitted,
     ...(layered.globalToml === undefined ? {} : { globalToml: layered.globalToml }),
     ...(layered.globalPath === undefined ? {} : { globalPath: layered.globalPath }),
     ...(layered.deploymentToml === undefined ? {} : { deploymentToml: layered.deploymentToml }),
@@ -471,7 +476,18 @@ export async function prepareLoop(
     secrets,
     logger,
   };
-  const deps = buildLoopDeps(config, ctx);
+  const envSelfLogins = parseAuthorList(env.GHOSTRAIL_SELF_LOGINS);
+  const baseDeps = buildLoopDeps(config, ctx);
+  const deps: LoopDeps =
+    envSelfLogins.length > 0
+      ? {
+          ...baseDeps,
+          trustedRecurrenceAuthors: [
+            ...(baseDeps.trustedRecurrenceAuthors ?? []),
+            ...envSelfLogins,
+          ],
+        }
+      : baseDeps;
   return { config, deps, secrets, stateDir: state.dir, ctx, logger };
 }
 
@@ -582,6 +598,69 @@ function defaultRestart(watchArgv: readonly string[]): void {
  * detached process with the exact argv `watch` was given. A failed update is
  * reported and left running on the current version rather than restarted.
  */
+/** Public npm registry URL pinned for self-update lookups and installs. */
+export const NPM_PUBLIC_REGISTRY = "https://registry.npmjs.org/";
+
+const STRICT_SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
+const NUMERIC_ID_RE = /^\d+$/;
+
+interface ParsedSemver {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: string[];
+}
+
+function parseStrictSemver(version: string): ParsedSemver | undefined {
+  const match = STRICT_SEMVER_RE.exec(version);
+  if (!match) return undefined;
+  const [, majorStr, minorStr, patchStr, prereleaseStr] = match;
+  if (majorStr === undefined || minorStr === undefined || patchStr === undefined) return undefined;
+  const prerelease = prereleaseStr === undefined ? [] : prereleaseStr.split(".");
+  if (prerelease.some((id) => id.length === 0)) return undefined;
+  return {
+    major: Number(majorStr),
+    minor: Number(minorStr),
+    patch: Number(patchStr),
+    prerelease,
+  };
+}
+
+/**
+ * Compare two strict semver strings (`major.minor.patch[-prerelease]`).
+ * Returns `< 0` if `a < b`, `0` if equal, `> 0` if `a > b`, or `undefined` if
+ * either input is not valid strict semver.
+ */
+export function compareSemver(a: string, b: string): number | undefined {
+  const pa = parseStrictSemver(a);
+  const pb = parseStrictSemver(b);
+  if (pa === undefined || pb === undefined) return undefined;
+
+  if (pa.major !== pb.major) return pa.major - pb.major;
+  if (pa.minor !== pb.minor) return pa.minor - pb.minor;
+  if (pa.patch !== pb.patch) return pa.patch - pb.patch;
+
+  const aPre = pa.prerelease;
+  const bPre = pb.prerelease;
+  if (aPre.length === 0 && bPre.length === 0) return 0;
+  if (aPre.length === 0) return 1;
+  if (bPre.length === 0) return -1;
+
+  const len = Math.min(aPre.length, bPre.length);
+  for (let i = 0; i < len; i++) {
+    const ai = aPre[i] as string;
+    const bi = bPre[i] as string;
+    if (ai === bi) continue;
+    const aNum = NUMERIC_ID_RE.test(ai);
+    const bNum = NUMERIC_ID_RE.test(bi);
+    if (aNum && bNum) return Number(ai) - Number(bi);
+    if (aNum) return -1;
+    if (bNum) return 1;
+    return ai < bi ? -1 : 1;
+  }
+  return aPre.length - bPre.length;
+}
+
 export async function maybeSelfUpdateAndRestart(
   watchArgv: readonly string[],
   streams: CommandStreams,
@@ -593,7 +672,22 @@ export async function maybeSelfUpdateAndRestart(
   const restart = deps.restart ?? defaultRestart;
 
   const latest = await latestVersion();
-  if (latest === undefined || latest === current) return false;
+  if (latest === undefined) return false;
+  const cmp = compareSemver(latest, current);
+  if (cmp === undefined) {
+    streams.err(
+      `self-update-restart: refusing invalid registry version "${latest}" (current ${current})\n`,
+    );
+    return false;
+  }
+  if (cmp <= 0) {
+    if (cmp < 0) {
+      streams.err(
+        `self-update-restart: refusing downgrade ${current} -> ${latest}; staying on the running version\n`,
+      );
+    }
+    return false;
+  }
 
   streams.err(`self-update-restart: ${current} -> ${latest} available; updating\n`);
   const code = await selfUpdate([], streams);
@@ -836,6 +930,7 @@ export async function cmdTriage(
     ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
     ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
     logger: makeLogger(streams, secrets),
+    secrets,
   });
 
   const result = await triageTick(deps, config);
@@ -905,6 +1000,7 @@ export async function cmdRespond(
     ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
     ...(repoSlug === undefined ? {} : { repoSlug }),
     logger: makeLogger(streams, secrets),
+    secrets,
   });
 
   const results = await respondTick(deps, respondConfig);
@@ -965,6 +1061,7 @@ export async function cmdRelease(
     ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
     ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
     logger: makeLogger(streams, secrets),
+    secrets,
   });
 
   const result = await releaseNow(deps, releaseConfig);
@@ -2869,9 +2966,14 @@ async function npmInstallGlobal(version: string): Promise<number> {
  * can show what npm actually said. npm's output is the only clue when an
  * install "succeeds" into a prefix that is not the one on PATH.
  */
-async function npmInstallGlobalResult(version: string): Promise<ExecResult> {
+export async function npmInstallGlobalResult(
+  version: string,
+  run: typeof spawnCollect = spawnCollect,
+): Promise<ExecResult> {
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-  return spawnCollect([npm, "install", "-g", `ghostrail@${version}`]);
+  return run([npm, "install", "-g", `ghostrail@${version}`, `--registry=${NPM_PUBLIC_REGISTRY}`], {
+    cwd: tmpdir(),
+  });
 }
 
 /**
@@ -3015,9 +3117,20 @@ export async function cmdSelfUpdate(
   // Resolve `latest` BEFORE installing, so "nothing newer existed" is ruled out
   // before anything else is inferred from an unchanged version.
   const latest = await readLatest();
-  if (latest !== undefined && latest === current) {
-    streams.out(`  already on the latest version (${current})\n`);
-    return finishWithSkill(argv, streams, runSkill);
+  if (latest !== undefined) {
+    const cmp = compareSemver(latest, current);
+    if (cmp === undefined) {
+      streams.err(`  refusing invalid registry version "${latest}" (current ${current})\n`);
+      return 1;
+    }
+    if (cmp === 0) {
+      streams.out(`  already on the latest version (${current})\n`);
+      return finishWithSkill(argv, streams, runSkill);
+    }
+    if (cmp < 0) {
+      streams.err(`  refusing downgrade from ${current} to ${latest}\n`);
+      return 1;
+    }
   }
 
   // The exact version, not the tag. `npm view` reads the registry while
@@ -3107,9 +3220,14 @@ export interface SelfUpdateDeps {
  * be reached. Undefined is a normal outcome (offline, proxy, registry hiccup),
  * never an error: the caller degrades to a weaker claim rather than failing.
  */
-async function registryLatestVersion(): Promise<string | undefined> {
+export async function registryLatestVersion(
+  run: typeof spawnCollect = spawnCollect,
+): Promise<string | undefined> {
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-  const result = await spawnCollect([npm, "view", "ghostrail", "version"]);
+  const result = await run(
+    [npm, "view", "ghostrail", "version", `--registry=${NPM_PUBLIC_REGISTRY}`],
+    { cwd: tmpdir() },
+  );
   if (result.exitCode !== 0) return undefined;
   const version = result.stdout.trim();
   return version.length === 0 ? undefined : version;
@@ -3448,6 +3566,18 @@ export async function cmdDoctor(
   const layered = await loadDoctorConfig(flags.repo, configPath, env);
   const config = layered.parsed;
 
+  const forkCheck =
+    layered.repoToml !== undefined
+      ? checkForkSafety({
+          repoToml: layered.repoToml,
+          ...(layered.deploymentToml === undefined
+            ? {}
+            : { deploymentToml: layered.deploymentToml }),
+          ...(layered.originUrl === undefined ? {} : { originUrl: layered.originUrl }),
+        })
+      : undefined;
+  const forkUnsafe = forkCheck !== undefined && !forkCheck.safe;
+
   const claudeProfileDir = await resolveClaudeProfile(env);
   const state = await stateDirFor(flags.repo, config.ok ? config.value : undefined, env);
   const historyRows = await new FileStore(state.dir).listRuns();
@@ -3457,7 +3587,7 @@ export async function cmdDoctor(
       repoPath: flags.repo,
       config,
       env,
-      quick: flags.quick,
+      quick: flags.quick || forkUnsafe,
       claudeProfileDir,
       claudeSourceHome: env.HOME ?? homedir(),
       historyRows,
@@ -3465,21 +3595,24 @@ export async function cmdDoctor(
     deps,
   );
 
-  if (layered.repoToml !== undefined) {
-    const forkCheck = checkForkSafety({
-      repoToml: layered.repoToml,
-      ...(layered.deploymentToml === undefined ? {} : { deploymentToml: layered.deploymentToml }),
-      ...(layered.originUrl === undefined ? {} : { originUrl: layered.originUrl }),
+  if (forkCheck !== undefined && !forkCheck.safe) {
+    report.checks.push({
+      id: "config:fork-safety",
+      label: "Fork safety",
+      status: "fail",
+      detail: forkCheck.reasons.join("; "),
+      fix: formatForkSafetyError(forkCheck, layered.deploymentPath),
     });
-    if (!forkCheck.safe) {
-      report.checks.push({
-        id: "config:fork-safety",
-        label: "Fork safety",
-        status: "fail",
-        detail: forkCheck.reasons.join("; "),
-        fix: formatForkSafetyError(forkCheck, layered.deploymentPath),
-      });
-    }
+  }
+
+  if (layered.strippedRepoKeys.length > 0) {
+    report.checks.push({
+      id: "config:untrusted-repo-keys",
+      label: "Repo config trust",
+      status: "warn",
+      detail: `ignored repo-committed ${layered.strippedRepoKeys.join(", ")} in ${configPath}`,
+      fix: `move ${layered.strippedRepoKeys.join(", ")} to ${join(layered.globalDir, "settings.toml")} or ${layered.deploymentPath}`,
+    });
   }
 
   const passCount = report.checks.filter((c) => c.status === "pass").length;
@@ -3816,6 +3949,8 @@ export async function cmdConfig(
   const effective = resolveEffectiveConfig({
     repoToml: loaded.repoToml,
     repoPath: loaded.configPath,
+    repoRoot: flags.repo,
+    stripUntrustedRepoKeys: loaded.repoCommitted,
     ...(loaded.globalToml === undefined ? {} : { globalToml: loaded.globalToml }),
     ...(loaded.globalPath === undefined ? {} : { globalPath: loaded.globalPath }),
     ...(loaded.deploymentToml === undefined ? {} : { deploymentToml: loaded.deploymentToml }),

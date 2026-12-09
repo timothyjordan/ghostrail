@@ -141,6 +141,31 @@ describe("CommandGate truncation and redaction", () => {
     expect(result.steps[0]?.stdout).not.toContain(ctorSecret);
     expect(result.steps[0]?.stderr).not.toContain(ctxSecret);
   });
+
+  it("passes forwardEnv: false to backend.exec so gate commands receive zero forwarded secrets", async () => {
+    const seenOptions: Array<{ forwardEnv?: readonly string[] | false; timeoutMs?: number }> = [];
+    const recordingBackend: Backend = {
+      kind: "stub",
+      provision: async () => ws,
+      exec: async (_w, _cmd, options) => {
+        seenOptions.push(options ?? {});
+        return { exitCode: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false };
+      },
+      stream: async () => ({ exitCode: 0, stdout: "", stderr: "", durationMs: 0, timedOut: false }),
+      teardown: async () => {},
+    };
+    const gate = new CommandGate();
+    await gate.run({
+      backend: recordingBackend,
+      workspace: ws,
+      commands: ["pnpm lint", "pnpm test"],
+      timeoutMs: 5_000,
+    });
+    expect(seenOptions).toEqual([
+      { forwardEnv: false, timeoutMs: 5_000 },
+      { forwardEnv: false, timeoutMs: 5_000 },
+    ]);
+  });
 });
 
 describe("truncateGateOutput and formatGateStepOutput", () => {

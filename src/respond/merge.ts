@@ -3,6 +3,7 @@ import { writeWorkspaceFile } from "../backend/fs.js";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentOutcome, Logger, WorkItem } from "../loop/ports.js";
 import type { OpenPr, PrComment } from "../publish/githost.js";
+import { redactSecrets } from "../secrets/redact.js";
 import { emitEvent } from "../store/events.js";
 import {
   FEEDBACK_PATH,
@@ -14,6 +15,10 @@ import {
 } from "./respond.js";
 import { findExistingRunId } from "./run-id.js";
 import { latestTimestamp } from "./select.js";
+
+function redact(text: string, secrets?: readonly string[]): string {
+  return secrets !== undefined && secrets.length > 0 ? redactSecrets(text, secrets) : text;
+}
 
 /**
  * Parse `git diff --name-only --diff-filter=U` output into the paths still
@@ -42,9 +47,14 @@ export function renderConflictInstruction(baseBranch: string, files: readonly st
   ].join("\n");
 }
 
+const GIT_NO_HOOKS = ["-c", "core.hooksPath=/dev/null"] as const;
+const GIT_NETWORK_ENV = ["GH_TOKEN", "GITHUB_TOKEN"] as const;
+
 /** The workspace's current commit, or undefined when git cannot report one. */
 async function headSha(backend: Backend, workspace: Workspace): Promise<string | undefined> {
-  const result = await backend.exec(workspace, ["git", "rev-parse", "HEAD"]);
+  const result = await backend.exec(workspace, ["git", ...GIT_NO_HOOKS, "rev-parse", "HEAD"], {
+    forwardEnv: false,
+  });
   if (result.exitCode !== 0) return undefined;
   const sha = result.stdout.trim();
   return sha.length > 0 ? sha : undefined;
@@ -66,26 +76,37 @@ async function mergeBaseIntoBranch(
   workspace: Workspace,
   baseBranch: string,
 ): Promise<MergeOutcome> {
-  const fetch = await backend.exec(workspace, ["git", "fetch", "origin", baseBranch]);
+  const fetch = await backend.exec(
+    workspace,
+    ["git", ...GIT_NO_HOOKS, "fetch", "origin", baseBranch],
+    { forwardEnv: GIT_NETWORK_ENV },
+  );
   if (fetch.exitCode !== 0) {
     throw new Error(
       `git fetch origin ${baseBranch} failed: ${fetch.stderr.trim() || fetch.stdout.trim()}`,
     );
   }
 
-  const before = await backend.exec(workspace, ["git", "rev-parse", "HEAD"]);
-  const merge = await backend.exec(workspace, [
-    "git",
-    "merge",
-    `origin/${baseBranch}`,
-    "--no-edit",
-  ]);
+  const before = await backend.exec(workspace, ["git", ...GIT_NO_HOOKS, "rev-parse", "HEAD"], {
+    forwardEnv: false,
+  });
+  const merge = await backend.exec(
+    workspace,
+    ["git", ...GIT_NO_HOOKS, "merge", `origin/${baseBranch}`, "--no-edit"],
+    { forwardEnv: false },
+  );
   if (merge.exitCode === 0) {
-    const after = await backend.exec(workspace, ["git", "rev-parse", "HEAD"]);
+    const after = await backend.exec(workspace, ["git", ...GIT_NO_HOOKS, "rev-parse", "HEAD"], {
+      forwardEnv: false,
+    });
     return { status: before.stdout.trim() === after.stdout.trim() ? "up-to-date" : "merged" };
   }
 
-  const unmerged = await backend.exec(workspace, ["git", "diff", "--name-only", "--diff-filter=U"]);
+  const unmerged = await backend.exec(
+    workspace,
+    ["git", ...GIT_NO_HOOKS, "diff", "--name-only", "--diff-filter=U"],
+    { forwardEnv: false },
+  );
   const files = parseUnmergedPaths(unmerged.stdout);
   if (files.length === 0) {
     throw new Error(
@@ -141,7 +162,8 @@ export async function resolveConflictsAndMergeSafely(
   try {
     return await resolveConflictsAndMerge(deps, config, pr, fresh, logger);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = redact(rawMessage, deps.secrets);
     logger.warn(`merge #${pr.number}: ${message}`);
     return { prNumber: pr.number, state: "failed", summary: message };
   }
@@ -194,24 +216,22 @@ async function resolveConflictsAndMerge(
     });
 
     const result = await runMerge(deps, config, pr, workspace, logger);
+    const summary = result.summary === undefined ? undefined : redact(result.summary, deps.secrets);
     await emitEvent(deps.events, {
       type: "outcome",
       runId,
       ts: Date.now(),
       state: result.state,
-      ...(result.state === "failed" && result.summary !== undefined
-        ? { error: result.summary }
-        : {}),
-      ...(result.state !== "failed" && result.summary !== undefined
-        ? { summary: result.summary }
-        : {}),
+      ...(result.state === "failed" && summary !== undefined ? { error: summary } : {}),
+      ...(result.state !== "failed" && summary !== undefined ? { summary } : {}),
     });
 
     const mark = latestTimestamp(fresh);
     if (mark !== undefined) await deps.watermarks.set(pr.number, mark);
     return result;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = redact(rawMessage, deps.secrets);
     logger.warn(`merge #${pr.number}: errored: ${message}`);
     await emitEvent(deps.events, {
       type: "outcome",
@@ -264,9 +284,25 @@ async function runMerge(
       return { prNumber: pr.number, state: "failed", summary: body };
     }
   } else if (merge.status === "merged") {
-    const push = await deps.backend.exec(workspace, ["git", "push", "origin", workspace.branch]);
+    const push =
+      deps.backend.pushBranch !== undefined
+        ? await deps.backend.pushBranch(workspace, { branch: workspace.branch })
+        : await deps.backend.exec(
+            workspace,
+            [
+              "git",
+              ...GIT_NO_HOOKS,
+              "-c",
+              "credential.helper=",
+              "push",
+              "origin",
+              workspace.branch,
+            ],
+            { forwardEnv: GIT_NETWORK_ENV },
+          );
     if (push.exitCode !== 0) {
-      throw new Error(`git push failed: ${push.stderr.trim() || push.stdout.trim()}`);
+      const detail = redact(push.stderr.trim() || push.stdout.trim(), deps.secrets);
+      throw new Error(`git push failed: ${detail}`);
     }
   }
 
@@ -284,7 +320,8 @@ async function runMerge(
     // resolved and pushed, or already current); only the final `gh pr merge` call
     // failed, e.g. a required check that has not finished. That real progress
     // belongs in the comment, not a silent "failed" with nothing to show for it.
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = redact(rawMessage, deps.secrets);
     const body =
       merge.status === "conflict"
         ? `Resolved conflicts with \`${deps.baseBranch}\` and pushed, but merging the PR failed: ${message}`
@@ -310,16 +347,18 @@ async function postUnresolved(
   outcome: Exclude<AgentOutcome, { status: "done" }>,
 ): Promise<RespondResult> {
   if (outcome.status === "blocked") {
-    const body = `Could not resolve the conflicts with \`${baseBranch}\` automatically:\n\n${outcome.questions}`;
+    const questions = redact(outcome.questions, deps.secrets);
+    const body = `Could not resolve the conflicts with \`${baseBranch}\` automatically:\n\n${questions}`;
     await deps.host.postComment(pr.number, markedComment(body));
-    return { prNumber: pr.number, state: "blocked", summary: outcome.questions };
+    return { prNumber: pr.number, state: "blocked", summary: questions };
   }
   if (outcome.status === "failed") {
-    const body = `The factory hit an error resolving conflicts with \`${baseBranch}\`: ${outcome.error}`;
+    const error = redact(outcome.error, deps.secrets);
+    const body = `The factory hit an error resolving conflicts with \`${baseBranch}\`: ${error}`;
     await deps.host.postComment(pr.number, markedComment(body));
-    return { prNumber: pr.number, state: "failed", summary: outcome.error };
+    return { prNumber: pr.number, state: "failed", summary: error };
   }
-  const reason = outcome.reason ?? "the agent made no changes";
+  const reason = redact(outcome.reason ?? "the agent made no changes", deps.secrets);
   const body = `Could not resolve the conflicts with \`${baseBranch}\`: ${reason}.`;
   await deps.host.postComment(pr.number, markedComment(body));
   return { prNumber: pr.number, state: "failed", summary: reason };

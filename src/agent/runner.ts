@@ -1,7 +1,8 @@
-import { readFile as readHostFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readFile as readHostFile, realpath } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { writeWorkspaceFile } from "../backend/fs.js";
 import type { Backend, Workspace } from "../backend/types.js";
+import { isSafeRelativePromptPath } from "../config/load.js";
 import type { Agent, AgentContext, AgentOutcome, AgentSpend } from "../loop/ports.js";
 import type { AgentConnector } from "./connector.js";
 import { describeAgentFailure, describeSilentRun } from "./failure.js";
@@ -15,6 +16,14 @@ export const RESULT_PATH = ".ghostrail/result.json";
 /** Path, relative to the workspace root, where the rendered prompt is staged. */
 export const PROMPT_PATH = ".ghostrail/prompt.md";
 
+/** Maximum bytes read from a single workspace file (1 MiB). */
+export const READ_WORKSPACE_FILE_MAX_BYTES = 1_048_576;
+
+/** Timeout for reading a single workspace file through the backend. */
+export const READ_WORKSPACE_FILE_TIMEOUT_MS = 10_000;
+
+const READ_WORKSPACE_FILE_SCRIPT = `p=$1; d=$(dirname -- "$p"); while [ "$d" != "." ] && [ "$d" != "/" ]; do [ ! -L "$d" ] || exit 1; d=$(dirname -- "$d"); done; [ ! -L "$p" ] && [ -f "$p" ] && head -c ${READ_WORKSPACE_FILE_MAX_BYTES} -- "$p"`;
+
 export interface CreateAgentOptions {
   /** Host path to a composed Claude profile (used only by `claude-code`). */
   profileDir?: string;
@@ -26,14 +35,32 @@ export interface CreateAgentOptions {
   onWarning?: (message: string) => void;
 }
 
-/** Read a workspace file through the backend; undefined if it does not exist. */
-async function readWorkspaceFile(
+/** True when `target` is strictly contained within `root`. */
+function isPathInside(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  if (rel === "" || isAbsolute(rel)) return false;
+  return (
+    rel !== ".." && !rel.startsWith(`..${sep}`) && !rel.startsWith("../") && !rel.startsWith("..\\")
+  );
+}
+
+/**
+ * Read a workspace file through the backend; returns undefined if the path is
+ * unsafe, is a symlink (or traverses a symlink directory), does not exist, or
+ * times out. Output is capped at {@link READ_WORKSPACE_FILE_MAX_BYTES}.
+ */
+export async function readWorkspaceFile(
   backend: Backend,
   workspace: Workspace,
   path: string,
 ): Promise<string | undefined> {
-  const result = await backend.exec(workspace, ["cat", path]);
-  return result.exitCode === 0 ? result.stdout : undefined;
+  if (!isSafeRelativePromptPath(path)) return undefined;
+  const result = await backend.exec(
+    workspace,
+    ["sh", "-c", READ_WORKSPACE_FILE_SCRIPT, "_", path],
+    { timeoutMs: READ_WORKSPACE_FILE_TIMEOUT_MS, forwardEnv: false },
+  );
+  return result.exitCode === 0 && !result.timedOut ? result.stdout : undefined;
 }
 
 /** An optional cost as a spreadable object, so absent stays absent. */
@@ -76,7 +103,9 @@ export class HeadlessAgentRunner implements Agent {
 
     let preamble = this.options.promptPreamble;
     if (preamble === undefined) {
-      const agentsMdCheck = await backend.exec(workspace, ["test", "-f", "AGENTS.md"]);
+      const agentsMdCheck = await backend.exec(workspace, ["test", "-f", "AGENTS.md"], {
+        forwardEnv: false,
+      });
       preamble = buildUnattendedPreamble({
         passKind: context.passKind ?? "resolve",
         resultPath: RESULT_PATH,
@@ -109,8 +138,16 @@ export class HeadlessAgentRunner implements Agent {
       ...(profileDir === undefined ? {} : { profileDir }),
     });
 
+    const agentForwardEnv =
+      context.passKind === "release"
+        ? Array.from(
+            new Set([...this.connector.capabilities.authEnvVars, "GH_TOKEN", "GITHUB_TOKEN"]),
+          )
+        : this.connector.capabilities.authEnvVars;
+
     const run = await backend.exec(workspace, invocation.command, {
       timeoutMs: guardrails.timeoutMs,
+      forwardEnv: agentForwardEnv,
       ...(invocation.env === undefined ? {} : { env: invocation.env }),
       ...(invocation.stdin === undefined ? {} : { stdin: invocation.stdin }),
     });
@@ -154,11 +191,23 @@ export class HeadlessAgentRunner implements Agent {
     workspace: Workspace,
     promptPath: string,
   ): Promise<string | undefined> {
+    if (!isSafeRelativePromptPath(promptPath)) {
+      return undefined;
+    }
     if (this.options.promptSourceDir === undefined) {
       return readWorkspaceFile(backend, workspace, promptPath);
     }
+    const baseDir = resolve(this.options.promptSourceDir);
+    const targetPath = resolve(baseDir, promptPath);
+    if (!isPathInside(baseDir, targetPath)) {
+      return undefined;
+    }
     try {
-      return await readHostFile(join(this.options.promptSourceDir, promptPath), "utf8");
+      const [realBase, realTarget] = await Promise.all([realpath(baseDir), realpath(targetPath)]);
+      if (!isPathInside(realBase, realTarget)) {
+        return undefined;
+      }
+      return await readHostFile(realTarget, "utf8");
     } catch {
       return undefined;
     }

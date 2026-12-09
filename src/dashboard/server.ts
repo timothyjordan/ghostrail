@@ -255,12 +255,20 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
       const route = parseDashboardRoute(url.pathname);
 
       if (route.kind === "page") {
-        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "x-frame-options": "DENY",
+          "content-security-policy": "frame-ancestors 'none'",
+        });
         return res.end(DASHBOARD_PAGE_HTML);
       }
 
       if (route.kind === "review") {
-        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "x-frame-options": "DENY",
+          "content-security-policy": "frame-ancestors 'none'",
+        });
         return res.end(REVIEW_PAGE_HTML);
       }
 

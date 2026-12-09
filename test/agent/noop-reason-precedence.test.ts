@@ -40,10 +40,16 @@ function envelope(result: string): string {
  */
 function fakeBackend(resultDoc: string | undefined, stdout: string, exitCode = 0): Backend {
   const exec = vi.fn(async (_ws: Workspace, command: readonly string[]) => {
-    if (command[0] === "cat" && command[1] === "p.md") return ok("work on {{id}}");
-    if (command[0] === "cat" && (command[1] ?? "").endsWith("result.json")) {
+    const target =
+      command[0] === "cat"
+        ? command[1]
+        : command[0] === "sh" && command[1] === "-c" && command[3] === "_"
+          ? command[4]
+          : undefined;
+    if (target === "p.md") return ok("work on {{id}}");
+    if (target?.endsWith("result.json")) {
       return resultDoc === undefined
-        ? { ...ok(), exitCode: 1 } // `cat` on a missing file
+        ? { ...ok(), exitCode: 1 } // missing file
         : ok(resultDoc);
     }
     if (command[0] === "claude") return { ...ok(stdout), exitCode };

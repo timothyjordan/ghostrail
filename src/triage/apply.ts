@@ -1,4 +1,5 @@
 import type { Logger, TriageSource, WorkItem } from "../loop/ports.js";
+import { redactSecrets } from "../secrets/redact.js";
 import type { TriagePlan } from "./plan.js";
 
 /** The outcome of applying a triage plan to a parent issue. */
@@ -11,6 +12,10 @@ export interface TriageResult {
 }
 
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
+
+function redact(text: string, secrets?: readonly string[]): string {
+  return secrets !== undefined && secrets.length > 0 ? redactSecrets(text, secrets) : text;
+}
 
 function subIssueSpec(
   title: string,
@@ -40,9 +45,11 @@ export async function applyTriagePlan(
   parent: WorkItem,
   plan: TriagePlan,
   logger: Logger = nullLogger,
+  secrets?: readonly string[],
 ): Promise<TriageResult> {
   if (plan.status === "noop") {
-    await source.comment(parent, `Triage: no split needed.${plan.reason ? ` ${plan.reason}` : ""}`);
+    const reason = plan.reason ? redact(plan.reason, secrets) : undefined;
+    await source.comment(parent, `Triage: no split needed.${reason ? ` ${reason}` : ""}`);
     await source.markDecomposed(parent);
     logger.info(`${parent.id}: triage noop`);
     return { itemId: parent.id, state: "noop" };
@@ -56,17 +63,22 @@ export async function applyTriagePlan(
   }
 
   const created: WorkItem[] = [];
+  const titles: string[] = [];
   const isNew: boolean[] = [];
   let reused = 0;
   for (const spec of plan.subIssues) {
-    const match = existing.get(spec.title.trim());
+    const title = redact(spec.title, secrets);
+    const description =
+      spec.description === undefined ? undefined : redact(spec.description, secrets);
+    titles.push(title);
+    const match = existing.get(title.trim());
     if (match !== undefined) {
       created.push(match);
       isNew.push(false);
       reused++;
       continue;
     }
-    created.push(await source.createSubIssue(parent, subIssueSpec(spec.title, spec.description)));
+    created.push(await source.createSubIssue(parent, subIssueSpec(title, description)));
     isNew.push(true);
   }
 
@@ -82,10 +94,11 @@ export async function applyTriagePlan(
     }
   }
 
-  const list = created.map((sub, i) => `- ${sub.id}: ${plan.subIssues[i]?.title ?? ""}`).join("\n");
+  const list = created.map((sub, i) => `- ${sub.id}: ${titles[i] ?? ""}`).join("\n");
+  const reason = plan.reason ? redact(plan.reason, secrets) : undefined;
   await source.comment(
     parent,
-    `Triage: split into ${created.length} sub-issue(s).${plan.reason ? ` ${plan.reason}` : ""}\n\n${list}\n\nAssign one to the factory bot to start work.`,
+    `Triage: split into ${created.length} sub-issue(s).${reason ? ` ${reason}` : ""}\n\n${list}\n\nAssign one to the factory bot to start work.`,
   );
   await source.markDecomposed(parent);
   logger.info(

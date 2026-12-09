@@ -51,13 +51,13 @@ export function planFile(input: FilePlanInput): TargetPlan {
   let action: SkillAction;
   let conflictReason: string | undefined;
 
-  if (current === null) {
+  if (isSymlink && !force) {
+    action = "conflict";
+    conflictReason = "symlink — managed elsewhere; pass --force to write through it";
+  } else if (current === null) {
     action = "create";
   } else if (current === fetched) {
     action = "unchanged";
-  } else if (isSymlink && !force) {
-    action = "conflict";
-    conflictReason = "symlink — managed elsewhere; pass --force to write through it";
   } else if (parseSkillName(current) === skill.name && !isSymlink) {
     action = "update";
   } else if (force) {
