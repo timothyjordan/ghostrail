@@ -45,68 +45,70 @@ than a standing config switch.
 
 ## The three adapter seams
 
-- **`[source]`** — where work comes from. Built-in: Linear. Later: GitHub Issues,
-  optionally Beads for a dependency-aware queue.
-- **`[agent]`** — the inner loop. Built-in: `claude-code` headless (`claude -p`,
-  scoped tools, budget, timeout, streamed transcript). Later: Strands, ACP, or a
-  PTY-wrapped CLI.
-- **`[backend]`** — isolation, the "optionality for back ends." The single most
+- **`[source]`:** where work comes from. Built-in: Linear and GitHub Issues. Later:
+  Beads for a dependency-aware queue.
+- **`[agent]`:** the inner loop. Built-in: headless connectors (`claude-code`,
+  `codex`, `antigravity`, `muse`). Later: Strands, ACP, or a PTY-wrapped CLI.
+- **`[backend]`:** isolation, the "optionality for back ends." The single most
   important design choice. Five verbs: `provision`, `exec`, `stream`, `result`,
   `teardown`. Rungs from fastest to strongest:
-  - `local-worktree` — a git worktree in the current environment. Fastest, least
+  - `local-worktree`: a git worktree in the current environment. Fastest, least
     isolated, the zero-infra quickstart default.
-  - `container-per-run` — a fresh disposable container per issue on its own
-    branch. The safe default for the shipped tool.
-  - `firecracker` / `e2b` — a microVM per issue for untrusted or multi-tenant
+  - `container`: one fresh disposable container per run on its own branch. The
+    safe default for unattended or concurrent runs.
+  - `firecracker` / `e2b`: a microVM per issue for untrusted or multi-tenant
     use.
-  - `remote` — hand the run to a cloud sandbox.
+  - `remote`: hand the run to a cloud sandbox.
 
-  Both `local-worktree` and `container-per-run` are first-class in Phase 0; the
+  Both `local-worktree` and `container` are first-class in Phase 0; the
   rest are Phase 1.
 
 ## Illustrative config: `ghostrail.toml`
+
+See [`docs/config.md`](docs/config.md) for the complete validated reference. Core seams:
 
 ```toml
 [factory]
 name = "fix-bugs"
 base_branch = "main"
-# source = "https://github.com/o/r.git"   # optional: clone fresh per run, keep no local checkout
 
-[source]                      # where work comes from
+[source]
 kind = "linear"               # linear | github-issues | beads
-team = "TJ"                   # the Linear team key (required)
-project = "my-project"        # optional: scope to a Linear project
-# assignee: "unassigned" | "me" (the factory's bot user) | a user email/id.
-# Assigning issues to a dedicated bot user is the recommended enqueue signal.
+team = "ENG"
+project = "my-project"
 eligible = { state = "Todo", label = "factory", assignee = "unassigned" }
 
-[agent]                       # the inner loop
-kind = "claude-code"          # claude-code | strands | acp | pty:<cmd>
+[agent]
+kind = "claude-code"          # claude-code | codex | antigravity | muse
 prompt = "prompts/resolve-issue.md"
 allowed_tools = ["Read", "Edit", "Write", "Bash", "Grep", "Glob"]
 
-[backend]                     # isolation, the optionality layer
+[backend]
 kind = "local-worktree"       # local-worktree | container | firecracker | e2b | remote
 
-[gate]                        # the oracle, mirrors CI
+[gate]
 commands = ["pnpm install --frozen-lockfile", "pnpm lint", "pnpm typecheck", "pnpm test:unit", "pnpm build"]
+```
 
+Guardrails, output policy, and optional stages (`[review]`, `[respond]`, `[triage]`, `[release]`, `[retention]`, `[telemetry]`):
+
+```toml
 [guardrails]
 max_items_per_run = 3
 budget_usd_per_item = 3
 timeout = "30m"
 max_cost_usd_per_run = 5
 claim_ttl = "2h"
-concurrency = 1               # items processed at once per tick (1 = sequential)
+concurrency = 1
 
 [output]
 open_pr = true
 auto_merge = false            # hard default; a human owns merge
-branch_prefix = "ghostrail"   # work branches: ghostrail/<id>-<slug> (neutral, not "fix")
-commit_type = "chore"         # default conventional-commit type; the agent can override per issue
+branch_prefix = "ghostrail"
+commit_type = "chore"
 
-[triage]                      # optional: `ghostrail triage` splits large issues
-prompt = "prompts/triage.md"  # the agent writes a decomposition plan
+[triage]
+prompt = "prompts/triage.md"
 eligible = { state = "Todo", label = "triage", assignee = "me" }
 ```
 
@@ -122,7 +124,7 @@ store modes share one schema.
 
 ## Phase 0 exit criteria
 
-- Runs locally with `local-worktree` and `container-per-run` backends.
+- Runs locally with `local-worktree` and `container` backends.
 - Supports both code repositories (with CI-mirrored gates) and content/research
   repositories (draft PRs, no code gate).
 - Self-hosts on the ghostrail repo (dogfood), so the project keeps building

@@ -5,8 +5,8 @@ import BaseLayout from "../layouts/BaseLayout.astro";
 ---
 
 <BaseLayout
-  title="Privacy Policy — Ghostrail"
-  description="Ghostrail privacy policy. Static website with no user accounts, no stored Linear tokens, and local-first software factory execution."
+  title="Privacy Policy | Ghostrail"
+  description="Ghostrail privacy policy. Static website with no user accounts, no stored Linear tokens, anonymous usage telemetry controls, and local-first software factory execution."
   canonicalPath="/privacy"
 >
   <Header active="privacy" />
@@ -33,6 +33,16 @@ import BaseLayout from "../layouts/BaseLayout.astro";
       When you configure Ghostrail to connect to Linear or GitHub, API requests go directly from
       your machine (or your self-hosted runner) to those providers using credentials you control.
       Ghostrail's maintainers never receive or store your Linear or GitHub tokens.
+    </p>
+
+    <h2>Anonymous usage telemetry</h2>
+    <p>
+      Ghostrail collects minimal, anonymous usage metrics from the CLI and <code>ghostrail.dev</code>{" "}
+      using cookieless, allowlist-sanitized events with no source code, prompts, paths, issue data,
+      or IP addresses. See <a href="/docs/privacy">Telemetry &amp; Privacy</a> for the complete
+      event list, retention period, and opt-out controls (<code>DO_NOT_TRACK=1</code>,{" "}
+      <code>GHOSTRAIL_TELEMETRY=0</code>, <code>ghostrail telemetry disable</code>, and{" "}
+      <code>[telemetry] enabled = false</code>).
     </p>
 
     <h2>Contact</h2>

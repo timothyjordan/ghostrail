@@ -58,9 +58,9 @@ Run `ghostrail config --effective` (or `--json`) to inspect the merged values, s
 The `[source].eligible` filter is cumulative (team + project + state + label +
 assignee all AND together). Two ways to mark work for the factory:
 
-- **A label** (`assignee = "unassigned"`, `label = "factory"`): simple to start
-  with. Note that a label plus a team-only scope is shared across repos, so two
-  factories on the same team can see each other's issues unless scoped by
+- **A label** (`assignee = "unassigned"`, `label = "factory"`): needs no extra
+  account to start with. Note that a label plus a team-only scope is shared across
+  repos, so two factories on the same team can see each other's issues unless scoped by
   `project` or `repo`.
 - **A bot user** (`assignee = "me"`): create a dedicated Linear user, give the
   factory *its* API key, and enqueue work by assigning issues to it. Each repo's
@@ -103,17 +103,22 @@ image = "ghostrail-factory:local"   # the toolchain image (below)
 Pair this with the `container` backend and the run is fully isolated: a fresh
 clone copied into a fresh container, removed on teardown. The container inherits
 nothing from the host, so credentials are forwarded explicitly by name.
-`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, and
-`LINEAR_API_KEY` forward by default (only the names that are actually set), read
-from the environment after the secrets loader has applied them (precedence: repo
-`.ghostrail.env` over the global `secrets.env` over the ambient environment). No
-secret is baked into the image.
+Ghostrail forwards `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`,
+and `GITHUB_TOKEN` (from `DEFAULT_FORWARD_ENV` in `src/secrets/known.ts`,
+deliberately excluding `LINEAR_API_KEY` because Linear API calls run on the host
+and containers never receive tracker credentials), plus the active agent
+connector's auth environment variables, and only for names that are actually
+set. Values are read from the environment after the secrets loader has applied
+them (precedence: repo `.ghostrail.env` over the global `secrets.env` over the
+ambient environment). No secret is baked into the image.
 
-The two agent-auth names pick the billing rail: set `ANTHROPIC_API_KEY` for
-metered API usage, or `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) to
-bill a Claude Pro/Max subscription. If both are set the API key wins, so unset it
-to use the subscription. The agent never runs `--bare`, which is what keeps the
-subscription token usable.
+For `claude-code`, the two auth names pick the billing rail: set
+`ANTHROPIC_API_KEY` for metered API usage, or `CLAUDE_CODE_OAUTH_TOKEN` (from
+`claude setup-token`) to bill a Claude Pro/Max subscription. If both are set the
+API key wins, so unset it to use the subscription. The agent never runs
+`--bare`, which is what keeps the subscription token usable. For other shipped
+connectors, set `OPENAI_API_KEY` (`codex`), `ANTIGRAVITY_API_KEY`
+(`antigravity`), or `MUSE_API_KEY` (`muse`).
 
 The `local-worktree` backend also honors `source`: it clones instead of adding a
 worktree, so you still get a disposable copy off a remote without a container.
@@ -161,3 +166,50 @@ the container path too: it is copied into the container at provision, outside th
 repo directory so it can never be committed, and the agent points `HOME` at it
 there. A live end-to-end container run requires a machine with Docker, the
 built image, and real credentials. `local-worktree` remains the zero-setup default.
+
+## Credentials
+
+Ghostrail reads credentials from two dotenv-style files before every `run`, `watch`, `respond`, `triage`, and `release`: the account-level `~/.config/ghostrail/secrets.env` and a repo-local, gitignored `.ghostrail.env`. Precedence is repo, then global, then the ambient environment, so a value in a file wins over an exported variable of the same name.
+
+`ghostrail install` offers to create the global file at the end of a fresh install, and `ghostrail secrets-setup` manages it any time. Without flags it prints what it would add; `--write` creates the file (mode `600`) or tops up an existing one with commented placeholders for any new keys, then opens it in `$VISUAL` or `$EDITOR`. It is append-only and idempotent; pass `--no-edit` to skip the editor.
+
+```bash
+ghostrail secrets-setup            # report only
+ghostrail secrets-setup --write    # create or top up, then edit
+```
+
+Values never appear in CLI output: `secrets-setup` prints key names only, and run logs redact known secret values.
+
+## Keeping config and prompts out of the repo (greenroom)
+
+`ghostrail.toml` and `prompts/` normally live in the repository they configure, which can leak factory internals or private tracker names in a public repository. `--greenroom` scaffolds them into a directory outside the repo instead:
+
+```bash
+ghostrail init code --greenroom                       # a per-repo directory you manage
+ghostrail init code --greenroom ~/my-greenroom-repo   # or a directory of your choosing
+```
+
+This writes a small pointer file, `.ghostrail-config`, at the repo root, and `run`, `watch`, `respond`, `triage`, `release`, and `start` follow it automatically with no `--config` flag needed. Keep `.ghostrail-config` out of version control; it is host-specific, like `.ghostrail.env`. Running `ghostrail init code --greenroom` on a repo already set up in place migrates its `ghostrail.toml` and `prompts/` into the greenroom directory and removes the in-repo copies.
+
+### Pairing with Greenroom
+
+The name comes from [Greenroom](https://github.com/jesserobbins/greenroom) by Jesse Robbins, which places a public repo and a private sibling repo under one parent folder:
+
+```text
+~/src/myproject/
+├── myproject-public/     # the repo ghostrail runs in
+└── myproject-private/    # the green room
+```
+
+Point `--greenroom` at a subdirectory inside the private repo so your factory config and prompts live in private version control:
+
+```bash
+cd ~/src/myproject/myproject-public
+ghostrail init code --greenroom ../myproject-private/ghostrail
+```
+
+`init` writes an absolute path into `.ghostrail-config`. To share the same layout across machines, change it to a repo-relative path (`../myproject-private/ghostrail`), which resolves relative to the repo root.
+
+## Global artifacts
+
+Shared references (writing guidelines, formats, strategy) live once in `~/.config/ghostrail/artifacts/` and are staged into every run that lists them in top-level `artifacts` in `ghostrail.toml`. List available global artifacts with `ghostrail artifacts`.
