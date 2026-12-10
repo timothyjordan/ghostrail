@@ -150,7 +150,7 @@ describe("probeClaudeAuth container profile staging", () => {
     expect(result).toEqual({ kind: "ok" });
     expect(calls).toHaveLength(4);
     expect(calls[0]?.slice(0, 4)).toEqual(["docker", "create", "--name", "probe-test"]);
-    expect(calls[1]).toEqual(["docker", "cp", "/host/profile", "probe-test:/ghostrail-profile"]);
+    expect(calls[1]).toEqual(["docker", "cp", "/host/profile/.", "probe-test:/ghostrail-profile"]);
     expect(calls[2]).toEqual(["docker", "start", "-a", "probe-test"]);
     expect(calls[3]).toEqual(["docker", "rm", "-f", "probe-test"]);
   });

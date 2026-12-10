@@ -198,7 +198,12 @@ export async function probeClaudeAuth(
       }
       created = true;
       const cpResult = await runImpl(
-        ["docker", "cp", options.claudeProfileDir, `${containerName}:${CONTAINER_PROFILE_DIR}`],
+        [
+          "docker",
+          "cp",
+          `${options.claudeProfileDir}/.`,
+          `${containerName}:${CONTAINER_PROFILE_DIR}`,
+        ],
         { timeoutMs },
       );
       if (cpResult.exitCode !== 0) {
