@@ -1,0 +1,41 @@
+---
+import Footer from "../components/Footer.astro";
+import Header from "../components/Header.astro";
+import BaseLayout from "../layouts/BaseLayout.astro";
+---
+
+<BaseLayout
+  title="Page Not Found | Ghostrail"
+  description="The page you requested could not be found on ghostrail.dev."
+  noindex={true}
+>
+  <Header />
+
+  <main id="main-content" class="container not-found-page prose">
+    <p class="error-code tabular">404</p>
+    <h1>Off the rails</h1>
+    <p>
+      The page you requested does not exist on <code>ghostrail.dev</code>. Head back to the{" "}
+      <a href="/">home page</a>, browse the <a href="/docs">documentation</a>, or inspect{" "}
+      <a href="/sitemap.md">/sitemap.md</a> for every available route.
+    </p>
+  </main>
+
+  <Footer />
+</BaseLayout>
+
+<style>
+  .not-found-page {
+    padding-top: 4rem;
+    padding-bottom: 4rem;
+  }
+
+  .error-code {
+    font-family: var(--font-mono);
+    font-size: 0.9rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--lantern-bright);
+    margin-bottom: 0.5rem;
+  }
+</style>

@@ -111,7 +111,7 @@ All events go to Google Analytics 4. Google's privacy policy is at [policies.goo
 ### Maintainer configuration
 
 - **CLI publish secrets:** Set `GA4_MEASUREMENT_ID` and `GA4_MP_API_SECRET` as GitHub Actions repository secrets (read by `.github/workflows/release.yml` via `scripts/inject-telemetry-config.mjs`) or locally in gitignored `.env.local`.
-- **Website deploy env:** Set `GA4_MEASUREMENT_ID` (or `PUBLIC_GA4_MEASUREMENT_ID`) in Cloudflare Pages build environment variables.
+- **Website deploy env:** Set `GA4_MEASUREMENT_ID` (or `PUBLIC_GA4_MEASUREMENT_ID`) in Cloudflare Workers Builds environment variables.
 - **Runtime overrides (testing/staging):** `GHOSTRAIL_GA4_MEASUREMENT_ID`, `GHOSTRAIL_GA4_API_SECRET`, `GHOSTRAIL_GA4_ENDPOINT`, and `GHOSTRAIL_GA4_DEBUG=1` (targets `/debug/mp/collect`).
 - **GA4 event-scoped custom dimensions:** Register these event parameters in GA4 Admin (`Data display` > `Custom definitions`) so they appear in standard reports and Explorations: `app_name`, `cli_version`, `os_platform`, `os_arch`, `node_major`, `is_tty`, `command`, `exit_code_bucket`, `duration_ms_bucket`, `agent_kind`, `backend_kind`, `source_kind`, `has_reporig`, `has_ci`, `has_pr_review`, `interactive`, `quick`, `failed_check_ids`, `outcome`, `trigger`, `path_category`, `section`, `target`.
 

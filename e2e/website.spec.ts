@@ -59,8 +59,14 @@ test.beforeAll(async () => {
       filePath = path.join(filePath, "index.html");
     }
     if (!fs.existsSync(filePath)) {
-      res.writeHead(404);
-      res.end("Not found");
+      const notFoundPage = path.join(DIST_DIR, "404.html");
+      if (fs.existsSync(notFoundPage)) {
+        res.writeHead(404, { "Content-Type": "text/html; charset=utf-8" });
+        fs.createReadStream(notFoundPage).pipe(res);
+      } else {
+        res.writeHead(404);
+        res.end("Not found");
+      }
       return;
     }
     const ext = path.extname(filePath);
@@ -209,6 +215,15 @@ test("rendered docs, legal pages, and agent-readable endpoints resolve cleanly",
   const rawBoard = await request.get(`${baseUrl}/board.md`);
   expect(rawBoard.status()).toBe(200);
   expect(await rawBoard.text()).toContain("canonical: https://ghostrail.dev/board.md");
+
+  // Branded 404 page emitted for Workers Static Assets `not_found_handling: "404-page"`
+  expect(fs.existsSync(path.join(DIST_DIR, "404.html"))).toBe(true);
+  const notFound = await request.get(`${baseUrl}/docs/does-not-exist/`);
+  expect(notFound.status()).toBe(404);
+  const notFoundHtml = await notFound.text();
+  expect(notFoundHtml).toContain("Off the rails");
+  expect(notFoundHtml).toContain('<meta name="robots" content="noindex">');
+  expect(notFoundHtml).not.toContain('rel="canonical"');
 });
 
 test("GA4 website analytics loads async gtag.js and queues allowlisted events", async ({

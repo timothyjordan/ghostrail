@@ -38,7 +38,7 @@
     "format": "biome format --write .",
     "test": "pnpm telemetry:inject && vitest run",
     "test:unit": "pnpm telemetry:inject && vitest run",
-    "test:watch": "vitest",
+    "test:watch": "pnpm telemetry:inject && vitest",
     "test:e2e": "playwright test",
     "schema:linear": "node scripts/linear-schema-snapshot.mjs",
     "prepublishOnly": "pnpm lint && pnpm typecheck && pnpm test:unit && pnpm build"

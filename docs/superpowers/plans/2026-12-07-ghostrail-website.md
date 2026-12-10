@@ -26,7 +26,7 @@
    - Create `website/src/layouts/DocsLayout.astro` and `website/src/pages/docs/[...slug].astro` rendering `index.md`, `backends.md`, `ticks.md`, `cutover.md`, and `cutover-echotime.md`.
    - Create `website/src/pages/privacy.astro` and `website/src/pages/terms.astro`.
    - Create static endpoint routes in `website/src/pages/` for `llms.txt.ts`, `sitemap.md.ts`, `index.md.ts`, `backends.md.ts`, `ticks.md.ts`, `cutover.md.ts`, `cutover-echotime.md.ts`, and `SPEC.md.ts`.
-   - Add Cloudflare Pages `website/public/_headers` and `website/public/_redirects`.
+   - Add `website/wrangler.jsonc` (Cloudflare Workers Static Assets), `website/src/pages/404.astro` (emitting `dist/404.html`), and `website/public/_headers`; configure apex/`www` 301s in a Cloudflare Zone Redirect Rule.
 
 6. **Verify, Review, Document, and Preview**
    - Run `pnpm --dir website build` and verify all HTML + `.md` / `llms.txt` / `sitemap.md` outputs.
