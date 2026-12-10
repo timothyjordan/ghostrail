@@ -2,7 +2,7 @@
 
 ## Goal
 
-Ship the public `ghostrail.dev` website and visual brand identity as a static Astro site under `website/`, ready to deploy to Cloudflare Pages.
+Ship the public `ghostrail.dev` website and visual brand identity as a static Astro site under `website/`, deployed to Cloudflare Workers Static Assets via `website/wrangler.jsonc`.
 
 ## Requirements
 
@@ -38,8 +38,10 @@ Ship the public `ghostrail.dev` website and visual brand identity as a static As
   - `/index.md`, `/backends.md`, `/ticks.md`, `/cutover.md`, `/cutover-echotime.md`, `/SPEC.md` (raw markdown served directly alongside HTML)
   - `<link rel="canonical">`, `<meta name="last-updated">`, and `<link rel="alternate" type="text/markdown">` on every page.
 
-### 5. Cloudflare Pages Static Readiness
-- Pure static output (`output: 'static'`) with `website/public/_redirects` and `website/public/_headers` (proper `text/markdown; charset=utf-8` for `.md` and `text/plain; charset=utf-8` for `llms.txt`).
+### 5. Cloudflare Workers Static Assets Readiness
+- Pure static output (`output: 'static'`) deployed via `website/wrangler.jsonc` (`assets.directory = "./dist"`, `html_handling = "auto-trailing-slash"`, `not_found_handling = "404-page"`).
+- `website/src/pages/404.astro` builds `website/dist/404.html` for unknown paths, and `website/public/_headers` sets `text/markdown; charset=utf-8` for `.md` endpoints and `text/plain; charset=utf-8` for `llms.txt`.
+- Cross-domain redirects (`ghostrails.dev` and `www.ghostrail.dev` 301s to `ghostrail.dev`) are handled by a Cloudflare Zone Redirect Rule rather than `_redirects` (Workers Static Assets `_redirects` only permits relative paths).
 - Zero backend server required (records the static decision for `TJ-1496` and `TJ-1483`).
 
 ### 6. Verification Oracle

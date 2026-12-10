@@ -8,7 +8,7 @@ web
 
 ## Stack
 
-Astro static site in `website/`, deploying to Cloudflare Pages. Renders existing repository markdown (`docs/*.md`) in place without forking, and emits agent-readable static endpoints (`.md`, `llms.txt`, `sitemap.md`, `canonical`, `last_updated`). Static hosting confirmed per `TJ-1496` (no backend OAuth broker).
+Astro static site in `website/`, deploying to Cloudflare Workers Static Assets via `website/wrangler.jsonc` (with `ghostrails.dev` and `www` 301 redirects handled by a Cloudflare Zone Redirect Rule). Renders existing repository markdown (`docs/*.md`) in place without forking, and emits agent-readable static endpoints (`.md`, `llms.txt`, `sitemap.md`, `canonical`, `last_updated`). Static hosting confirmed per `TJ-1496` (no backend OAuth broker).
 
 ## Users
 
@@ -40,7 +40,7 @@ A single CLI and one config file (`ghostrail.toml`) over three clean adapter sea
 - **Confirmed shipped capabilities (Phase 0 complete, pre-alpha v0.24.0):** config-driven loop, Linear and GitHub Issues source adapters, headless agent connectors (`claude-code`, `codex`, `antigravity`, `muse`), `local-worktree` and `container` isolation backends, CI gate mirror, `[review]` green-gate PR loop, git publisher, `respond` pass (including `"resolve conflicts and merge"`), `triage` pass, `release` pass, recurring issues (`#daily`, `#weekly`, `#monthly`, `#every-<n><h|d|w>`), `doctor` readiness probe, local run store + `board` + cross-ghostrail dashboard, and `/ghostrail` agent skill installer.
 - **Planned / roadmap:** Beads queue (`TJ-1397`), Firecracker / E2B / remote backends (Phase 1), remote + cloud run store and OpenTelemetry (Phase 3), self-improvement loop (`ghostrail learn`, Phase 4), Strands / ACP / PTY agent adapters (Phase 5).
 - **Constraints:**
-  - Static site only (Cloudflare Pages); no backend server or stored user tokens.
+  - Static site only (Cloudflare Workers Static Assets via `website/wrangler.jsonc`); no backend server or stored user tokens.
   - Render existing `docs/*.md` in place; never fork docs into a separate drifting copy.
   - Out of scope for v1 site: blog, changelog rendering (`CHANGELOG.md` stays in repo), and anything requiring auth.
   - Do not fabricate testimonials, user counts, enterprise logos, or benchmarks.
