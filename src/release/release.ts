@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
+import process from "node:process";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, Guardrails } from "../config/schema.js";
 import type { Agent, AgentOutcome, Lock, Logger, WorkItem } from "../loop/ports.js";
@@ -218,27 +219,51 @@ async function runRelease(
  * click, a concurrent `ghostrail release`) never opens a second row for the
  * same release.
  */
+const STALE_MALFORMED_REQUEST_MS = 5_000;
+
 export async function requestRelease(
   stateDir: string,
   events: EventSink | undefined,
 ): Promise<ReleaseRequest> {
   await mkdir(stateDir, { recursive: true });
+  const target = requestPath(stateDir);
   const request: ReleaseRequest = { runId: randomUUID(), requestedAt: Date.now() };
+  const body = `${JSON.stringify(request)}\n`;
+  const tmp = join(stateDir, `${RELEASE_REQUEST_FILE}.tmp-${process.pid}-${randomUUID()}`);
+
+  let published = false;
   try {
-    await writeFile(requestPath(stateDir), `${JSON.stringify(request)}\n`, {
-      encoding: "utf8",
-      flag: "wx",
-    });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-      const existing = await readReleaseRequest(stateDir);
-      if (existing !== undefined) return existing;
-      // Existing file was malformed or unreadable; replace it atomically.
-      await atomicWriteFile(requestPath(stateDir), `${JSON.stringify(request)}\n`);
-    } else {
-      throw error;
+    await atomicWriteFile(tmp, body);
+    try {
+      // Publish atomically with link() so target never appears empty or
+      // half-written to a concurrent caller.
+      await link(tmp, target);
+      published = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
+  } finally {
+    await rm(tmp, { force: true }).catch(() => {});
   }
+
+  if (!published) {
+    const existing = await readReleaseRequest(stateDir);
+    if (existing !== undefined) return existing;
+    // Only overwrite a malformed request file if it is older than a few
+    // seconds, so a freshly created file is never clobbered.
+    let ageMs = 0;
+    try {
+      ageMs = Date.now() - (await stat(target)).mtimeMs;
+    } catch {
+      ageMs = STALE_MALFORMED_REQUEST_MS + 1;
+    }
+    if (ageMs <= STALE_MALFORMED_REQUEST_MS) {
+      const retry = await readReleaseRequest(stateDir);
+      if (retry !== undefined) return retry;
+    }
+    await atomicWriteFile(target, body);
+  }
+
   await emitEvent(events, {
     type: "claimed",
     runId: request.runId,

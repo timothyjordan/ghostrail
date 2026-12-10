@@ -41,6 +41,23 @@ immediately, having claimed nothing and spent nothing. This is what keeps a
 60-second `watch` interval from stacking up overlapping runs when a tick takes
 longer than the interval: the next tick simply finds the lock held and skips.
 
+## Store retention
+
+During periodic `watch` maintenance, ghostrail prunes old run rows, event log
+entries, and artifacts from the repo's state directory. By default, runs,
+events, and artifacts older than `30d` are pruned and total artifacts are capped
+at 256 MiB (`268435456` bytes). Configure or disable pruning in `ghostrail.toml`
+with `[retention]`:
+
+```toml
+[retention]
+enabled = true                 # set false to disable automatic pruning
+runs = "30d"                   # duration (e.g. "90d") or "off" / "unlimited"
+events = "30d"                 # duration or "off" / "unlimited"
+artifacts = "30d"              # duration or "off" / "unlimited"
+max_artifact_bytes = 268435456 # positive integer, 0, or "unlimited"
+```
+
 ## How work is picked up
 
 Once the lock is acquired, `runTick` (`src/loop/engine.ts`) does four things

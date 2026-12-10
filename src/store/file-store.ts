@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { appendFile, mkdir, readFile, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { FileLock } from "../lock/file-lock.js";
 import { atomicWriteFile } from "./atomic-write.js";
 import {
   type EventSink,
@@ -30,13 +31,16 @@ export class FileStore implements RunStore {
   /** The store's root directory: this repo's state dir, outside any checkout. */
   readonly dir: string;
   private readonly eventsPath: string;
+  private readonly eventsLockPath: string;
   private readonly runsDir: string;
   private readonly artifactsDir: string;
   private readonly runLocks = new Map<string, Promise<void>>();
+  private eventsQueue: Promise<void> = Promise.resolve();
 
   constructor(dir: string) {
     this.dir = dir;
     this.eventsPath = join(dir, "events.ndjson");
+    this.eventsLockPath = join(dir, ".events-lock");
     this.runsDir = join(dir, "runs");
     this.artifactsDir = join(dir, "artifacts");
   }
@@ -68,7 +72,9 @@ export class FileStore implements RunStore {
     // row file is corrupt and getRun() rebuilds it from events.ndjson, the new
     // event is not applied twice.
     const current = (await this.getRun(event.runId)) ?? emptyRow(event.runId);
-    await appendFile(this.eventsPath, `${JSON.stringify(event)}\n`, "utf8");
+    await this.withEventsLock(async () => {
+      await appendFile(this.eventsPath, `${JSON.stringify(event)}\n`, "utf8");
+    });
     await atomicWriteFile(
       this.rowPath(event.runId),
       `${JSON.stringify(applyEvent(current, event))}\n`,
@@ -176,24 +182,55 @@ export class FileStore implements RunStore {
   }
 
   private async pruneEvents(cutoff: number): Promise<void> {
-    let raw: string;
-    try {
-      raw = await readFile(this.eventsPath, "utf8");
-    } catch {
-      return;
-    }
-    const kept = raw
-      .split("\n")
-      .filter((line) => {
-        if (line.length === 0) return false;
-        try {
-          return (JSON.parse(line) as RunEvent).ts >= cutoff;
-        } catch {
-          return false;
+    await this.withEventsLock(async () => {
+      let raw: string;
+      try {
+        raw = await readFile(this.eventsPath, "utf8");
+      } catch {
+        return;
+      }
+      const kept = raw
+        .split("\n")
+        .filter((line) => {
+          if (line.length === 0) return false;
+          try {
+            return (JSON.parse(line) as RunEvent).ts >= cutoff;
+          } catch {
+            return false;
+          }
+        })
+        .join("\n");
+      await atomicWriteFile(this.eventsPath, kept.length > 0 ? `${kept}\n` : "");
+    });
+  }
+
+  /**
+   * Serialize mutations to `events.ndjson` both in-process and across
+   * processes so `pruneEvents()` cannot overwrite events appended concurrently
+   * by another process (such as `dashboard`, `respond`, or `release`).
+   */
+  private withEventsLock<T>(fn: () => Promise<T>): Promise<T> {
+    const run = async (): Promise<T> => {
+      const lock = new FileLock(this.eventsLockPath, 10_000);
+      const deadline = Date.now() + 5_000;
+      while (!(await lock.acquire())) {
+        if (Date.now() >= deadline) {
+          throw new Error(`timed out waiting for events lock at ${this.eventsLockPath}`);
         }
-      })
-      .join("\n");
-    await atomicWriteFile(this.eventsPath, kept.length > 0 ? `${kept}\n` : "");
+        await new Promise((resolve) => setTimeout(resolve, 10 + Math.floor(Math.random() * 15)));
+      }
+      try {
+        return await fn();
+      } finally {
+        await lock.release();
+      }
+    };
+    const next = this.eventsQueue.then(run, run);
+    this.eventsQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
   }
 
   private async pruneArtifacts(policy: RetentionPolicy, now: number): Promise<void> {

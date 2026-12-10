@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -120,6 +120,21 @@ describe("requestRelease", () => {
     const uniqueRunIds = new Set(results.map((r) => r.runId));
     expect(uniqueRunIds.size).toBe(1);
     expect(events.events.filter((e) => e.type === "claimed")).toHaveLength(1);
+    const files = await readdir(stateDir);
+    expect(files.filter((name) => name.includes(".tmp-"))).toEqual([]);
+  });
+
+  it("replaces a stale malformed release-request.json cleanly", async () => {
+    const reqPath = join(stateDir, "release-request.json");
+    await writeFile(reqPath, "{corrupt", "utf8");
+    const oldTime = new Date(Date.now() - 60_000);
+    await utimes(reqPath, oldTime, oldTime);
+
+    const events = new MemorySink();
+    const request = await requestRelease(stateDir, events);
+    expect(request.runId).toBeTruthy();
+    expect(events.events.filter((e) => e.type === "claimed")).toHaveLength(1);
+    await expect(readReleaseRequest(stateDir)).resolves.toEqual(request);
   });
 });
 

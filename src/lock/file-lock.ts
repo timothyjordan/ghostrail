@@ -23,13 +23,20 @@ export class FileLock implements Lock {
 
   async acquire(): Promise<boolean> {
     if (await this.tryMkdir()) return true;
-    if (await this.isStale()) {
+    const stale = await this.readStaleSnapshot();
+    if (stale !== undefined) {
       const staleDir = `${this.dir}.stale-${randomUUID()}`;
       try {
         await rename(this.dir, staleDir);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
         throw error;
+      }
+      // Verify the renamed directory is the exact stale lock we observed so a
+      // slower contender cannot displace a fresh lock created by a faster one.
+      if (!(await this.matchesStaleSnapshot(staleDir, stale))) {
+        await rename(staleDir, this.dir).catch(() => {});
+        return false;
       }
       await rm(staleDir, { recursive: true, force: true });
       return this.tryMkdir();
@@ -70,10 +77,38 @@ export class FileLock implements Lock {
     return true;
   }
 
-  private async isStale(): Promise<boolean> {
+  private async readOwner(dir: string): Promise<string | undefined> {
+    try {
+      const raw = (await readFile(join(dir, "owner"), "utf8")).trim();
+      return raw.length > 0 ? raw : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async readStaleSnapshot(): Promise<{ owner?: string; mtimeMs: number } | undefined> {
     try {
       const info = await stat(this.dir);
-      return Date.now() - info.mtimeMs > this.staleMs;
+      if (Date.now() - info.mtimeMs <= this.staleMs) return undefined;
+      const owner = await this.readOwner(this.dir);
+      return owner === undefined ? { mtimeMs: info.mtimeMs } : { owner, mtimeMs: info.mtimeMs };
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async matchesStaleSnapshot(
+    dir: string,
+    stale: { owner?: string; mtimeMs: number },
+  ): Promise<boolean> {
+    try {
+      const owner = await this.readOwner(dir);
+      if (stale.owner !== undefined) {
+        return owner === stale.owner;
+      }
+      if (owner !== undefined) return false;
+      const info = await stat(dir);
+      return info.mtimeMs === stale.mtimeMs;
     } catch {
       return false;
     }

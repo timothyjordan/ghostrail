@@ -156,4 +156,28 @@ describe("FileStore", () => {
     const entries = await readdir(dir);
     expect(entries.filter((name) => name.includes(".tmp-"))).toEqual([]);
   });
+
+  it("serializes pruneEvents and append across separate FileStore instances without losing events", async () => {
+    const storeA = new FileStore(dir);
+    const storeB = new FileStore(dir);
+    await storeA.append({ type: "claimed", runId: "old", ts: 1000, itemId: "OLD" });
+
+    // Concurrently prune old events from storeA while storeB appends new events.
+    await Promise.all([
+      storeA.prune({ retainEventsMs: 2000 }, 6000),
+      ...Array.from({ length: 10 }, (_, i) =>
+        storeB.append({
+          type: "claimed",
+          runId: `live-${i}`,
+          ts: 5500 + i,
+          itemId: `TJ-${i}`,
+        }),
+      ),
+    ]);
+
+    expect(await storeA.getEvents("old")).toEqual([]);
+    for (let i = 0; i < 10; i++) {
+      expect(await storeA.getEvents(`live-${i}`)).toHaveLength(1);
+    }
+  });
 });

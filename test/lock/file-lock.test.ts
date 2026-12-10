@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -83,5 +83,26 @@ describe("FileLock", () => {
     await bystander.release();
     expect(await bystander.acquire()).toBe(false);
     await holder.release();
+  });
+
+  it("restores a fresh lock if a slower contender renames it after stale check", async () => {
+    const original = new FileLock(lockPath, 1000);
+    expect(await original.acquire()).toBe(true);
+    // Age the original lock past staleMs.
+    const oldTime = new Date(Date.now() - 10_000);
+    await utimes(lockPath, oldTime, oldTime);
+
+    // Run 6 concurrent contenders with the same staleMs: only one wins and its
+    // fresh lock remains intact until it releases.
+    const contenders = Array.from({ length: 6 }, () => new FileLock(lockPath, 1000));
+    const results = await Promise.all(contenders.map((lock) => lock.acquire()));
+    expect(results.filter(Boolean)).toHaveLength(1);
+
+    const winner = contenders[results.indexOf(true)];
+    const probe = new FileLock(lockPath, 1000);
+    expect(await probe.acquire()).toBe(false);
+    await winner?.release();
+    expect(await probe.acquire()).toBe(true);
+    await probe.release();
   });
 });

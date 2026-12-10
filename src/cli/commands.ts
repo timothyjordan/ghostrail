@@ -24,7 +24,11 @@ import {
   resolveEffectiveConfig,
 } from "../config/index.js";
 import { parseConfig, parseTomlTable } from "../config/load.js";
-import type { GhostrailConfig, TelemetryProjectConfig } from "../config/schema.js";
+import {
+  DEFAULT_RETENTION,
+  type GhostrailConfig,
+  type TelemetryProjectConfig,
+} from "../config/schema.js";
 import {
   type DashboardDeps,
   MERGE_TRIGGER_COMMENT,
@@ -3818,27 +3822,56 @@ export async function pruneMergedBranchesAfterTick(
   }
 }
 
-const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
-
 /** Default retention policy for periodic watch store pruning. */
 export const DEFAULT_STORE_RETENTION: RetentionPolicy = {
-  retainRunsMs: THIRTY_DAYS_MS,
-  retainEventsMs: THIRTY_DAYS_MS,
-  retainArtifactsMs: THIRTY_DAYS_MS,
-  maxArtifactBytes: 256 * 1024 * 1024,
+  ...(DEFAULT_RETENTION.retainRunsMs === undefined
+    ? {}
+    : { retainRunsMs: DEFAULT_RETENTION.retainRunsMs }),
+  ...(DEFAULT_RETENTION.retainEventsMs === undefined
+    ? {}
+    : { retainEventsMs: DEFAULT_RETENTION.retainEventsMs }),
+  ...(DEFAULT_RETENTION.retainArtifactsMs === undefined
+    ? {}
+    : { retainArtifactsMs: DEFAULT_RETENTION.retainArtifactsMs }),
+  ...(DEFAULT_RETENTION.maxArtifactBytes === undefined
+    ? {}
+    : { maxArtifactBytes: DEFAULT_RETENTION.maxArtifactBytes }),
 };
 
 /**
  * Best-effort pruning of old run rows, events, and artifacts at the end of a
- * watch maintenance cycle. Logs any error without failing the tick.
+ * watch maintenance cycle. Honors `[retention]` in `ghostrail.toml` (including
+ * `enabled = false` to opt out) and logs any error without failing the tick.
  */
 export async function pruneStoreAfterTick(
-  setup: Pick<LoopSetup, "stateDir" | "logger">,
+  setup: Pick<LoopSetup, "stateDir" | "logger"> & { config?: Pick<GhostrailConfig, "retention"> },
   options: { now?: number; policy?: RetentionPolicy } = {},
 ): Promise<void> {
+  const configured = setup.config?.retention;
+  if (options.policy === undefined && configured !== undefined && !configured.enabled) {
+    return;
+  }
+  const policy: RetentionPolicy =
+    options.policy ??
+    (configured === undefined
+      ? DEFAULT_STORE_RETENTION
+      : {
+          ...(configured.retainRunsMs === undefined
+            ? {}
+            : { retainRunsMs: configured.retainRunsMs }),
+          ...(configured.retainEventsMs === undefined
+            ? {}
+            : { retainEventsMs: configured.retainEventsMs }),
+          ...(configured.retainArtifactsMs === undefined
+            ? {}
+            : { retainArtifactsMs: configured.retainArtifactsMs }),
+          ...(configured.maxArtifactBytes === undefined
+            ? {}
+            : { maxArtifactBytes: configured.maxArtifactBytes }),
+        });
   try {
     const store = new FileStore(setup.stateDir);
-    await store.prune(options.policy ?? DEFAULT_STORE_RETENTION, options.now ?? Date.now());
+    await store.prune(policy, options.now ?? Date.now());
   } catch (error) {
     setup.logger.warn(
       `store prune skipped: ${error instanceof Error ? error.message : String(error)}`,
