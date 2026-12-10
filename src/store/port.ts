@@ -22,7 +22,7 @@ export interface RunFilter {
 }
 
 export interface RetentionPolicy {
-  /** Drop run rows older than this many ms (by startedAt). */
+  /** Drop run rows whose last activity (`finishedAt`, falling back to `startedAt`) is older than this many ms. */
   retainRunsMs?: number;
   /** Drop events older than this many ms (by ts). */
   retainEventsMs?: number;

@@ -204,4 +204,42 @@ describe("FileStore", () => {
     const remaining = await store.listRuns();
     expect(remaining.map((r) => r.runId)).toEqual(["active-pr"]);
   });
+
+  it("preserves old artifacts still referenced by a surviving run row", async () => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const now = 100 * dayMs;
+    const fortyDaysAgo = now - 40 * dayMs;
+    const oneDayAgo = now - 1 * dayMs;
+
+    const keptHash = await store.putArtifact("kept-artifact-body");
+    const orphanHash = await store.putArtifact("orphan-artifact-body");
+    await utimes(join(dir, "artifacts", keptHash), new Date(fortyDaysAgo), new Date(fortyDaysAgo));
+    await utimes(
+      join(dir, "artifacts", orphanHash),
+      new Date(fortyDaysAgo),
+      new Date(fortyDaysAgo),
+    );
+
+    await store.append({ type: "claimed", runId: "active-pr", ts: fortyDaysAgo, itemId: "TJ-1" });
+    await store.append({
+      type: "artifact",
+      runId: "active-pr",
+      ts: fortyDaysAgo,
+      name: "transcript.txt",
+      hash: keptHash,
+    });
+    await store.append({
+      type: "outcome",
+      runId: "active-pr",
+      ts: oneDayAgo,
+      state: "responded",
+    });
+
+    await store.prune(
+      { retainRunsMs: 30 * dayMs, retainArtifactsMs: 30 * dayMs, maxArtifactBytes: 1 },
+      now,
+    );
+    expect(await store.getArtifact(keptHash)).toBeDefined();
+    expect(await store.getArtifact(orphanHash)).toBeUndefined();
+  });
 });

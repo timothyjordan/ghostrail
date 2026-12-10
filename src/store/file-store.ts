@@ -169,20 +169,30 @@ export class FileStore implements RunStore {
 
   /** Apply retention: drop old rows, old events, and old/oversized artifacts. */
   async prune(policy: RetentionPolicy, now: number): Promise<void> {
-    if (policy.retainRunsMs !== undefined) {
-      const cutoff = now - policy.retainRunsMs;
-      for (const row of await this.listRuns()) {
-        // Base row retention on last activity (`finishedAt`, which tracks the
-        // latest event) so an active PR updated recently is not pruned just
-        // because its initial claim is older than the retention window.
-        const lastActivity = row.finishedAt ?? row.startedAt ?? 0;
-        if (lastActivity < cutoff) await rm(this.rowPath(row.runId), { force: true });
+    const survivingRows: RunRow[] = [];
+    const rows = await this.listRuns();
+    const rowCutoff = policy.retainRunsMs === undefined ? undefined : now - policy.retainRunsMs;
+    for (const row of rows) {
+      // Base row retention on last activity (`finishedAt`, which tracks the
+      // latest event) so an active PR updated recently is not pruned just
+      // because its initial claim is older than the retention window.
+      const lastActivity = row.finishedAt ?? row.startedAt ?? 0;
+      if (rowCutoff !== undefined && lastActivity < rowCutoff) {
+        await rm(this.rowPath(row.runId), { force: true });
+      } else {
+        survivingRows.push(row);
+      }
+    }
+    const referencedArtifacts = new Set<string>();
+    for (const row of survivingRows) {
+      for (const ref of row.artifacts) {
+        referencedArtifacts.add(ref.hash);
       }
     }
     if (policy.retainEventsMs !== undefined) {
       await this.pruneEvents(now - policy.retainEventsMs);
     }
-    await this.pruneArtifacts(policy, now);
+    await this.pruneArtifacts(policy, now, referencedArtifacts);
   }
 
   private async pruneEvents(cutoff: number): Promise<void> {
@@ -193,18 +203,19 @@ export class FileStore implements RunStore {
       } catch {
         return;
       }
-      const kept = raw
-        .split("\n")
-        .filter((line) => {
-          if (line.length === 0) return false;
-          try {
-            return (JSON.parse(line) as RunEvent).ts >= cutoff;
-          } catch {
-            return false;
-          }
-        })
-        .join("\n");
-      await atomicWriteFile(this.eventsPath, kept.length > 0 ? `${kept}\n` : "");
+      const nonEmptyLines = raw.split("\n").filter((line) => line.length > 0);
+      const keptLines = nonEmptyLines.filter((line) => {
+        try {
+          return (JSON.parse(line) as RunEvent).ts >= cutoff;
+        } catch {
+          return false;
+        }
+      });
+      if (keptLines.length === nonEmptyLines.length) return;
+      await atomicWriteFile(
+        this.eventsPath,
+        keptLines.length > 0 ? `${keptLines.join("\n")}\n` : "",
+      );
     });
   }
 
@@ -237,7 +248,11 @@ export class FileStore implements RunStore {
     return next;
   }
 
-  private async pruneArtifacts(policy: RetentionPolicy, now: number): Promise<void> {
+  private async pruneArtifacts(
+    policy: RetentionPolicy,
+    now: number,
+    referenced: ReadonlySet<string>,
+  ): Promise<void> {
     let names: string[];
     try {
       names = await readdir(this.artifactsDir);
@@ -259,8 +274,11 @@ export class FileStore implements RunStore {
       const cutoff = now - policy.retainArtifactsMs;
       survivors = [];
       for (const entry of entries) {
-        if (entry.mtimeMs < cutoff) await rm(join(this.artifactsDir, entry.hash), { force: true });
-        else survivors.push(entry);
+        if (entry.mtimeMs < cutoff && !referenced.has(entry.hash)) {
+          await rm(join(this.artifactsDir, entry.hash), { force: true });
+        } else {
+          survivors.push(entry);
+        }
       }
     }
 
@@ -269,6 +287,7 @@ export class FileStore implements RunStore {
       let total = survivors.reduce((sum, e) => sum + e.size, 0);
       for (const entry of survivors) {
         if (total <= policy.maxArtifactBytes) break;
+        if (referenced.has(entry.hash)) continue;
         await rm(join(this.artifactsDir, entry.hash), { force: true });
         total -= entry.size;
       }
