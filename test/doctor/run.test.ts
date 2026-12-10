@@ -492,4 +492,24 @@ commands = ["pnpm lint"]
     expect(respondCheck?.status).toBe("warn");
     expect(respondCheck?.detail).toContain("vercel[bot]");
   });
+
+  it("passes respond:ignore-authors on Linear repos when open PRs only have human reviewers", async () => {
+    const probePrCommentAuthors = vi.fn(async () => ["alice", "bob"]);
+    const report = await runDoctor(
+      {
+        repoPath,
+        repoSlug: "acme/widgets",
+        config: parsedConfig(MINIMAL_TOML),
+        env: { GH_TOKEN: "ghp_real" },
+        quick: false,
+        claudeSourceHome: "/home/op",
+        historyRows: [],
+      },
+      { ...noopDeps(), probePrCommentAuthors },
+    );
+    expect(probePrCommentAuthors).toHaveBeenCalledTimes(1);
+    const respondCheck = report.checks.find((c) => c.id === "respond:ignore-authors");
+    expect(respondCheck?.status).toBe("pass");
+    expect(respondCheck?.detail).toContain("linear");
+  });
 });

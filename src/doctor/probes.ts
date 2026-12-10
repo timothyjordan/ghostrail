@@ -4,12 +4,13 @@
  * fake for tests — nothing here is ever exercised by the test suite for real.
  */
 
-import { constants, access, readFile, readdir } from "node:fs/promises";
+import { constants, access, chmod, cp, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import type { AgentConnector, AuthProbeResult } from "../agent/connector.js";
 import { describeAgentFailure } from "../agent/failure.js";
 import { ContainerBackend } from "../backend/container.js";
-import { DEFAULT_CONTAINER_IMAGE } from "../backend/docker.js";
+import { CONTAINER_PROFILE_DIR, DEFAULT_CONTAINER_IMAGE } from "../backend/docker.js";
 import { spawnCollect } from "../backend/proc.js";
 import type { ExecOptions, ExecResult } from "../backend/types.js";
 import type { AgentConfig, BackendKind, EligibleFilter } from "../config/schema.js";
@@ -94,8 +95,6 @@ function dockerEnvFlags(env: Record<string, string>): string[] {
   return flags;
 }
 
-const CONTAINER_PROBE_PROFILE_DIR = "/root/.ghostrail-profile";
-
 /**
  * The command (and its exec options) a `claude -p` auth probe would run for the
  * given backend: directly on the host for anything other than `container`,
@@ -117,11 +116,11 @@ export function claudeProbeInvocation(options: ClaudeAuthProbeOptions): {
         ? []
         : [
             "-v",
-            `${profileDir}:${CONTAINER_PROBE_PROFILE_DIR}:ro`,
+            `${profileDir}:${CONTAINER_PROFILE_DIR}`,
             "-e",
-            `HOME=${CONTAINER_PROBE_PROFILE_DIR}`,
+            `HOME=${CONTAINER_PROFILE_DIR}`,
             "-e",
-            `CLAUDE_CONFIG_DIR=${CONTAINER_PROBE_PROFILE_DIR}/.claude`,
+            `CLAUDE_CONFIG_DIR=${CONTAINER_PROFILE_DIR}/.claude`,
           ];
     const claudeArgs = [
       "claude",
@@ -131,7 +130,7 @@ export function claudeProbeInvocation(options: ClaudeAuthProbeOptions): {
       "json",
       ...(profileDir === undefined
         ? []
-        : ["--settings", `${CONTAINER_PROBE_PROFILE_DIR}/.claude/settings.json`]),
+        : ["--settings", `${CONTAINER_PROFILE_DIR}/.claude/settings.json`]),
     ];
     return {
       command: [
@@ -168,11 +167,46 @@ export function claudeProbeInvocation(options: ClaudeAuthProbeOptions): {
   return { command: claudeArgs, execOptions: { env: localEnv, timeoutMs } };
 }
 
+/**
+ * Make a disposable staged profile directory readable and writable by any UID
+ * inside a container (matching `ContainerBackend`'s writable copy) without
+ * modifying the operator's host profile directory.
+ */
+async function makeTreeAccessible(dir: string): Promise<void> {
+  await chmod(dir, 0o777);
+  const entries = await readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      await makeTreeAccessible(full);
+    } else if (entry.isFile()) {
+      await chmod(full, 0o666);
+    }
+  }
+}
+
 /** Run the probe {@link claudeProbeInvocation} builds, and classify the result. */
-export async function probeClaudeAuth(options: ClaudeAuthProbeOptions): Promise<ClaudeProbeResult> {
-  const { command, execOptions } = claudeProbeInvocation(options);
-  const result = await spawnCollect(command, execOptions);
-  return interpretClaudeProbe(result);
+export async function probeClaudeAuth(
+  options: ClaudeAuthProbeOptions,
+  runImpl: typeof spawnCollect = spawnCollect,
+): Promise<ClaudeProbeResult> {
+  let stagedProfileDir: string | undefined;
+  try {
+    if (options.backendKind === "container" && options.claudeProfileDir !== undefined) {
+      stagedProfileDir = await mkdtemp(join(tmpdir(), "ghostrail-doctor-profile-"));
+      await cp(options.claudeProfileDir, stagedProfileDir, { recursive: true });
+      await makeTreeAccessible(stagedProfileDir);
+    }
+    const effectiveOptions =
+      stagedProfileDir === undefined ? options : { ...options, claudeProfileDir: stagedProfileDir };
+    const { command, execOptions } = claudeProbeInvocation(effectiveOptions);
+    const result = await runImpl(command, execOptions);
+    return interpretClaudeProbe(result);
+  } finally {
+    if (stagedProfileDir !== undefined) {
+      await rm(stagedProfileDir, { recursive: true, force: true });
+    }
+  }
 }
 
 /** Classify a `claude -p` probe's raw result into a {@link ClaudeProbeResult}. */

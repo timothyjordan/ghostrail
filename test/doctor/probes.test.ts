@@ -1,3 +1,6 @@
+import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { claudeCodeConnector } from "../../src/agent/connectors/claude-code.js";
 import { codexConnector } from "../../src/agent/connectors/codex.js";
@@ -5,6 +8,7 @@ import {
   agentProbeInvocation,
   claudeProbeInvocation,
   interpretClaudeProbe,
+  probeClaudeAuth,
   probeLinearAuth,
 } from "../../src/doctor/probes.js";
 
@@ -90,7 +94,7 @@ describe("claudeProbeInvocation", () => {
     });
   });
 
-  it("mounts claudeProfileDir read-only for container probes with matching env and --settings", () => {
+  it("mounts claudeProfileDir writable at /ghostrail-profile for container probes with matching env and --settings", () => {
     const { command, execOptions } = claudeProbeInvocation({
       backendKind: "container",
       image: "ghostrail-factory:local",
@@ -102,11 +106,11 @@ describe("claudeProbeInvocation", () => {
       "run",
       "--rm",
       "-v",
-      "/tmp/ghostrail/claude:/root/.ghostrail-profile:ro",
+      "/tmp/ghostrail/claude:/ghostrail-profile",
       "-e",
-      "HOME=/root/.ghostrail-profile",
+      "HOME=/ghostrail-profile",
       "-e",
-      "CLAUDE_CONFIG_DIR=/root/.ghostrail-profile/.claude",
+      "CLAUDE_CONFIG_DIR=/ghostrail-profile/.claude",
       "-e",
       "CLAUDE_CODE_OAUTH_TOKEN",
       "ghostrail-factory:local",
@@ -116,9 +120,61 @@ describe("claudeProbeInvocation", () => {
       "--output-format",
       "json",
       "--settings",
-      "/root/.ghostrail-profile/.claude/settings.json",
+      "/ghostrail-profile/.claude/settings.json",
     ]);
     expect(execOptions.env).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "oauth-real" });
+  });
+});
+
+describe("probeClaudeAuth container profile staging", () => {
+  it("stages a disposable writable copy of claudeProfileDir and cleans it up after the probe", async () => {
+    const hostProfile = await mkdtemp(join(tmpdir(), "ghostrail-host-profile-"));
+    try {
+      await mkdir(join(hostProfile, ".claude"), { recursive: true, mode: 0o700 });
+      await writeFile(join(hostProfile, ".claude", "settings.json"), '{"model":"sonnet"}', {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      await chmod(hostProfile, 0o700);
+
+      let mountedHostPath: string | undefined;
+      let copiedSettings: string | undefined;
+      const result = await probeClaudeAuth(
+        {
+          backendKind: "container",
+          image: "ghostrail-factory:local",
+          claudeProfileDir: hostProfile,
+          env: { ANTHROPIC_API_KEY: "sk-real" },
+        },
+        async (command) => {
+          const vIndex = command.indexOf("-v");
+          const mountSpec = vIndex === -1 ? undefined : command[vIndex + 1];
+          expect(mountSpec).toBeDefined();
+          expect(mountSpec).toMatch(/:\/ghostrail-profile$/);
+          expect(mountSpec).not.toContain(":ro");
+          mountedHostPath = mountSpec?.replace(/:\/ghostrail-profile$/, "");
+          expect(mountedHostPath).not.toBe(hostProfile);
+          copiedSettings = await readFile(
+            join(mountedHostPath as string, ".claude", "settings.json"),
+            "utf8",
+          );
+          return {
+            exitCode: 0,
+            stdout: '{"result":"ok"}',
+            stderr: "",
+            durationMs: 5,
+            timedOut: false,
+          };
+        },
+      );
+
+      expect(result).toEqual({ kind: "ok" });
+      expect(copiedSettings).toBe('{"model":"sonnet"}');
+      expect(mountedHostPath).toBeDefined();
+      await expect(access(mountedHostPath as string)).rejects.toThrow();
+    } finally {
+      await rm(hostProfile, { recursive: true, force: true });
+    }
   });
 });
 

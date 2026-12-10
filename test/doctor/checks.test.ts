@@ -430,16 +430,28 @@ describe("checkRespondIgnoreAuthors", () => {
     expect(check.fix).toContain("dependabot");
   });
 
-  it("warns when open PRs carry unfiltered authors even when some authors are already ignored", () => {
+  it("warns only about bot-like unfiltered authors when some authors are already ignored", () => {
     const check = checkRespondIgnoreAuthors({
       ignored: ["linear"],
       sourceHasKnownBot: true,
-      unfilteredAuthors: ["vercel[bot]", "coderabbitai[bot]"],
+      unfilteredAuthors: ["alice", "vercel[bot]", "coderabbitai[bot]"],
     });
     expect(check.status).toBe("warn");
     expect(check.detail).toContain("vercel[bot]");
     expect(check.detail).toContain("coderabbitai[bot]");
+    expect(check.detail).not.toContain("alice");
     expect(check.fix).toContain("vercel[bot]");
+  });
+
+  it("passes when ignored is non-empty and unfiltered authors are normal human reviewers", () => {
+    const check = checkRespondIgnoreAuthors({
+      ignored: ["linear"],
+      sourceHasKnownBot: true,
+      unfilteredAuthors: ["alice", "bob"],
+    });
+    expect(check.status).toBe("pass");
+    expect(check.detail).toContain("linear");
+    expect(check.fix).toBeUndefined();
   });
 
   it("passes when there is nothing to filter and nothing was seen", () => {

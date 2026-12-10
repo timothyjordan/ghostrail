@@ -478,6 +478,32 @@ export interface IgnoredAuthorsFacts {
   unfilteredAuthors: readonly string[];
 }
 
+const KNOWN_BOT_LOGINS = new Set([
+  "dependabot",
+  "renovate",
+  "codecov",
+  "sonarcloud",
+  "netlify",
+  "vercel",
+  "coderabbit",
+  "coderabbitai",
+  "roborev",
+  "greptile",
+  "sourcery",
+  "qodo",
+  "mergify",
+  "linear",
+]);
+
+/** Whether a GitHub login looks like an automated bot account rather than a human reviewer. */
+export function isBotLikeAuthor(author: string): boolean {
+  const normalized = author.trim().toLowerCase();
+  if (normalized.endsWith("[bot]") || normalized.endsWith("-bot") || normalized.endsWith("_bot")) {
+    return true;
+  }
+  return KNOWN_BOT_LOGINS.has(normalized);
+}
+
 /**
  * Whether the respond pass is filtering the bots that comment on its PRs.
  *
@@ -489,16 +515,17 @@ export interface IgnoredAuthorsFacts {
 export function checkRespondIgnoreAuthors(facts: IgnoredAuthorsFacts): DoctorCheck {
   const id = "respond:ignore-authors";
   const label = "respond comment filter";
-  if (facts.unfilteredAuthors.length > 0) {
-    return {
-      id,
-      label,
-      status: "warn",
-      detail: `open factory PRs carry comments from ${facts.unfilteredAuthors.join(", ")}, and respond would act on all of them`,
-      fix: `add any bot among them to [respond].ignore_authors, e.g. ignore_authors = ["${facts.unfilteredAuthors[0]}"]`,
-    };
-  }
   if (facts.ignored.length > 0) {
+    const unfilteredBots = facts.unfilteredAuthors.filter(isBotLikeAuthor);
+    if (unfilteredBots.length > 0) {
+      return {
+        id,
+        label,
+        status: "warn",
+        detail: `open factory PRs carry comments from bot(s) ${unfilteredBots.join(", ")}, and respond would act on them`,
+        fix: `add any bot among them to [respond].ignore_authors, e.g. ignore_authors = ["${unfilteredBots[0]}"]`,
+      };
+    }
     return {
       id,
       label,
@@ -513,6 +540,15 @@ export function checkRespondIgnoreAuthors(facts: IgnoredAuthorsFacts): DoctorChe
       status: "warn",
       detail: "this source's bot comments on every factory PR, and nothing is being ignored",
       fix: 'set [respond].ignore_authors in ghostrail.toml, e.g. ignore_authors = ["linear"]',
+    };
+  }
+  if (facts.unfilteredAuthors.length > 0) {
+    return {
+      id,
+      label,
+      status: "warn",
+      detail: `open factory PRs carry comments from ${facts.unfilteredAuthors.join(", ")}, and respond would act on all of them`,
+      fix: `add any bot among them to [respond].ignore_authors, e.g. ignore_authors = ["${facts.unfilteredAuthors[0]}"]`,
     };
   }
   return {
