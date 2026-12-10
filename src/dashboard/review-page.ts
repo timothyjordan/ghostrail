@@ -1,4 +1,5 @@
 import { IN_PROGRESS_STATE, TRIAGE_RUN_KIND } from "../store/events.js";
+import { renderSharedClientScript } from "../ui/shared-script.js";
 
 /**
  * The review-mode page: one ghostrail's runs, one at a time, with Prev/Next.
@@ -55,21 +56,12 @@ export const REVIEW_PAGE_HTML = `<!doctype html>
 </div>
 <div id="body">loading…</div>
 <script>
+${renderSharedClientScript({ quote: "'", includeSummaryHelpers: false })}
 const params = new URLSearchParams(location.search);
 const ghostrailPath = params.get("path") || "";
-const tok = params.get("token");
-const api = (p) => p + (tok ? (p.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(tok) : "");
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
-  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] || c));
-const enc = encodeURIComponent;
-// Every link this page renders leaves it, so it opens in a new tab, with the
-// \`rel\` that stops the opened page reaching back through \`window.opener\`. Same
-// rule, same reason, as the dashboard page (TJ-1653).
-const NEWTAB = " target='_blank' rel='noopener noreferrer'";
 // The item's label, linked to whatever the run's \`url\` points at when the row
 // carries one.
-const itemLink = (r, label) =>
-  r.url ? "<a href='" + esc(r.url) + "'" + NEWTAB + ">" + esc(label) + "</a>" : esc(label);
+const itemLink = (r, label) => extLink(r.url, esc(label));
 
 // Mirrors \`needsAction\` in src/store/events.ts: whether a row is something a
 // person should look at right now, not a run still going or one an automated
@@ -86,68 +78,23 @@ let hadAnyRuns = false;
 let index = 0;
 let name = "";
 const prStatus = new Map();
-
-function fmtWhen(ts) {
-  return ts ? new Date(ts).toLocaleString() : "";
-}
-
-function gateStepsHtml(gate) {
-  if (!gate || gate.length === 0) return "<div class=muted>no gate steps</div>";
-  const rows = gate.map((s) => {
-    const out = [s.stdout ? "stdout:\\n" + s.stdout : "", s.stderr ? "stderr:\\n" + s.stderr : ""]
-      .filter(Boolean)
-      .join("\\n\\n");
-    const detail = out
-      ? "<tr><td colspan=3><details><summary class=muted>output</summary><pre class=comment>" +
-        esc(out) + "</pre></details></td></tr>"
-      : "";
-    return "<tr><td>" + esc(s.name) + "</td><td class='" + (s.exitCode === 0 ? "done" : "failed") + "'>" +
-      (s.exitCode === 0 ? "passed" : "failed (exit " + esc(s.exitCode) + ")") + "</td><td class=muted>" +
-      esc(s.durationMs) + "ms</td></tr>" + detail;
-  }).join("");
-  return "<table class=subtable>" + rows + "</table>";
-}
+const mergeState = new Map();
 
 function artifactsHtml(artifacts) {
   if (!artifacts || artifacts.length === 0) return "";
   const items = artifacts.map((a) => {
     const href = api("/api/artifact?path=" + enc(ghostrailPath) + "&hash=" + enc(a.hash));
-    return "<li><a href='" + esc(href) + "'" + NEWTAB + ">" + esc(a.name) + "</a></li>";
+    return "<li>" + link(href, esc(a.name)) + "</li>";
   }).join("");
   return "<div><b>Artifacts</b><ul>" + items + "</ul></div>";
 }
 
-function checkLineHtml(c) {
-  const label = c.conclusion || c.status;
-  const cls = c.conclusion === "success" ? "done" : c.conclusion ? "failed" : "muted";
-  const label2 = c.url
-    ? "<a href='" + esc(c.url) + "'" + NEWTAB + ">" + esc(c.name) + "</a>"
-    : esc(c.name);
-  return "<li>" + label2 + ": <span class='" + cls + "'>" + esc(label) + "</span></li>";
-}
-
-function prStatusHtml(status) {
-  if (!status) return "<div class=muted>loading CI status…</div>";
-  if (!status.available) {
-    return "<div class=muted>PR status unknown" + (status.error ? ": " + esc(status.error) : "") + "</div>";
-  }
-  const merged = status.state === "merged";
-  const parts = [
-    "<div><b>PR state:</b> " + esc(status.state) +
-    (merged && status.mergedAt ? " at " + esc(new Date(status.mergedAt).toLocaleString()) : "") + "</div>",
-  ];
-  if (status.checks && status.checks.length > 0) {
-    parts.push("<div><b>CI checks</b><ul>" + status.checks.map(checkLineHtml).join("") + "</ul></div>");
-  } else {
-    parts.push("<div class=muted>no CI checks reported</div>");
-  }
-  return parts.join("");
-}
-
 function mergeButtonHtml(r) {
   if (r.prNumber === undefined) return "";
-  return "<div><button class='merge-btn' type='button' data-run='" + esc(r.runId) +
-    "'>resolve conflicts and merge</button><span class='merge-status' id='merge-status'></span></div>";
+  const st = mergeState.get(r.runId);
+  return "<div><button class='merge-btn' type='button' data-run='" + esc(r.runId) + "'" +
+    (st && st.disabled ? " disabled" : "") + ">resolve conflicts and merge</button>" +
+    "<span class='merge-status' id='merge-status'>" + esc(st ? st.text : "") + "</span></div>";
 }
 
 function detailHtml(r) {
@@ -173,9 +120,7 @@ function detailHtml(r) {
   if (r.error) parts.push("<div><b>Error</b><pre class=failed>" + esc(r.error) + "</pre></div>");
   if (r.summary) parts.push("<div><b>Comment</b><pre>" + esc(r.summary) + "</pre></div>");
   if (r.prUrl) {
-    parts.push(
-      "<div><b>PR</b> <a href='" + esc(r.prUrl) + "'" + NEWTAB + ">" + esc(r.prUrl) + "</a></div>",
-    );
+    parts.push("<div><b>PR</b> " + extLink(r.prUrl, esc(r.prUrl)) + "</div>");
   }
   parts.push(mergeButtonHtml(r));
   parts.push(artifactsHtml(r.artifacts));
@@ -228,7 +173,10 @@ async function loadPrStatus(runId) {
 }
 
 async function postMerge(runId, button) {
+  const cur = mergeState.get(runId);
+  if (cur && cur.disabled) return;
   const status = document.getElementById("merge-status");
+  mergeState.set(runId, { disabled: true, text: "posting…" });
   button.disabled = true;
   if (status) status.textContent = "posting…";
   try {
@@ -238,10 +186,18 @@ async function postMerge(runId, button) {
     );
     const data = await res.json();
     if (!res.ok || data.posted !== true) throw new Error(data.error || res.statusText);
-    if (status) status.textContent = "posted — the next respond pass will pick it up";
+    const msg = "posted — the next respond pass will pick it up";
+    mergeState.set(runId, { disabled: true, text: msg });
+    if (runs[index] && runs[index].runId === runId) render();
+    else if (status) status.textContent = msg;
   } catch (err) {
-    if (status) status.textContent = "failed: " + err.message;
-    button.disabled = false;
+    const msg = "failed: " + err.message;
+    mergeState.set(runId, { disabled: false, text: msg });
+    if (runs[index] && runs[index].runId === runId) render();
+    else {
+      if (status) status.textContent = msg;
+      button.disabled = false;
+    }
   }
 }
 

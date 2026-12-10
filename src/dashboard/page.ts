@@ -1,5 +1,6 @@
 import { IN_PROGRESS_STATE } from "../store/events.js";
-import { VERSION } from "../version.js";
+import { renderSharedClientScript } from "../ui/shared-script.js";
+import { STABILITY_NOTICE, VERSION } from "../version.js";
 
 /**
  * The dashboard page. Inline, like the board's, so the package ships one file
@@ -15,8 +16,6 @@ import { VERSION } from "../version.js";
  * And every request that names a run or an artifact carries the ghostrail's
  * `path`, since nothing here is scoped to a single repo.
  */
-import { STABILITY_NOTICE } from "../version.js";
-
 export const DASHBOARD_PAGE_HTML = `<!doctype html>
 <meta charset="utf-8">
 <title>ghostrails</title>
@@ -42,8 +41,8 @@ export const DASHBOARD_PAGE_HTML = `<!doctype html>
   .state { font-weight: 600; }
   .hist-entry { margin: 6px 0 0 0; padding-left: 8px; border-left: 2px solid #ddd; }
   .row-err { font-size: 12px; color: #b3261e; margin-top: 2px; overflow-wrap: anywhere; }
-  .done { color: #2a9d3a; } .failed { color: #d33; } .blocked, .abandoned { color: #d90; }
-  .noop, .skipped { opacity: .6; } .muted { opacity: .6; }
+  .done, .merged, .responded { color: #2a9d3a; } .failed { color: #d33; } .blocked, .abandoned { color: #d90; }
+  .noop, .skipped, .closed { opacity: .6; } .muted { opacity: .6; }
   .ci-failed { color: #d33; }
   .fix-ci {
     font: inherit; font-size: .8em; margin-left: .4rem; padding: .05rem .4rem;
@@ -84,28 +83,24 @@ export const DASHBOARD_PAGE_HTML = `<!doctype html>
 <div id="list">loading…</div>
 <footer class="notice">${STABILITY_NOTICE}</footer>
 <script>
-const tok = new URLSearchParams(location.search).get("token");
-const api = (p) => p + (tok ? (p.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(tok) : "");
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
-  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const enc = encodeURIComponent;
-// Every link the dashboard renders leaves the page, so it opens in a new tab.
-// \`rel\` goes with it: without it the opened page's script can reach back
-// through \`window.opener\` and repoint the dashboard's own tab.
-const NEWTAB = " target='_blank' rel='noopener noreferrer'";
+${renderSharedClientScript({ quote: "'", includeSummaryHelpers: true })}
 // The item's label, linked to whatever the run's \`url\` points at (the tracker
 // issue for a fix-loop run, the PR for a respond pass) when the row has one.
-const itemLink = (r, label) =>
-  r.url ? "<a href='" + esc(r.url) + "'" + NEWTAB + ">" + esc(label) + "</a>" : esc(label);
+const itemLink = (r, label) => extLink(r.url, esc(label));
 
-// Expanded rows and fetched PR status outlive a re-render, so the 10s poll does
-// not collapse what the operator opened. Keyed on ghostrail path plus run id,
-// which is stable across renders; DOM ids are positional and are not.
+// Expanded rows, fetched PR status, and in-flight control states outlive a
+// re-render so the 10s poll never collapses detail panels, wipes status text,
+// re-enables in-flight buttons, or reverts confirmed checkbox toggles.
 const expanded = new Set();
 const prStatus = new Map();
 const queuedCi = new Set();
+const ciFixPending = new Set();
+const watchPending = new Map();
+const mergeState = new Map();
+const releaseState = new Map();
 const rowKey = (path, runId) => JSON.stringify([path, runId]);
 let latest = [];
+let pollGen = 0;
 
 // The log section's own state, keyed by ghostrail path (there is one section
 // per ghostrail, not per run). Kept outside render() for the same reason
@@ -127,24 +122,13 @@ const runPage = new Map();
 const runPageSize = new Map();
 const runsData = new Map();
 
-function fmtWhen(ts) {
-  return ts ? new Date(ts).toLocaleString() : "";
-}
-
-// Same rule as publish/githost.ts's hasFailingCheck: at least one check has
-// concluded and did not succeed. Restated here because this inline script
-// cannot import that module.
-function ciFailed(status) {
-  return !!(
-    status && status.available && status.state === "open" &&
-    (status.checks || []).some((c) => c.conclusion && c.conclusion !== "success")
-  );
-}
-
-// A "done" row with a still-open PR shows "ci-failed" once its live status
+// Live terminal PR status ("merged"/"closed") wins over "done"; otherwise a
+// "done" row with a still-open PR shows "ci-failed" once its live status
 // confirms a failing check; every other row keeps its stored/fallback state.
 function deriveState(path, r) {
-  if (r.state === "done" && r.prNumber !== undefined && ciFailed(prStatus.get(rowKey(path, r.runId)))) {
+  const status = prStatus.get(rowKey(path, r.runId));
+  if (isTerminalPrStatus(status)) return status.state;
+  if (r.state === "done" && r.prNumber !== undefined && ciFailed(status)) {
     return "ci-failed";
   }
   return r.state || ${JSON.stringify(IN_PROGRESS_STATE)};
@@ -152,7 +136,8 @@ function deriveState(path, r) {
 
 async function queueCiFix(path, runId, btn) {
   const k = rowKey(path, runId);
-  if (queuedCi.has(k)) return;
+  if (queuedCi.has(k) || ciFixPending.has(k)) return;
+  ciFixPending.add(k);
   btn.disabled = true;
   try {
     const res = await fetch(api("/api/queue-ci-fix?path=" + enc(path) + "&run=" + enc(runId)), {
@@ -160,9 +145,12 @@ async function queueCiFix(path, runId, btn) {
     });
     if (!res.ok) throw new Error("queue failed");
     queuedCi.add(k);
-    render(latest);
+    ciFixPending.delete(k);
+    if (latest.length) render(latest);
   } catch {
+    ciFixPending.delete(k);
     btn.disabled = false;
+    if (latest.length) render(latest);
   }
 }
 
@@ -180,85 +168,22 @@ function fmtCountdown(nextTickAt, tickStartedAt) {
   return "next tick in " + (m > 0 ? m + "m " : "") + s + "s";
 }
 
-function gateStepsHtml(gate) {
-  if (!gate || gate.length === 0) return "<div class=muted>no gate steps</div>";
-  const rows = gate.map((s) => {
-    const out = [s.stdout ? "stdout:\\n" + s.stdout : "", s.stderr ? "stderr:\\n" + s.stderr : ""]
-      .filter(Boolean)
-      .join("\\n\\n");
-    const detail = out
-      ? "<tr><td colspan=3><details><summary class=muted>output</summary><pre class=comment>" +
-        esc(out) + "</pre></details></td></tr>"
-      : "";
-    return "<tr><td>" + esc(s.name) + "</td><td class='" + (s.exitCode === 0 ? "done" : "failed") + "'>" +
-      (s.exitCode === 0 ? "passed" : "failed (exit " + esc(s.exitCode) + ")") + "</td><td class=muted>" +
-      esc(s.durationMs) + "ms</td></tr>" + detail;
-  }).join("");
-  return "<table class=subtable>" + rows + "</table>";
-}
-
 function artifactsHtml(path, artifacts) {
   if (!artifacts || artifacts.length === 0) return "";
   const items = artifacts.map((a) => {
     const href = api("/api/artifact?path=" + enc(path) + "&hash=" + enc(a.hash));
-    return "<li><a href='" + esc(href) + "'" + NEWTAB + ">" + esc(a.name) + "</a></li>";
+    return "<li>" + link(href, esc(a.name)) + "</li>";
   }).join("");
   return "<div><b>Artifacts</b><ul>" + items + "</ul></div>";
 }
 
-function checkLineHtml(c) {
-  const label = c.conclusion || c.status;
-  const cls = c.conclusion === "success" ? "done" : c.conclusion ? "failed" : "muted";
-  const name = c.url
-    ? "<a href='" + esc(c.url) + "'" + NEWTAB + ">" + esc(c.name) + "</a>"
-    : esc(c.name);
-  return "<li>" + name + ": <span class='" + cls + "'>" + esc(label) + "</span></li>";
-}
-
-function prStatusHtml(status) {
-  if (!status) return "<div class=muted>loading CI status…</div>";
-  if (!status.available) {
-    return "<div class=muted>PR status unknown" + (status.error ? ": " + esc(status.error) : "") + "</div>";
-  }
-  const merged = status.state === "merged";
-  const parts = [
-    "<div><b>PR state:</b> " + esc(status.state) +
-    (merged && status.mergedAt ? " at " + esc(new Date(status.mergedAt).toLocaleString()) : "") + "</div>",
-  ];
-  if (status.checks && status.checks.length > 0) {
-    parts.push("<div><b>CI checks</b><ul>" + status.checks.map(checkLineHtml).join("") + "</ul></div>");
-  } else {
-    parts.push("<div class=muted>no CI checks reported</div>");
-  }
-  return parts.join("");
-}
-
 function mergeButtonHtml(path, r) {
   if (r.prNumber === undefined) return "";
+  const st = mergeState.get(rowKey(path, r.runId));
   return "<div class='merge-row'><button class='merge-btn' type='button' data-path='" + esc(path) +
-    "' data-run='" + esc(r.runId) + "'>resolve conflicts and merge</button>" +
-    "<span class='merge-status'></span></div>";
-}
-
-/**
- * What earlier passes said, once a later one has superseded them. The row's own
- * Error and Comment above are always the latest pass's; this is the record of
- * the ones before it, so a comment posted on the PR two passes ago is still
- * readable here (TJ-1676).
- */
-function outcomeHistoryHtml(row) {
-  const all = row.outcomes || [];
-  if (all.length < 2) return "";
-  const earlier = all.slice(0, -1).reverse();
-  const items = earlier.map((o) => {
-    const said = o.error || o.summary || "";
-    return "<div class=hist-entry>" +
-      "<span class='state " + esc(o.state) + "'>" + esc(o.state) + "</span> " +
-      "<span class=muted>" + esc(fmtWhen(o.ts)) + "</span>" +
-      (said ? "<pre>" + esc(said) + "</pre>" : "") +
-      "</div>";
-  }).join("");
-  return "<div><b>Earlier passes</b>" + items + "</div>";
+    "' data-run='" + esc(r.runId) + "'" + (st && st.disabled ? " disabled" : "") +
+    ">resolve conflicts and merge</button>" +
+    "<span class='merge-status'>" + esc(st ? st.text : "") + "</span></div>";
 }
 
 function detailHtml(path, r) {
@@ -280,9 +205,7 @@ function detailHtml(path, r) {
   if (r.summary) parts.push("<div><b>Comment</b><pre>" + esc(r.summary) + "</pre></div>");
   parts.push(outcomeHistoryHtml(r));
   if (r.prUrl) {
-    parts.push(
-      "<div><b>PR</b> <a href='" + esc(r.prUrl) + "'" + NEWTAB + ">" + esc(r.prUrl) + "</a></div>",
-    );
+    parts.push("<div><b>PR</b> " + extLink(r.prUrl, esc(r.prUrl)) + "</div>");
   }
   parts.push(mergeButtonHtml(path, r));
   parts.push(artifactsHtml(path, r.artifacts));
@@ -293,14 +216,6 @@ function detailHtml(path, r) {
     "</div>",
   );
   return parts.join("");
-}
-
-/** A failed row's reason on the summary line, truncated, full text on hover (TJ-1676). */
-function errLine(r) {
-  if (!r.error) return "";
-  const oneLine = String(r.error).replace(/\\s+/g, " ").trim();
-  const short = oneLine.length > 120 ? oneLine.slice(0, 119) + "…" : oneLine;
-  return "<div class='row-err' title='" + esc(oneLine) + "'>" + esc(short) + "</div>";
 }
 
 /**
@@ -344,17 +259,17 @@ function runsHtml(g, gi) {
     return "<p class='none'>" + (g.health === "ok" ? "no runs yet" : esc(g.health)) + "</p>";
   }
   const body = rows.map((r, ri) => {
-    const open = expanded.has(rowKey(g.path, r.runId));
+    const k = rowKey(g.path, r.runId);
+    const open = expanded.has(k);
     const gate = (r.gate || []).map((s) => (s.exitCode === 0 ? "✓" : "✗")).join("");
-    const pr = r.prUrl
-      ? "<a href='" + esc(r.prUrl) + "'" + NEWTAB + ">#" + esc(r.prNumber) + "</a>"
-      : "";
+    const pr = r.prUrl ? extLink(r.prUrl, "#" + esc(r.prNumber)) : "";
     const state = deriveState(g.path, r);
     const stateLabel = state === "ci-failed" ? "CI failed" : state;
-    const queued = queuedCi.has(rowKey(g.path, r.runId));
+    const queued = queuedCi.has(k);
+    const pending = ciFixPending.has(k);
     const fixCi = state === "ci-failed"
       ? "<button class='fix-ci' data-path='" + esc(g.path) + "' data-run='" + esc(r.runId) + "'" +
-        (queued ? " disabled" : "") + ">" + (queued ? "queued" : "fix CI") + "</button>"
+        (queued || pending ? " disabled" : "") + ">" + (queued ? "queued" : "fix CI") + "</button>"
       : "";
     const main = "<tr>" +
       "<td><button class='twirl" + (open ? " open" : "") + "' id='t-" + gi + "-" + ri + "'" +
@@ -410,19 +325,29 @@ function render(ghostrails) {
     list.innerHTML = '<p class="none">No ghostrails registered. <code>ghostrail init &lt;template&gt;</code> registers one.</p>';
     return;
   }
-  list.innerHTML = ghostrails.map((g, gi) =>
-    "<div class='gr'><div class='top'>" +
-    "<label><input type='checkbox' " + (g.watch ? "checked" : "") + " data-path='" + esc(g.path) + "'> watch</label>" +
-    "<span class='name'>" + esc(g.name) + "</span>" +
-    "<span class='pill'>" + esc(g.state) + "</span>" +
-    "<span class='path'>" + esc(g.path) + "</span>" +
-    "<a class='review' href='" + esc(api("review?path=" + enc(g.path))) + "'>review</a>" +
-    (g.releaseEnabled
-      ? "<button class='release-btn' type='button' data-path='" + esc(g.path) +
-        "'>release</button><span class='release-status'></span>"
-      : "") +
-    "</div>" + runsHtml(g, gi) + logSectionHtml(g, gi) + "</div>"
-  ).join("");
+  list.innerHTML = ghostrails.map((g, gi) => {
+    const pendingWatch = watchPending.has(g.path);
+    const checked = pendingWatch ? watchPending.get(g.path) : g.watch;
+    const rel = releaseState.get(g.path);
+    return "<div class='gr'><div class='top'>" +
+      "<label><input type='checkbox'" + (checked ? " checked" : "") +
+      (pendingWatch ? " disabled" : "") + " data-path='" + esc(g.path) + "'> watch</label>" +
+      "<span class='name'>" + esc(g.name) + "</span>" +
+      "<span class='pill'>" + esc(g.state) + "</span>" +
+      "<span class='path'>" + esc(g.path) + "</span>" +
+      "<a class='review' href='" + esc(api("review?path=" + enc(g.path))) + "'>review</a>" +
+      (g.releaseEnabled
+        ? "<button class='release-btn' type='button' data-path='" + esc(g.path) + "'" +
+          (rel && rel.disabled ? " disabled" : "") + ">release</button><span class='release-status'>" +
+          esc(rel ? rel.text : "") + "</span>"
+        : "") +
+      "</div>" + runsHtml(g, gi) + logSectionHtml(g, gi) + "</div>";
+  }).join("");
+  if (watchPending.size > 0 && typeof list.querySelectorAll === "function") {
+    for (const box of list.querySelectorAll("input[type=checkbox]")) {
+      if (watchPending.has(box.dataset.path)) box.indeterminate = true;
+    }
+  }
 }
 
 /** The rows a ghostrail's table is showing right now: its fetched page of runs once one has arrived, else the five most recent /api/ghostrails already returned. */
@@ -442,6 +367,7 @@ async function refreshPrStatus() {
     for (const r of currentRuns(g)) {
       const k = rowKey(g.path, r.runId);
       if (r.prNumber === undefined) continue;
+      if (isTerminalPrStatus(prStatus.get(k))) continue;
       if (expanded.has(k) || r.state === "done") wanted.push([k, g.path, r.runId]);
     }
   }
@@ -590,7 +516,11 @@ function loadMoreLog(path) {
 }
 
 async function postMerge(path, runId, button) {
-  const status = button.parentElement.querySelector(".merge-status");
+  const k = rowKey(path, runId);
+  const cur = mergeState.get(k);
+  if (cur && cur.disabled) return;
+  const status = button.parentElement && button.parentElement.querySelector(".merge-status");
+  mergeState.set(k, { disabled: true, text: "posting…" });
   button.disabled = true;
   if (status) status.textContent = "posting…";
   try {
@@ -600,26 +530,47 @@ async function postMerge(path, runId, button) {
     );
     const data = await res.json();
     if (!res.ok || data.posted !== true) throw new Error(data.error || res.statusText);
-    if (status) status.textContent = "posted — the next respond pass will pick it up";
+    const msg = "posted — the next respond pass will pick it up";
+    mergeState.set(k, { disabled: true, text: msg });
+    if (latest.length) render(latest);
+    else if (status) status.textContent = msg;
   } catch (err) {
-    if (status) status.textContent = "failed: " + err.message;
-    button.disabled = false;
+    const msg = "failed: " + err.message;
+    mergeState.set(k, { disabled: false, text: msg });
+    if (latest.length) render(latest);
+    else {
+      if (status) status.textContent = msg;
+      button.disabled = false;
+    }
   }
 }
 
 async function postRelease(path, button) {
+  const cur = releaseState.get(path);
+  if (cur && cur.disabled) return;
   const status = button.nextElementSibling;
+  releaseState.set(path, { disabled: true, text: "queuing…" });
   button.disabled = true;
   if (status) status.textContent = "queuing…";
   try {
     const res = await fetch(api("/api/release?path=" + enc(path)), { method: "POST" });
     const data = await res.json();
     if (!res.ok || data.queued !== true) throw new Error(data.error || res.statusText);
-    if (status) status.textContent = "queued — the next watch tick will cut it";
+    const msg = "queued — the next watch tick will cut it";
+    releaseState.set(path, { disabled: false, text: msg });
+    if (latest.length) render(latest);
+    else {
+      if (status) status.textContent = msg;
+      button.disabled = false;
+    }
   } catch (err) {
-    if (status) status.textContent = "failed: " + err.message;
-  } finally {
-    button.disabled = false;
+    const msg = "failed: " + err.message;
+    releaseState.set(path, { disabled: false, text: msg });
+    if (latest.length) render(latest);
+    else {
+      if (status) status.textContent = msg;
+      button.disabled = false;
+    }
   }
 }
 
@@ -684,6 +635,7 @@ list.addEventListener("change", async (e) => {
     return;
   }
   if (!t.matches("input[type=checkbox]")) return;
+  const path = t.dataset.path;
   const wanted = t.checked;
   const before = !wanted;
   // Undo the browser's own flip before anything else runs: nothing is true
@@ -692,31 +644,43 @@ list.addEventListener("change", async (e) => {
   t.checked = before;
   t.indeterminate = true;
   t.disabled = true;
+  watchPending.set(path, before);
   try {
     const res = await fetch(api("/api/watch"), {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ path: t.dataset.path, watch: wanted }),
+      body: JSON.stringify({ path, watch: wanted }),
     });
     if (!res.ok) throw new Error((await res.json()).error || res.statusText);
-    render((await res.json()).ghostrails);
+    const data = await res.json();
+    watchPending.delete(path);
+    pollGen++;
+    render(data.ghostrails);
   } catch (err) {
+    watchPending.delete(path);
     t.indeterminate = false;
     t.disabled = false;
     t.checked = before;
+    if (latest.length) render(latest);
     alert("could not update: " + err.message);
   }
 });
 
 async function load() {
+  const gen = ++pollGen;
   try {
     const res = await fetch(api("/api/ghostrails"));
     if (!res.ok) throw new Error((await res.json()).error || res.statusText);
-    render((await res.json()).ghostrails);
+    const data = await res.json();
+    if (gen !== pollGen) return;
+    render(data.ghostrails);
     await refreshRuns();
+    if (gen !== pollGen) return;
     await refreshPrStatus();
+    if (gen !== pollGen) return;
     await refreshLogs();
   } catch (err) {
+    if (gen !== pollGen) return;
     document.getElementById("list").innerHTML = '<p class="err">' + esc(err.message) + "</p>";
   }
 }
