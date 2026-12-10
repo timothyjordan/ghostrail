@@ -57,7 +57,8 @@ const detailHtml = new Map();
 const prStatusCache = new Map();
 const queuedCi = new Set();
 const ciFixPending = new Set();
-let pollGen = 0;
+let refreshing = false;
+let actionGen = 0;
 
 // The summary table's State cell: the live PR status once it resolves to
 // something terminal (e.g. "merged" instead of "done"); otherwise a "done"
@@ -246,7 +247,7 @@ runningBox.addEventListener("change", async () => {
     });
     if (!res.ok) throw new Error("toggle failed");
     const state = await res.json();
-    pollGen++;
+    actionGen++;
     runningBox.checked = state.enabled;
   } catch {
     runningBox.checked = before;
@@ -257,30 +258,34 @@ runningBox.addEventListener("change", async () => {
   }
 });
 async function refresh() {
-  const gen = ++pollGen;
-  const [runs, stats, control] = await Promise.all([
-    fetch(api("api/runs")).then((r) => r.json()),
-    fetch(api("api/stats")).then((r) => r.json()),
-    fetch(api("api/control")).then((r) => r.json()),
-  ]);
-  if (gen !== pollGen) return;
-  // So the summary table's State cell can show a live "merged"/"closed" or
-  // "ci-failed" without the row being expanded. Skips rows already known
-  // terminal, so this does not grow into polling every historical PR.
-  await Promise.all(
-    runs
-      .filter((r) => r.prNumber !== undefined && !isTerminalPrStatus(prStatusCache.get(r.runId)))
-      .map((r) => loadPrStatus(r.runId)),
-  );
-  if (gen !== pollGen) return;
-  if (!toggling) runningBox.checked = control.enabled;
-  document.getElementById("stats").innerHTML = [
-    ["runs", stats.total],
-    ["success", (stats.successRate * 100).toFixed(0) + "%"],
-    ["PRs", stats.prCount],
-  ].map(([k, v]) => '<div class="stat"><b>' + esc(v) + "</b>" + esc(k) + "</div>").join("");
-  document.getElementById("rows").innerHTML = runs.map(rowHtml).join("");
-  for (const runId of expanded) loadDetail(runId);
+  if (refreshing) return;
+  refreshing = true;
+  const gen = actionGen;
+  try {
+    const [runs, stats, control] = await Promise.all([
+      fetch(api("api/runs")).then((r) => r.json()),
+      fetch(api("api/stats")).then((r) => r.json()),
+      fetch(api("api/control")).then((r) => r.json()),
+    ]);
+    // So the summary table's State cell can show a live "merged"/"closed" or
+    // "ci-failed" without the row being expanded. Skips rows already known
+    // terminal, so this does not grow into polling every historical PR.
+    await Promise.all(
+      runs
+        .filter((r) => r.prNumber !== undefined && !isTerminalPrStatus(prStatusCache.get(r.runId)))
+        .map((r) => loadPrStatus(r.runId)),
+    );
+    if (!toggling && gen === actionGen) runningBox.checked = control.enabled;
+    document.getElementById("stats").innerHTML = [
+      ["runs", stats.total],
+      ["success", (stats.successRate * 100).toFixed(0) + "%"],
+      ["PRs", stats.prCount],
+    ].map(([k, v]) => '<div class="stat"><b>' + esc(v) + "</b>" + esc(k) + "</div>").join("");
+    document.getElementById("rows").innerHTML = runs.map(rowHtml).join("");
+    for (const runId of expanded) loadDetail(runId);
+  } finally {
+    refreshing = false;
+  }
 }
 refresh();
 setInterval(refresh, 5000);

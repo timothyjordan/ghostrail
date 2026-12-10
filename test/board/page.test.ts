@@ -506,4 +506,69 @@ describe("PAGE_HTML: token forwarding, polling, and in-flight control state (TJ-
     await new Promise((r) => setTimeout(r, 20));
     expect(running.checked).toBe(false);
   });
+
+  it("does not starve #rows rendering when a slow /pr-status outlasts the poll interval", async () => {
+    const script = /<script>([\s\S]*?)<\/script>/.exec(PAGE_HTML)?.[1];
+    if (script === undefined) throw new Error("the page has no script block");
+
+    let resolvePrStatus: (() => void) | undefined;
+    let runsFetches = 0;
+    let tick: (() => void) | undefined;
+    const rowsEl = { innerHTML: "", addEventListener: () => {} };
+    const statsEl = { innerHTML: "" };
+    const runningEl = {
+      checked: true,
+      disabled: false,
+      indeterminate: false,
+      addEventListener: () => {},
+    };
+    const elements: Record<string, unknown> = { rows: rowsEl, stats: statsEl, running: runningEl };
+
+    const ctx = vm.createContext({
+      document: { getElementById: (id: string) => elements[id], querySelector: () => null },
+      fetch: async (url: string) => {
+        if (url === "api/runs") {
+          runsFetches += 1;
+          return {
+            ok: true,
+            json: async () => [
+              row({ runId: "r-slow", title: "Slow PR run", state: "done", prNumber: 7 }),
+            ],
+          };
+        }
+        if (url === "api/stats") {
+          return { ok: true, json: async () => ({ total: 1, successRate: 1, prCount: 1 }) };
+        }
+        if (url === "api/control") return { ok: true, json: async () => ({ enabled: true }) };
+        if (url === "api/runs/r-slow/pr-status") {
+          await new Promise<void>((r) => {
+            resolvePrStatus = r;
+          });
+          return { ok: true, json: async () => ({ available: true, state: "open", checks: [] }) };
+        }
+        throw new Error(`unexpected fetch ${url}`);
+      },
+      setInterval: (fn: () => void) => {
+        tick = fn;
+      },
+    });
+    vm.runInContext(script, ctx);
+
+    // Wait until the initial refresh() is blocked on /pr-status.
+    await new Promise((r) => setTimeout(r, 15));
+    expect(runsFetches).toBe(1);
+    expect(resolvePrStatus).toBeDefined();
+
+    // Simulate multiple 5s interval ticks firing while /pr-status is still slow.
+    tick?.();
+    tick?.();
+    await new Promise((r) => setTimeout(r, 15));
+    // Overlapping ticks must return early rather than starting competing polls.
+    expect(runsFetches).toBe(1);
+
+    // Once /pr-status resolves, the first refresh must still render #rows.
+    resolvePrStatus?.();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(rowsEl.innerHTML).toContain("Slow PR run");
+  });
 });

@@ -1085,4 +1085,73 @@ describe("DASHBOARD_PAGE_HTML: safeHref and in-flight control state (TJ-2215)", 
     await new Promise((r) => setTimeout(r, 20));
     expect(listEl.innerHTML).not.toContain("checked");
   });
+
+  it("does not starve refreshLogs() when slow /api/runs or /api/pr-status outlasts the poll interval", async () => {
+    let resolveSlowPrStatus: (() => void) | undefined;
+    let ghostrailFetches = 0;
+    let logFetches = 0;
+    let loadTick: (() => void) | undefined;
+
+    const script = /<script>([\s\S]*?)<\/script>/.exec(DASHBOARD_PAGE_HTML)?.[1];
+    if (script === undefined) throw new Error("the page has no script block");
+    const listEl = { innerHTML: "", addEventListener: () => {}, focus: () => {} };
+    const ctx = vm.createContext({
+      location: { search: "" },
+      URLSearchParams,
+      URL,
+      document: { getElementById: () => listEl },
+      fetch: async (url: string) => {
+        if (url === "/api/ghostrails") {
+          ghostrailFetches += 1;
+          return {
+            ok: true,
+            json: async () => ({ ghostrails: [ghostrail([row({ state: "done", prNumber: 7 })])] }),
+          };
+        }
+        if (url.startsWith("/api/runs")) {
+          return {
+            ok: true,
+            json: async () => ({
+              name: "demo",
+              path: "/repos/demo",
+              runs: [row({ state: "done", prNumber: 7 })],
+              total: 1,
+            }),
+          };
+        }
+        if (url.startsWith("/api/pr-status")) {
+          await new Promise<void>((r) => {
+            resolveSlowPrStatus = r;
+          });
+          return { ok: true, json: async () => ({ available: true, state: "open", checks: [] }) };
+        }
+        if (url.startsWith("/api/log")) {
+          logFetches += 1;
+          return { ok: true, json: async () => ({ lines: ["tick ok"], total: 1 }) };
+        }
+        throw new Error(`unexpected fetch ${url}`);
+      },
+      setInterval: (fn: () => void, ms: number) => {
+        if (ms === 10000) loadTick = fn;
+      },
+      alert: () => {},
+    });
+    vm.runInContext(script, ctx);
+
+    // Wait until load() is blocked inside refreshPrStatus().
+    await new Promise((r) => setTimeout(r, 15));
+    expect(ghostrailFetches).toBe(1);
+    expect(resolveSlowPrStatus).toBeDefined();
+
+    // Simulate overlapping 10s interval ticks while load() is still in flight.
+    loadTick?.();
+    loadTick?.();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(ghostrailFetches).toBe(1);
+
+    // Once pr-status resolves, refreshLogs() must still run to completion.
+    resolveSlowPrStatus?.();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(logFetches).toBe(1);
+  });
 });

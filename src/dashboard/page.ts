@@ -100,7 +100,8 @@ const mergeState = new Map();
 const releaseState = new Map();
 const rowKey = (path, runId) => JSON.stringify([path, runId]);
 let latest = [];
-let pollGen = 0;
+let loading = false;
+let actionGen = 0;
 
 // The log section's own state, keyed by ghostrail path (there is one section
 // per ghostrail, not per run). Kept outside render() for the same reason
@@ -654,7 +655,7 @@ list.addEventListener("change", async (e) => {
     if (!res.ok) throw new Error((await res.json()).error || res.statusText);
     const data = await res.json();
     watchPending.delete(path);
-    pollGen++;
+    actionGen++;
     render(data.ghostrails);
   } catch (err) {
     watchPending.delete(path);
@@ -667,21 +668,32 @@ list.addEventListener("change", async (e) => {
 });
 
 async function load() {
-  const gen = ++pollGen;
+  if (loading) return;
+  loading = true;
+  const gen = actionGen;
   try {
     const res = await fetch(api("/api/ghostrails"));
     if (!res.ok) throw new Error((await res.json()).error || res.statusText);
     const data = await res.json();
-    if (gen !== pollGen) return;
-    render(data.ghostrails);
+    // If a user watch toggle confirmed while /api/ghostrails was in flight,
+    // preserve the confirmed watch flags from latest rather than reverting
+    // them to the stale snapshot, while still refreshing runs and logs.
+    const ghostrails = gen === actionGen
+      ? data.ghostrails
+      : data.ghostrails.map((g) => {
+          const prev = latest.find((p) => p.path === g.path);
+          return prev ? { ...g, watch: prev.watch } : g;
+        });
+    render(ghostrails);
     await refreshRuns();
-    if (gen !== pollGen) return;
     await refreshPrStatus();
-    if (gen !== pollGen) return;
     await refreshLogs();
   } catch (err) {
-    if (gen !== pollGen) return;
-    document.getElementById("list").innerHTML = '<p class="err">' + esc(err.message) + "</p>";
+    if (gen === actionGen) {
+      document.getElementById("list").innerHTML = '<p class="err">' + esc(err.message) + "</p>";
+    }
+  } finally {
+    loading = false;
   }
 }
 load();
