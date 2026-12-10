@@ -158,7 +158,7 @@ import {
   planSkillInstall,
   uninstallSkill,
 } from "../skill/install.js";
-import { FileStore } from "../store/file-store.js";
+import { FileStore, type RetentionPolicy } from "../store/file-store.js";
 import {
   type RespondOutcome,
   type RunOutcome,
@@ -856,6 +856,7 @@ export async function cmdWatch(
         const pruneNow = Date.now();
         if (shouldPruneOnWatchTick({ now: pruneNow, lastPruneAt, didWork })) {
           await pruneMergedBranchesAfterTick(setup);
+          await pruneStoreAfterTick(setup, { now: pruneNow });
           lastPruneAt = pruneNow;
         }
         // Best-effort and for display only (specs/dashboard-log.spec.md): the
@@ -994,7 +995,7 @@ export async function cmdRespond(
     ...(respondWork.path === undefined ? {} : { workRepoPath: respondWork.path }),
     stateDir: respondState.dir,
     linearApiKey,
-    lock: { acquire: async () => true, release: async () => {} },
+    lock: new FileLock(join(respondState.dir, "lock"), config.guardrails.claimTtlMs),
     selfLogins,
     ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
     ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
@@ -1057,7 +1058,7 @@ export async function cmdRelease(
     ...(releaseWork.path === undefined ? {} : { workRepoPath: releaseWork.path }),
     stateDir: releaseState.dir,
     linearApiKey: env.LINEAR_API_KEY ?? "",
-    lock: { acquire: async () => true, release: async () => {} },
+    lock: new FileLock(join(releaseState.dir, "lock"), config.guardrails.claimTtlMs),
     ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
     ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
     logger: makeLogger(streams, secrets),
@@ -1253,6 +1254,16 @@ export function dashboardDeps(env: CommandEnv, manager: ServiceManager): Dashboa
     slugs.set(key, resolving);
     return resolving;
   };
+  const ciFixQueues = new Map<string, FileCiFixQueueStore>();
+  const ciFixQueueFor = async (entry: Ghostrail): Promise<FileCiFixQueueStore> => {
+    const dir = await defaultStateDir(entry);
+    let queue = ciFixQueues.get(dir);
+    if (queue === undefined) {
+      queue = new FileCiFixQueueStore(join(dir, "ci-fix-queue.json"));
+      ciFixQueues.set(dir, queue);
+    }
+    return queue;
+  };
   return {
     // Constructing this runs nothing; only a request that needs it spends a
     // subprocess. A machine with no `gh` and no credentials still serves the
@@ -1261,9 +1272,9 @@ export function dashboardDeps(env: CommandEnv, manager: ServiceManager): Dashboa
       new GhHost(repoGhRunner(entry.path), await slugFor(entry)).getPrStatus(prNumber),
     // The same directory `buildRespondDeps` resolves for this repo and
     // config, so a "Fix CI" click here is what that ghostrail's next
-    // `ghostrail respond` tick actually reads.
-    ciFixQueue: async (entry) =>
-      new FileCiFixQueueStore(join(await defaultStateDir(entry), "ci-fix-queue.json")),
+    // `ghostrail respond` tick actually reads. Cached per stateDir so
+    // concurrent requests share the store's in-process write serialization.
+    ciFixQueue: ciFixQueueFor,
     // Posts the same trigger comment a human typing "resolve conflicts and
     // merge" by hand would; the next respond pass does the actual work (see
     // specs/dashboard-review-mode.spec.md). A machine with no `gh` and no
@@ -1701,16 +1712,16 @@ export async function cmdStart(
 
   const chosenPaths = new Set(chosen.map((e) => e.path));
 
-  // The selection IS the watch flag. One piece of state, so the CLI, the
-  // dashboard, and the units cannot disagree about what should be running.
-  const updated = entries.map((e) => ({ ...e, watch: chosenPaths.has(e.path) }));
-  await store.writeRegistry(updated);
-
   const kind = await manager.kind();
   if (kind !== "systemd") {
     explainNoManager(kind, streams, flags.interval);
     return 1;
   }
+
+  // The selection IS the watch flag. One piece of state, so the CLI, the
+  // dashboard, and the units cannot disagree about what should be running.
+  const updated = entries.map((e) => ({ ...e, watch: chosenPaths.has(e.path) }));
+  await store.writeRegistry(updated);
 
   let failed = false;
   for (const entry of updated) {
@@ -3803,6 +3814,34 @@ export async function pruneMergedBranchesAfterTick(
   } catch (error) {
     setup.logger.warn(
       `branch prune skipped: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Default retention policy for periodic watch store pruning. */
+export const DEFAULT_STORE_RETENTION: RetentionPolicy = {
+  retainRunsMs: THIRTY_DAYS_MS,
+  retainEventsMs: THIRTY_DAYS_MS,
+  retainArtifactsMs: THIRTY_DAYS_MS,
+  maxArtifactBytes: 256 * 1024 * 1024,
+};
+
+/**
+ * Best-effort pruning of old run rows, events, and artifacts at the end of a
+ * watch maintenance cycle. Logs any error without failing the tick.
+ */
+export async function pruneStoreAfterTick(
+  setup: Pick<LoopSetup, "stateDir" | "logger">,
+  options: { now?: number; policy?: RetentionPolicy } = {},
+): Promise<void> {
+  try {
+    const store = new FileStore(setup.stateDir);
+    await store.prune(options.policy ?? DEFAULT_STORE_RETENTION, options.now ?? Date.now());
+  } catch (error) {
+    setup.logger.warn(
+      `store prune skipped: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
 }

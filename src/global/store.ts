@@ -1,5 +1,6 @@
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
+import { atomicWriteFile } from "../store/atomic-write.js";
 import { type Ghostrail, REGISTRY_FILE, parseRegistry, renderRegistry } from "./registry.js";
 
 export interface GlobalEnv {
@@ -89,16 +90,16 @@ export class GlobalStore {
     let raw: string;
     try {
       raw = await readFile(this.registryPath(), "utf8");
-    } catch {
-      return [];
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      return undefined;
     }
     return parseRegistry(raw);
   }
 
-  /** Write the registry, creating the global dir if this is the first entry. */
+  /** Write the registry atomically, creating the global dir if this is the first entry. */
   async writeRegistry(entries: readonly Ghostrail[]): Promise<void> {
-    await mkdir(this.dir, { recursive: true });
-    await writeFile(this.registryPath(), renderRegistry(entries), "utf8");
+    await atomicWriteFile(this.registryPath(), renderRegistry(entries));
   }
 
   /** An artifact's contents by name (with or without `.md`), or undefined. */

@@ -111,6 +111,16 @@ describe("requestRelease", () => {
     expect(second).toEqual(first);
     expect(events.events).toHaveLength(1);
   });
+
+  it("deduplicates concurrent requestRelease calls atomically without emitting duplicate claimed rows", async () => {
+    const events = new MemorySink();
+    const results = await Promise.all(
+      Array.from({ length: 8 }, () => requestRelease(stateDir, events)),
+    );
+    const uniqueRunIds = new Set(results.map((r) => r.runId));
+    expect(uniqueRunIds.size).toBe(1);
+    expect(events.events.filter((e) => e.type === "claimed")).toHaveLength(1);
+  });
 });
 
 describe("releaseTick", () => {
@@ -182,6 +192,41 @@ describe("releaseTick", () => {
     expect(result?.state).toBe(state);
     expect(result?.summary).toBe(summary);
   });
+
+  it("skips when lock is held and leaves the pending request intact", async () => {
+    const events = new MemorySink();
+    const pending = await requestRelease(stateDir, events);
+    const { backend } = fakeBackend();
+    const lock = { acquire: vi.fn(async () => false), release: vi.fn(async () => {}) };
+    const result = await releaseTick(
+      { ...deps(backend, events, stateDir, { status: "done", summary: "ok" }), lock },
+      config,
+    );
+    expect(result).toBeUndefined();
+    expect(backend.provision).not.toHaveBeenCalled();
+    expect(lock.release).not.toHaveBeenCalled();
+    await expect(readReleaseRequest(stateDir)).resolves.toEqual(pending);
+  });
+
+  it("clears release-request.json under lock before launching runRelease", async () => {
+    const events = new MemorySink();
+    await requestRelease(stateDir, events);
+    const { backend } = fakeBackend();
+    let requestPresentDuringProvision: boolean | undefined;
+    backend.provision = vi.fn(async (spec) => {
+      requestPresentDuringProvision = (await readReleaseRequest(stateDir)) !== undefined;
+      return { id: "w", backend: "fake", ref: "/w", branch: spec.branch };
+    });
+    const lock = { acquire: vi.fn(async () => true), release: vi.fn(async () => {}) };
+    const result = await releaseTick(
+      { ...deps(backend, events, stateDir, { status: "done", summary: "ok" }), lock },
+      config,
+    );
+    expect(result?.state).toBe("released");
+    expect(requestPresentDuringProvision).toBe(false);
+    expect(lock.acquire).toHaveBeenCalledOnce();
+    expect(lock.release).toHaveBeenCalledOnce();
+  });
 });
 
 describe("releaseNow", () => {
@@ -206,6 +251,19 @@ describe("releaseNow", () => {
     );
     expect(result.runId).toBe(pending.runId);
     expect(events.events.filter((e) => e.type === "claimed")).toHaveLength(1);
+  });
+
+  it("skips cleanly when lock is held without launching runRelease", async () => {
+    const events = new MemorySink();
+    const { backend } = fakeBackend();
+    const lock = { acquire: vi.fn(async () => false), release: vi.fn(async () => {}) };
+    const result = await releaseNow(
+      { ...deps(backend, events, stateDir, { status: "done", summary: "ok" }), lock },
+      config,
+    );
+    expect(result.state).toBe("noop");
+    expect(backend.provision).not.toHaveBeenCalled();
+    expect(lock.release).not.toHaveBeenCalled();
   });
 });
 

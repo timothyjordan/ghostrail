@@ -1,6 +1,6 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawnCollect } from "../../src/backend/proc.js";
 import {
@@ -150,5 +150,15 @@ describe("carrying a .factory over from inside a checkout", () => {
     // The first checkout's history is intact, not overwritten by the second's.
     expect(await readFile(join(state.dir, "runs", "r1.json"), "utf8")).toBe('{"runId":"from-a"}');
     expect(describeMigration(second)).toContain("not a choice to make for you");
+  });
+
+  it("migrates atomically via a staging directory and leaves no .migrating-* directories behind", async () => {
+    const a = await checkout(root, "a", '{"runId":"atomic-1"}');
+    const state = await stateDirFor(a, undefined, env(), home);
+
+    const outcome = await migrateLegacyStore(state.legacy, state.dir);
+    expect(outcome.kind).toBe("migrated");
+    const siblings = await readdir(dirname(state.dir));
+    expect(siblings.filter((name) => name.includes(".migrating-"))).toEqual([]);
   });
 });

@@ -3,8 +3,9 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, Guardrails } from "../config/schema.js";
-import type { Agent, AgentOutcome, Logger, WorkItem } from "../loop/ports.js";
+import type { Agent, AgentOutcome, Lock, Logger, WorkItem } from "../loop/ports.js";
 import { redactSecrets } from "../secrets/redact.js";
+import { atomicWriteFile } from "../store/atomic-write.js";
 import { type EventSink, emitEvent } from "../store/events.js";
 
 /**
@@ -55,8 +56,7 @@ export async function writeReleaseRequest(
   stateDir: string,
   request: ReleaseRequest,
 ): Promise<void> {
-  await mkdir(stateDir, { recursive: true });
-  await writeFile(requestPath(stateDir), `${JSON.stringify(request)}\n`, "utf8");
+  await atomicWriteFile(requestPath(stateDir), `${JSON.stringify(request)}\n`);
 }
 
 /** Clear the pending release request. Idempotent: clearing an absent one is not an error. */
@@ -85,6 +85,8 @@ export interface ReleaseDeps {
   events?: EventSink;
   /** Secret values to redact from persisted outcome and error output. */
   secrets?: readonly string[];
+  /** Optional per-repo lock preventing concurrent passes from colliding. */
+  lock?: Lock;
   /** Where this ghostrail's state lives; the pending-request marker lives here too. */
   stateDir: string;
 }
@@ -220,9 +222,23 @@ export async function requestRelease(
   stateDir: string,
   events: EventSink | undefined,
 ): Promise<ReleaseRequest> {
-  const existing = await readReleaseRequest(stateDir);
-  if (existing !== undefined) return existing;
+  await mkdir(stateDir, { recursive: true });
   const request: ReleaseRequest = { runId: randomUUID(), requestedAt: Date.now() };
+  try {
+    await writeFile(requestPath(stateDir), `${JSON.stringify(request)}\n`, {
+      encoding: "utf8",
+      flag: "wx",
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      const existing = await readReleaseRequest(stateDir);
+      if (existing !== undefined) return existing;
+      // Existing file was malformed or unreadable; replace it atomically.
+      await atomicWriteFile(requestPath(stateDir), `${JSON.stringify(request)}\n`);
+    } else {
+      throw error;
+    }
+  }
   await emitEvent(events, {
     type: "claimed",
     runId: request.runId,
@@ -231,13 +247,12 @@ export async function requestRelease(
     title: RELEASE_ITEM.title,
     kind: "release",
   });
-  await writeReleaseRequest(stateDir, request);
   return request;
 }
 
 /**
  * The `watch` pass: act on a pending release request, if there is one.
- * Checked on every base tick (release has no `every` of its own — see
+ * Checked on every base tick (release has no `every` of its own, see
  * specs/release-pass.spec.md), so this is a single file read on every tick
  * that has nothing queued, returning `undefined` rather than running anything.
  */
@@ -245,12 +260,24 @@ export async function releaseTick(
   deps: ReleaseDeps,
   config: ReleaseRunConfig,
 ): Promise<ReleaseResult | undefined> {
-  const request = await readReleaseRequest(deps.stateDir);
-  if (request === undefined) return undefined;
+  const logger = deps.logger ?? nullLogger;
+  if ((await readReleaseRequest(deps.stateDir)) === undefined) return undefined;
+  if (deps.lock !== undefined) {
+    const acquired = await deps.lock.acquire();
+    if (!acquired) {
+      logger.warn("another tick holds the lock; skipping");
+      return undefined;
+    }
+  }
   try {
+    const request = await readReleaseRequest(deps.stateDir);
+    if (request === undefined) return undefined;
+    await clearReleaseRequest(deps.stateDir);
     return await runRelease(deps, config, request.runId);
   } finally {
-    await clearReleaseRequest(deps.stateDir);
+    if (deps.lock !== undefined) {
+      await deps.lock.release();
+    }
   }
 }
 
@@ -263,10 +290,21 @@ export async function releaseNow(
   deps: ReleaseDeps,
   config: ReleaseRunConfig,
 ): Promise<ReleaseResult> {
-  const request = await requestRelease(deps.stateDir, deps.events);
+  const logger = deps.logger ?? nullLogger;
+  if (deps.lock !== undefined) {
+    const acquired = await deps.lock.acquire();
+    if (!acquired) {
+      logger.warn("another tick holds the lock; skipping");
+      return { runId: "", state: "noop", summary: "another tick holds the lock; skipping" };
+    }
+  }
   try {
+    const request = await requestRelease(deps.stateDir, deps.events);
+    await clearReleaseRequest(deps.stateDir);
     return await runRelease(deps, config, request.runId);
   } finally {
-    await clearReleaseRequest(deps.stateDir);
+    if (deps.lock !== undefined) {
+      await deps.lock.release();
+    }
   }
 }

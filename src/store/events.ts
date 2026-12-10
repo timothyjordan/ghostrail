@@ -274,7 +274,7 @@ export function applyEvent(row: RunRow, event: RunEvent): RunRow {
       next.state = event.state;
       next.summary = event.summary;
       next.error = event.error;
-      if (event.failureKind !== undefined) next.failureKind = event.failureKind;
+      next.failureKind = event.failureKind;
       break;
   }
   return next;

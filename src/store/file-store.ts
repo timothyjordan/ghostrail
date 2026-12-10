@@ -1,7 +1,15 @@
 import { createHash } from "node:crypto";
-import { appendFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { type EventSink, type RunEvent, type RunRow, applyEvent, emptyRow } from "./events.js";
+import { atomicWriteFile } from "./atomic-write.js";
+import {
+  type EventSink,
+  type RunEvent,
+  type RunRow,
+  applyEvent,
+  emptyRow,
+  foldRun,
+} from "./events.js";
 import { type RetentionPolicy, type RunFilter, type RunStore, isArtifactHash } from "./port.js";
 
 // Re-exported so the many existing importers of these from here keep working;
@@ -24,6 +32,7 @@ export class FileStore implements RunStore {
   private readonly eventsPath: string;
   private readonly runsDir: string;
   private readonly artifactsDir: string;
+  private readonly runLocks = new Map<string, Promise<void>>();
 
   constructor(dir: string) {
     this.dir = dir;
@@ -36,22 +45,50 @@ export class FileStore implements RunStore {
     return this.append(event);
   }
 
-  /** Append an event and fold it into the run's row. */
-  async append(event: RunEvent): Promise<void> {
+  /** Append an event and fold it into the run's row, serialized per runId. */
+  append(event: RunEvent): Promise<void> {
+    const prev = this.runLocks.get(event.runId) ?? Promise.resolve();
+    const next = prev.then(
+      () => this.appendSerialized(event),
+      () => this.appendSerialized(event),
+    );
+    const settled = next.catch(() => {});
+    this.runLocks.set(event.runId, settled);
+    void settled.finally(() => {
+      if (this.runLocks.get(event.runId) === settled) {
+        this.runLocks.delete(event.runId);
+      }
+    });
+    return next;
+  }
+
+  private async appendSerialized(event: RunEvent): Promise<void> {
     await mkdir(this.runsDir, { recursive: true });
-    await appendFile(this.eventsPath, `${JSON.stringify(event)}\n`, "utf8");
+    // Read the existing row before appending to events.ndjson so that if the
+    // row file is corrupt and getRun() rebuilds it from events.ndjson, the new
+    // event is not applied twice.
     const current = (await this.getRun(event.runId)) ?? emptyRow(event.runId);
-    await writeFile(
+    await appendFile(this.eventsPath, `${JSON.stringify(event)}\n`, "utf8");
+    await atomicWriteFile(
       this.rowPath(event.runId),
       `${JSON.stringify(applyEvent(current, event))}\n`,
-      "utf8",
     );
   }
 
   async getRun(runId: string): Promise<RunRow | undefined> {
+    let raw: string;
     try {
-      return JSON.parse(await readFile(this.rowPath(runId), "utf8")) as RunRow;
+      raw = await readFile(this.rowPath(runId), "utf8");
     } catch {
+      return undefined;
+    }
+    try {
+      return JSON.parse(raw) as RunRow;
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        const events = await this.getEvents(runId);
+        return events.length > 0 ? foldRun(runId, events) : undefined;
+      }
       return undefined;
     }
   }
@@ -107,8 +144,7 @@ export class FileStore implements RunStore {
   async putArtifact(content: string | Buffer): Promise<string> {
     const buffer = typeof content === "string" ? Buffer.from(content, "utf8") : content;
     const hash = createHash("sha256").update(buffer).digest("hex");
-    await mkdir(this.artifactsDir, { recursive: true });
-    await writeFile(join(this.artifactsDir, hash), buffer);
+    await atomicWriteFile(join(this.artifactsDir, hash), buffer);
     return hash;
   }
 
@@ -157,7 +193,7 @@ export class FileStore implements RunStore {
         }
       })
       .join("\n");
-    await writeFile(this.eventsPath, kept.length > 0 ? `${kept}\n` : "", "utf8");
+    await atomicWriteFile(this.eventsPath, kept.length > 0 ? `${kept}\n` : "");
   }
 
   private async pruneArtifacts(policy: RetentionPolicy, now: number): Promise<void> {

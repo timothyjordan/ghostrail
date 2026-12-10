@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
+import { atomicWriteFile } from "../store/atomic-write.js";
 
 /** The provenance manifest `init` writes at the repo root. Committed with the repo. */
 export const MANIFEST_FILE = "ghostrail.template.json";
@@ -190,8 +191,8 @@ export async function readManifest(repoPath: string): Promise<TemplateManifest |
   }
 }
 
-/** Write the manifest as pretty JSON with a trailing newline. */
+/** Write the manifest atomically as pretty JSON with a trailing newline. */
 export async function writeManifest(repoPath: string, manifest: TemplateManifest): Promise<void> {
   const body = `${JSON.stringify(manifest, null, 2)}\n`;
-  await writeFile(join(repoPath, MANIFEST_FILE), body, "utf8");
+  await atomicWriteFile(join(repoPath, MANIFEST_FILE), body);
 }

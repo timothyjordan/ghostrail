@@ -9,6 +9,7 @@ import type {
   AgentOutcome,
   Comment,
   Gate,
+  Lock,
   Logger,
   Source,
   WorkItem,
@@ -80,6 +81,8 @@ export interface RespondDeps {
    * PR is handled exactly as it was before this queue existed.
    */
   ciFixQueue?: CiFixQueueStore;
+  /** Optional per-repo lock preventing concurrent passes from colliding. */
+  lock?: Lock;
   /** Host path to the composed Claude profile, staged into the workspace. */
   claudeProfileDir?: string;
   logger?: Logger;
@@ -226,6 +229,27 @@ export async function respondTick(
   config: RespondConfig,
 ): Promise<RespondResult[]> {
   const logger = deps.logger ?? nullLogger;
+  if (deps.lock !== undefined) {
+    const acquired = await deps.lock.acquire();
+    if (!acquired) {
+      logger.warn("another tick holds the lock; skipping");
+      return [];
+    }
+  }
+  try {
+    return await respondTickUnlocked(deps, config, logger);
+  } finally {
+    if (deps.lock !== undefined) {
+      await deps.lock.release();
+    }
+  }
+}
+
+async function respondTickUnlocked(
+  deps: RespondDeps,
+  config: RespondConfig,
+  logger: Logger,
+): Promise<RespondResult[]> {
   const prs = await deps.host.listOpenPrs(config.label);
   logger.info(`respond: ${prs.length} open ${config.label} PR(s)`);
 

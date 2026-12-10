@@ -466,3 +466,37 @@ describe("respond provisions with the configured image", () => {
     expect(provisions[0]).not.toHaveProperty("image");
   });
 });
+
+describe("respondTick locking", () => {
+  it("skips cleanly without querying the host when the lock is already held", async () => {
+    const { host } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
+    const { backend } = fakeBackend();
+    const lock = { acquire: vi.fn(async () => false), release: vi.fn(async () => {}) };
+
+    const results = await respondTick(
+      { ...deps(host, backend, { status: "done", summary: "ok" }), lock },
+      config,
+    );
+
+    expect(results).toEqual([]);
+    expect(host.listOpenPrs).not.toHaveBeenCalled();
+    expect(lock.acquire).toHaveBeenCalledOnce();
+    expect(lock.release).not.toHaveBeenCalled();
+  });
+
+  it("releases the lock even when listing open PRs throws", async () => {
+    const { host } = fakeHost([], [PR]);
+    host.listOpenPrs = vi.fn(async () => {
+      throw new Error("gh failed");
+    });
+    const { backend } = fakeBackend();
+    const lock = { acquire: vi.fn(async () => true), release: vi.fn(async () => {}) };
+
+    await expect(
+      respondTick({ ...deps(host, backend, { status: "noop" }), lock }, config),
+    ).rejects.toThrow("gh failed");
+
+    expect(lock.acquire).toHaveBeenCalledOnce();
+    expect(lock.release).toHaveBeenCalledOnce();
+  });
+});

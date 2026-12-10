@@ -1,5 +1,5 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { readFile } from "node:fs/promises";
+import { atomicWriteFile } from "../store/atomic-write.js";
 
 /**
  * A queue of PR numbers a human asked the next respond tick to attempt a CI
@@ -83,8 +83,7 @@ export class FileCiFixQueueStore implements CiFixQueueStore {
 
   private async write(fn: (queued: number[]) => number[]): Promise<void> {
     const queued = fn(await this.read());
-    await mkdir(dirname(this.path), { recursive: true });
-    await writeFile(this.path, `${JSON.stringify(queued, null, 2)}\n`, "utf8");
+    await atomicWriteFile(this.path, `${JSON.stringify(queued, null, 2)}\n`);
   }
 
   private async read(): Promise<number[]> {
