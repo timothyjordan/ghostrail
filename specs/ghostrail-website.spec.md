@@ -41,7 +41,7 @@ Ship the public `ghostrail.dev` website and visual brand identity as a static As
 ### 5. Cloudflare Workers Static Assets Readiness
 - Pure static output (`output: 'static'`) deployed via `website/wrangler.jsonc` (`assets.directory = "./dist"`, `html_handling = "auto-trailing-slash"`, `not_found_handling = "404-page"`).
 - `website/src/pages/404.astro` builds `website/dist/404.html` for unknown paths, and `website/public/_headers` sets `text/markdown; charset=utf-8` for `.md` endpoints and `text/plain; charset=utf-8` for `llms.txt`.
-- Cross-domain redirects (`ghostrails.dev` and `www.ghostrail.dev` 301s to `ghostrail.dev`) are handled by a Cloudflare Zone Redirect Rule rather than `_redirects` (Workers Static Assets `_redirects` only permits relative paths).
+- Cross-domain redirects (`ghostrails.dev`, `www.ghostrails.dev`, and `www.ghostrail.dev` 301s to `ghostrail.dev`) are handled by a Cloudflare Zone Redirect Rule rather than `_redirects` (Workers Static Assets `_redirects` only permits relative paths).
 - Zero backend server required (records the static decision for `TJ-1496` and `TJ-1483`).
 
 ### 6. Verification Oracle

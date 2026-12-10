@@ -8,7 +8,7 @@ web
 
 ## Stack
 
-Astro static site in `website/`, deploying to Cloudflare Workers Static Assets via `website/wrangler.jsonc` (with `ghostrails.dev` and `www` 301 redirects handled by a Cloudflare Zone Redirect Rule). Renders existing repository markdown (`docs/*.md`) in place without forking, and emits agent-readable static endpoints (`.md`, `llms.txt`, `sitemap.md`, `canonical`, `last_updated`). Static hosting confirmed per `TJ-1496` (no backend OAuth broker).
+Astro static site in `website/`, deploying to Cloudflare Workers Static Assets via `website/wrangler.jsonc` (with `ghostrails.dev`, `www.ghostrails.dev`, and `www.ghostrail.dev` 301 redirects to `ghostrail.dev` handled by a Cloudflare Zone Redirect Rule). Renders existing repository markdown (`docs/*.md`) in place without forking, and emits agent-readable static endpoints (`.md`, `llms.txt`, `sitemap.md`, `canonical`, `last_updated`). Static hosting confirmed per `TJ-1496` (no backend OAuth broker).
 
 ## Users
 

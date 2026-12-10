@@ -4,9 +4,10 @@ import "../styles/global.css";
 interface Props {
   title: string;
   description: string;
-  canonicalPath: string;
+  canonicalPath?: string;
   lastUpdated?: string;
   markdownAlternate?: string;
+  noindex?: boolean;
 }
 
 const {
@@ -15,9 +16,12 @@ const {
   canonicalPath,
   lastUpdated = "2026-12-07",
   markdownAlternate,
+  noindex = false,
 } = Astro.props;
 
-const canonicalUrl = new URL(canonicalPath, "https://ghostrail.dev").toString();
+const canonicalUrl = canonicalPath
+  ? new URL(canonicalPath, "https://ghostrail.dev").toString()
+  : undefined;
 ---
 
 <!doctype html>
@@ -27,8 +31,9 @@ const canonicalUrl = new URL(canonicalPath, "https://ghostrail.dev").toString();
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
     <meta name="description" content={description} />
+    {noindex && <meta name="robots" content="noindex" />}
     <meta name="last-updated" content={lastUpdated} />
-    <link rel="canonical" href={canonicalUrl} />
+    {canonicalUrl && <link rel="canonical" href={canonicalUrl} />}
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     {
       markdownAlternate && (
@@ -43,7 +48,7 @@ const canonicalUrl = new URL(canonicalPath, "https://ghostrail.dev").toString();
     <meta property="og:type" content="website" />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
-    <meta property="og:url" content={canonicalUrl} />
+    {canonicalUrl && <meta property="og:url" content={canonicalUrl} />}
     <meta property="og:image" content="https://ghostrail.dev/images/ghost-conductor.jpg" />
     <meta name="twitter:card" content="summary_large_image" />
   </head>

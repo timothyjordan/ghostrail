@@ -169,5 +169,8 @@ test("rendered docs, legal pages, and agent-readable endpoints resolve cleanly",
   expect(fs.existsSync(path.join(DIST_DIR, "404.html"))).toBe(true);
   const notFound = await request.get(`${baseUrl}/docs/does-not-exist/`);
   expect(notFound.status()).toBe(404);
-  expect(await notFound.text()).toContain("Off the rails");
+  const notFoundHtml = await notFound.text();
+  expect(notFoundHtml).toContain("Off the rails");
+  expect(notFoundHtml).toContain('<meta name="robots" content="noindex">');
+  expect(notFoundHtml).not.toContain('rel="canonical"');
 });
