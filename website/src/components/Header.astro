@@ -19,17 +19,23 @@ const version = getPackageVersion();
     </a>
 
     <nav class="site-nav" aria-label="Primary">
-      <a href="/docs" class:list={[{ active: active === "docs" }]}>Docs</a>
-      <a href="/docs/backends">Backends</a>
-      <a href="/#roadmap">Roadmap</a>
+      <a href="/docs" class:list={[{ active: active === "docs" }]} data-telemetry-cta="header-docs">Docs</a>
+      <a href="/docs/backends" data-telemetry-cta="header-backends">Backends</a>
+      <a href="/#roadmap" data-telemetry-cta="header-roadmap">Roadmap</a>
       <a
         href="https://github.com/timothyjordan/ghostrail"
         target="_blank"
         rel="noopener noreferrer"
+        data-telemetry-cta="header-github"
       >
         GitHub
       </a>
-      <a href="/llms.txt" class="version-pill tabular" title="Agent-readable llms.txt">
+      <a
+        href="/llms.txt"
+        class="version-pill tabular"
+        title="Agent-readable llms.txt"
+        data-telemetry-cta="header-llms"
+      >
         v{version}
       </a>
     </nav>

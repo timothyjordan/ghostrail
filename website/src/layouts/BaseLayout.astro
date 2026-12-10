@@ -1,4 +1,5 @@
 ---
+import Analytics from "../components/Analytics.astro";
 import "../styles/global.css";
 
 interface Props {
@@ -46,6 +47,7 @@ const canonicalUrl = new URL(canonicalPath, "https://ghostrail.dev").toString();
     <meta property="og:url" content={canonicalUrl} />
     <meta property="og:image" content="https://ghostrail.dev/images/ghost-conductor.jpg" />
     <meta name="twitter:card" content="summary_large_image" />
+    <Analytics />
   </head>
   <body>
     <a href="#main-content" class="skip-link">Skip to content</a>
