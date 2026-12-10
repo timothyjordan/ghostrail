@@ -400,4 +400,96 @@ commands = ["pnpm lint"]
     const history = report.checks.find((check) => check.id === "history");
     expect(history?.detail).toContain("done");
   });
+
+  it("forwards claudeProfileDir into probeClaudeAuth", async () => {
+    const deps = noopDeps();
+    await runDoctor(
+      {
+        repoPath,
+        config: parsedConfig(MINIMAL_TOML),
+        env: { ANTHROPIC_API_KEY: "sk-real" },
+        quick: false,
+        claudeProfileDir: "/config/ghostrail/claude",
+        claudeSourceHome: "/home/op",
+        historyRows: [],
+      },
+      deps,
+    );
+    expect(deps.probeClaudeAuth).toHaveBeenCalledWith(
+      expect.objectContaining({ claudeProfileDir: "/config/ghostrail/claude" }),
+    );
+  });
+
+  it("checks release.prompt when [release] is configured", async () => {
+    const deps = noopDeps();
+    await mkdir(join(repoPath, "prompts"), { recursive: true });
+    await writeFile(join(repoPath, "prompts", "agent.md"), "agent", "utf8");
+    await writeFile(join(repoPath, "prompts", "release.md"), "release", "utf8");
+    const toml = `${MINIMAL_TOML}\n[release]\nprompt = "prompts/release.md"\n`;
+    const report = await runDoctor(
+      {
+        repoPath,
+        config: parsedConfig(toml),
+        env: {},
+        quick: true,
+        claudeSourceHome: "/home/op",
+        historyRows: [],
+      },
+      deps,
+    );
+    const releaseCheck = report.checks.find((c) => c.id === "prompt:release.prompt");
+    expect(releaseCheck?.status).toBe("pass");
+    expect(deps.isCommitted).toHaveBeenCalledWith(repoPath, "prompts/release.md");
+  });
+
+  it("resolves prompts from promptSourceDir and skips isCommitted for greenroom prompts", async () => {
+    const greenroomDir = await mkdtemp(join(tmpdir(), "ghostrail-doctor-greenroom-"));
+    try {
+      await mkdir(join(greenroomDir, "prompts"), { recursive: true });
+      await writeFile(join(greenroomDir, "prompts", "agent.md"), "external prompt", "utf8");
+      const deps = noopDeps();
+      const report = await runDoctor(
+        {
+          repoPath,
+          promptSourceDir: greenroomDir,
+          config: parsedConfig(MINIMAL_TOML),
+          env: {},
+          quick: true,
+          claudeSourceHome: "/home/op",
+          historyRows: [],
+        },
+        deps,
+      );
+      const promptCheck = report.checks.find((c) => c.id === "prompt:agent.prompt");
+      expect(promptCheck?.status).toBe("pass");
+      expect(deps.isCommitted).not.toHaveBeenCalled();
+    } finally {
+      await rm(greenroomDir, { recursive: true, force: true });
+    }
+  });
+
+  it("probes PR comment authors on Linear repos with repoSlug even when ignored is non-empty", async () => {
+    const probePrCommentAuthors = vi.fn(async () => ["vercel[bot]"]);
+    const report = await runDoctor(
+      {
+        repoPath,
+        repoSlug: "acme/widgets",
+        config: parsedConfig(MINIMAL_TOML),
+        env: { GH_TOKEN: "ghp_real" },
+        quick: false,
+        claudeSourceHome: "/home/op",
+        historyRows: [],
+      },
+      { ...noopDeps(), probePrCommentAuthors },
+    );
+    expect(probePrCommentAuthors).toHaveBeenCalledWith({
+      repoPath,
+      label: "ghostrail",
+      ignored: ["linear"],
+      repoSlug: "acme/widgets",
+    });
+    const respondCheck = report.checks.find((c) => c.id === "respond:ignore-authors");
+    expect(respondCheck?.status).toBe("warn");
+    expect(respondCheck?.detail).toContain("vercel[bot]");
+  });
 });

@@ -430,6 +430,18 @@ describe("checkRespondIgnoreAuthors", () => {
     expect(check.fix).toContain("dependabot");
   });
 
+  it("warns when open PRs carry unfiltered authors even when some authors are already ignored", () => {
+    const check = checkRespondIgnoreAuthors({
+      ignored: ["linear"],
+      sourceHasKnownBot: true,
+      unfilteredAuthors: ["vercel[bot]", "coderabbitai[bot]"],
+    });
+    expect(check.status).toBe("warn");
+    expect(check.detail).toContain("vercel[bot]");
+    expect(check.detail).toContain("coderabbitai[bot]");
+    expect(check.fix).toContain("vercel[bot]");
+  });
+
   it("passes when there is nothing to filter and nothing was seen", () => {
     const check = checkRespondIgnoreAuthors({
       ignored: [],
@@ -438,5 +450,20 @@ describe("checkRespondIgnoreAuthors", () => {
     });
     expect(check.status).toBe("pass");
     expect(check.fix).toBeUndefined();
+  });
+});
+
+describe("checkPrompt external and release.prompt support", () => {
+  it("accepts release.prompt and passes external prompts without requiring git commit", () => {
+    const check = checkPrompt({
+      field: "release.prompt",
+      path: "prompts/release.md",
+      exists: true,
+      committed: false,
+      external: true,
+    });
+    expect(check.id).toBe("prompt:release.prompt");
+    expect(check.status).toBe("pass");
+    expect(check.detail).toContain("external config");
   });
 });

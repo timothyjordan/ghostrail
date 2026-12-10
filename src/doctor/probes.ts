@@ -16,6 +16,7 @@ import type { AgentConfig, BackendKind, EligibleFilter } from "../config/schema.
 import { GhHost } from "../publish/gh.js";
 import { GHOSTRAIL_MARKER } from "../publish/githost.js";
 import {
+  BOOTSTRAP_QUERY,
   ELIGIBLE_ISSUES_QUERY,
   LINEAR_ENDPOINT,
   buildIssueFilter,
@@ -72,6 +73,8 @@ export interface ClaudeAuthProbeOptions {
   image?: string;
   /** The environment to read ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN from. */
   env: Record<string, string | undefined>;
+  /** The ghostrail Claude profile dir, if one is in use. */
+  claudeProfileDir?: string;
   timeoutMs?: number;
 }
 
@@ -91,12 +94,14 @@ function dockerEnvFlags(env: Record<string, string>): string[] {
   return flags;
 }
 
+const CONTAINER_PROBE_PROFILE_DIR = "/root/.ghostrail-profile";
+
 /**
  * The command (and its exec options) a `claude -p` auth probe would run for the
  * given backend: directly on the host for anything other than `container`,
- * inside a disposable `docker run --rm` for `container` — the whole point being
- * that a container only ever receives forwarded env vars, so a host-side login
- * proves nothing about it. Pure: builds the invocation, never runs it.
+ * inside a disposable `docker run --rm` for `container`. A container only ever
+ * receives forwarded env vars, so a host-side login proves nothing about it.
+ * Pure: builds the invocation, never runs it.
  */
 export function claudeProbeInvocation(options: ClaudeAuthProbeOptions): {
   command: string[];
@@ -104,14 +109,36 @@ export function claudeProbeInvocation(options: ClaudeAuthProbeOptions): {
 } {
   const forwarded = forwardedClaudeAuth(options.env);
   const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
-  const claudeArgs = ["claude", "-p", PROBE_PROMPT, "--output-format", "json"];
+  const profileDir = options.claudeProfileDir;
 
   if (options.backendKind === "container") {
+    const profileArgs =
+      profileDir === undefined
+        ? []
+        : [
+            "-v",
+            `${profileDir}:${CONTAINER_PROBE_PROFILE_DIR}:ro`,
+            "-e",
+            `HOME=${CONTAINER_PROBE_PROFILE_DIR}`,
+            "-e",
+            `CLAUDE_CONFIG_DIR=${CONTAINER_PROBE_PROFILE_DIR}/.claude`,
+          ];
+    const claudeArgs = [
+      "claude",
+      "-p",
+      PROBE_PROMPT,
+      "--output-format",
+      "json",
+      ...(profileDir === undefined
+        ? []
+        : ["--settings", `${CONTAINER_PROBE_PROFILE_DIR}/.claude/settings.json`]),
+    ];
     return {
       command: [
         "docker",
         "run",
         "--rm",
+        ...profileArgs,
         ...dockerEnvFlags(forwarded),
         options.image ?? DEFAULT_CONTAINER_IMAGE,
         ...claudeArgs,
@@ -119,7 +146,26 @@ export function claudeProbeInvocation(options: ClaudeAuthProbeOptions): {
       execOptions: { env: forwarded, timeoutMs },
     };
   }
-  return { command: claudeArgs, execOptions: { env: forwarded, timeoutMs } };
+
+  const claudeArgs = [
+    "claude",
+    "-p",
+    PROBE_PROMPT,
+    "--output-format",
+    "json",
+    ...(profileDir === undefined
+      ? []
+      : ["--settings", join(profileDir, ".claude", "settings.json")]),
+  ];
+  const localEnv: Record<string, string> =
+    profileDir === undefined
+      ? forwarded
+      : {
+          ...forwarded,
+          HOME: profileDir,
+          CLAUDE_CONFIG_DIR: join(profileDir, ".claude"),
+        };
+  return { command: claudeArgs, execOptions: { env: localEnv, timeoutMs } };
 }
 
 /** Run the probe {@link claudeProbeInvocation} builds, and classify the result. */
@@ -230,11 +276,20 @@ export async function probeLinearAuth(
   fetchImpl: typeof fetch = fetch,
 ): Promise<LinearProbeResult> {
   const request = createFetchRequester(options.apiKey, LINEAR_ENDPOINT, fetchImpl);
-  const filter = buildIssueFilter(options.eligible, {
-    teamKey: options.team,
-    ...(options.project === undefined ? {} : { project: options.project }),
-  });
   try {
+    let viewerId: string | undefined;
+    if (options.eligible.assignee === "me") {
+      const boot = await request(BOOTSTRAP_QUERY, { teamKey: options.team });
+      const viewer = boot.viewer as { id?: unknown } | undefined;
+      if (typeof viewer?.id === "string" && viewer.id.length > 0) {
+        viewerId = viewer.id;
+      }
+    }
+    const filter = buildIssueFilter(options.eligible, {
+      teamKey: options.team,
+      ...(options.project === undefined ? {} : { project: options.project }),
+      ...(viewerId === undefined ? {} : { viewerId }),
+    });
     await request(ELIGIBLE_ISSUES_QUERY, { filter, first: LINEAR_PROBE_FIRST });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

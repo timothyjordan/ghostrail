@@ -67,6 +67,59 @@ describe("claudeProbeInvocation", () => {
     expect(container.command).not.toContain("-e");
     expect(container.execOptions.env).toEqual({});
   });
+
+  it("applies claudeProfileDir for local-worktree (HOME, CLAUDE_CONFIG_DIR, --settings)", () => {
+    const { command, execOptions } = claudeProbeInvocation({
+      backendKind: "local-worktree",
+      claudeProfileDir: "/tmp/ghostrail/claude",
+      env: { ANTHROPIC_API_KEY: "sk-real" },
+    });
+    expect(command).toEqual([
+      "claude",
+      "-p",
+      expect.any(String),
+      "--output-format",
+      "json",
+      "--settings",
+      "/tmp/ghostrail/claude/.claude/settings.json",
+    ]);
+    expect(execOptions.env).toEqual({
+      ANTHROPIC_API_KEY: "sk-real",
+      HOME: "/tmp/ghostrail/claude",
+      CLAUDE_CONFIG_DIR: "/tmp/ghostrail/claude/.claude",
+    });
+  });
+
+  it("mounts claudeProfileDir read-only for container probes with matching env and --settings", () => {
+    const { command, execOptions } = claudeProbeInvocation({
+      backendKind: "container",
+      image: "ghostrail-factory:local",
+      claudeProfileDir: "/tmp/ghostrail/claude",
+      env: { CLAUDE_CODE_OAUTH_TOKEN: "oauth-real" },
+    });
+    expect(command).toEqual([
+      "docker",
+      "run",
+      "--rm",
+      "-v",
+      "/tmp/ghostrail/claude:/root/.ghostrail-profile:ro",
+      "-e",
+      "HOME=/root/.ghostrail-profile",
+      "-e",
+      "CLAUDE_CONFIG_DIR=/root/.ghostrail-profile/.claude",
+      "-e",
+      "CLAUDE_CODE_OAUTH_TOKEN",
+      "ghostrail-factory:local",
+      "claude",
+      "-p",
+      expect.any(String),
+      "--output-format",
+      "json",
+      "--settings",
+      "/root/.ghostrail-profile/.claude/settings.json",
+    ]);
+    expect(execOptions.env).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "oauth-real" });
+  });
 });
 
 describe("agentProbeInvocation", () => {
@@ -170,6 +223,43 @@ describe("probeLinearAuth", () => {
       filter: {
         team: { key: { eq: "TJ" } },
         project: { name: { eq: "Factory" } },
+        and: [{ labels: { some: { name: { eq: "ghostrail" } } } }],
+      },
+      first: 1,
+    });
+  });
+
+  it('runs BOOTSTRAP_QUERY to resolve viewerId when eligible.assignee is "me"', async () => {
+    const calls: { query: string; variables: Record<string, unknown> }[] = [];
+    const fetchImpl = (async (_url, init) => {
+      const parsed = JSON.parse((init as { body: string }).body) as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
+      calls.push(parsed);
+      if (parsed.query.includes("query Bootstrap")) {
+        return new Response(
+          JSON.stringify({ data: { viewer: { id: "viewer-42", email: "op@example.com" } } }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ data: { issues: { nodes: [] } } }), { status: 200 });
+    }) as typeof fetch;
+
+    const result = await probeLinearAuth(
+      { ...OPTIONS, eligible: { labels: ["ghostrail"], assignee: "me" } },
+      fetchImpl,
+    );
+
+    expect(result).toEqual({ kind: "ok" });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.query).toContain("query Bootstrap");
+    expect(calls[0]?.variables).toEqual({ teamKey: "TJ" });
+    expect(calls[1]?.query).toContain("query EligibleIssues");
+    expect(calls[1]?.variables).toEqual({
+      filter: {
+        team: { key: { eq: "TJ" } },
+        assignee: { id: { eq: "viewer-42" } },
         and: [{ labels: { some: { name: { eq: "ghostrail" } } } }],
       },
       first: 1,

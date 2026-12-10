@@ -60,6 +60,14 @@ import type { DoctorCheck, DoctorReport } from "./types.js";
 export interface DoctorRunOptions {
   /** The repo root: where prompt paths and package.json are resolved from. */
   repoPath: string;
+  /**
+   * Host directory the config was actually read from, when outside `repoPath`
+   * (a greenroom directory). Prompts are resolved relative to this directory
+   * instead of `repoPath`, and need not be committed to git.
+   */
+  promptSourceDir?: string;
+  /** Resolved `owner/repo` slug for GitHub probes. */
+  repoSlug?: string;
   /** The already-parsed (or failed) config. */
   config: { ok: true; value: GhostrailConfig } | { ok: false; errors: readonly ConfigError[] };
   /** The environment after the secrets loader's overrides are applied. */
@@ -138,16 +146,31 @@ export async function runDoctor(
     backendImage = config.backend.image;
     activeConnector = getAgentConnector(config.agent.kind);
 
+    const promptRoot = options.promptSourceDir ?? options.repoPath;
+    const externalPrompt = options.promptSourceDir !== undefined;
     const promptFields: { field: PromptField; path: string | undefined }[] = [
       { field: "agent.prompt", path: config.agent.prompt },
       { field: "respond.prompt", path: config.respond?.prompt },
       { field: "triage.prompt", path: config.triage?.prompt },
+      { field: "release.prompt", path: config.release?.prompt },
     ];
     for (const { field, path } of promptFields) {
       if (path === undefined) continue;
-      const exists = await pathExists(join(options.repoPath, path));
-      const committed = exists ? await isCommittedFn(options.repoPath, path) : false;
-      checks.push(checkPrompt({ field, path, exists, committed }));
+      const exists = await pathExists(join(promptRoot, path));
+      const committed = externalPrompt
+        ? true
+        : exists
+          ? await isCommittedFn(options.repoPath, path)
+          : false;
+      checks.push(
+        checkPrompt({
+          field,
+          path,
+          exists,
+          committed,
+          ...(externalPrompt ? { external: true } : {}),
+        }),
+      );
     }
 
     const scripts = await readScripts(options.repoPath);
@@ -168,9 +191,14 @@ export async function runDoctor(
       classifyCredential(options.env.GH_TOKEN) === "set" ||
       classifyCredential(options.env.GITHUB_TOKEN) === "set";
     const unfilteredAuthors =
-      options.quick || ignored.length > 0 || !githubTokenSet
+      options.quick || !githubTokenSet
         ? []
-        : await prAuthorsFn({ repoPath: options.repoPath, label: "ghostrail", ignored });
+        : await prAuthorsFn({
+            repoPath: options.repoPath,
+            label: "ghostrail",
+            ignored,
+            ...(options.repoSlug === undefined ? {} : { repoSlug: options.repoSlug }),
+          });
     checks.push(
       checkRespondIgnoreAuthors({
         ignored,
@@ -240,6 +268,9 @@ export async function runDoctor(
         backendKind,
         image: backendImage,
         env: options.env,
+        ...(options.claudeProfileDir === undefined
+          ? {}
+          : { claudeProfileDir: options.claudeProfileDir }),
       });
     }
     checks.push(checkClaudeProbe(claudeProbeResult, backendKind));

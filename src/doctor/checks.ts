@@ -34,16 +34,18 @@ export function checkConfig(
   };
 }
 
-export type PromptField = "agent.prompt" | "respond.prompt" | "triage.prompt";
+export type PromptField = "agent.prompt" | "respond.prompt" | "triage.prompt" | "release.prompt";
 
 export interface PromptFact {
   field: PromptField;
   path: string;
   exists: boolean;
   committed: boolean;
+  /** True when prompts live in an external greenroom directory outside the repo. */
+  external?: boolean;
 }
 
-/** One check per configured prompt path: exists on disk, and is committed. */
+/** One check per configured prompt path: exists on disk, and is committed (unless external). */
 export function checkPrompt(fact: PromptFact): DoctorCheck {
   const id = `prompt:${fact.field}`;
   const label = `prompt (${fact.field})`;
@@ -55,6 +57,9 @@ export function checkPrompt(fact: PromptFact): DoctorCheck {
       detail: `${fact.path} does not exist`,
       fix: `create ${fact.path}`,
     };
+  }
+  if (fact.external) {
+    return { id, label, status: "pass", detail: `${fact.path} exists (external config)` };
   }
   if (!fact.committed) {
     return {
@@ -484,6 +489,15 @@ export interface IgnoredAuthorsFacts {
 export function checkRespondIgnoreAuthors(facts: IgnoredAuthorsFacts): DoctorCheck {
   const id = "respond:ignore-authors";
   const label = "respond comment filter";
+  if (facts.unfilteredAuthors.length > 0) {
+    return {
+      id,
+      label,
+      status: "warn",
+      detail: `open factory PRs carry comments from ${facts.unfilteredAuthors.join(", ")}, and respond would act on all of them`,
+      fix: `add any bot among them to [respond].ignore_authors, e.g. ignore_authors = ["${facts.unfilteredAuthors[0]}"]`,
+    };
+  }
   if (facts.ignored.length > 0) {
     return {
       id,
@@ -499,15 +513,6 @@ export function checkRespondIgnoreAuthors(facts: IgnoredAuthorsFacts): DoctorChe
       status: "warn",
       detail: "this source's bot comments on every factory PR, and nothing is being ignored",
       fix: 'set [respond].ignore_authors in ghostrail.toml, e.g. ignore_authors = ["linear"]',
-    };
-  }
-  if (facts.unfilteredAuthors.length > 0) {
-    return {
-      id,
-      label,
-      status: "warn",
-      detail: `open factory PRs carry comments from ${facts.unfilteredAuthors.join(", ")}, and respond would act on all of them`,
-      fix: `add any bot among them to [respond].ignore_authors, e.g. ignore_authors = ["${facts.unfilteredAuthors[0]}"]`,
     };
   }
   return {
