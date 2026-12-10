@@ -16,6 +16,7 @@ import {
   commitAndPush,
   respondTick,
 } from "../../src/respond/index.js";
+import { UnresolvedConflictError } from "../../src/respond/shared.js";
 import type { RunEvent } from "../../src/store/index.js";
 
 const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false };
@@ -90,7 +91,7 @@ describe("commitAndPush error classification (AUD-021)", () => {
     const { backend, exec } = makeBackend((cmd) => {
       if (cmd.includes("diff") && cmd.includes("--diff-filter=U")) {
         order.push("diff-U");
-        return { ...ok, stdout: "src/conflict.ts\n" };
+        return { ...ok, stdout: "src/conflict.ts\0" };
       }
       if (cmd.includes("add")) order.push("add");
       if (cmd.includes("diff") && cmd.includes("--check")) {
@@ -110,6 +111,7 @@ describe("commitAndPush error classification (AUD-021)", () => {
       /leftover conflict markers/,
     );
     expect(order).toEqual(["diff-U", "add", "check"]);
+    expect(checkCmd).toContain("--literal-pathspecs");
     expect(checkCmd?.slice(-2)).toEqual(["--", "src/conflict.ts"]);
     expect(exec.mock.calls.some(([, cmd]) => cmd.includes("commit"))).toBe(false);
   });
@@ -162,7 +164,10 @@ describe("commitAndPush real git integration", () => {
     };
   }
 
-  async function initConflictedRepo(root: string): Promise<{ work: string; ws: Workspace }> {
+  async function initConflictedRepo(
+    root: string,
+    fileName = "file.txt",
+  ): Promise<{ work: string; ws: Workspace }> {
     const bare = join(root, "origin.git");
     const work = join(root, "work");
     await mkdir(bare, { recursive: true });
@@ -174,19 +179,19 @@ describe("commitAndPush real git integration", () => {
     await git(work, ["config", "user.name", "Ghostrail Test"]);
     await git(work, ["remote", "add", "origin", bare]);
 
-    await writeFile(join(work, "file.txt"), "base\n", "utf8");
+    await writeFile(join(work, fileName), "base\n", "utf8");
     await git(work, ["add", "-A"]);
     await git(work, ["commit", "-q", "-m", "base"]);
     await git(work, ["push", "-q", "-u", "origin", "main"]);
 
     await git(work, ["checkout", "-q", "-b", "fix/conflict"]);
-    await writeFile(join(work, "file.txt"), "pr-branch\n", "utf8");
+    await writeFile(join(work, fileName), "pr-branch\n", "utf8");
     await git(work, ["add", "-A"]);
     await git(work, ["commit", "-q", "-m", "pr edit"]);
     await git(work, ["push", "-q", "-u", "origin", "fix/conflict"]);
 
     await git(work, ["checkout", "-q", "main"]);
-    await writeFile(join(work, "file.txt"), "main-branch\n", "utf8");
+    await writeFile(join(work, fileName), "main-branch\n", "utf8");
     await git(work, ["add", "-A"]);
     await git(work, ["commit", "-q", "-m", "main edit"]);
     await git(work, ["push", "-q", "origin", "main"]);
@@ -227,6 +232,24 @@ describe("commitAndPush real git integration", () => {
       // Conflict markers are still present in file.txt.
       await expect(commitAndPush(backend, ws, "merge: conflict")).rejects.toThrow(
         /leftover conflict markers/,
+      );
+      expect((await git(work, ["rev-parse", "HEAD"])).stdout.trim()).toBe(headBefore);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a conflicted non-ASCII filename (café.md) with leftover conflict markers as UnresolvedConflictError", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ghostrail-commit-unicode-"));
+    try {
+      const { work, ws } = await initConflictedRepo(root, "café.md");
+      // Force core.quotePath=true to verify `-z` avoids C-quoting non-ASCII names.
+      await git(work, ["config", "core.quotePath", "true"]);
+      const headBefore = (await git(work, ["rev-parse", "HEAD"])).stdout.trim();
+      const backend = realBackend(work);
+
+      await expect(commitAndPush(backend, ws, "merge: conflict")).rejects.toThrow(
+        UnresolvedConflictError,
       );
       expect((await git(work, ["rev-parse", "HEAD"])).stdout.trim()).toBe(headBefore);
     } finally {

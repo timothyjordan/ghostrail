@@ -124,21 +124,19 @@ export async function commitAndPush(
 ): Promise<boolean> {
   // Capture conflicted paths BEFORE `git add -A`, because the agent edits
   // conflicted files in the working tree without running `git add` (and
-  // `git add` clears the unmerged index stages).
+  // `git add` clears the unmerged index stages). `-z` outputs NUL-delimited
+  // raw paths without C-quoting non-ASCII filenames.
   const unmerged = await backend.exec(
     workspace,
-    ["git", ...GIT_NO_HOOKS, "diff", "--name-only", "--diff-filter=U"],
+    ["git", ...GIT_NO_HOOKS, "diff", "-z", "--name-only", "--diff-filter=U"],
     { forwardEnv: false },
   );
   if (unmerged.exitCode !== 0) {
     throw new Error(
-      `git diff --name-only --diff-filter=U failed: ${unmerged.stderr.trim() || unmerged.stdout.trim()}`,
+      `git diff -z --name-only --diff-filter=U failed: ${unmerged.stderr.trim() || unmerged.stdout.trim()}`,
     );
   }
-  const conflictedPaths = unmerged.stdout
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
+  const conflictedPaths = unmerged.stdout.split("\0").filter((path) => path.length > 0);
 
   for (const args of gitStageAllArgs()) {
     const staged = await backend.exec(workspace, ["git", ...GIT_NO_HOOKS, ...args], {
@@ -159,7 +157,16 @@ export async function commitAndPush(
   if (conflictedPaths.length > 0) {
     const markerCheck = await backend.exec(
       workspace,
-      ["git", ...GIT_NO_HOOKS, "diff", "--cached", "--check", "--", ...conflictedPaths],
+      [
+        "git",
+        ...GIT_NO_HOOKS,
+        "--literal-pathspecs",
+        "diff",
+        "--cached",
+        "--check",
+        "--",
+        ...conflictedPaths,
+      ],
       { forwardEnv: false },
     );
     if (markerCheck.exitCode !== 0) {

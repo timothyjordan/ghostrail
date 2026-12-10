@@ -1,3 +1,4 @@
+import { NON_FAILING_CONCLUSIONS } from "../publish/githost.js";
 import { IN_PROGRESS_STATE, TRIAGE_RUN_KIND } from "../store/events.js";
 
 /**
@@ -117,9 +118,15 @@ function artifactsHtml(artifacts) {
   return "<div><b>Artifacts</b><ul>" + items + "</ul></div>";
 }
 
+const NON_FAILING_CONCLUSIONS = new Set(${JSON.stringify([...NON_FAILING_CONCLUSIONS])});
+
 function checkLineHtml(c) {
   const label = c.conclusion || c.status;
-  const cls = c.conclusion === "success" ? "done" : c.conclusion ? "failed" : "muted";
+  const cls = c.conclusion === "success"
+    ? "done"
+    : c.conclusion && !NON_FAILING_CONCLUSIONS.has(c.conclusion)
+      ? "failed"
+      : "muted";
   const label2 = c.url
     ? "<a href='" + esc(c.url) + "'" + NEWTAB + ">" + esc(c.name) + "</a>"
     : esc(c.name);

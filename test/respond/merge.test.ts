@@ -391,7 +391,7 @@ describe("respondTick: resolve conflicts and merge", () => {
     const { backend } = fakeBackend((cmd) => {
       if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
       if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
-        return { ...ok, stdout: "src/a.ts\n" };
+        return { ...ok, stdout: cmd.includes("-z") ? "src/a.ts\0" : "src/a.ts\n" };
       }
       if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--check")) {
         return {

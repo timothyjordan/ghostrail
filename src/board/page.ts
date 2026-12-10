@@ -1,3 +1,4 @@
+import { NON_FAILING_CONCLUSIONS } from "../publish/githost.js";
 import { IN_PROGRESS_STATE } from "../store/events.js";
 import { STABILITY_NOTICE } from "../version.js";
 
@@ -68,12 +69,12 @@ function fmtWhen(ts) {
 }
 
 // Same rule as publish/githost.ts's hasFailingCheck: at least one check has
-// concluded and did not succeed. Restated here because this inline script
-// cannot import that module.
+// concluded with a failing status (excluding success, skipped, and neutral).
+const NON_FAILING_CONCLUSIONS = new Set(${JSON.stringify([...NON_FAILING_CONCLUSIONS])});
 function ciFailed(status) {
   return !!(
     status && status.available && status.state === "open" &&
-    (status.checks || []).some((c) => c.conclusion && c.conclusion !== "success")
+    (status.checks || []).some((c) => c.conclusion && !NON_FAILING_CONCLUSIONS.has(c.conclusion))
   );
 }
 
@@ -133,7 +134,11 @@ function artifactsHtml(artifacts) {
 
 function checkLineHtml(c) {
   const label = c.conclusion || c.status;
-  const cls = c.conclusion === "success" ? "done" : c.conclusion ? "failed" : "muted";
+  const cls = c.conclusion === "success"
+    ? "done"
+    : c.conclusion && !NON_FAILING_CONCLUSIONS.has(c.conclusion)
+      ? "failed"
+      : "muted";
   const name = c.url ? link(c.url, esc(c.name)) : esc(c.name);
   return "<li>" + name + ": <span class='" + cls + "'>" + esc(label) + "</span></li>";
 }
