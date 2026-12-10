@@ -855,3 +855,303 @@ describe("DASHBOARD_PAGE_HTML: the stability notice", () => {
     expect(DASHBOARD_PAGE_HTML).toContain(STABILITY_NOTICE);
   });
 });
+
+describe("DASHBOARD_PAGE_HTML: safeHref and in-flight control state (TJ-2215)", () => {
+  it("blocks javascript: and data: URLs in external links", () => {
+    const script = /<script>([\s\S]*?)<\/script>/.exec(DASHBOARD_PAGE_HTML)?.[1];
+    if (script === undefined) throw new Error("the page has no script block");
+    const listEl = { innerHTML: "", addEventListener: () => {}, focus: () => {} };
+    const ctx = vm.createContext({
+      location: { search: "" },
+      URLSearchParams,
+      URL,
+      document: { getElementById: () => listEl },
+      fetch: async () => ({ ok: true, json: async () => ({ ghostrails: [] }) }),
+      setInterval: () => {},
+      alert: () => {},
+    }) as PageContext & vm.Context;
+    vm.runInContext(script, ctx);
+
+    const cache = vm.runInContext("prStatus", ctx) as Map<string, unknown>;
+    cache.set(JSON.stringify(["/repos/demo", "abcdef1234567890"]), {
+      available: true,
+      state: "open",
+      checks: [
+        { name: "lint", status: "completed", conclusion: "success", url: "javascript:alert(3)" },
+      ],
+    });
+
+    ctx.render([
+      ghostrail([
+        row({
+          url: "javascript:alert(1)",
+          prUrl: "data:text/html,<script>alert(2)</script>",
+          artifacts: [],
+        }),
+      ]),
+    ]);
+    ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
+    const html = listEl.innerHTML;
+    expect(html).not.toContain("href='javascript:");
+    expect(html).not.toContain("href='data:");
+    expect(html).toContain("Fix the thing");
+    expect(html).toContain("lint");
+  });
+
+  it("preserves watchPending, mergeState, releaseState, and ciFixPending across re-renders", async () => {
+    let resolveWatch: (() => void) | undefined;
+    let resolveMerge: (() => void) | undefined;
+    let resolveRelease: (() => void) | undefined;
+    let resolveCiFix: (() => void) | undefined;
+
+    const script = /<script>([\s\S]*?)<\/script>/.exec(DASHBOARD_PAGE_HTML)?.[1];
+    if (script === undefined) throw new Error("the page has no script block");
+    const listeners: Record<string, (e: { target: unknown }) => unknown> = {};
+    const listEl = {
+      innerHTML: "",
+      addEventListener: (type: string, fn: (e: { target: unknown }) => unknown) => {
+        listeners[type] = fn;
+      },
+      focus: () => {},
+    };
+    const ctx = vm.createContext({
+      location: { search: "" },
+      URLSearchParams,
+      URL,
+      document: { getElementById: () => listEl },
+      fetch: async (url: string) => {
+        if (url.startsWith("/api/watch")) {
+          await new Promise<void>((r) => {
+            resolveWatch = r;
+          });
+          return {
+            ok: true,
+            json: async () => ({
+              ghostrails: [ghostrail([row()], { watch: false, releaseEnabled: true })],
+            }),
+          };
+        }
+        if (url.startsWith("/api/merge")) {
+          await new Promise<void>((r) => {
+            resolveMerge = r;
+          });
+          return { ok: true, json: async () => ({ posted: true }) };
+        }
+        if (url.startsWith("/api/release")) {
+          await new Promise<void>((r) => {
+            resolveRelease = r;
+          });
+          return { ok: true, json: async () => ({ queued: true }) };
+        }
+        if (url.startsWith("/api/queue-ci-fix")) {
+          await new Promise<void>((r) => {
+            resolveCiFix = r;
+          });
+          return { ok: true, json: async () => ({ queued: true }) };
+        }
+        if (url.startsWith("/api/pr-status")) {
+          return {
+            ok: true,
+            json: async () => ({
+              available: true,
+              state: "open",
+              checks: [{ name: "ci", status: "completed", conclusion: "failure" }],
+            }),
+          };
+        }
+        return { ok: true, json: async () => ({ ghostrails: [] }) };
+      },
+      setInterval: () => {},
+      alert: () => {},
+    }) as PageContext & vm.Context;
+    vm.runInContext(script, ctx);
+
+    const g = ghostrail([row({ state: "done" })], { watch: true, releaseEnabled: true });
+    const cache = vm.runInContext("prStatus", ctx) as Map<string, unknown>;
+    cache.set(JSON.stringify(["/repos/demo", "abcdef1234567890"]), {
+      available: true,
+      state: "open",
+      checks: [{ name: "ci", status: "completed", conclusion: "failure" }],
+    });
+    ctx.render([g]);
+    ctx.toggle("/repos/demo", "abcdef1234567890", "t-0-0");
+
+    // Start all four in-flight actions.
+    const box = watchCheckbox("/repos/demo", false);
+    const watchDone = listeners.change?.({ target: box });
+    const mergeBtn = {
+      disabled: false,
+      parentElement: { querySelector: () => ({ textContent: "" }) },
+    };
+    const postMerge = vm.runInContext("postMerge", ctx) as (
+      p: string,
+      id: string,
+      b: unknown,
+    ) => Promise<void>;
+    const mergeDone = postMerge("/repos/demo", "abcdef1234567890", mergeBtn);
+
+    const releaseBtn = { disabled: false, nextElementSibling: { textContent: "" } };
+    const postRelease = vm.runInContext("postRelease", ctx) as (
+      p: string,
+      b: unknown,
+    ) => Promise<void>;
+    const releaseDone = postRelease("/repos/demo", releaseBtn);
+
+    const fixBtn = { disabled: false };
+    const queueCiFix = vm.runInContext("queueCiFix", ctx) as (
+      p: string,
+      id: string,
+      b: unknown,
+    ) => Promise<void>;
+    const ciFixDone = queueCiFix("/repos/demo", "abcdef1234567890", fixBtn);
+
+    // Simulate a background poll re-render while all actions are in flight.
+    ctx.render([g]);
+    const midHtml = listEl.innerHTML;
+    expect(midHtml).toContain("checked disabled data-path='/repos/demo'");
+    expect(midHtml).toContain("posting…");
+    expect(midHtml).toContain("queuing…");
+    expect(midHtml).toContain(
+      "class='merge-btn' type='button' data-path='/repos/demo' data-run='abcdef1234567890' disabled",
+    );
+    expect(midHtml).toContain("class='release-btn' type='button' data-path='/repos/demo' disabled");
+    expect(midHtml).toContain(
+      "class='fix-ci' data-path='/repos/demo' data-run='abcdef1234567890' disabled>fix CI</button>",
+    );
+
+    // Let all four actions finish, then re-render again.
+    resolveWatch?.();
+    resolveMerge?.();
+    resolveRelease?.();
+    resolveCiFix?.();
+    await Promise.all([watchDone, mergeDone, releaseDone, ciFixDone]);
+
+    ctx.render([ghostrail([row({ state: "done" })], { watch: false, releaseEnabled: true })]);
+    const finalHtml = listEl.innerHTML;
+    expect(finalHtml).toContain("posted — the next respond pass will pick it up");
+    expect(finalHtml).toContain("queued — the next watch tick will cut it");
+    expect(finalHtml).toContain("disabled>queued</button>");
+  });
+
+  it("ignores a stale in-flight load() that resolves after a confirmed watch toggle", async () => {
+    let resolveStaleLoad: (() => void) | undefined;
+    let loadCalls = 0;
+
+    const script = /<script>([\s\S]*?)<\/script>/.exec(DASHBOARD_PAGE_HTML)?.[1];
+    if (script === undefined) throw new Error("the page has no script block");
+    const listeners: Record<string, (e: { target: unknown }) => unknown> = {};
+    const listEl = {
+      innerHTML: "",
+      addEventListener: (type: string, fn: (e: { target: unknown }) => unknown) => {
+        listeners[type] = fn;
+      },
+      focus: () => {},
+    };
+    const ctx = vm.createContext({
+      location: { search: "" },
+      URLSearchParams,
+      URL,
+      document: { getElementById: () => listEl },
+      fetch: async (url: string) => {
+        if (url === "/api/ghostrails") {
+          loadCalls += 1;
+          if (loadCalls === 1) {
+            await new Promise<void>((r) => {
+              resolveStaleLoad = r;
+            });
+          }
+          return { ok: true, json: async () => ({ ghostrails: [ghostrail([], { watch: true })] }) };
+        }
+        if (url === "/api/watch") {
+          return {
+            ok: true,
+            json: async () => ({ ghostrails: [ghostrail([], { watch: false })] }),
+          };
+        }
+        return { ok: true, json: async () => ({ ghostrails: [] }) };
+      },
+      setInterval: () => {},
+      alert: () => {},
+    });
+    vm.runInContext(script, ctx);
+
+    // User confirms watch=false while the initial load() is still in flight.
+    const box = watchCheckbox("/repos/demo", false);
+    await listeners.change?.({ target: box });
+    expect(listEl.innerHTML).not.toContain("checked");
+
+    // Stale load() resolves with watch=true; it must be discarded.
+    resolveStaleLoad?.();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(listEl.innerHTML).not.toContain("checked");
+  });
+
+  it("does not starve refreshLogs() when slow /api/runs or /api/pr-status outlasts the poll interval", async () => {
+    let resolveSlowPrStatus: (() => void) | undefined;
+    let ghostrailFetches = 0;
+    let logFetches = 0;
+    let loadTick: (() => void) | undefined;
+
+    const script = /<script>([\s\S]*?)<\/script>/.exec(DASHBOARD_PAGE_HTML)?.[1];
+    if (script === undefined) throw new Error("the page has no script block");
+    const listEl = { innerHTML: "", addEventListener: () => {}, focus: () => {} };
+    const ctx = vm.createContext({
+      location: { search: "" },
+      URLSearchParams,
+      URL,
+      document: { getElementById: () => listEl },
+      fetch: async (url: string) => {
+        if (url === "/api/ghostrails") {
+          ghostrailFetches += 1;
+          return {
+            ok: true,
+            json: async () => ({ ghostrails: [ghostrail([row({ state: "done", prNumber: 7 })])] }),
+          };
+        }
+        if (url.startsWith("/api/runs")) {
+          return {
+            ok: true,
+            json: async () => ({
+              name: "demo",
+              path: "/repos/demo",
+              runs: [row({ state: "done", prNumber: 7 })],
+              total: 1,
+            }),
+          };
+        }
+        if (url.startsWith("/api/pr-status")) {
+          await new Promise<void>((r) => {
+            resolveSlowPrStatus = r;
+          });
+          return { ok: true, json: async () => ({ available: true, state: "open", checks: [] }) };
+        }
+        if (url.startsWith("/api/log")) {
+          logFetches += 1;
+          return { ok: true, json: async () => ({ lines: ["tick ok"], total: 1 }) };
+        }
+        throw new Error(`unexpected fetch ${url}`);
+      },
+      setInterval: (fn: () => void, ms: number) => {
+        if (ms === 10000) loadTick = fn;
+      },
+      alert: () => {},
+    });
+    vm.runInContext(script, ctx);
+
+    // Wait until load() is blocked inside refreshPrStatus().
+    await new Promise((r) => setTimeout(r, 15));
+    expect(ghostrailFetches).toBe(1);
+    expect(resolveSlowPrStatus).toBeDefined();
+
+    // Simulate overlapping 10s interval ticks while load() is still in flight.
+    loadTick?.();
+    loadTick?.();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(ghostrailFetches).toBe(1);
+
+    // Once pr-status resolves, refreshLogs() must still run to completion.
+    resolveSlowPrStatus?.();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(logFetches).toBe(1);
+  });
+});

@@ -1,4 +1,5 @@
 import { IN_PROGRESS_STATE } from "../store/events.js";
+import { renderSharedClientScript } from "../ui/shared-script.js";
 import { STABILITY_NOTICE } from "../version.js";
 
 /** The self-contained board page: polls the read API and renders runs + stats. */
@@ -50,32 +51,14 @@ export const PAGE_HTML = `<!doctype html>
 <table><thead><tr><th></th><th>Run</th><th>Item</th><th>State</th><th>Backend</th><th>Gate</th><th>PR</th><th>When</th></tr></thead>
 <tbody id="rows"></tbody></table>
 <script>
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => (
-  { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
-));
-// Every link on the board opens in a new tab. rel="noopener noreferrer" always
-// rides along with target="_blank": without it the opened page's script can
-// reach back into window.opener and repoint this tab.
-const NEW_TAB = 'target="_blank" rel="noopener noreferrer"';
-const link = (href, label) => '<a href="' + esc(href) + '" ' + NEW_TAB + '>' + label + "</a>";
+${renderSharedClientScript({ quote: '"', includeSummaryHelpers: true })}
 const expanded = new Set();
 const detailHtml = new Map();
 const prStatusCache = new Map();
 const queuedCi = new Set();
-
-function fmtWhen(ts) {
-  return ts ? new Date(ts).toLocaleString() : "";
-}
-
-// Same rule as publish/githost.ts's hasFailingCheck: at least one check has
-// concluded and did not succeed. Restated here because this inline script
-// cannot import that module.
-function ciFailed(status) {
-  return !!(
-    status && status.available && status.state === "open" &&
-    (status.checks || []).some((c) => c.conclusion && c.conclusion !== "success")
-  );
-}
+const ciFixPending = new Set();
+let refreshing = false;
+let actionGen = 0;
 
 // The summary table's State cell: the live PR status once it resolves to
 // something terminal (e.g. "merged" instead of "done"); otherwise a "done"
@@ -91,96 +74,43 @@ function deriveState(r) {
 }
 
 async function queueCiFix(runId, btn) {
-  if (queuedCi.has(runId)) return;
+  if (queuedCi.has(runId) || ciFixPending.has(runId)) return;
+  ciFixPending.add(runId);
   btn.disabled = true;
   try {
-    const res = await fetch("api/runs/" + encodeURIComponent(runId) + "/queue-ci-fix", {
+    const res = await fetch(api("api/runs/" + encodeURIComponent(runId) + "/queue-ci-fix"), {
       method: "POST",
       headers: { "content-type": "application/json" },
     });
     if (!res.ok) throw new Error("queue failed");
     queuedCi.add(runId);
+    ciFixPending.delete(runId);
     btn.textContent = "queued";
+    const live = document.querySelector && document.querySelector('.fix-ci[data-run-id="' + runId + '"]');
+    if (live) {
+      live.disabled = true;
+      live.textContent = "queued";
+    }
   } catch {
+    ciFixPending.delete(runId);
     btn.disabled = false;
+    const live = document.querySelector && document.querySelector('.fix-ci[data-run-id="' + runId + '"]');
+    if (live) live.disabled = false;
   }
-}
-
-function gateStepsHtml(gate) {
-  if (!gate || gate.length === 0) return "<div class=muted>no gate steps</div>";
-  const rows = gate.map((s) => {
-    const out = [s.stdout ? "stdout:\\n" + s.stdout : "", s.stderr ? "stderr:\\n" + s.stderr : ""]
-      .filter(Boolean)
-      .join("\\n\\n");
-    const detail = out
-      ? "<tr><td colspan=3><details><summary class=muted>output</summary><pre class=comment>" +
-        esc(out) + "</pre></details></td></tr>"
-      : "";
-    return "<tr><td>" + esc(s.name) + "</td><td class='" + (s.exitCode === 0 ? "done" : "failed") + "'>" +
-      (s.exitCode === 0 ? "passed" : "failed (exit " + esc(s.exitCode) + ")") + "</td><td class=muted>" +
-      esc(s.durationMs) + "ms</td></tr>" + detail;
-  }).join("");
-  return "<table class=subtable>" + rows + "</table>";
 }
 
 function artifactsHtml(artifacts) {
   if (!artifacts || artifacts.length === 0) return "";
   const items = artifacts.map((a) =>
-    "<li>" + link("api/artifacts/" + a.hash, esc(a.name)) + "</li>"
+    "<li>" + link(api("api/artifacts/" + a.hash), esc(a.name)) + "</li>"
   ).join("");
   return "<div><b>Artifacts</b><ul>" + items + "</ul></div>";
-}
-
-function checkLineHtml(c) {
-  const label = c.conclusion || c.status;
-  const cls = c.conclusion === "success" ? "done" : c.conclusion ? "failed" : "muted";
-  const name = c.url ? link(c.url, esc(c.name)) : esc(c.name);
-  return "<li>" + name + ": <span class='" + cls + "'>" + esc(label) + "</span></li>";
-}
-
-function prStatusHtml(status) {
-  if (!status) return "<div class=muted>loading CI status…</div>";
-  if (!status.available) {
-    return "<div class=muted>PR status unknown" + (status.error ? ": " + esc(status.error) : "") + "</div>";
-  }
-  const merged = status.state === "merged";
-  const parts = [
-    "<div><b>PR state:</b> " + esc(status.state) +
-    (merged && status.mergedAt ? " at " + esc(new Date(status.mergedAt).toLocaleString()) : "") + "</div>",
-  ];
-  if (status.checks && status.checks.length > 0) {
-    parts.push("<div><b>CI checks</b><ul>" + status.checks.map(checkLineHtml).join("") + "</ul></div>");
-  } else {
-    parts.push("<div class=muted>no CI checks reported</div>");
-  }
-  return parts.join("");
-}
-
-/**
- * What earlier passes said, once a later one has superseded them. The row's own
- * Error and Comment above are always the latest pass's; this is the record of
- * the ones before it, so a comment posted on the PR two passes ago is still
- * readable here (TJ-1676).
- */
-function outcomeHistoryHtml(row) {
-  const all = row.outcomes || [];
-  if (all.length < 2) return "";
-  const earlier = all.slice(0, -1).reverse();
-  const items = earlier.map((o) => {
-    const said = o.error || o.summary || "";
-    return "<div class=hist-entry>" +
-      "<span class='state " + esc(o.state) + "'>" + esc(o.state) + "</span> " +
-      "<span class=muted>" + esc(fmtWhen(o.ts)) + "</span>" +
-      (said ? "<pre>" + esc(said) + "</pre>" : "") +
-      "</div>";
-  }).join("");
-  return "<div><b>Earlier passes</b>" + items + "</div>";
 }
 
 function detailBodyHtml(row) {
   const parts = [];
   const itemLabel = esc(row.itemId || "");
-  const item = row.url ? link(row.url, itemLabel) : itemLabel;
+  const item = row.url ? extLink(row.url, itemLabel) : itemLabel;
   parts.push("<div><b>Item</b> " + item + (row.kind ? " (" + esc(row.kind) + ")" : "") + "</div>");
   if (row.branch) parts.push("<div><b>Branch</b> " + esc(row.branch) + "</div>");
   if (row.costUsd !== undefined) {
@@ -194,7 +124,7 @@ function detailBodyHtml(row) {
   if (row.summary) parts.push("<div><b>Comment</b><pre>" + esc(row.summary) + "</pre></div>");
   parts.push(outcomeHistoryHtml(row));
   if (row.prUrl) {
-    parts.push("<div><b>PR</b> " + link(row.prUrl, esc(row.prUrl)) + "</div>");
+    parts.push("<div><b>PR</b> " + extLink(row.prUrl, esc(row.prUrl)) + "</div>");
   }
   parts.push(artifactsHtml(row.artifacts));
   parts.push(
@@ -208,7 +138,7 @@ function detailBodyHtml(row) {
 async function loadDetail(runId) {
   let row;
   try {
-    const res = await fetch("api/runs/" + encodeURIComponent(runId));
+    const res = await fetch(api("api/runs/" + encodeURIComponent(runId)));
     if (!res.ok) return;
     row = (await res.json()).row;
   } catch {
@@ -227,19 +157,13 @@ async function loadDetail(runId) {
 async function loadPrStatus(runId) {
   let status;
   try {
-    status = await (await fetch("api/runs/" + encodeURIComponent(runId) + "/pr-status")).json();
+    status = await (await fetch(api("api/runs/" + encodeURIComponent(runId) + "/pr-status"))).json();
   } catch {
     return;
   }
   prStatusCache.set(runId, status);
   const el = document.querySelector('.pr-status[data-run-id="' + runId + '"]');
   if (el) el.innerHTML = prStatusHtml(status);
-}
-
-// "merged" and "closed" are terminal: a PR does not come back from either, so
-// once cached there is nothing to gain from asking again on every refresh.
-function isTerminalPrStatus(status) {
-  return Boolean(status && status.available && status.state !== "open");
 }
 
 function paintDetail(runId) {
@@ -261,32 +185,21 @@ function toggle(runId) {
   if (expanded.has(runId)) paintDetail(runId);
 }
 
-/**
- * A failed row's reason, on the summary line. It used to live only in the
- * detail panel, so a row read "failed" with nothing to say why and the reason
- * was one click away on a page nobody thinks to click (TJ-1676). Truncated
- * here, in full on hover.
- */
-function errLine(r) {
-  if (!r.error) return "";
-  const oneLine = String(r.error).replace(/\\s+/g, " ").trim();
-  const short = oneLine.length > 120 ? oneLine.slice(0, 119) + "…" : oneLine;
-  return "<div class='row-err' title='" + esc(oneLine) + "'>" + esc(short) + "</div>";
-}
-
 function rowHtml(r) {
   const isOpen = expanded.has(r.runId);
   const gate = (r.gate || []).map((s) => (s.exitCode === 0 ? "✓" : "✗")).join("");
-  const pr = r.prUrl ? link(r.prUrl, "#" + esc(r.prNumber)) : "";
+  const pr = r.prUrl ? extLink(r.prUrl, "#" + esc(r.prNumber)) : "";
   const when = fmtWhen(r.startedAt);
   const itemLabel = esc(r.title || r.itemId || "");
-  const item = (r.url ? link(r.url, itemLabel) : itemLabel) + errLine(r);
+  const item = (r.url ? extLink(r.url, itemLabel) : itemLabel) + errLine(r);
   const state = deriveState(r);
   const stateLabel = state === "ci-failed" ? "CI failed" : state;
+  const queued = queuedCi.has(r.runId);
+  const pending = ciFixPending.has(r.runId);
   const fixCi = state === "ci-failed"
     ? "<button class='fix-ci' data-run-id='" + esc(r.runId) + "'" +
-      (queuedCi.has(r.runId) ? " disabled" : "") + ">" +
-      (queuedCi.has(r.runId) ? "queued" : "fix CI") + "</button>"
+      (queued || pending ? " disabled" : "") + ">" +
+      (queued ? "queued" : "fix CI") + "</button>"
     : "";
   const main = "<tr class=run-row>" +
     "<td><button class='twirl" + (isOpen ? " open" : "") + "' data-run-id='" + esc(r.runId) + "'>▶</button></td>" +
@@ -327,13 +240,14 @@ runningBox.addEventListener("change", async () => {
   toggling = true;
   runningBox.disabled = true;
   try {
-    const res = await fetch("api/control", {
+    const res = await fetch(api("api/control"), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ enabled: wanted }),
     });
     if (!res.ok) throw new Error("toggle failed");
     const state = await res.json();
+    actionGen++;
     runningBox.checked = state.enabled;
   } catch {
     runningBox.checked = before;
@@ -344,35 +258,33 @@ runningBox.addEventListener("change", async () => {
   }
 });
 async function refresh() {
-  const [runs, stats, control] = await Promise.all([
-    fetch("api/runs").then((r) => r.json()),
-    fetch("api/stats").then((r) => r.json()),
-    fetch("api/control").then((r) => r.json()),
-  ]);
-  // So the summary table's State cell can show a live "merged"/"closed"
-  // without the row being expanded. Skips rows already known terminal, so
-  // this does not grow into "poll every PR this repo has ever had" as run
-  // history accumulates.
-  await Promise.all(
-    runs
-      .filter((r) => r.prNumber !== undefined && !isTerminalPrStatus(prStatusCache.get(r.runId)))
-      .map((r) => loadPrStatus(r.runId)),
-  );
-  if (!toggling) runningBox.checked = control.enabled;
-  document.getElementById("stats").innerHTML = [
-    ["runs", stats.total],
-    ["success", (stats.successRate * 100).toFixed(0) + "%"],
-    ["PRs", stats.prCount],
-  ].map(([k, v]) => '<div class="stat"><b>' + esc(v) + "</b>" + esc(k) + "</div>").join("");
-  document.getElementById("rows").innerHTML = runs.map(rowHtml).join("");
-  for (const runId of expanded) loadDetail(runId);
-  // A collapsed "done" row with an open PR still needs its live status polled,
-  // so "CI failed" can show up without expanding anything; an expanded one
-  // already gets this via loadDetail above.
-  for (const r of runs) {
-    if (r.state === "done" && r.prNumber !== undefined && !expanded.has(r.runId)) {
-      loadPrStatus(r.runId);
-    }
+  if (refreshing) return;
+  refreshing = true;
+  const gen = actionGen;
+  try {
+    const [runs, stats, control] = await Promise.all([
+      fetch(api("api/runs")).then((r) => r.json()),
+      fetch(api("api/stats")).then((r) => r.json()),
+      fetch(api("api/control")).then((r) => r.json()),
+    ]);
+    // So the summary table's State cell can show a live "merged"/"closed" or
+    // "ci-failed" without the row being expanded. Skips rows already known
+    // terminal, so this does not grow into polling every historical PR.
+    await Promise.all(
+      runs
+        .filter((r) => r.prNumber !== undefined && !isTerminalPrStatus(prStatusCache.get(r.runId)))
+        .map((r) => loadPrStatus(r.runId)),
+    );
+    if (!toggling && gen === actionGen) runningBox.checked = control.enabled;
+    document.getElementById("stats").innerHTML = [
+      ["runs", stats.total],
+      ["success", (stats.successRate * 100).toFixed(0) + "%"],
+      ["PRs", stats.prCount],
+    ].map(([k, v]) => '<div class="stat"><b>' + esc(v) + "</b>" + esc(k) + "</div>").join("");
+    document.getElementById("rows").innerHTML = runs.map(rowHtml).join("");
+    for (const runId of expanded) loadDetail(runId);
+  } finally {
+    refreshing = false;
   }
 }
 refresh();
