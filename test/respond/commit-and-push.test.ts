@@ -84,29 +84,21 @@ describe("commitAndPush error classification (AUD-021)", () => {
     expect(exec.mock.calls.some(([, cmd]) => cmd.includes("push"))).toBe(true);
   });
 
-  it("checks unmerged paths BEFORE git add and throws when unresolved conflicts remain", async () => {
+  it("checks only conflicted paths with --check after staging and rejects leftover markers", async () => {
     const order: string[] = [];
+    let checkCmd: readonly string[] | undefined;
     const { backend, exec } = makeBackend((cmd) => {
       if (cmd.includes("diff") && cmd.includes("--diff-filter=U")) {
         order.push("diff-U");
-        return { ...ok, stdout: "src/conflict.ts\nsrc/other.ts\n" };
+        return { ...ok, stdout: "src/conflict.ts\n" };
       }
       if (cmd.includes("add")) order.push("add");
-      return ok;
-    });
-    await expect(commitAndPush(backend, workspace, "merge")).rejects.toThrow(
-      /unresolved merge conflicts: src\/conflict\.ts, src\/other\.ts/,
-    );
-    expect(order).toEqual(["diff-U"]);
-    expect(exec.mock.calls.some(([, cmd]) => cmd.includes("commit"))).toBe(false);
-  });
-
-  it("throws when git diff --cached --check detects leftover conflict markers", async () => {
-    const { backend, exec } = makeBackend((cmd) => {
       if (cmd.includes("diff") && cmd.includes("--check")) {
+        order.push("check");
+        checkCmd = cmd;
         return {
           exitCode: 2,
-          stdout: "src/a.ts:1: leftover conflict marker\n",
+          stdout: "src/conflict.ts:1: leftover conflict marker\n",
           stderr: "",
           durationMs: 1,
           timedOut: false,
@@ -117,7 +109,20 @@ describe("commitAndPush error classification (AUD-021)", () => {
     await expect(commitAndPush(backend, workspace, "merge")).rejects.toThrow(
       /leftover conflict markers/,
     );
+    expect(order).toEqual(["diff-U", "add", "check"]);
+    expect(checkCmd?.slice(-2)).toEqual(["--", "src/conflict.ts"]);
     expect(exec.mock.calls.some(([, cmd]) => cmd.includes("commit"))).toBe(false);
+  });
+
+  it("skips --check when no paths were conflicted before staging", async () => {
+    const { backend, exec } = makeBackend((cmd) => {
+      if (cmd.includes("diff") && cmd.includes("--cached") && cmd.includes("--quiet")) {
+        return fail();
+      }
+      return ok;
+    });
+    expect(await commitAndPush(backend, workspace, "docs: update")).toBe(true);
+    expect(exec.mock.calls.some(([, cmd]) => cmd.includes("--check"))).toBe(false);
   });
 
   it("throws with stderr when changes are staged but git commit exits non-zero", async () => {
@@ -157,8 +162,80 @@ describe("commitAndPush real git integration", () => {
     };
   }
 
-  it("rejects an unmerged conflicted file and a staged file with leftover conflict markers without committing", async () => {
-    const root = await mkdtemp(join(tmpdir(), "ghostrail-commit-conflict-"));
+  async function initConflictedRepo(root: string): Promise<{ work: string; ws: Workspace }> {
+    const bare = join(root, "origin.git");
+    const work = join(root, "work");
+    await mkdir(bare, { recursive: true });
+    await mkdir(work, { recursive: true });
+
+    await git(bare, ["init", "--bare", "-q", "-b", "main"]);
+    await git(work, ["init", "-q", "-b", "main"]);
+    await git(work, ["config", "user.email", "test@ghostrail.dev"]);
+    await git(work, ["config", "user.name", "Ghostrail Test"]);
+    await git(work, ["remote", "add", "origin", bare]);
+
+    await writeFile(join(work, "file.txt"), "base\n", "utf8");
+    await git(work, ["add", "-A"]);
+    await git(work, ["commit", "-q", "-m", "base"]);
+    await git(work, ["push", "-q", "-u", "origin", "main"]);
+
+    await git(work, ["checkout", "-q", "-b", "fix/conflict"]);
+    await writeFile(join(work, "file.txt"), "pr-branch\n", "utf8");
+    await git(work, ["add", "-A"]);
+    await git(work, ["commit", "-q", "-m", "pr edit"]);
+    await git(work, ["push", "-q", "-u", "origin", "fix/conflict"]);
+
+    await git(work, ["checkout", "-q", "main"]);
+    await writeFile(join(work, "file.txt"), "main-branch\n", "utf8");
+    await git(work, ["add", "-A"]);
+    await git(work, ["commit", "-q", "-m", "main edit"]);
+    await git(work, ["push", "-q", "origin", "main"]);
+
+    await git(work, ["checkout", "-q", "fix/conflict"]);
+    const mergeRes = await spawnCollect(["git", "-C", work, "merge", "main", "--no-edit"]);
+    expect(mergeRes.exitCode).not.toBe(0);
+
+    return { work, ws: { id: "w", backend: "real", ref: work, branch: "fix/conflict" } };
+  }
+
+  it("commits a working-tree conflict resolution without requiring the agent to run git add", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ghostrail-commit-resolved-"));
+    try {
+      const { work, ws } = await initConflictedRepo(root);
+      const headBefore = (await git(work, ["rev-parse", "HEAD"])).stdout.trim();
+      const backend = realBackend(work);
+
+      // Agent edits file.txt in the working tree (keeping ours) WITHOUT running git add.
+      await writeFile(join(work, "file.txt"), "pr-branch\n", "utf8");
+
+      const committed = await commitAndPush(backend, ws, "merge: resolve conflicts with main");
+      expect(committed).toBe(true);
+      const headAfter = (await git(work, ["rev-parse", "HEAD"])).stdout.trim();
+      expect(headAfter).not.toBe(headBefore);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a conflicted file that still contains conflict markers without committing", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ghostrail-commit-markers-"));
+    try {
+      const { work, ws } = await initConflictedRepo(root);
+      const headBefore = (await git(work, ["rev-parse", "HEAD"])).stdout.trim();
+      const backend = realBackend(work);
+
+      // Conflict markers are still present in file.txt.
+      await expect(commitAndPush(backend, ws, "merge: conflict")).rejects.toThrow(
+        /leftover conflict markers/,
+      );
+      expect((await git(work, ["rev-parse", "HEAD"])).stdout.trim()).toBe(headBefore);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("commits a non-conflicted Markdown file containing ======= heading underlines normally", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ghostrail-commit-markdown-"));
     try {
       const bare = join(root, "origin.git");
       const work = join(root, "work");
@@ -171,55 +248,16 @@ describe("commitAndPush real git integration", () => {
       await git(work, ["config", "user.name", "Ghostrail Test"]);
       await git(work, ["remote", "add", "origin", bare]);
 
-      await writeFile(join(work, "file.txt"), "base\n", "utf8");
+      await writeFile(join(work, "README.md"), "Title\n", "utf8");
       await git(work, ["add", "-A"]);
-      await git(work, ["commit", "-q", "-m", "base"]);
+      await git(work, ["commit", "-q", "-m", "init"]);
       await git(work, ["push", "-q", "-u", "origin", "main"]);
 
-      // Create PR branch with conflicting edit
-      await git(work, ["checkout", "-q", "-b", "fix/conflict"]);
-      await writeFile(join(work, "file.txt"), "pr-branch\n", "utf8");
-      await git(work, ["add", "-A"]);
-      await git(work, ["commit", "-q", "-m", "pr edit"]);
-      await git(work, ["push", "-q", "-u", "origin", "fix/conflict"]);
-
-      // Advance main with conflicting edit
-      await git(work, ["checkout", "-q", "main"]);
-      await writeFile(join(work, "file.txt"), "main-branch\n", "utf8");
-      await git(work, ["add", "-A"]);
-      await git(work, ["commit", "-q", "-m", "main edit"]);
-      await git(work, ["push", "-q", "origin", "main"]);
-
-      // Switch back to PR branch and trigger real merge conflict
-      await git(work, ["checkout", "-q", "fix/conflict"]);
-      const mergeRes = await spawnCollect(["git", "-C", work, "merge", "main", "--no-edit"]);
-      expect(mergeRes.exitCode).not.toBe(0);
-
-      const headBefore = (await git(work, ["rev-parse", "HEAD"])).stdout.trim();
-      const ws: Workspace = { id: "w", backend: "real", ref: work, branch: "fix/conflict" };
-      const backend = realBackend(work);
-
-      // 1) Unmerged file in index: commitAndPush must throw BEFORE staging, leaving HEAD unchanged.
-      await expect(commitAndPush(backend, ws, "merge: conflict")).rejects.toThrow(
-        /unresolved merge conflicts: file\.txt/,
-      );
-      expect((await git(work, ["rev-parse", "HEAD"])).stdout.trim()).toBe(headBefore);
-
-      // 2) Even if someone stages the file with leftover `<<<<<<<` markers, --check must reject it.
-      await git(work, ["add", "file.txt"]);
-      await expect(commitAndPush(backend, ws, "merge: conflict")).rejects.toThrow(
-        /leftover conflict markers/,
-      );
-      expect((await git(work, ["rev-parse", "HEAD"])).stdout.trim()).toBe(headBefore);
-
-      // 3) Resolving by keeping our own side (pr-branch) leaves 0 diff vs HEAD,
-      //    but MERGE_HEAD is present so commitAndPush MUST commit and push the merge commit.
-      await writeFile(join(work, "file.txt"), "pr-branch\n", "utf8");
-      await git(work, ["add", "file.txt"]);
-      const committed = await commitAndPush(backend, ws, "merge: keep ours");
+      // Setext H1 heading uses ======= on its own line.
+      await writeFile(join(work, "README.md"), "Title\n=======\n\nBody\n", "utf8");
+      const ws: Workspace = { id: "w", backend: "real", ref: work, branch: "main" };
+      const committed = await commitAndPush(realBackend(work), ws, "docs: add setext heading");
       expect(committed).toBe(true);
-      const headAfter = (await git(work, ["rev-parse", "HEAD"])).stdout.trim();
-      expect(headAfter).not.toBe(headBefore);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

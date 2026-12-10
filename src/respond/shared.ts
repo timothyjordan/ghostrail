@@ -105,16 +105,18 @@ export function markedComment(body: string): string {
 /**
  * Commit (with `message`) and push the workspace's changes to its branch.
  * Returns false only when nothing is staged and no merge is in progress.
- * Throws when unresolved conflicts or leftover conflict markers exist, when
- * staging/diff checks fail, or when `git commit` or `git push` exits non-zero.
+ * Throws when any previously conflicted file still contains conflict markers,
+ * when staging/diff checks fail, or when `git commit` or `git push` exits
+ * non-zero.
  */
 export async function commitAndPush(
   backend: Backend,
   workspace: Workspace,
   message: string,
 ): Promise<boolean> {
-  // Check for unmerged index entries BEFORE `git add -A`, because `git add`
-  // clears unmerged stages and would hide unresolved conflicts.
+  // Capture conflicted paths BEFORE `git add -A`, because the agent edits
+  // conflicted files in the working tree without running `git add` (and
+  // `git add` clears the unmerged index stages).
   const unmerged = await backend.exec(
     workspace,
     ["git", ...GIT_NO_HOOKS, "diff", "--name-only", "--diff-filter=U"],
@@ -125,13 +127,10 @@ export async function commitAndPush(
       `git diff --name-only --diff-filter=U failed: ${unmerged.stderr.trim() || unmerged.stdout.trim()}`,
     );
   }
-  const unmergedPaths = unmerged.stdout
+  const conflictedPaths = unmerged.stdout
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
-  if (unmergedPaths.length > 0) {
-    throw new Error(`cannot commit with unresolved merge conflicts: ${unmergedPaths.join(", ")}`);
-  }
 
   for (const args of gitStageAllArgs()) {
     const staged = await backend.exec(workspace, ["git", ...GIT_NO_HOOKS, ...args], {
@@ -144,22 +143,25 @@ export async function commitAndPush(
     }
   }
 
-  // Catch leftover conflict markers (e.g. `<<<<<<<`) that were staged.
-  // `git diff --cached --check` exits 2 for whitespace or conflict marker
-  // issues; only reject conflict markers so ordinary trailing whitespace does
-  // not fail unrelated commits.
-  const markerCheck = await backend.exec(
-    workspace,
-    ["git", ...GIT_NO_HOOKS, "diff", "--cached", "--check"],
-    { forwardEnv: false },
-  );
-  if (markerCheck.exitCode !== 0) {
-    const output = `${markerCheck.stdout}\n${markerCheck.stderr}`.trim();
-    if (/conflict marker/i.test(output)) {
-      throw new Error(`cannot commit with leftover conflict markers: ${output}`);
-    }
-    if (markerCheck.exitCode !== 2) {
-      throw new Error(`git diff --cached --check failed: ${output}`);
+  // Check ONLY the previously conflicted paths for leftover conflict markers
+  // (e.g. `<<<<<<<`), so legitimate `=======` lines in non-conflicted
+  // Markdown or reST files are never flagged. `git diff --cached --check`
+  // exits 2 for whitespace or conflict marker issues; only reject conflict
+  // markers so ordinary trailing whitespace does not fail unrelated commits.
+  if (conflictedPaths.length > 0) {
+    const markerCheck = await backend.exec(
+      workspace,
+      ["git", ...GIT_NO_HOOKS, "diff", "--cached", "--check", "--", ...conflictedPaths],
+      { forwardEnv: false },
+    );
+    if (markerCheck.exitCode !== 0) {
+      const output = `${markerCheck.stdout}\n${markerCheck.stderr}`.trim();
+      if (/conflict marker/i.test(output)) {
+        throw new Error(`cannot commit with leftover conflict markers: ${output}`);
+      }
+      if (markerCheck.exitCode !== 2) {
+        throw new Error(`git diff --cached --check failed: ${output}`);
+      }
     }
   }
 
