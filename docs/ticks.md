@@ -41,6 +41,23 @@ immediately, having claimed nothing and spent nothing. This is what keeps a
 60-second `watch` interval from stacking up overlapping runs when a tick takes
 longer than the interval: the next tick simply finds the lock held and skips.
 
+## Store retention
+
+During periodic `watch` maintenance, ghostrail prunes old run rows, event log
+entries, and artifacts from the repo's state directory. By default, runs,
+events, and artifacts older than `30d` are pruned and total artifacts are capped
+at 256 MiB (`268435456` bytes). Configure or disable pruning in `ghostrail.toml`
+with `[retention]`:
+
+```toml
+[retention]
+enabled = true                 # set false to disable automatic pruning
+runs = "30d"                   # duration (e.g. "90d") or "off" / "unlimited"
+events = "30d"                 # duration or "off" / "unlimited"
+artifacts = "30d"              # duration or "off" / "unlimited"
+max_artifact_bytes = 268435456 # positive integer, 0, or "unlimited"
+```
+
 ## How work is picked up
 
 Once the lock is acquired, `runTick` (`src/loop/engine.ts`) does four things
@@ -79,7 +96,7 @@ early is that the cap bounds what is **started**, not what **finishes** — see
 | `budget_usd_per_item` | hard per-item agent spend, and the assumed charge for a run that reports no cost | `3` |
 | `max_cost_usd_per_run` | total spend for the whole tick, shared by every worker | `5` |
 | `timeout` | per-item wall clock | `30m` |
-| `claim_ttl` | lock TTL and claim expiry | `2h` |
+| `claim_ttl` | local `FileLock` TTL (does not expire Linear tracker claims automatically) | `2h` |
 | `[source].eligible` | what qualifies as work at all | n/a |
 
 Both budget keys also accept the string `"unlimited"` instead of a number,

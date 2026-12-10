@@ -1,5 +1,6 @@
-import { appendFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { atomicWriteFile } from "../store/atomic-write.js";
 
 /**
  * A rolling, capped log of what a ghostrail's watch loop has logged, so the
@@ -22,10 +23,34 @@ export function logPath(dir: string): string {
   return join(dir, LOG_FILE);
 }
 
-/** Append one line, timestamped, trimming the file first if it has grown large. */
-export async function appendLog(dir: string, message: string, now = Date.now()): Promise<void> {
-  await mkdir(dir, { recursive: true });
+/** Per-path write chain so concurrent appends and trims in one process never race. */
+const logChains = new Map<string, Promise<void>>();
+
+/** Append one line, timestamped, trimming the file afterwards if it has grown large. */
+export function appendLog(dir: string, message: string, now = Date.now()): Promise<void> {
   const path = logPath(dir);
+  const prev = logChains.get(path) ?? Promise.resolve();
+  const next = prev.then(
+    () => appendAndTrim(dir, path, message, now),
+    () => appendAndTrim(dir, path, message, now),
+  );
+  const settled = next.catch(() => {});
+  logChains.set(path, settled);
+  void settled.finally(() => {
+    if (logChains.get(path) === settled) {
+      logChains.delete(path);
+    }
+  });
+  return next;
+}
+
+async function appendAndTrim(
+  dir: string,
+  path: string,
+  message: string,
+  now: number,
+): Promise<void> {
+  await mkdir(dir, { recursive: true });
   const line = `${new Date(now).toISOString()} ${message.replace(/\r?\n/g, " ")}\n`;
   await appendFile(path, line, "utf8");
   await trimIfLarge(path);
@@ -47,7 +72,7 @@ async function trimIfLarge(path: string): Promise<void> {
   }
   const lines = raw.split("\n").filter((line) => line.length > 0);
   if (lines.length <= MAX_LOG_LINES) return;
-  await writeFile(path, `${lines.slice(-TRIM_TO_LINES).join("\n")}\n`, "utf8");
+  await atomicWriteFile(path, `${lines.slice(-TRIM_TO_LINES).join("\n")}\n`);
 }
 
 export interface LogPage {

@@ -1,5 +1,5 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { readFile } from "node:fs/promises";
+import { atomicWriteFile } from "../store/atomic-write.js";
 
 /** Per-PR state persisted by the green-gate loop. */
 export interface GreenGatePrState {
@@ -93,8 +93,7 @@ export class FileGreenGateStore implements GreenGateStore {
     fn: (map: Record<string, GreenGatePrState>) => Record<string, GreenGatePrState>,
   ): Promise<void> {
     const updated = fn(await this.read());
-    await mkdir(dirname(this.path), { recursive: true });
-    await writeFile(this.path, `${JSON.stringify(updated, null, 2)}\n`, "utf8");
+    await atomicWriteFile(this.path, `${JSON.stringify(updated, null, 2)}\n`);
   }
 
   private async read(): Promise<Record<string, GreenGatePrState>> {

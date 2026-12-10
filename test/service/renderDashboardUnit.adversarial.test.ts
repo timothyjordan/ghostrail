@@ -104,6 +104,12 @@ describe("renderDashboardUnit: Environment token line", () => {
     const unit = renderDashboardUnit("/opt/ghostrail/bin/ghostrail", 5051, "127.0.0.1", token);
     expect(unit).toContain('Environment=GHOSTRAIL_BOARD_TOKEN="has internal spaces"');
   });
+
+  it("doubles % in the token so systemd does not expand specifiers like %h or %u", () => {
+    const token = "sec%hret%u100%%";
+    const unit = renderDashboardUnit("/opt/ghostrail/bin/ghostrail", 5051, "127.0.0.1", token);
+    expect(unit).toContain('Environment=GHOSTRAIL_BOARD_TOKEN="sec%%hret%%u100%%%%"');
+  });
 });
 
 describe("renderDashboardUnit: ExecStart quoting", () => {

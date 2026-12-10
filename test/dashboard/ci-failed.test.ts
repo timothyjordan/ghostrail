@@ -92,7 +92,7 @@ describe("the dashboard page's CI-failed state and Fix CI button", () => {
     expect(html()).toContain("class='fix-ci'");
   });
 
-  it("does not flag a run whose PR already merged, even with a failing check on record", () => {
+  it("shows 'merged' and does not flag a run whose PR already merged, even with a failing check on record", () => {
     const { ctx, html } = loadPage();
     ctx.render([ghostrail([row()])]);
     const cache = vm.runInContext("prStatus", ctx) as Map<string, unknown>;
@@ -102,7 +102,22 @@ describe("the dashboard page's CI-failed state and Fix CI button", () => {
       checks: [{ name: "build", status: "completed", conclusion: "failure" }],
     });
     ctx.render([ghostrail([row()])]);
-    expect(html()).toContain("state done");
+    expect(html()).toContain("state merged");
+    expect(html()).not.toContain("ci-failed");
+  });
+
+  it("shows 'closed' for a run whose PR was closed", () => {
+    const { ctx, html } = loadPage();
+    ctx.render([ghostrail([row()])]);
+    const cache = vm.runInContext("prStatus", ctx) as Map<string, unknown>;
+    cache.set(JSON.stringify(["/repos/demo", "abcdef1234567890"]), {
+      available: true,
+      state: "closed",
+      checks: [],
+    });
+    ctx.render([ghostrail([row()])]);
+    expect(html()).toContain("state closed");
+    expect(html()).not.toContain("state done");
   });
 
   it("queues a fix and relabels the button on success", async () => {

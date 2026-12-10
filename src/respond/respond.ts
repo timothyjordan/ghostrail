@@ -156,6 +156,27 @@ export async function respondTick(
   config: RespondConfig,
 ): Promise<RespondResult[]> {
   const logger = deps.logger ?? nullLogger;
+  if (deps.lock !== undefined) {
+    const acquired = await deps.lock.acquire();
+    if (!acquired) {
+      logger.warn("another tick holds the lock; skipping");
+      return [];
+    }
+  }
+  try {
+    return await respondTickUnlocked(deps, config, logger);
+  } finally {
+    if (deps.lock !== undefined) {
+      await deps.lock.release();
+    }
+  }
+}
+
+async function respondTickUnlocked(
+  deps: RespondDeps,
+  config: RespondConfig,
+  logger: Logger,
+): Promise<RespondResult[]> {
   const prs = await deps.host.listOpenPrs(config.label);
   logger.info(`respond: ${prs.length} open ${config.label} PR(s)`);
 

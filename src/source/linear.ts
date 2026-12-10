@@ -258,7 +258,7 @@ export function parseIssueNodes(data: Record<string, unknown>): IssueNode[] {
   return parsed;
 }
 
-const BOOTSTRAP_QUERY = `
+export const BOOTSTRAP_QUERY = `
 query Bootstrap($teamKey: String!) {
   viewer { id email }
   teams(filter: { key: { eq: $teamKey } }) { nodes { id } }

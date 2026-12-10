@@ -142,7 +142,7 @@ test("alpha renders a summary table of its five runs, with a column per run", as
   const when = await columnIndex(table, /^when/i);
 
   const expectations = [
-    { title: ALPHA_MERGED, state: "done", backend: "container", pr: "53" },
+    { title: ALPHA_MERGED, state: "merged", backend: "container", pr: "53" },
     { title: ALPHA_WAITING, state: "done", pr: "101" },
     { title: ALPHA_FAILED, state: "failed", backend: "container" },
     { title: ALPHA_NOOP, state: "noop", backend: "container" },

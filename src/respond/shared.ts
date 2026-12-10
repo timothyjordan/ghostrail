@@ -1,7 +1,7 @@
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, Guardrails, ReviewGateConfig } from "../config/schema.js";
 import type { GlobalStore } from "../global/store.js";
-import type { Agent, Gate, Logger, Source } from "../loop/ports.js";
+import type { Agent, Gate, Lock, Logger, Source } from "../loop/ports.js";
 import { GHOSTRAIL_MARKER, type GitHost, gitStageAllArgs } from "../publish/githost.js";
 import type { EventSink } from "../store/events.js";
 import type { CiFixQueueStore } from "./ci-fix-queue.js";
@@ -50,6 +50,8 @@ export interface RespondDeps {
    * PR is handled exactly as it was before this queue existed.
    */
   ciFixQueue?: CiFixQueueStore;
+  /** Optional per-repo lock preventing concurrent passes from colliding. */
+  lock?: Lock;
   /** Host path to the composed Claude profile, staged into the workspace. */
   claudeProfileDir?: string;
   logger?: Logger;

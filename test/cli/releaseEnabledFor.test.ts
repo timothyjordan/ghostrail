@@ -1,8 +1,9 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { releaseEnabledFor } from "../../src/cli/commands.js";
+import { deploymentConfigPath, repoIdForDeployment } from "../../src/config/deployment.js";
 
 /**
  * Oracle: specs/release-pass.spec.md, "The dashboard release button" —
@@ -77,5 +78,20 @@ describe("releaseEnabledFor", () => {
   it("is false when [release] is present but missing its required prompt", async () => {
     await writeFile(join(repo, "ghostrail.toml"), `${VALID_BASELINE}\n[release]\n`, "utf8");
     expect(await releaseEnabledFor(repo)).toBe(false);
+  });
+
+  it("reads [release] from layered deployment config overrides", async () => {
+    const globalHome = await mkdtemp(join(tmpdir(), "ghostrail-release-home-"));
+    try {
+      await writeFile(join(repo, "ghostrail.toml"), VALID_BASELINE, "utf8");
+      const repoId = repoIdForDeployment(repo);
+      const deployPath = deploymentConfigPath(globalHome, repoId);
+      await mkdir(join(deployPath, ".."), { recursive: true });
+      await writeFile(deployPath, '[release]\nprompt = "prompts/release.md"\n', "utf8");
+
+      expect(await releaseEnabledFor(repo, { GHOSTRAIL_HOME: globalHome })).toBe(true);
+    } finally {
+      await rm(globalHome, { recursive: true, force: true });
+    }
   });
 });

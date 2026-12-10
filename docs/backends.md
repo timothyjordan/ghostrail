@@ -20,7 +20,7 @@ selecting one fails loudly rather than silently degrading.
 | **Workspace** | A git worktree (or a full clone with `[factory].source`) in the system temp dir | A fresh container per item, with a clone copied in |
 | **Setup** | None. Git is all you need | Docker, plus a toolchain image you build once |
 | **Isolation** | Process-level only. The agent runs on the host, in a directory | Filesystem and process isolated from the host |
-| **Host environment** | Inherited: the agent sees your env and your Claude profile | Inherited by nothing. Only the env names in `forward_env` cross, plus a Claude profile if configured (copied in) |
+| **Host environment** | Inherited: the agent sees your env and your Claude profile | Inherited by nothing. Only the built-in `DEFAULT_FORWARD_ENV` allowlist (excluding `LINEAR_API_KEY`) plus the active agent's auth env vars cross, along with a Claude profile if configured (copied in) |
 | **Speed** | Fastest. No image pull, no container start | Slower per item: clone, copy, start, tear down |
 | **Blast radius** | Whatever the agent's allowed tools permit on your machine | The container, which is destroyed on teardown |
 | **Concurrency** | N worktrees | N containers |
@@ -44,8 +44,10 @@ Reach for it when you are iterating locally on a repo you trust.
 A clean, disposable container per item. The repo is cloned on the host and copied
 in, so the image only needs the toolchain, not git-over-SSH credentials. The
 container inherits nothing from the host: the only environment that crosses is
-the names in `forward_env` (by default the agent-auth, GitHub, and Linear
-credentials, and only those that are actually set). Teardown force-removes it.
+the built-in `DEFAULT_FORWARD_ENV` allowlist (excluding `LINEAR_API_KEY`, since
+Linear API calls run on the host) plus the active agent's auth env vars, and
+only those that are actually set. Container env forwarding is not currently
+configurable via a `ghostrail.toml` key. Teardown force-removes it.
 
 Two things to know before you pick it:
 

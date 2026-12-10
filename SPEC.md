@@ -112,12 +112,13 @@ eligible = { state = "Todo", label = "triage", assignee = "me" }
 
 ## Observability
 
-A local store records every run as three tiers: **run rows** (small, fixed
-schema, safe to ship), an append-only **event stream** (the row is a rebuildable
-fold over it, so a crashed mid-stage run still leaves a trail), and **artifacts**
-(prompt, transcript, gate logs, diff; local by default). `ghostrail board` serves
-a static page plus a small read API over that store, bound to loopback by
-default. Local, remote, and cloud store modes share one schema.
+A local store records every run as **run rows** (small, fixed schema, safe to
+ship) folded from an append-only **event stream** (which captures run metadata
+and gate step output, so a crashed mid-stage run still leaves a trail). Separate
+per-run blob **artifacts** (prompt, transcript, full diff) are planned but not
+yet wired into the store. `ghostrail board` serves a static page plus a small
+read API over that store, bound to loopback by default. Local, remote, and cloud
+store modes share one schema.
 
 ## Phase 0 exit criteria
 
