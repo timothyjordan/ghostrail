@@ -386,21 +386,31 @@ export async function releaseNow(
   if (deps.lock !== undefined) {
     const acquired = await deps.lock.acquire();
     if (!acquired) {
-      logger.warn("another tick holds the lock; queued release for the next watch pass");
+      const stillPending = await readReleaseRequest(deps.stateDir);
+      if (stillPending !== undefined) {
+        logger.warn("another tick holds the lock; queued release for the next watch pass");
+        return {
+          runId: stillPending.runId,
+          state: "queued",
+          summary: "another tick holds the lock; queued release for the next watch pass",
+        };
+      }
+      logger.warn("release request is already being handled by another pass");
       return {
         runId: request.runId,
-        state: "queued",
-        summary: "another tick holds the lock; queued release for the next watch pass",
+        state: "noop",
+        summary: "release request is already being handled by another pass",
       };
     }
   }
   try {
     const pending = await readReleaseRequest(deps.stateDir);
     if (pending === undefined) {
+      logger.warn("release request is already being handled by another pass");
       return {
         runId: request.runId,
-        state: "queued",
-        summary: "release request was already claimed by another pass",
+        state: "noop",
+        summary: "release request is already being handled by another pass",
       };
     }
     await clearReleaseRequest(deps.stateDir);

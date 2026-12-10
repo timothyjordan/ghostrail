@@ -296,6 +296,28 @@ describe("releaseNow", () => {
     const queued = await readReleaseRequest(stateDir);
     expect(queued?.runId).toBe(result.runId);
   });
+
+  it("returns noop when lock is held and another pass already cleared release-request.json", async () => {
+    const events = new MemorySink();
+    const { backend } = fakeBackend();
+    const lock = {
+      acquire: vi.fn(async () => {
+        // Simulate another pass claiming and clearing the request while holding the lock.
+        await clearReleaseRequest(stateDir);
+        return false;
+      }),
+      release: vi.fn(async () => {}),
+    };
+    const result = await releaseNow(
+      { ...deps(backend, events, stateDir, { status: "done", summary: "ok" }), lock },
+      config,
+    );
+    expect(result.state).toBe("noop");
+    expect(result.summary).toContain("already being handled by another pass");
+    expect(backend.provision).not.toHaveBeenCalled();
+    expect(lock.release).not.toHaveBeenCalled();
+    await expect(readReleaseRequest(stateDir)).resolves.toBeUndefined();
+  });
 });
 
 describe("readReleaseRequest / writeReleaseRequest / clearReleaseRequest", () => {
