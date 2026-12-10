@@ -7,6 +7,7 @@ import type { GhostrailConfig } from "../config/schema.js";
 import { canonicalRepoId, localRepoId } from "../global/repo-id.js";
 import { repoStateDir } from "../global/state-dir.js";
 import type { GlobalEnv } from "../global/store.js";
+import { resolveGreenroomConfigPath } from "../init/greenroom.js";
 import { type CheckoutResult, ensureManagedCheckout } from "./checkout.js";
 
 /** The store directory a pre-TJ-1585 ghostrail kept inside its checkout. */
@@ -220,10 +221,12 @@ async function configAt(
   env: GlobalEnv,
   home: string,
 ): Promise<GhostrailConfig | undefined> {
+  const configPath = await resolveGreenroomConfigPath(repoPath);
+  if (configPath === undefined) return undefined;
   const { loadLayeredConfigForRepo } = await import("../config/deployment.js");
   const loaded = await loadLayeredConfigForRepo({
     repoPath,
-    configPath: join(repoPath, "ghostrail.toml"),
+    configPath,
     env,
     home,
   });
