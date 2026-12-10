@@ -183,6 +183,7 @@ export async function runDoctor(
     const ignored = resolveIgnoredAuthors({
       sourceKind: config.source.kind,
       ...(config.respond === undefined ? {} : { configured: config.respond.ignoreAuthors }),
+      ...(config.review === undefined ? {} : { reviewers: config.review.reviewers }),
       ...(options.env.GHOSTRAIL_SELF_LOGINS === undefined
         ? {}
         : { env: options.env.GHOSTRAIL_SELF_LOGINS }),

@@ -1,6 +1,3 @@
-import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { claudeCodeConnector } from "../../src/agent/connectors/claude-code.js";
 import { codexConnector } from "../../src/agent/connectors/codex.js";
@@ -94,19 +91,19 @@ describe("claudeProbeInvocation", () => {
     });
   });
 
-  it("mounts claudeProfileDir writable at /ghostrail-profile for container probes with matching env and --settings", () => {
+  it("builds a docker create invocation targeting /ghostrail-profile when claudeProfileDir is set", () => {
     const { command, execOptions } = claudeProbeInvocation({
       backendKind: "container",
       image: "ghostrail-factory:local",
       claudeProfileDir: "/tmp/ghostrail/claude",
+      containerName: "probe-1",
       env: { CLAUDE_CODE_OAUTH_TOKEN: "oauth-real" },
     });
     expect(command).toEqual([
       "docker",
-      "run",
-      "--rm",
-      "-v",
-      "/tmp/ghostrail/claude:/ghostrail-profile",
+      "create",
+      "--name",
+      "probe-1",
       "-e",
       "HOME=/ghostrail-profile",
       "-e",
@@ -122,59 +119,71 @@ describe("claudeProbeInvocation", () => {
       "--settings",
       "/ghostrail-profile/.claude/settings.json",
     ]);
+    expect(command).not.toContain("-v");
     expect(execOptions.env).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "oauth-real" });
   });
 });
 
 describe("probeClaudeAuth container profile staging", () => {
-  it("stages a disposable writable copy of claudeProfileDir and cleans it up after the probe", async () => {
-    const hostProfile = await mkdtemp(join(tmpdir(), "ghostrail-host-profile-"));
-    try {
-      await mkdir(join(hostProfile, ".claude"), { recursive: true, mode: 0o700 });
-      await writeFile(join(hostProfile, ".claude", "settings.json"), '{"model":"sonnet"}', {
-        encoding: "utf8",
-        mode: 0o600,
-      });
-      await chmod(hostProfile, 0o700);
+  it("stages claudeProfileDir via docker create + docker cp + docker start -a and cleans up with docker rm -f", async () => {
+    const calls: string[][] = [];
+    const result = await probeClaudeAuth(
+      {
+        backendKind: "container",
+        image: "ghostrail-factory:local",
+        claudeProfileDir: "/host/profile",
+        containerName: "probe-test",
+        env: { ANTHROPIC_API_KEY: "sk-real" },
+      },
+      async (command) => {
+        calls.push([...command]);
+        return {
+          exitCode: 0,
+          stdout: '{"result":"ok"}',
+          stderr: "",
+          durationMs: 5,
+          timedOut: false,
+        };
+      },
+    );
 
-      let mountedHostPath: string | undefined;
-      let copiedSettings: string | undefined;
-      const result = await probeClaudeAuth(
-        {
-          backendKind: "container",
-          image: "ghostrail-factory:local",
-          claudeProfileDir: hostProfile,
-          env: { ANTHROPIC_API_KEY: "sk-real" },
-        },
-        async (command) => {
-          const vIndex = command.indexOf("-v");
-          const mountSpec = vIndex === -1 ? undefined : command[vIndex + 1];
-          expect(mountSpec).toBeDefined();
-          expect(mountSpec).toMatch(/:\/ghostrail-profile$/);
-          expect(mountSpec).not.toContain(":ro");
-          mountedHostPath = mountSpec?.replace(/:\/ghostrail-profile$/, "");
-          expect(mountedHostPath).not.toBe(hostProfile);
-          copiedSettings = await readFile(
-            join(mountedHostPath as string, ".claude", "settings.json"),
-            "utf8",
-          );
-          return {
-            exitCode: 0,
-            stdout: '{"result":"ok"}',
-            stderr: "",
-            durationMs: 5,
-            timedOut: false,
-          };
-        },
-      );
+    expect(result).toEqual({ kind: "ok" });
+    expect(calls).toHaveLength(4);
+    expect(calls[0]?.slice(0, 4)).toEqual(["docker", "create", "--name", "probe-test"]);
+    expect(calls[1]).toEqual(["docker", "cp", "/host/profile", "probe-test:/ghostrail-profile"]);
+    expect(calls[2]).toEqual(["docker", "start", "-a", "probe-test"]);
+    expect(calls[3]).toEqual(["docker", "rm", "-f", "probe-test"]);
+  });
 
-      expect(result).toEqual({ kind: "ok" });
-      expect(copiedSettings).toBe('{"model":"sonnet"}');
-      expect(mountedHostPath).toBeDefined();
-      await expect(access(mountedHostPath as string)).rejects.toThrow();
-    } finally {
-      await rm(hostProfile, { recursive: true, force: true });
-    }
+  it("returns an error result instead of throwing when staging fails, and still removes the container", async () => {
+    const calls: string[][] = [];
+    const result = await probeClaudeAuth(
+      {
+        backendKind: "container",
+        image: "ghostrail-factory:local",
+        claudeProfileDir: "/host/missing",
+        containerName: "probe-err",
+        env: { ANTHROPIC_API_KEY: "sk-real" },
+      },
+      async (command) => {
+        calls.push([...command]);
+        if (command[1] === "cp") {
+          throw new Error("ENOENT: /host/missing");
+        }
+        return {
+          exitCode: 0,
+          stdout: "",
+          stderr: "",
+          durationMs: 1,
+          timedOut: false,
+        };
+      },
+    );
+
+    expect(result.kind).toBe("error");
+    expect(result.kind === "error" && result.message).toContain("could not stage Claude profile");
+    expect(result.kind === "error" && result.message).toContain("ENOENT");
+    expect(calls.map((c) => c[1])).toEqual(["create", "cp", "rm"]);
   });
 });
 

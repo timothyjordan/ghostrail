@@ -512,4 +512,32 @@ commands = ["pnpm lint"]
     expect(respondCheck?.status).toBe("pass");
     expect(respondCheck?.detail).toContain("linear");
   });
+
+  it("includes [review].reviewers in ignored authors so configured reviewers do not trigger warnings", async () => {
+    const probePrCommentAuthors = vi.fn(async ({ ignored }: { ignored: readonly string[] }) =>
+      ["roborev", "vercel[bot]"].filter((author) => !ignored.includes(author)),
+    );
+    const toml = `${MINIMAL_TOML}\n[review]\nreviewers = ["roborev"]\n`;
+    const report = await runDoctor(
+      {
+        repoPath,
+        repoSlug: "acme/widgets",
+        config: parsedConfig(toml),
+        env: { GH_TOKEN: "ghp_real" },
+        quick: false,
+        claudeSourceHome: "/home/op",
+        historyRows: [],
+      },
+      { ...noopDeps(), probePrCommentAuthors },
+    );
+    expect(probePrCommentAuthors).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ignored: expect.arrayContaining(["linear", "roborev"]),
+      }),
+    );
+    const respondCheck = report.checks.find((c) => c.id === "respond:ignore-authors");
+    expect(respondCheck?.status).toBe("warn");
+    expect(respondCheck?.detail).toContain("vercel[bot]");
+    expect(respondCheck?.detail).not.toContain("roborev");
+  });
 });

@@ -4,8 +4,8 @@
  * fake for tests — nothing here is ever exercised by the test suite for real.
  */
 
-import { constants, access, chmod, cp, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
+import { constants, access, readFile, readdir } from "node:fs/promises";
 import { join, sep } from "node:path";
 import type { AgentConnector, AuthProbeResult } from "../agent/connector.js";
 import { describeAgentFailure } from "../agent/failure.js";
@@ -76,6 +76,8 @@ export interface ClaudeAuthProbeOptions {
   env: Record<string, string | undefined>;
   /** The ghostrail Claude profile dir, if one is in use. */
   claudeProfileDir?: string;
+  /** Container name when creating a staged container probe (`docker create --name`). */
+  containerName?: string;
   timeoutMs?: number;
 }
 
@@ -111,17 +113,6 @@ export function claudeProbeInvocation(options: ClaudeAuthProbeOptions): {
   const profileDir = options.claudeProfileDir;
 
   if (options.backendKind === "container") {
-    const profileArgs =
-      profileDir === undefined
-        ? []
-        : [
-            "-v",
-            `${profileDir}:${CONTAINER_PROFILE_DIR}`,
-            "-e",
-            `HOME=${CONTAINER_PROFILE_DIR}`,
-            "-e",
-            `CLAUDE_CONFIG_DIR=${CONTAINER_PROFILE_DIR}/.claude`,
-          ];
     const claudeArgs = [
       "claude",
       "-p",
@@ -132,12 +123,28 @@ export function claudeProbeInvocation(options: ClaudeAuthProbeOptions): {
         ? []
         : ["--settings", `${CONTAINER_PROFILE_DIR}/.claude/settings.json`]),
     ];
+    if (profileDir !== undefined) {
+      return {
+        command: [
+          "docker",
+          "create",
+          ...(options.containerName === undefined ? [] : ["--name", options.containerName]),
+          "-e",
+          `HOME=${CONTAINER_PROFILE_DIR}`,
+          "-e",
+          `CLAUDE_CONFIG_DIR=${CONTAINER_PROFILE_DIR}/.claude`,
+          ...dockerEnvFlags(forwarded),
+          options.image ?? DEFAULT_CONTAINER_IMAGE,
+          ...claudeArgs,
+        ],
+        execOptions: { env: forwarded, timeoutMs },
+      };
+    }
     return {
       command: [
         "docker",
         "run",
         "--rm",
-        ...profileArgs,
         ...dockerEnvFlags(forwarded),
         options.image ?? DEFAULT_CONTAINER_IMAGE,
         ...claudeArgs,
@@ -167,45 +174,62 @@ export function claudeProbeInvocation(options: ClaudeAuthProbeOptions): {
   return { command: claudeArgs, execOptions: { env: localEnv, timeoutMs } };
 }
 
-/**
- * Make a disposable staged profile directory readable and writable by any UID
- * inside a container (matching `ContainerBackend`'s writable copy) without
- * modifying the operator's host profile directory.
- */
-async function makeTreeAccessible(dir: string): Promise<void> {
-  await chmod(dir, 0o777);
-  const entries = await readdir(dir, { withFileTypes: true });
-  for (const entry of entries) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      await makeTreeAccessible(full);
-    } else if (entry.isFile()) {
-      await chmod(full, 0o666);
-    }
-  }
-}
-
 /** Run the probe {@link claudeProbeInvocation} builds, and classify the result. */
 export async function probeClaudeAuth(
   options: ClaudeAuthProbeOptions,
   runImpl: typeof spawnCollect = spawnCollect,
 ): Promise<ClaudeProbeResult> {
-  let stagedProfileDir: string | undefined;
-  try {
-    if (options.backendKind === "container" && options.claudeProfileDir !== undefined) {
-      stagedProfileDir = await mkdtemp(join(tmpdir(), "ghostrail-doctor-profile-"));
-      await cp(options.claudeProfileDir, stagedProfileDir, { recursive: true });
-      await makeTreeAccessible(stagedProfileDir);
+  if (options.backendKind === "container" && options.claudeProfileDir !== undefined) {
+    const containerName = options.containerName ?? `ghostrail-doctor-probe-${randomUUID()}`;
+    const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+    let created = false;
+    try {
+      const { command, execOptions } = claudeProbeInvocation({ ...options, containerName });
+      const createResult = await runImpl(command, execOptions);
+      if (createResult.exitCode !== 0) {
+        return {
+          kind: "error",
+          message: `could not stage Claude profile: ${describeAgentFailure(
+            createResult.exitCode,
+            createResult.stdout,
+            createResult.stderr,
+          )}`,
+        };
+      }
+      created = true;
+      const cpResult = await runImpl(
+        ["docker", "cp", options.claudeProfileDir, `${containerName}:${CONTAINER_PROFILE_DIR}`],
+        { timeoutMs },
+      );
+      if (cpResult.exitCode !== 0) {
+        return {
+          kind: "error",
+          message: `could not stage Claude profile: ${describeAgentFailure(
+            cpResult.exitCode,
+            cpResult.stdout,
+            cpResult.stderr,
+          )}`,
+        };
+      }
+      const startResult = await runImpl(["docker", "start", "-a", containerName], { timeoutMs });
+      return interpretClaudeProbe(startResult);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return { kind: "error", message: `could not stage Claude profile: ${message}` };
+    } finally {
+      if (created) {
+        await runImpl(["docker", "rm", "-f", containerName]).catch(() => {});
+      }
     }
-    const effectiveOptions =
-      stagedProfileDir === undefined ? options : { ...options, claudeProfileDir: stagedProfileDir };
-    const { command, execOptions } = claudeProbeInvocation(effectiveOptions);
+  }
+
+  const { command, execOptions } = claudeProbeInvocation(options);
+  try {
     const result = await runImpl(command, execOptions);
     return interpretClaudeProbe(result);
-  } finally {
-    if (stagedProfileDir !== undefined) {
-      await rm(stagedProfileDir, { recursive: true, force: true });
-    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { kind: "error", message };
   }
 }
 
