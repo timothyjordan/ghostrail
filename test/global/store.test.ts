@@ -1,5 +1,4 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -39,6 +38,24 @@ describe("GlobalStore", () => {
     const empty = new GlobalStore(join(dir, "nope"));
     expect(await empty.listArtifacts()).toEqual([]);
     expect(await empty.readSettings()).toBeUndefined();
+    expect(await empty.readRegistry()).toEqual([]);
+  });
+
+  it("returns undefined (not []) when reading registry fails with a non-ENOENT error", async () => {
+    // Make registry.toml a directory so readFile fails with EISDIR.
+    await mkdir(store.registryPath(), { recursive: true });
+    expect(await store.readRegistry()).toBeUndefined();
+  });
+
+  it("writes registry atomically without leaving temp files behind", async () => {
+    await store.writeRegistry([
+      { name: "alpha", path: "/repos/alpha", added: "2026-01-01", watch: true },
+    ]);
+    const entries = await store.readRegistry();
+    expect(entries).toHaveLength(1);
+    expect(entries?.[0]?.name).toBe("alpha");
+    const files = await readdir(dir);
+    expect(files.filter((name) => name.includes(".tmp-"))).toEqual([]);
   });
 });
 

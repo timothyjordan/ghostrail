@@ -1,6 +1,7 @@
-import { cp, readdir, stat } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { cp, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import process from "node:process";
 import { spawnCollect } from "../backend/proc.js";
 import type { GhostrailConfig } from "../config/schema.js";
@@ -87,16 +88,25 @@ async function hasContent(dir: string): Promise<boolean> {
 export async function migrateLegacyStore(legacy: string, dir: string): Promise<MigrationOutcome> {
   if (!(await hasContent(legacy))) return { kind: "nothing-to-do" };
   if (await hasContent(dir)) return { kind: "already-populated", from: legacy, to: dir };
+  const staging = `${dir}.migrating-${randomUUID()}`;
   try {
-    await cp(legacy, dir, { recursive: true });
-    // Verified before it is reported as done: `cp` resolving is not proof the
-    // destination is readable, and this is the only claim the operator has that
-    // their history survived.
-    if (!(await hasContent(dir))) {
+    await mkdir(dirname(dir), { recursive: true });
+    await cp(legacy, staging, { recursive: true });
+    // Verified before it is moved into place: `cp` resolving is not proof the
+    // copy is readable, and this is the only claim the operator has that their
+    // history survived.
+    if (!(await hasContent(staging))) {
+      await rm(staging, { recursive: true, force: true }).catch(() => {});
       return { kind: "failed", from: legacy, to: dir, error: "the copy left nothing behind" };
     }
+    await rename(staging, dir);
     return { kind: "migrated", from: legacy, to: dir };
   } catch (error) {
+    await rm(staging, { recursive: true, force: true }).catch(() => {});
+    // If another process populated `dir` concurrently, report that honestly.
+    if (await hasContent(dir)) {
+      return { kind: "already-populated", from: legacy, to: dir };
+    }
     return {
       kind: "failed",
       from: legacy,

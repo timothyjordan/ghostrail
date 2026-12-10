@@ -168,6 +168,19 @@ describe("start: the selection is the watch flag", () => {
     expect(cap.errText()).toContain("nope");
     expect((await readEntries())[0]?.watch).toBe(false);
   });
+
+  it("does not mutate registry.toml when the host has no systemd manager", async () => {
+    await writeRegistryFile([{ name: "alpha", path: repoA, added: "2026-01-01", watch: false }]);
+    const cap = capture();
+    const { manager } = fakeManager();
+    manager.kind = async () => "launchd";
+
+    const code = await cmdStart(["--all"], cap.streams, env(), undefined, false, manager);
+
+    expect(code).toBe(1);
+    expect(cap.errText()).toContain("launchd");
+    expect((await readEntries())[0]?.watch).toBe(false);
+  });
 });
 
 describe("stop: never changes what should be running", () => {

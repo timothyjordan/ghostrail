@@ -260,6 +260,7 @@ export function buildRespondDeps(
     ciFixQueue: new FileCiFixQueueStore(join(ctx.stateDir, "ci-fix-queue.json")),
     greenGateStore: new FileGreenGateStore(join(ctx.stateDir, "green-gate.json")),
     gate: new CommandGate(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),
+    lock: ctx.lock,
     baseBranch: config.factory.baseBranch,
     // The same image the fix loop runs in. Omitted, the container backend uses
     // its own default, which carries no git and no agent (TJ-1680).
@@ -309,6 +310,7 @@ export function buildReleaseDeps(
     backend: buildBackend(config, ctx.logger),
     agent: buildAgent(config, ctx),
     baseBranch: config.factory.baseBranch,
+    lock: ctx.lock,
     events: new FileStore(ctx.stateDir),
     stateDir: ctx.stateDir,
     // The same image the fix loop runs in. Omitted, the container backend uses

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -99,5 +99,18 @@ describe("tick-log", () => {
     expect(onDisk[onDisk.length - 1]).toContain("trigger");
     expect(onDisk.some((l) => l.startsWith("line-0-"))).toBe(false);
     expect(onDisk.some((l) => l.startsWith("line-5999-"))).toBe(true);
+    const entries = await readdir(dir);
+    expect(entries.filter((name) => name.includes(".tmp-"))).toEqual([]);
+  });
+
+  it("serializes concurrent appends without dropping lines", async () => {
+    await Promise.all(
+      Array.from({ length: 20 }, (_, i) => appendLog(dir, `msg-${i}`, 1_700_000_000_000 + i)),
+    );
+    const page = await readLog(dir, 100);
+    expect(page.total).toBe(20);
+    for (let i = 0; i < 20; i++) {
+      expect(page.lines.some((line) => line.endsWith(` msg-${i}`))).toBe(true);
+    }
   });
 });

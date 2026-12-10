@@ -18,9 +18,12 @@ import {
   DEFAULT_COMMIT_TYPE,
   DEFAULT_GUARDRAILS,
   DEFAULT_MANAGED_CHECKOUT,
+  DEFAULT_MAX_ARTIFACT_BYTES,
   DEFAULT_MAX_FAILURES,
   DEFAULT_MAX_TRANSIENT_FAILURES,
   DEFAULT_RESPOND_EVERY_MS,
+  DEFAULT_RETENTION,
+  DEFAULT_RETENTION_MS,
   DEFAULT_RETRY_BACKOFF_CAP_MS,
   DEFAULT_RETRY_BACKOFF_MS,
   DEFAULT_REVIEW_GATE,
@@ -33,6 +36,7 @@ import {
   type OutputConfig,
   type ReleaseConfig,
   type RespondConfigSection,
+  type RetentionConfig,
   type ReviewGateConfig,
   SOURCE_KINDS,
   type SourceConfig,
@@ -529,6 +533,8 @@ export function validateConfigObject(root: Record<string, unknown>): Result<Ghos
   if (review !== undefined) config.review = review;
   const telemetry = validateTelemetry(ctx, root);
   if (telemetry !== undefined) config.telemetry = telemetry;
+  const retention = validateRetention(ctx, root);
+  if (retention !== undefined) config.retention = retention;
   return ctx.errors.length > 0 ? err(ctx.errors) : ok(config);
 }
 
@@ -668,6 +674,75 @@ function validateTelemetry(
   }
   const enabled = ctx.optionalBool(table, "enabled", "telemetry", true);
   return { enabled };
+}
+
+/**
+ * Parse an optional retention window duration: a duration string like `"30d"`
+ * or `"24h"`, or `"off"` / `"unlimited"` to disable pruning for that tier.
+ */
+function parseOptionalRetentionWindow(
+  ctx: Ctx,
+  table: Record<string, unknown>,
+  key: string,
+  fallbackMs: number,
+): number | undefined {
+  const value = table[key];
+  if (value === undefined) return fallbackMs;
+  if (value === "off" || value === "unlimited") return undefined;
+  if (typeof value !== "string") {
+    ctx.add(`retention.${key}`, 'must be a duration string like "30d", or "off"/"unlimited"');
+    return fallbackMs;
+  }
+  const ms = parseRetentionDuration(value);
+  if (ms === null || ms === 0) {
+    ctx.add(
+      `retention.${key}`,
+      `is not a valid positive duration: ${JSON.stringify(value)} (use e.g. "30d" or "off")`,
+    );
+    return fallbackMs;
+  }
+  return ms;
+}
+
+/** Validate the optional `[retention]` block; undefined when absent. */
+function validateRetention(ctx: Ctx, root: Record<string, unknown>): RetentionConfig | undefined {
+  const table = root.retention;
+  if (table === undefined) return undefined;
+  if (!isTable(table)) {
+    ctx.add("retention", "must be a table");
+    return undefined;
+  }
+  const enabled = ctx.optionalBool(table, "enabled", "retention", DEFAULT_RETENTION.enabled);
+  const retainRunsMs = parseOptionalRetentionWindow(ctx, table, "runs", DEFAULT_RETENTION_MS);
+  const retainEventsMs = parseOptionalRetentionWindow(ctx, table, "events", DEFAULT_RETENTION_MS);
+  const retainArtifactsMs = parseOptionalRetentionWindow(
+    ctx,
+    table,
+    "artifacts",
+    DEFAULT_RETENTION_MS,
+  );
+  let maxArtifactBytes: number | undefined = DEFAULT_MAX_ARTIFACT_BYTES;
+  const maxBytesRaw = table.max_artifact_bytes;
+  if (maxBytesRaw !== undefined) {
+    if (maxBytesRaw === "off" || maxBytesRaw === "unlimited" || maxBytesRaw === 0) {
+      maxArtifactBytes = undefined;
+    } else if (
+      typeof maxBytesRaw === "number" &&
+      Number.isInteger(maxBytesRaw) &&
+      maxBytesRaw > 0
+    ) {
+      maxArtifactBytes = maxBytesRaw;
+    } else {
+      ctx.add("retention.max_artifact_bytes", 'must be a positive integer, 0, or "unlimited"');
+    }
+  }
+  return {
+    enabled,
+    ...(retainRunsMs === undefined ? {} : { retainRunsMs }),
+    ...(retainEventsMs === undefined ? {} : { retainEventsMs }),
+    ...(retainArtifactsMs === undefined ? {} : { retainArtifactsMs }),
+    ...(maxArtifactBytes === undefined ? {} : { maxArtifactBytes }),
+  };
 }
 
 /**

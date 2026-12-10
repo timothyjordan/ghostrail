@@ -1,5 +1,6 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { atomicWriteFile } from "../store/atomic-write.js";
 
 /**
  * Where a ghostrail's watch loop is in its cycle, so the dashboard can say so
@@ -67,10 +68,9 @@ export async function readNextTickAt(dir: string): Promise<number | undefined> {
   return (await readTickState(dir)).nextTickAt;
 }
 
-/** Write the whole cycle state, overwriting whatever was there. */
+/** Write the whole cycle state atomically, overwriting whatever was there. */
 export async function writeTickState(dir: string, state: TickState): Promise<void> {
-  await mkdir(dir, { recursive: true });
-  await writeFile(nextTickPath(dir), `${JSON.stringify(state)}\n`, "utf8");
+  await atomicWriteFile(nextTickPath(dir), `${JSON.stringify(state)}\n`);
 }
 
 /**

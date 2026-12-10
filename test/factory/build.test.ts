@@ -6,6 +6,7 @@ import {
   type BuildContext,
   buildBackend,
   buildLoopDeps,
+  buildReleaseDeps,
   buildRespondDeps,
   buildSource,
 } from "../../src/factory/build.js";
@@ -135,5 +136,20 @@ describe("buildRespondDeps", () => {
     );
     expect(config.allowedAuthors).toEqual(["contractor-1"]);
     expect(config.allowedAssociations).toEqual(["OWNER", "CONTRIBUTOR"]);
+  });
+
+  it("wires ctx.lock onto respond deps", () => {
+    const { deps } = buildRespondDeps(makeConfig(), ctx);
+    expect(deps.lock).toBe(lock);
+  });
+});
+
+describe("buildReleaseDeps", () => {
+  it("wires ctx.lock onto release deps", () => {
+    const { deps } = buildReleaseDeps(
+      makeConfig({ release: { prompt: "prompts/release.md" } }),
+      ctx,
+    );
+    expect(deps.lock).toBe(lock);
   });
 });

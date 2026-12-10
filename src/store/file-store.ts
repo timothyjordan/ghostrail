@@ -1,7 +1,16 @@
 import { createHash } from "node:crypto";
-import { appendFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { type EventSink, type RunEvent, type RunRow, applyEvent, emptyRow } from "./events.js";
+import { FileLock } from "../lock/file-lock.js";
+import { atomicWriteFile } from "./atomic-write.js";
+import {
+  type EventSink,
+  type RunEvent,
+  type RunRow,
+  applyEvent,
+  emptyRow,
+  foldRun,
+} from "./events.js";
 import { type RetentionPolicy, type RunFilter, type RunStore, isArtifactHash } from "./port.js";
 
 // Re-exported so the many existing importers of these from here keep working;
@@ -22,12 +31,16 @@ export class FileStore implements RunStore {
   /** The store's root directory: this repo's state dir, outside any checkout. */
   readonly dir: string;
   private readonly eventsPath: string;
+  private readonly eventsLockPath: string;
   private readonly runsDir: string;
   private readonly artifactsDir: string;
+  private readonly runLocks = new Map<string, Promise<void>>();
+  private eventsQueue: Promise<void> = Promise.resolve();
 
   constructor(dir: string) {
     this.dir = dir;
     this.eventsPath = join(dir, "events.ndjson");
+    this.eventsLockPath = join(dir, ".events-lock");
     this.runsDir = join(dir, "runs");
     this.artifactsDir = join(dir, "artifacts");
   }
@@ -36,22 +49,52 @@ export class FileStore implements RunStore {
     return this.append(event);
   }
 
-  /** Append an event and fold it into the run's row. */
-  async append(event: RunEvent): Promise<void> {
+  /** Append an event and fold it into the run's row, serialized per runId. */
+  append(event: RunEvent): Promise<void> {
+    const prev = this.runLocks.get(event.runId) ?? Promise.resolve();
+    const next = prev.then(
+      () => this.appendSerialized(event),
+      () => this.appendSerialized(event),
+    );
+    const settled = next.catch(() => {});
+    this.runLocks.set(event.runId, settled);
+    void settled.finally(() => {
+      if (this.runLocks.get(event.runId) === settled) {
+        this.runLocks.delete(event.runId);
+      }
+    });
+    return next;
+  }
+
+  private async appendSerialized(event: RunEvent): Promise<void> {
     await mkdir(this.runsDir, { recursive: true });
-    await appendFile(this.eventsPath, `${JSON.stringify(event)}\n`, "utf8");
+    // Read the existing row before appending to events.ndjson so that if the
+    // row file is corrupt and getRun() rebuilds it from events.ndjson, the new
+    // event is not applied twice.
     const current = (await this.getRun(event.runId)) ?? emptyRow(event.runId);
-    await writeFile(
+    await this.withEventsLock(async () => {
+      await appendFile(this.eventsPath, `${JSON.stringify(event)}\n`, "utf8");
+    });
+    await atomicWriteFile(
       this.rowPath(event.runId),
       `${JSON.stringify(applyEvent(current, event))}\n`,
-      "utf8",
     );
   }
 
   async getRun(runId: string): Promise<RunRow | undefined> {
+    let raw: string;
     try {
-      return JSON.parse(await readFile(this.rowPath(runId), "utf8")) as RunRow;
+      raw = await readFile(this.rowPath(runId), "utf8");
     } catch {
+      return undefined;
+    }
+    try {
+      return JSON.parse(raw) as RunRow;
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        const events = await this.getEvents(runId);
+        return events.length > 0 ? foldRun(runId, events) : undefined;
+      }
       return undefined;
     }
   }
@@ -107,8 +150,7 @@ export class FileStore implements RunStore {
   async putArtifact(content: string | Buffer): Promise<string> {
     const buffer = typeof content === "string" ? Buffer.from(content, "utf8") : content;
     const hash = createHash("sha256").update(buffer).digest("hex");
-    await mkdir(this.artifactsDir, { recursive: true });
-    await writeFile(join(this.artifactsDir, hash), buffer);
+    await atomicWriteFile(join(this.artifactsDir, hash), buffer);
     return hash;
   }
 
@@ -127,40 +169,90 @@ export class FileStore implements RunStore {
 
   /** Apply retention: drop old rows, old events, and old/oversized artifacts. */
   async prune(policy: RetentionPolicy, now: number): Promise<void> {
-    if (policy.retainRunsMs !== undefined) {
-      const cutoff = now - policy.retainRunsMs;
-      for (const row of await this.listRuns()) {
-        if ((row.startedAt ?? 0) < cutoff) await rm(this.rowPath(row.runId), { force: true });
+    const survivingRows: RunRow[] = [];
+    const rows = await this.listRuns();
+    const rowCutoff = policy.retainRunsMs === undefined ? undefined : now - policy.retainRunsMs;
+    for (const row of rows) {
+      // Base row retention on last activity (`finishedAt`, which tracks the
+      // latest event) so an active PR updated recently is not pruned just
+      // because its initial claim is older than the retention window.
+      const lastActivity = row.finishedAt ?? row.startedAt ?? 0;
+      if (rowCutoff !== undefined && lastActivity < rowCutoff) {
+        await rm(this.rowPath(row.runId), { force: true });
+      } else {
+        survivingRows.push(row);
+      }
+    }
+    const referencedArtifacts = new Set<string>();
+    for (const row of survivingRows) {
+      for (const ref of row.artifacts) {
+        referencedArtifacts.add(ref.hash);
       }
     }
     if (policy.retainEventsMs !== undefined) {
       await this.pruneEvents(now - policy.retainEventsMs);
     }
-    await this.pruneArtifacts(policy, now);
+    await this.pruneArtifacts(policy, now, referencedArtifacts);
   }
 
   private async pruneEvents(cutoff: number): Promise<void> {
-    let raw: string;
-    try {
-      raw = await readFile(this.eventsPath, "utf8");
-    } catch {
-      return;
-    }
-    const kept = raw
-      .split("\n")
-      .filter((line) => {
-        if (line.length === 0) return false;
+    await this.withEventsLock(async () => {
+      let raw: string;
+      try {
+        raw = await readFile(this.eventsPath, "utf8");
+      } catch {
+        return;
+      }
+      const nonEmptyLines = raw.split("\n").filter((line) => line.length > 0);
+      const keptLines = nonEmptyLines.filter((line) => {
         try {
           return (JSON.parse(line) as RunEvent).ts >= cutoff;
         } catch {
           return false;
         }
-      })
-      .join("\n");
-    await writeFile(this.eventsPath, kept.length > 0 ? `${kept}\n` : "", "utf8");
+      });
+      if (keptLines.length === nonEmptyLines.length) return;
+      await atomicWriteFile(
+        this.eventsPath,
+        keptLines.length > 0 ? `${keptLines.join("\n")}\n` : "",
+      );
+    });
   }
 
-  private async pruneArtifacts(policy: RetentionPolicy, now: number): Promise<void> {
+  /**
+   * Serialize mutations to `events.ndjson` both in-process and across
+   * processes so `pruneEvents()` cannot overwrite events appended concurrently
+   * by another process (such as `dashboard`, `respond`, or `release`).
+   */
+  private withEventsLock<T>(fn: () => Promise<T>): Promise<T> {
+    const run = async (): Promise<T> => {
+      const lock = new FileLock(this.eventsLockPath, 10_000);
+      const deadline = Date.now() + 5_000;
+      while (!(await lock.acquire())) {
+        if (Date.now() >= deadline) {
+          throw new Error(`timed out waiting for events lock at ${this.eventsLockPath}`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10 + Math.floor(Math.random() * 15)));
+      }
+      try {
+        return await fn();
+      } finally {
+        await lock.release();
+      }
+    };
+    const next = this.eventsQueue.then(run, run);
+    this.eventsQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  private async pruneArtifacts(
+    policy: RetentionPolicy,
+    now: number,
+    referenced: ReadonlySet<string>,
+  ): Promise<void> {
     let names: string[];
     try {
       names = await readdir(this.artifactsDir);
@@ -182,8 +274,11 @@ export class FileStore implements RunStore {
       const cutoff = now - policy.retainArtifactsMs;
       survivors = [];
       for (const entry of entries) {
-        if (entry.mtimeMs < cutoff) await rm(join(this.artifactsDir, entry.hash), { force: true });
-        else survivors.push(entry);
+        if (entry.mtimeMs < cutoff && !referenced.has(entry.hash)) {
+          await rm(join(this.artifactsDir, entry.hash), { force: true });
+        } else {
+          survivors.push(entry);
+        }
       }
     }
 
@@ -192,6 +287,7 @@ export class FileStore implements RunStore {
       let total = survivors.reduce((sum, e) => sum + e.size, 0);
       for (const entry of survivors) {
         if (total <= policy.maxArtifactBytes) break;
+        if (referenced.has(entry.hash)) continue;
         await rm(join(this.artifactsDir, entry.hash), { force: true });
         total -= entry.size;
       }
