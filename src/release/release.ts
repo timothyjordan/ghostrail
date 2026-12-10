@@ -98,8 +98,8 @@ export interface ReleaseRunConfig {
   guardrails: Guardrails;
 }
 
-/** Release's own terminal states, mirroring respond's "responded" (not "done"). */
-export type ReleaseState = "released" | "blocked" | "noop" | "failed";
+/** Release's own states, mirroring respond's "responded" (not "done"). */
+export type ReleaseState = "released" | "blocked" | "noop" | "failed" | "queued";
 
 export interface ReleaseResult {
   runId: string;
@@ -221,6 +221,16 @@ async function runRelease(
  */
 const STALE_MALFORMED_REQUEST_MS = 5_000;
 
+async function tryLink(tmp: string, target: string): Promise<boolean> {
+  try {
+    await link(tmp, target);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
+  }
+}
+
 export async function requestRelease(
   stateDir: string,
   events: EventSink | undefined,
@@ -234,34 +244,51 @@ export async function requestRelease(
   let published = false;
   try {
     await atomicWriteFile(tmp, body);
-    try {
-      // Publish atomically with link() so target never appears empty or
-      // half-written to a concurrent caller.
-      await link(tmp, target);
-      published = true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    // Publish atomically with link() so target never appears empty or
+    // half-written to a concurrent caller.
+    published = await tryLink(tmp, target);
+
+    if (!published) {
+      const existing = await readReleaseRequest(stateDir);
+      if (existing !== undefined) return existing;
+
+      let ageMs: number | undefined;
+      try {
+        ageMs = Date.now() - (await stat(target)).mtimeMs;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          // Cleared between EEXIST and stat; try publishing once more.
+          published = await tryLink(tmp, target);
+          if (!published) {
+            const after = await readReleaseRequest(stateDir);
+            if (after !== undefined) return after;
+            throw new Error(`existing release request file at ${target} is unreadable`);
+          }
+        } else {
+          throw error;
+        }
+      }
+
+      if (!published && ageMs !== undefined) {
+        if (ageMs < STALE_MALFORMED_REQUEST_MS) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          const retry = await readReleaseRequest(stateDir);
+          if (retry !== undefined) return retry;
+          throw new Error(`existing release request file at ${target} is unreadable`);
+        }
+        // Stale malformed file (>= 5s old): remove it and race with link() so
+        // only one concurrent caller wins and emits `claimed`.
+        await rm(target, { force: true });
+        published = await tryLink(tmp, target);
+        if (!published) {
+          const winner = await readReleaseRequest(stateDir);
+          if (winner !== undefined) return winner;
+          throw new Error(`existing release request file at ${target} is unreadable`);
+        }
+      }
     }
   } finally {
     await rm(tmp, { force: true }).catch(() => {});
-  }
-
-  if (!published) {
-    const existing = await readReleaseRequest(stateDir);
-    if (existing !== undefined) return existing;
-    // Only overwrite a malformed request file if it is older than a few
-    // seconds, so a freshly created file is never clobbered.
-    let ageMs = 0;
-    try {
-      ageMs = Date.now() - (await stat(target)).mtimeMs;
-    } catch {
-      ageMs = STALE_MALFORMED_REQUEST_MS + 1;
-    }
-    if (ageMs <= STALE_MALFORMED_REQUEST_MS) {
-      const retry = await readReleaseRequest(stateDir);
-      if (retry !== undefined) return retry;
-    }
-    await atomicWriteFile(target, body);
   }
 
   await emitEvent(events, {
@@ -309,24 +336,38 @@ export async function releaseTick(
 /**
  * `ghostrail release`: run one release now, in this process. Continues a
  * request already pending (so it never opens a second row alongside a
- * dashboard-queued one) rather than always starting fresh.
+ * dashboard-queued one) rather than always starting fresh. If another pass
+ * already holds the repo lock, leaves `release-request.json` on disk so
+ * `watch` picks it up on the next pass and returns `state: "queued"`.
  */
 export async function releaseNow(
   deps: ReleaseDeps,
   config: ReleaseRunConfig,
 ): Promise<ReleaseResult> {
   const logger = deps.logger ?? nullLogger;
+  const request = await requestRelease(deps.stateDir, deps.events);
   if (deps.lock !== undefined) {
     const acquired = await deps.lock.acquire();
     if (!acquired) {
-      logger.warn("another tick holds the lock; skipping");
-      return { runId: "", state: "noop", summary: "another tick holds the lock; skipping" };
+      logger.warn("another tick holds the lock; queued release for the next watch pass");
+      return {
+        runId: request.runId,
+        state: "queued",
+        summary: "another tick holds the lock; queued release for the next watch pass",
+      };
     }
   }
   try {
-    const request = await requestRelease(deps.stateDir, deps.events);
+    const pending = await readReleaseRequest(deps.stateDir);
+    if (pending === undefined) {
+      return {
+        runId: request.runId,
+        state: "queued",
+        summary: "release request was already claimed by another pass",
+      };
+    }
     await clearReleaseRequest(deps.stateDir);
-    return await runRelease(deps, config, request.runId);
+    return await runRelease(deps, config, pending.runId);
   } finally {
     if (deps.lock !== undefined) {
       await deps.lock.release();

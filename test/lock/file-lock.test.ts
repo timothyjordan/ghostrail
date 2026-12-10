@@ -1,6 +1,6 @@
-import { mkdtemp, readFile, rm, utimes } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FileLock } from "../../src/lock/file-lock.js";
 
@@ -101,8 +101,25 @@ describe("FileLock", () => {
     const winner = contenders[results.indexOf(true)];
     const probe = new FileLock(lockPath, 1000);
     expect(await probe.acquire()).toBe(false);
+    const siblings = await readdir(dirname(lockPath));
+    expect(siblings.filter((name) => name.endsWith(".reclaim"))).toEqual([]);
     await winner?.release();
     expect(await probe.acquire()).toBe(true);
     await probe.release();
+  });
+
+  it("clears an abandoned reclaim guard directory before reclaiming a stale lock", async () => {
+    const original = new FileLock(lockPath, 1000);
+    expect(await original.acquire()).toBe(true);
+    const oldTime = new Date(Date.now() - 20_000);
+    await utimes(lockPath, oldTime, oldTime);
+
+    const guardDir = `${lockPath}.reclaim`;
+    await mkdir(guardDir);
+    await utimes(guardDir, oldTime, oldTime);
+
+    const contender = new FileLock(lockPath, 1000);
+    expect(await contender.acquire()).toBe(true);
+    await contender.release();
   });
 });

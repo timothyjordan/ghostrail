@@ -124,17 +124,29 @@ describe("requestRelease", () => {
     expect(files.filter((name) => name.includes(".tmp-"))).toEqual([]);
   });
 
-  it("replaces a stale malformed release-request.json cleanly", async () => {
+  it("replaces a stale malformed release-request.json cleanly and deduplicates concurrent callers", async () => {
     const reqPath = join(stateDir, "release-request.json");
     await writeFile(reqPath, "{corrupt", "utf8");
     const oldTime = new Date(Date.now() - 60_000);
     await utimes(reqPath, oldTime, oldTime);
 
     const events = new MemorySink();
-    const request = await requestRelease(stateDir, events);
-    expect(request.runId).toBeTruthy();
+    const results = await Promise.all(
+      Array.from({ length: 4 }, () => requestRelease(stateDir, events)),
+    );
+    const uniqueRunIds = new Set(results.map((r) => r.runId));
+    expect(uniqueRunIds.size).toBe(1);
     expect(events.events.filter((e) => e.type === "claimed")).toHaveLength(1);
-    await expect(readReleaseRequest(stateDir)).resolves.toEqual(request);
+    await expect(readReleaseRequest(stateDir)).resolves.toEqual(results[0]);
+  });
+
+  it("refuses to overwrite a freshly written unreadable release-request.json", async () => {
+    const reqPath = join(stateDir, "release-request.json");
+    await writeFile(reqPath, "{corrupt", "utf8");
+
+    const events = new MemorySink();
+    await expect(requestRelease(stateDir, events)).rejects.toThrow(/unreadable/);
+    expect(events.events).toHaveLength(0);
   });
 });
 
@@ -268,7 +280,7 @@ describe("releaseNow", () => {
     expect(events.events.filter((e) => e.type === "claimed")).toHaveLength(1);
   });
 
-  it("skips cleanly when lock is held without launching runRelease", async () => {
+  it("queues the release on disk when lock is held so watch picks it up", async () => {
     const events = new MemorySink();
     const { backend } = fakeBackend();
     const lock = { acquire: vi.fn(async () => false), release: vi.fn(async () => {}) };
@@ -276,9 +288,13 @@ describe("releaseNow", () => {
       { ...deps(backend, events, stateDir, { status: "done", summary: "ok" }), lock },
       config,
     );
-    expect(result.state).toBe("noop");
+    expect(result.state).toBe("queued");
+    expect(result.runId).toBeTruthy();
     expect(backend.provision).not.toHaveBeenCalled();
     expect(lock.release).not.toHaveBeenCalled();
+    expect(events.events.filter((e) => e.type === "claimed")).toHaveLength(1);
+    const queued = await readReleaseRequest(stateDir);
+    expect(queued?.runId).toBe(result.runId);
   });
 });
 
