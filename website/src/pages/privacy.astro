@@ -6,14 +6,15 @@ import BaseLayout from "../layouts/BaseLayout.astro";
 
 <BaseLayout
   title="Privacy Policy | Ghostrail"
-  description="Ghostrail privacy policy. Static website with no user accounts, no stored Linear tokens, anonymous usage telemetry controls, and local-first software factory execution."
+  description="Ghostrail privacy policy. Static website with no user accounts, no stored Linear tokens, cookieless anonymous usage telemetry controls, and local-first software factory execution."
   canonicalPath="/privacy"
+  lastUpdated="2026-12-10"
 >
   <Header active="privacy" />
 
   <main id="main-content" class="container legal-page prose">
     <h1>Privacy Policy</h1>
-    <p class="legal-date tabular">Last updated: 2026-12-07</p>
+    <p class="legal-date tabular">Last updated: 2026-12-10</p>
 
     <h2>Local-first by design</h2>
     <p>
@@ -24,8 +25,9 @@ import BaseLayout from "../layouts/BaseLayout.astro";
     <h2>This website (ghostrail.dev)</h2>
     <p>
       <code>ghostrail.dev</code> is a static documentation and project website hosted on Cloudflare
-      Pages. It does not offer user accounts, does not set advertising cookies, and does not run a
-      backend server that stores OAuth tokens or personal credentials.
+      Pages. It does not offer user accounts, does not set cookies, does not write to{" "}
+      <code>localStorage</code> or <code>sessionStorage</code>, and does not run a backend server
+      that stores OAuth tokens or personal credentials.
     </p>
 
     <h2>Third-party integrations (Linear &amp; GitHub)</h2>
@@ -37,12 +39,41 @@ import BaseLayout from "../layouts/BaseLayout.astro";
 
     <h2>Anonymous usage telemetry</h2>
     <p>
-      Ghostrail collects minimal, anonymous usage metrics from the CLI and <code>ghostrail.dev</code>{" "}
-      using cookieless, allowlist-sanitized events with no source code, prompts, paths, issue data,
-      or IP addresses. See <a href="/docs/privacy">Telemetry &amp; Privacy</a> for the complete
-      event list, retention period, and opt-out controls (<code>DO_NOT_TRACK=1</code>,{" "}
-      <code>GHOSTRAIL_TELEMETRY=0</code>, <code>ghostrail telemetry disable</code>, and{" "}
-      <code>[telemetry] enabled = false</code>).
+      Ghostrail collects a minimal, strictly allowlisted set of anonymous usage metrics via PostHog
+      (US Cloud, <code>https://us.i.posthog.com</code>) from the CLI and <code>ghostrail.dev</code>{" "}
+      with no source code, prompts, file paths, repository names, issue content, or IP addresses.
+    </p>
+    <ul>
+      <li>
+        <strong>Website (<code>ghostrail.dev</code>):</strong> Uses a zero-dependency, cookieless,
+        memory-only client that never uses cookies, <code>localStorage</code>, or{" "}
+        <code>sessionStorage</code>, never falls back to browser storage, and never generates
+        persistent cross-session identifiers. Only allowlisted <code>$pageview</code> (pathname
+        only, query strings and hashes stripped), <code>docs_copy_command</code>, and{" "}
+        <code>cta_clicked</code> events are sent, with <code>$ip: null</code> and{" "}
+        <code>$process_person_profile: false</code>. Autocapture and session recording are off, and
+        browser Do Not Track and Global Privacy Control signals suppress all telemetry requests. If{" "}
+        <code>posthog-js</code> is ever used in the future, it must enforce{" "}
+        <code>cookieless_mode: "always"</code> alongside <code>persistence: "memory"</code> and{" "}
+        <code>person_profiles: "never"</code>.
+      </li>
+      <li>
+        <strong>CLI (<code>ghostrail</code>):</strong> Enabled by default on interactive, non-CI
+        runs with a one-time notice to <code>stderr</code>. Opt out anytime via{" "}
+        <code>ghostrail telemetry disable</code>, <code>DO_NOT_TRACK=1</code>,{" "}
+        <code>GHOSTRAIL_TELEMETRY=0</code>, or <code>[telemetry] enabled = false</code> in{" "}
+        <code>ghostrail.toml</code>.
+      </li>
+      <li>
+        <strong>PostHog configuration and retention:</strong> Client IP discarding is enabled, GeoIP
+        enrichment is disabled, and aggregate event data is retained for up to 12 months before
+        purge.
+      </li>
+    </ul>
+    <p>
+      See <a href="/docs/privacy">Telemetry &amp; Privacy</a> (or raw Markdown at{" "}
+      <a href="/privacy.md">/privacy.md</a>) for the complete event table, property allowlist, and
+      opt-out precedence.
     </p>
 
     <h2>Contact</h2>

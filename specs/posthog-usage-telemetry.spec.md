@@ -239,17 +239,17 @@ When disabled, Ghostrail makes zero network calls to PostHog and does not create
 
 ### `ghostrail.dev` website telemetry
 
-- Targets `https://us.i.posthog.com` directly, or an optional Cloudflare Pages/Workers reverse proxy at `https://ghostrail.dev/ingest` once `ghostrail.dev` is live.
-- Uses PostHog JS in cookieless, memory-only mode:
-  - `persistence: "memory"` (no cookies, no `localStorage`)
-  - `autocapture: false`
-  - `disable_session_recording: true`
-  - `respect_dnt: true` (honors `navigator.doNotTrack === "1"` and `navigator.globalPrivacyControl === true`)
-  - `property_denylist: ["$ip"]`
+- Targets `https://us.i.posthog.com/capture/` directly (or an optional Cloudflare Pages/Workers reverse proxy at `https://ghostrail.dev/ingest`).
+- Implemented as a zero-dependency, cookieless, memory-only browser client (no cookies, no `localStorage`, no `sessionStorage`, no fallback to browser storage, and no persistent cross-session identifiers):
+  - Ephemeral random UUID v4 generated per page load and held only in memory.
+  - No autocapture and no session recording.
+  - Honors `navigator.doNotTrack` (`"1"` / `"yes"`) and `navigator.globalPrivacyControl === true` with zero outbound requests.
+  - Sends `$ip: null` and `$process_person_profile: false` on every payload.
+  - If `posthog-js` is ever used instead, it must configure `cookieless_mode: "always"` alongside `persistence: "memory"`, `person_profiles: "never"`, `autocapture: false`, `disable_session_recording: true`, `respect_dnt: true`, and `property_denylist: ["$ip"]`.
 - Allowlisted web events only:
   - `$pageview` (pathname only, query string and hash stripped)
-  - `docs_copy_command` (`{ section: string }`, static section slug)
-  - `cta_clicked` (`{ target: string }`, static CTA identifier)
+  - `docs_copy_command` (`{ section: string }`, static allowlisted section slug)
+  - `cta_clicked` (`{ target: string }`, static allowlisted CTA identifier)
 
 ### Privacy documentation (`docs/privacy.md`)
 

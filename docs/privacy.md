@@ -78,21 +78,21 @@ The CLI posts directly to PostHog (`https://us.i.posthog.com/capture/`) using No
 
 ## Website telemetry (`ghostrail.dev`)
 
-`ghostrail.dev` uses PostHog in cookieless, memory-only mode:
+`ghostrail.dev` uses a zero-dependency, cookieless, memory-only PostHog `/capture/` client with no third-party analytics script bundle:
 
-- `persistence: "memory"` (no cookies, no `localStorage`)
-- `autocapture: false`
-- `disable_session_recording: true`
-- `respect_dnt: true` (honors browser Do Not Track and Global Privacy Control)
-- `property_denylist: ["$ip"]`
+- **Zero browser storage:** No cookies, no `localStorage`, no `sessionStorage`, and no fallback to storage.
+- **No persistent cross-session identifiers:** Each page load generates a fresh, ephemeral random UUID v4 held only in page memory and discarded on navigation or reload.
+- **No autocapture or session recording:** Only explicit, allowlisted events are sent, with `$ip: null` and `$process_person_profile: false` attached to every payload.
+- **Browser opt-out honored:** Honors both `navigator.doNotTrack` (`"1"` or `"yes"`) and `navigator.globalPrivacyControl` (`true`), making zero outbound requests when either signal is set.
+- **SDK invariant:** If `posthog-js` is ever used on `ghostrail.dev` instead of the direct `/capture/` client, it must enforce `cookieless_mode: "always"` alongside `persistence: "memory"` and `person_profiles: "never"` so PostHog never falls back to `localStorage` or generates persistent cross-session identifiers.
 
 Allowlisted website events:
 
 | Event | Properties |
 |---|---|
-| `$pageview` | Pathname only (query string and hash stripped) |
-| `docs_copy_command` | `section` (static documentation section slug) |
-| `cta_clicked` | `target` (static CTA identifier) |
+| `$pageview` | `$pathname`, `$current_url` (origin + pathname only, query string and hash stripped), `$host`, `$ip: null` |
+| `docs_copy_command` | `section` (static allowlisted slug such as `hero-install` or `docs-setup`), `$pathname`, `$ip: null` |
+| `cta_clicked` | `target` (static allowlisted CTA identifier such as `hero-quickstart` or `header-github`), `$pathname`, `$ip: null` |
 
 ## PostHog configuration and retention
 
