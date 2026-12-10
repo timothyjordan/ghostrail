@@ -103,13 +103,14 @@ image = "ghostrail-factory:local"   # the toolchain image (below)
 Pair this with the `container` backend and the run is fully isolated: a fresh
 clone copied into a fresh container, removed on teardown. The container inherits
 nothing from the host, so credentials are forwarded explicitly by name.
-Ghostrail forwards the built-in `DEFAULT_FORWARD_ENV` allowlist excluding
-`LINEAR_API_KEY` (because Linear API calls run on the host, containers never
-receive tracker credentials), plus the active agent connector's auth environment
-variables, and only for names that are actually set. Values are read from the
-environment after the secrets loader has applied them (precedence: repo
-`.ghostrail.env` over the global `secrets.env` over the ambient environment). No
-secret is baked into the image.
+Ghostrail forwards `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`,
+and `GITHUB_TOKEN` (from `DEFAULT_FORWARD_ENV` in `src/secrets/known.ts`,
+deliberately excluding `LINEAR_API_KEY` because Linear API calls run on the host
+and containers never receive tracker credentials), plus the active agent
+connector's auth environment variables, and only for names that are actually
+set. Values are read from the environment after the secrets loader has applied
+them (precedence: repo `.ghostrail.env` over the global `secrets.env` over the
+ambient environment). No secret is baked into the image.
 
 For `claude-code`, the two auth names pick the billing rail: set
 `ANTHROPIC_API_KEY` for metered API usage, or `CLAUDE_CODE_OAUTH_TOKEN` (from
