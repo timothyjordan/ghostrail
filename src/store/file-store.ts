@@ -172,7 +172,11 @@ export class FileStore implements RunStore {
     if (policy.retainRunsMs !== undefined) {
       const cutoff = now - policy.retainRunsMs;
       for (const row of await this.listRuns()) {
-        if ((row.startedAt ?? 0) < cutoff) await rm(this.rowPath(row.runId), { force: true });
+        // Base row retention on last activity (`finishedAt`, which tracks the
+        // latest event) so an active PR updated recently is not pruned just
+        // because its initial claim is older than the retention window.
+        const lastActivity = row.finishedAt ?? row.startedAt ?? 0;
+        if (lastActivity < cutoff) await rm(this.rowPath(row.runId), { force: true });
       }
     }
     if (policy.retainEventsMs !== undefined) {

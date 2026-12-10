@@ -180,4 +180,28 @@ describe("FileStore", () => {
       expect(await storeA.getEvents(`live-${i}`)).toHaveLength(1);
     }
   });
+
+  it("bases row retention on last activity (finishedAt), keeping recently updated old rows", async () => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const now = 100 * dayMs;
+    const fortyDaysAgo = now - 40 * dayMs;
+    const oneDayAgo = now - 1 * dayMs;
+
+    // Active PR row: claimed 40 days ago, updated with a respond outcome 1 day ago.
+    await store.append({ type: "claimed", runId: "active-pr", ts: fortyDaysAgo, itemId: "TJ-1" });
+    await store.append({
+      type: "outcome",
+      runId: "active-pr",
+      ts: oneDayAgo,
+      state: "responded",
+    });
+
+    // Stale completed row: claimed and finished 40 days ago.
+    await store.append({ type: "claimed", runId: "stale-pr", ts: fortyDaysAgo, itemId: "TJ-2" });
+    await store.append({ type: "outcome", runId: "stale-pr", ts: fortyDaysAgo, state: "done" });
+
+    await store.prune({ retainRunsMs: 30 * dayMs }, now);
+    const remaining = await store.listRuns();
+    expect(remaining.map((r) => r.runId)).toEqual(["active-pr"]);
+  });
 });

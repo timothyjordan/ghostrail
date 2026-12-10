@@ -4,6 +4,7 @@ import { join } from "node:path";
 import process from "node:process";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, Guardrails } from "../config/schema.js";
+import { FileLock } from "../lock/file-lock.js";
 import type { Agent, AgentOutcome, Lock, Logger, WorkItem } from "../loop/ports.js";
 import { redactSecrets } from "../secrets/redact.js";
 import { atomicWriteFile } from "../store/atomic-write.js";
@@ -211,15 +212,9 @@ async function runRelease(
   }
 }
 
-/**
- * Queue a release: mint a run id, record it as `claimed` right away (so it
- * shows up `in-progress` in the store immediately, before anything has
- * actually run it), and persist the pending request. Idempotent: a request
- * already pending is returned as-is, so a second trigger (another dashboard
- * click, a concurrent `ghostrail release`) never opens a second row for the
- * same release.
- */
 const STALE_MALFORMED_REQUEST_MS = 5_000;
+const RECLAIM_LOCK_TTL_MS = 10_000;
+const RECLAIM_LOCK_WAIT_MS = 2_000;
 
 async function tryLink(tmp: string, target: string): Promise<boolean> {
   try {
@@ -231,6 +226,24 @@ async function tryLink(tmp: string, target: string): Promise<boolean> {
   }
 }
 
+async function acquireReclaimLock(lock: FileLock): Promise<boolean> {
+  const deadline = Date.now() + RECLAIM_LOCK_WAIT_MS;
+  while (!(await lock.acquire())) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 10 + Math.floor(Math.random() * 15)));
+  }
+  return true;
+}
+
+/**
+ * Queue a release: mint a run id, atomically publish `release-request.json`
+ * via a temp file + `link()`, and only if this caller created the file emit
+ * its `claimed` event (so it shows up `in-progress` in the store immediately,
+ * before anything has actually run it). Idempotent: a request already pending
+ * is returned as-is without emitting a duplicate `claimed` event, so two
+ * triggers (another dashboard click, a concurrent `ghostrail release`) never
+ * open two rows for the same release.
+ */
 export async function requestRelease(
   stateDir: string,
   events: EventSink | undefined,
@@ -276,14 +289,38 @@ export async function requestRelease(
           if (retry !== undefined) return retry;
           throw new Error(`existing release request file at ${target} is unreadable`);
         }
-        // Stale malformed file (>= 5s old): remove it and race with link() so
-        // only one concurrent caller wins and emits `claimed`.
-        await rm(target, { force: true });
-        published = await tryLink(tmp, target);
-        if (!published) {
+        // Stale malformed file (>= 5s old): guard removal under a short-lived
+        // FileLock so two concurrent callers cannot clobber each other's fresh
+        // valid request.
+        const reclaimLock = new FileLock(
+          join(stateDir, ".release-request-reclaim"),
+          RECLAIM_LOCK_TTL_MS,
+        );
+        if (!(await acquireReclaimLock(reclaimLock))) {
           const winner = await readReleaseRequest(stateDir);
           if (winner !== undefined) return winner;
           throw new Error(`existing release request file at ${target} is unreadable`);
+        }
+        try {
+          const current = await readReleaseRequest(stateDir);
+          if (current !== undefined) return current;
+          let stillStale = false;
+          try {
+            stillStale = Date.now() - (await stat(target)).mtimeMs >= STALE_MALFORMED_REQUEST_MS;
+          } catch (statError) {
+            if ((statError as NodeJS.ErrnoException).code !== "ENOENT") throw statError;
+          }
+          if (stillStale) {
+            await rm(target, { force: true });
+          }
+          published = await tryLink(tmp, target);
+          if (!published) {
+            const winner = await readReleaseRequest(stateDir);
+            if (winner !== undefined) return winner;
+            throw new Error(`existing release request file at ${target} is unreadable`);
+          }
+        } finally {
+          await reclaimLock.release();
         }
       }
     }
