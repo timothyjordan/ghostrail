@@ -104,26 +104,17 @@ export function markedComment(body: string): string {
 
 /**
  * Commit (with `message`) and push the workspace's changes to its branch.
- * Returns false only when nothing is staged. Throws when unresolved conflicts
- * remain in the index, when staging/diff checks fail, or when `git commit` or
- * `git push` exits non-zero.
+ * Returns false only when nothing is staged and no merge is in progress.
+ * Throws when unresolved conflicts or leftover conflict markers exist, when
+ * staging/diff checks fail, or when `git commit` or `git push` exits non-zero.
  */
 export async function commitAndPush(
   backend: Backend,
   workspace: Workspace,
   message: string,
 ): Promise<boolean> {
-  for (const args of gitStageAllArgs()) {
-    const staged = await backend.exec(workspace, ["git", ...GIT_NO_HOOKS, ...args], {
-      forwardEnv: false,
-    });
-    if (staged.exitCode !== 0) {
-      throw new Error(
-        `git ${args.join(" ")} failed: ${staged.stderr.trim() || staged.stdout.trim()}`,
-      );
-    }
-  }
-
+  // Check for unmerged index entries BEFORE `git add -A`, because `git add`
+  // clears unmerged stages and would hide unresolved conflicts.
   const unmerged = await backend.exec(
     workspace,
     ["git", ...GIT_NO_HOOKS, "diff", "--name-only", "--diff-filter=U"],
@@ -142,15 +133,53 @@ export async function commitAndPush(
     throw new Error(`cannot commit with unresolved merge conflicts: ${unmergedPaths.join(", ")}`);
   }
 
+  for (const args of gitStageAllArgs()) {
+    const staged = await backend.exec(workspace, ["git", ...GIT_NO_HOOKS, ...args], {
+      forwardEnv: false,
+    });
+    if (staged.exitCode !== 0) {
+      throw new Error(
+        `git ${args.join(" ")} failed: ${staged.stderr.trim() || staged.stdout.trim()}`,
+      );
+    }
+  }
+
+  // Catch leftover conflict markers (e.g. `<<<<<<<`) that were staged.
+  // `git diff --cached --check` exits 2 for whitespace or conflict marker
+  // issues; only reject conflict markers so ordinary trailing whitespace does
+  // not fail unrelated commits.
+  const markerCheck = await backend.exec(
+    workspace,
+    ["git", ...GIT_NO_HOOKS, "diff", "--cached", "--check"],
+    { forwardEnv: false },
+  );
+  if (markerCheck.exitCode !== 0) {
+    const output = `${markerCheck.stdout}\n${markerCheck.stderr}`.trim();
+    if (/conflict marker/i.test(output)) {
+      throw new Error(`cannot commit with leftover conflict markers: ${output}`);
+    }
+    if (markerCheck.exitCode !== 2) {
+      throw new Error(`git diff --cached --check failed: ${output}`);
+    }
+  }
+
   const stagedDiff = await backend.exec(
     workspace,
     ["git", ...GIT_NO_HOOKS, "diff", "--cached", "--quiet"],
     { forwardEnv: false },
   );
   if (stagedDiff.exitCode === 0) {
-    return false;
-  }
-  if (stagedDiff.exitCode !== 1) {
+    // A merge resolved identically to HEAD has no staged diff against HEAD,
+    // yet MERGE_HEAD is present and must still be committed as a merge commit.
+    const mergeHead = await backend.exec(
+      workspace,
+      ["git", ...GIT_NO_HOOKS, "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+      { forwardEnv: false },
+    );
+    if (mergeHead.exitCode !== 0) {
+      return false;
+    }
+  } else if (stagedDiff.exitCode !== 1) {
     throw new Error(
       `git diff --cached --quiet failed: ${stagedDiff.stderr.trim() || stagedDiff.stdout.trim()}`,
     );

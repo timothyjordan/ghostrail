@@ -76,7 +76,12 @@ function makeBackend(): Backend {
         branch: spec.branch,
       }),
     ),
-    exec: vi.fn(async () => OK),
+    exec: vi.fn(async (_ws: Workspace, cmd: readonly string[]) => {
+      if (cmd.includes("diff") && cmd.includes("--cached") && cmd.includes("--quiet")) {
+        return { ...OK, exitCode: 1 };
+      }
+      return OK;
+    }),
     stream: vi.fn(async () => OK),
     teardown: vi.fn(async () => {}),
   };

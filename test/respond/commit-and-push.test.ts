@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { spawnCollect } from "../../src/backend/proc.js";
 import type { Backend, ExecResult, ProvisionSpec, Workspace } from "../../src/backend/types.js";
 import type { AgentConfig, GhostrailConfig, Guardrails } from "../../src/config/index.js";
 import { buildRespondDeps } from "../../src/factory/build.js";
@@ -61,22 +62,60 @@ const respondConfig: RespondConfig = {
 };
 
 describe("commitAndPush error classification (AUD-021)", () => {
-  it("returns false when nothing is staged (git diff --cached --quiet exits 0)", async () => {
-    const { backend, exec } = makeBackend(() => ok);
+  it("returns false when nothing is staged and no merge is in progress", async () => {
+    const { backend, exec } = makeBackend((cmd) => {
+      if (cmd.includes("MERGE_HEAD")) return fail();
+      return ok;
+    });
     const committed = await commitAndPush(backend, workspace, "test commit");
     expect(committed).toBe(false);
     expect(exec.mock.calls.some(([, cmd]) => cmd.includes("commit"))).toBe(false);
   });
 
-  it("throws when unresolved merge conflicts remain in the index", async () => {
+  it("commits when nothing is staged relative to HEAD but MERGE_HEAD is present", async () => {
+    const { backend, exec } = makeBackend((cmd) => {
+      // git diff --cached --quiet exits 0 (no diff vs HEAD), MERGE_HEAD exits 0 (merge in progress)
+      if (cmd.includes("MERGE_HEAD")) return ok;
+      return ok;
+    });
+    const committed = await commitAndPush(backend, workspace, "merge: resolve conflicts with main");
+    expect(committed).toBe(true);
+    expect(exec.mock.calls.some(([, cmd]) => cmd.includes("commit"))).toBe(true);
+    expect(exec.mock.calls.some(([, cmd]) => cmd.includes("push"))).toBe(true);
+  });
+
+  it("checks unmerged paths BEFORE git add and throws when unresolved conflicts remain", async () => {
+    const order: string[] = [];
     const { backend, exec } = makeBackend((cmd) => {
       if (cmd.includes("diff") && cmd.includes("--diff-filter=U")) {
+        order.push("diff-U");
         return { ...ok, stdout: "src/conflict.ts\nsrc/other.ts\n" };
       }
+      if (cmd.includes("add")) order.push("add");
       return ok;
     });
     await expect(commitAndPush(backend, workspace, "merge")).rejects.toThrow(
       /unresolved merge conflicts: src\/conflict\.ts, src\/other\.ts/,
+    );
+    expect(order).toEqual(["diff-U"]);
+    expect(exec.mock.calls.some(([, cmd]) => cmd.includes("commit"))).toBe(false);
+  });
+
+  it("throws when git diff --cached --check detects leftover conflict markers", async () => {
+    const { backend, exec } = makeBackend((cmd) => {
+      if (cmd.includes("diff") && cmd.includes("--check")) {
+        return {
+          exitCode: 2,
+          stdout: "src/a.ts:1: leftover conflict marker\n",
+          stderr: "",
+          durationMs: 1,
+          timedOut: false,
+        };
+      }
+      return ok;
+    });
+    await expect(commitAndPush(backend, workspace, "merge")).rejects.toThrow(
+      /leftover conflict markers/,
     );
     expect(exec.mock.calls.some(([, cmd]) => cmd.includes("commit"))).toBe(false);
   });
@@ -94,6 +133,96 @@ describe("commitAndPush error classification (AUD-021)", () => {
     await expect(commitAndPush(backend, workspace, "fix: something")).rejects.toThrow(
       /git commit failed: Author identity unknown/,
     );
+  });
+});
+
+describe("commitAndPush real git integration", () => {
+  async function git(cwd: string, args: readonly string[]): Promise<ExecResult> {
+    const res = await spawnCollect(["git", "-C", cwd, ...args]);
+    if (res.exitCode !== 0) {
+      throw new Error(`git ${args.join(" ")} failed: ${res.stderr || res.stdout}`);
+    }
+    return res;
+  }
+
+  function realBackend(workDir: string): Backend {
+    return {
+      kind: "real",
+      provision: async () => {
+        throw new Error("unused");
+      },
+      exec: async (_ws, cmd) => spawnCollect(cmd, { cwd: workDir }),
+      stream: async () => ok,
+      teardown: async () => {},
+    };
+  }
+
+  it("rejects an unmerged conflicted file and a staged file with leftover conflict markers without committing", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ghostrail-commit-conflict-"));
+    try {
+      const bare = join(root, "origin.git");
+      const work = join(root, "work");
+      await mkdir(bare, { recursive: true });
+      await mkdir(work, { recursive: true });
+
+      await git(bare, ["init", "--bare", "-q", "-b", "main"]);
+      await git(work, ["init", "-q", "-b", "main"]);
+      await git(work, ["config", "user.email", "test@ghostrail.dev"]);
+      await git(work, ["config", "user.name", "Ghostrail Test"]);
+      await git(work, ["remote", "add", "origin", bare]);
+
+      await writeFile(join(work, "file.txt"), "base\n", "utf8");
+      await git(work, ["add", "-A"]);
+      await git(work, ["commit", "-q", "-m", "base"]);
+      await git(work, ["push", "-q", "-u", "origin", "main"]);
+
+      // Create PR branch with conflicting edit
+      await git(work, ["checkout", "-q", "-b", "fix/conflict"]);
+      await writeFile(join(work, "file.txt"), "pr-branch\n", "utf8");
+      await git(work, ["add", "-A"]);
+      await git(work, ["commit", "-q", "-m", "pr edit"]);
+      await git(work, ["push", "-q", "-u", "origin", "fix/conflict"]);
+
+      // Advance main with conflicting edit
+      await git(work, ["checkout", "-q", "main"]);
+      await writeFile(join(work, "file.txt"), "main-branch\n", "utf8");
+      await git(work, ["add", "-A"]);
+      await git(work, ["commit", "-q", "-m", "main edit"]);
+      await git(work, ["push", "-q", "origin", "main"]);
+
+      // Switch back to PR branch and trigger real merge conflict
+      await git(work, ["checkout", "-q", "fix/conflict"]);
+      const mergeRes = await spawnCollect(["git", "-C", work, "merge", "main", "--no-edit"]);
+      expect(mergeRes.exitCode).not.toBe(0);
+
+      const headBefore = (await git(work, ["rev-parse", "HEAD"])).stdout.trim();
+      const ws: Workspace = { id: "w", backend: "real", ref: work, branch: "fix/conflict" };
+      const backend = realBackend(work);
+
+      // 1) Unmerged file in index: commitAndPush must throw BEFORE staging, leaving HEAD unchanged.
+      await expect(commitAndPush(backend, ws, "merge: conflict")).rejects.toThrow(
+        /unresolved merge conflicts: file\.txt/,
+      );
+      expect((await git(work, ["rev-parse", "HEAD"])).stdout.trim()).toBe(headBefore);
+
+      // 2) Even if someone stages the file with leftover `<<<<<<<` markers, --check must reject it.
+      await git(work, ["add", "file.txt"]);
+      await expect(commitAndPush(backend, ws, "merge: conflict")).rejects.toThrow(
+        /leftover conflict markers/,
+      );
+      expect((await git(work, ["rev-parse", "HEAD"])).stdout.trim()).toBe(headBefore);
+
+      // 3) Resolving by keeping our own side (pr-branch) leaves 0 diff vs HEAD,
+      //    but MERGE_HEAD is present so commitAndPush MUST commit and push the merge commit.
+      await writeFile(join(work, "file.txt"), "pr-branch\n", "utf8");
+      await git(work, ["add", "file.txt"]);
+      const committed = await commitAndPush(backend, ws, "merge: keep ours");
+      expect(committed).toBe(true);
+      const headAfter = (await git(work, ["rev-parse", "HEAD"])).stdout.trim();
+      expect(headAfter).not.toBe(headBefore);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
 
@@ -117,7 +246,7 @@ describe("respondTick per-PR discovery error isolation (AUD-022)", () => {
       mergePr: vi.fn(async () => {}),
     };
     const { backend } = makeBackend((cmd) =>
-      cmd.includes("diff") && cmd.includes("--cached") ? fail() : ok,
+      cmd.includes("diff") && cmd.includes("--cached") && cmd.includes("--quiet") ? fail() : ok,
     );
     const deps: RespondDeps = {
       repoPath: "/repo",
@@ -170,16 +299,15 @@ describe("respond & merge provisioning parity and cost event emission (AUD-009, 
         mergePr: vi.fn(async () => {}),
       };
 
-      let staged = false;
+      let unmergedChecks = 0;
       const { backend, provisions, exec } = makeBackend((cmd) => {
         if (cmd.includes("merge")) return fail("CONFLICT");
-        if (cmd.includes("add")) {
-          staged = true;
-          return ok;
+        if (cmd.includes("diff") && cmd.includes("--cached") && cmd.includes("--quiet")) {
+          return fail();
         }
-        if (cmd.includes("diff") && cmd.includes("--cached")) return fail();
         if (cmd.includes("diff") && cmd.includes("--diff-filter=U")) {
-          return staged ? ok : { ...ok, stdout: "src/a.ts\n" };
+          unmergedChecks++;
+          return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\n" } : ok;
         }
         return ok;
       });

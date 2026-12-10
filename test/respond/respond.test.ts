@@ -175,8 +175,10 @@ describe("respondTick", () => {
 
   it("treats a done outcome with no committable change as a noop", async () => {
     const { host, posted } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
-    // git diff --cached --quiet returns 0 (nothing staged); everything else succeeds.
-    const { backend } = fakeBackend(() => ok);
+    // git diff --cached --quiet returns 0 (nothing staged) and no MERGE_HEAD exists.
+    const { backend } = fakeBackend((cmd) =>
+      cmd.includes("MERGE_HEAD") ? { ...ok, exitCode: 1 } : ok,
+    );
     const results = await respondTick(
       deps(host, backend, { status: "done", summary: "x" }),
       config,

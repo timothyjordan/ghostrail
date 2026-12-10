@@ -38,13 +38,16 @@ import type {
 
 const KIND = "container";
 
-/** Default timeout for container provisioning git and docker calls (120s). */
+/** Default timeout for fast container provisioning commands (docker exec, cp, rm, local git) (120s). */
 export const DEFAULT_PROVISION_TIMEOUT_MS = 120_000;
+
+/** Default timeout for network-heavy provisioning steps (docker run image pull, git clone) (10m). */
+export const DEFAULT_NETWORK_PROVISION_TIMEOUT_MS = 600_000;
 
 /** Non-interactive git subprocess options with a bounded timeout. */
 export function containerCloneExecOptions(
   token?: string,
-  timeoutMs: number = DEFAULT_PROVISION_TIMEOUT_MS,
+  timeoutMs: number = DEFAULT_NETWORK_PROVISION_TIMEOUT_MS,
 ): ExecOptions {
   return {
     timeoutMs,
@@ -91,6 +94,10 @@ export interface ContainerBackendOptions {
   env?: Record<string, string | undefined>;
   /** Called when fetching the base branch from origin fails and provisioning falls back to the local base. */
   onWarn?: (message: string) => void;
+  /** Timeout for fast container provisioning steps (default 120s). */
+  provisionTimeoutMs?: number;
+  /** Timeout for network-heavy provisioning steps like `docker run` and `git clone` (default 10m). */
+  networkProvisionTimeoutMs?: number;
 }
 
 /**
@@ -108,6 +115,8 @@ export class ContainerBackend implements Backend {
   private readonly forwardEnv: readonly string[];
   private readonly env: Record<string, string | undefined>;
   private readonly onWarn: (message: string) => void;
+  private readonly provisionTimeoutMs: number;
+  private readonly networkProvisionTimeoutMs: number;
   /** Trusted `origin` URL captured at provision time per workspace id. */
   private readonly originUrlByWorkspace = new Map<string, string>();
   /** Provisioned `HEAD` SHA per workspace id, used to build thin push bundles. */
@@ -119,6 +128,9 @@ export class ContainerBackend implements Backend {
     this.forwardEnv = options.forwardEnv ?? [];
     this.env = options.env ?? process.env;
     this.onWarn = options.onWarn ?? defaultWarn;
+    this.provisionTimeoutMs = options.provisionTimeoutMs ?? DEFAULT_PROVISION_TIMEOUT_MS;
+    this.networkProvisionTimeoutMs =
+      options.networkProvisionTimeoutMs ?? DEFAULT_NETWORK_PROVISION_TIMEOUT_MS;
   }
 
   /** The forwarded keys that are actually set, optionally intersected with an allowlist. */
@@ -218,7 +230,7 @@ export class ContainerBackend implements Backend {
     try {
       const token = this.env.GH_TOKEN ?? this.env.GITHUB_TOKEN;
       const credArgs = cloneCredentialArgs(spec.repoPath, token !== undefined);
-      const cloneOpts = containerCloneExecOptions(token);
+      const cloneOpts = containerCloneExecOptions(token, this.networkProvisionTimeoutMs);
       const clone = await spawnCollect(
         containerCloneArgs(spec.repoPath, hostClone, credArgs),
         cloneOpts,
@@ -235,7 +247,7 @@ export class ContainerBackend implements Backend {
       // authenticates the real URL from the forwarded token. When `repoPath` is
       // already a URL this `git -C` fails and origin is left exactly as it is.
       const gitOpts: ExecOptions = {
-        timeoutMs: DEFAULT_PROVISION_TIMEOUT_MS,
+        timeoutMs: this.provisionTimeoutMs,
         env: { GIT_TERMINAL_PROMPT: "0" },
       };
       const sourceOrigin = await spawnCollect(originUrlArgs(spec.repoPath), gitOpts);
@@ -275,10 +287,15 @@ export class ContainerBackend implements Backend {
 
       const thinBase = await resolveThinBundleBase(hostClone, spec.repoPath);
 
-      const run = await docker(dockerRunArgs(name, image));
-      if (run.exitCode !== 0) throw new Error(`docker run failed: ${run.stderr.trim()}`);
+      const run = await docker(dockerRunArgs(name, image), this.networkProvisionTimeoutMs);
+      if (run.exitCode !== 0) {
+        // Best-effort cleanup in case docker created the container right before
+        // timing out or failing to start.
+        await docker(dockerRmArgs(name), this.provisionTimeoutMs).catch(() => {});
+        throw new Error(`docker run failed: ${run.stderr.trim()}`);
+      }
 
-      const cp = await docker(dockerCpArgs(`${hostClone}/.`, name));
+      const cp = await docker(dockerCpArgs(`${hostClone}/.`, name), this.provisionTimeoutMs);
       if (cp.exitCode !== 0) {
         await docker(dockerRmArgs(name));
         throw new Error(`docker cp failed: ${cp.stderr.trim()}`);

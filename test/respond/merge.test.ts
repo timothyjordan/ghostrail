@@ -53,7 +53,12 @@ function fakeBackend(execImpl?: (cmd: readonly string[]) => ExecResult) {
     const normalized = stripGitGlobalFlags(cmd);
     calls.push(normalized);
     if (execImpl) return execImpl(normalized);
-    if (normalized[0] === "git" && normalized[1] === "diff" && normalized.includes("--cached")) {
+    if (
+      normalized[0] === "git" &&
+      normalized[1] === "diff" &&
+      normalized.includes("--cached") &&
+      normalized.includes("--quiet")
+    ) {
       return { ...ok, exitCode: 1 };
     }
     return ok;
@@ -210,18 +215,20 @@ describe("respondTick: resolve conflicts and merge", () => {
 
   it("resolves a real conflict with the agent, commits, pushes, and merges", async () => {
     const { host, posted, merged } = fakeHost([trigger()], [PR]);
-    let staged = false;
+    let unmergedChecks = 0;
     const { backend, calls } = fakeBackend((cmd) => {
       if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
-      if (cmd[0] === "git" && cmd[1] === "add") {
-        staged = true;
-        return ok;
-      }
-      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--cached")) {
+      if (
+        cmd[0] === "git" &&
+        cmd[1] === "diff" &&
+        cmd.includes("--cached") &&
+        cmd.includes("--quiet")
+      ) {
         return { ...ok, exitCode: 1 };
       }
-      if (cmd[0] === "git" && cmd[1] === "diff") {
-        return staged ? ok : { ...ok, stdout: "src/a.ts\n" };
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
+        unmergedChecks++;
+        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\n" } : ok;
       }
       return ok;
     });
@@ -256,18 +263,20 @@ describe("respondTick: resolve conflicts and merge", () => {
   it("tells the host which commit it just pushed, so the merge is not asked too early", async () => {
     const RESOLVED = "c0ffee".padEnd(40, "0");
     const { host, mergeHeads, merged } = fakeHost([trigger()], [PR]);
-    let staged = false;
+    let unmergedChecks = 0;
     const { backend } = fakeBackend((cmd) => {
       if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
-      if (cmd[0] === "git" && cmd[1] === "add") {
-        staged = true;
-        return ok;
-      }
-      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--cached")) {
+      if (
+        cmd[0] === "git" &&
+        cmd[1] === "diff" &&
+        cmd.includes("--cached") &&
+        cmd.includes("--quiet")
+      ) {
         return { ...ok, exitCode: 1 };
       }
-      if (cmd[0] === "git" && cmd[1] === "diff") {
-        return staged ? ok : { ...ok, stdout: "src/a.ts\n" };
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
+        unmergedChecks++;
+        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\n" } : ok;
       }
       if (cmd[0] === "git" && cmd[1] === "rev-parse") return { ...ok, stdout: `${RESOLVED}\n` };
       return ok;
@@ -319,18 +328,20 @@ describe("respondTick: resolve conflicts and merge", () => {
 
   it("treats an agent noop on a real conflict as a failure, not a merge", async () => {
     const { host, posted, merged } = fakeHost([trigger()], [PR]);
-    let staged = false;
+    let unmergedChecks = 0;
     const { backend } = fakeBackend((cmd) => {
       if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
-      if (cmd[0] === "git" && cmd[1] === "add") {
-        staged = true;
-        return ok;
-      }
-      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--cached")) {
+      if (
+        cmd[0] === "git" &&
+        cmd[1] === "diff" &&
+        cmd.includes("--cached") &&
+        cmd.includes("--quiet")
+      ) {
         return { ...ok, exitCode: 1 };
       }
-      if (cmd[0] === "git" && cmd[1] === "diff") {
-        return staged ? ok : { ...ok, stdout: "src/a.ts\n" };
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
+        unmergedChecks++;
+        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\n" } : ok;
       }
       return ok;
     });
@@ -345,18 +356,23 @@ describe("respondTick: resolve conflicts and merge", () => {
 
   it("treats a done outcome that commits nothing as a failure, and never merges", async () => {
     const { host, posted, merged } = fakeHost([trigger()], [PR]);
-    let staged = false;
+    let unmergedChecks = 0;
     const { backend } = fakeBackend((cmd) => {
       if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
-      if (cmd[0] === "git" && cmd[1] === "add") {
-        staged = true;
+      if (
+        cmd[0] === "git" &&
+        cmd[1] === "diff" &&
+        cmd.includes("--cached") &&
+        cmd.includes("--quiet")
+      ) {
         return ok;
       }
-      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--cached")) {
-        return ok;
+      if (cmd[0] === "git" && cmd[1] === "rev-parse" && cmd.includes("MERGE_HEAD")) {
+        return fail();
       }
-      if (cmd[0] === "git" && cmd[1] === "diff") {
-        return staged ? ok : { ...ok, stdout: "src/a.ts\n" };
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
+        unmergedChecks++;
+        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\n" } : ok;
       }
       return ok;
     });
@@ -390,18 +406,20 @@ describe("respondTick: resolve conflicts and merge", () => {
     const { host, posted, merged } = fakeHost([trigger()], [PR], {
       mergeError: "Pull request is not mergeable: required status check has not completed",
     });
-    let staged = false;
+    let unmergedChecks = 0;
     const { backend } = fakeBackend((cmd) => {
       if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
-      if (cmd[0] === "git" && cmd[1] === "add") {
-        staged = true;
-        return ok;
-      }
-      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--cached")) {
+      if (
+        cmd[0] === "git" &&
+        cmd[1] === "diff" &&
+        cmd.includes("--cached") &&
+        cmd.includes("--quiet")
+      ) {
         return { ...ok, exitCode: 1 };
       }
-      if (cmd[0] === "git" && cmd[1] === "diff") {
-        return staged ? ok : { ...ok, stdout: "src/a.ts\n" };
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
+        unmergedChecks++;
+        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\n" } : ok;
       }
       return ok;
     });

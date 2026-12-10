@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   ContainerBackend,
+  DEFAULT_NETWORK_PROVISION_TIMEOUT_MS,
   DEFAULT_PROVISION_TIMEOUT_MS,
   containerCloneExecOptions,
 } from "../../src/backend/container.js";
@@ -273,14 +274,15 @@ describe("ContainerBackend.buildExecInvocation host CLI env isolation", () => {
 });
 
 describe("ContainerBackend provisioning timeout and non-interactive git options (AUD-020)", () => {
-  it("sets DEFAULT_PROVISION_TIMEOUT_MS and GIT_TERMINAL_PROMPT=0 on clone exec options", () => {
+  it("uses 10m network timeout for clone/docker-run and 120s for fast provisioning commands, with GIT_TERMINAL_PROMPT=0", () => {
     expect(DEFAULT_PROVISION_TIMEOUT_MS).toBe(120_000);
+    expect(DEFAULT_NETWORK_PROVISION_TIMEOUT_MS).toBe(600_000);
     expect(containerCloneExecOptions(undefined)).toEqual({
-      timeoutMs: DEFAULT_PROVISION_TIMEOUT_MS,
+      timeoutMs: DEFAULT_NETWORK_PROVISION_TIMEOUT_MS,
       env: { GIT_TERMINAL_PROMPT: "0" },
     });
-    expect(containerCloneExecOptions("ghp_tok")).toEqual({
-      timeoutMs: DEFAULT_PROVISION_TIMEOUT_MS,
+    expect(containerCloneExecOptions("ghp_tok", 300_000)).toEqual({
+      timeoutMs: 300_000,
       env: { GIT_TERMINAL_PROMPT: "0", [CLONE_TOKEN_ENV]: "ghp_tok" },
     });
   });
