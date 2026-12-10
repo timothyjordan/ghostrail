@@ -384,7 +384,15 @@ test("GA4 website analytics honors DNT, GPC, /privacy opt-out toggle, and restri
     await stubGoogleAnalytics(page);
     await page.goto(`${baseUrl}/privacy/`);
     await page.locator("#ga-opt-out-toggle").click();
-    await expect(page.locator("#ga-opt-out-status")).toContainText("Do Not Track");
+    await expect(page.locator("#ga-opt-out-status")).toContainText("could not be saved");
+    await expect(page.locator("#ga-opt-out-status")).toContainText(
+      "Analytics is disabled for this page view",
+    );
+    const fallbackDisabled = await page.evaluate(
+      (id) => (globalThis as unknown as Record<string, unknown>)[`ga-disable-${id}`],
+      TEST_GA4_ID,
+    );
+    expect(fallbackDisabled).toBe(true);
     await page.goto(`${baseUrl}/`);
     expect(errors).toEqual([]);
     await context.close();

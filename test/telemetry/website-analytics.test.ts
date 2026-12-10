@@ -5,7 +5,7 @@ import {
   GA_OPT_OUT_STORAGE_KEY,
   categorizePath,
   isValidGa4Id,
-} from "../../website/src/lib/analytics-helpers.js";
+} from "../../website/src/lib/analytics-helpers.mjs";
 
 describe("website analytics helpers", () => {
   it("validates GA4 measurement IDs strictly and rejects XSS or malformed strings", () => {

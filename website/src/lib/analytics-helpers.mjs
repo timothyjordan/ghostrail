@@ -10,7 +10,7 @@ export const ALLOWED_COPY_SECTIONS = [
   "docs-board",
   "docs-privacy",
   "other",
-] as const;
+];
 
 export const ALLOWED_CTA_TARGETS = [
   "hero-quickstart",
@@ -22,20 +22,18 @@ export const ALLOWED_CTA_TARGETS = [
   "footer-github",
   "footer-privacy",
   "other",
-] as const;
-
-export type PathCategory = "home" | "docs" | "privacy" | "terms" | "other";
+];
 
 const GA4_ID_RE = /^G-[A-Za-z0-9]{4,32}$/;
 
 /** Return true when `value` is a syntactically valid GA4 measurement ID. */
-export function isValidGa4Id(value: string | undefined): boolean {
+export function isValidGa4Id(value) {
   if (typeof value !== "string") return false;
   return GA4_ID_RE.test(value.trim());
 }
 
 /** Map a raw URL pathname into a coarse privacy-safe GA4 section bucket. */
-export function categorizePath(pathname: string): PathCategory {
+export function categorizePath(pathname) {
   const withoutHash = pathname.split("#")[0] ?? "";
   const withoutQuery = withoutHash.split("?")[0] ?? "";
   const normalized = withoutQuery.replace(/\/+$/, "") || "/";
