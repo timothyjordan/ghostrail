@@ -102,6 +102,14 @@ export function markedComment(body: string): string {
   return `${body}\n\n${GHOSTRAIL_MARKER}`;
 }
 
+/** Thrown by `commitAndPush` when a conflicted file still carries conflict markers after staging. */
+export class UnresolvedConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnresolvedConflictError";
+  }
+}
+
 /**
  * Commit (with `message`) and push the workspace's changes to its branch.
  * Returns false only when nothing is staged and no merge is in progress.
@@ -157,7 +165,9 @@ export async function commitAndPush(
     if (markerCheck.exitCode !== 0) {
       const output = `${markerCheck.stdout}\n${markerCheck.stderr}`.trim();
       if (/conflict marker/i.test(output)) {
-        throw new Error(`cannot commit with leftover conflict markers: ${output}`);
+        throw new UnresolvedConflictError(
+          `cannot commit with leftover conflict markers: ${output}`,
+        );
       }
       if (markerCheck.exitCode !== 2) {
         throw new Error(`git diff --cached --check failed: ${output}`);

@@ -13,6 +13,7 @@ import {
   type RespondConfig,
   type RespondDeps,
   type RespondResult,
+  UnresolvedConflictError,
   commitAndPush,
   markedComment,
 } from "./shared.js";
@@ -290,11 +291,22 @@ async function runMerge(
     if (outcome.status !== "done") {
       return postUnresolved(deps, pr, deps.baseBranch, outcome);
     }
-    const committed = await commitAndPush(
-      deps.backend,
-      workspace,
-      `merge: resolve conflicts with ${deps.baseBranch}`,
-    );
+    let committed: boolean;
+    try {
+      committed = await commitAndPush(
+        deps.backend,
+        workspace,
+        `merge: resolve conflicts with ${deps.baseBranch}`,
+      );
+    } catch (error) {
+      if (error instanceof UnresolvedConflictError) {
+        const detail = redact(error.message, deps.secrets);
+        const body = `Could not resolve the conflicts with \`${deps.baseBranch}\`: ${detail}`;
+        await deps.host.postComment(pr.number, markedComment(body));
+        return { prNumber: pr.number, state: "failed", summary: body };
+      }
+      throw error;
+    }
     if (!committed) {
       const body = `Could not resolve the conflicts with \`${deps.baseBranch}\`: the agent made no changes.`;
       await deps.host.postComment(pr.number, markedComment(body));

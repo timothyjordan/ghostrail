@@ -36,12 +36,14 @@ import {
   type RespondDeps,
   type RespondResult,
   type RespondState,
+  UnresolvedConflictError,
   commitAndPush,
   markedComment,
 } from "./shared.js";
 
 export {
   FEEDBACK_PATH,
+  UnresolvedConflictError,
   commitAndPush,
   markedComment,
   type RespondConfig,

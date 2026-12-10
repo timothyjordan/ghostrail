@@ -385,6 +385,43 @@ describe("respondTick: resolve conflicts and merge", () => {
     expect(posted[0]?.body).toContain("the agent made no changes");
   });
 
+  it("posts a marked comment and advances the watermark when leftover conflict markers remain so the next tick does not re-run the agent", async () => {
+    const mergeComment = trigger();
+    const { host, posted, merged } = fakeHost([mergeComment], [PR]);
+    const { backend } = fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
+        return { ...ok, stdout: "src/a.ts\n" };
+      }
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--check")) {
+        return {
+          exitCode: 2,
+          stdout: "src/a.ts:1: leftover conflict marker\n",
+          stderr: "",
+          durationMs: 1,
+          timedOut: false,
+        };
+      }
+      return ok;
+    });
+    const { deps: d, agent } = deps(host, backend, { status: "done", summary: "tried" });
+
+    const first = await respondTick(d, config);
+
+    expect(first[0]?.state).toBe("failed");
+    expect(merged).toEqual([]);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body).toContain("Could not resolve the conflicts with `main`");
+    expect(posted[0]?.body).toContain("leftover conflict markers");
+    expect(posted[0]?.body).toContain(GHOSTRAIL_MARKER);
+    expect(await d.watermarks.get(PR.number)).toBe(mergeComment.createdAt);
+
+    // Second tick must not re-run the paid conflict-resolution agent on the same merge comment.
+    const second = await respondTick(d, config);
+    expect(second[0]?.state).toBe("noop");
+    expect(agent.run).toHaveBeenCalledTimes(1);
+  });
+
   it("fails without posting a comment when the merge fails for a reason other than a conflict", async () => {
     const { host, posted, merged } = fakeHost([trigger()], [PR]);
     // `git merge` fails, but no unmerged paths afterward: not a real conflict.
