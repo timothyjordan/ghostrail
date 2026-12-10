@@ -165,11 +165,11 @@ export async function commitAndPush(
     }
   }
 
-  // Check ONLY the previously conflicted paths for leftover conflict markers
-  // (e.g. `<<<<<<<`), so legitimate `=======` lines in non-conflicted
-  // Markdown or reST files are never flagged. `git diff --cached --check`
-  // exits 2 for whitespace or conflict marker issues; only reject conflict
-  // markers so ordinary trailing whitespace does not fail unrelated commits.
+  // Check ONLY the previously conflicted paths for leftover conflict markers.
+  // `git diff --cached --check` flags 7-char `=======` lines (such as Markdown
+  // or reST setext headings) as conflict markers, so when `--check` reports a
+  // conflict marker we inspect the staged diff for real markers (`<<<<<<<`,
+  // `>>>>>>>`, or diff3 `|||||||`) before rejecting.
   if (conflictedPaths.length > 0) {
     const markerCheck = await backend.exec(
       workspace,
@@ -188,11 +188,31 @@ export async function commitAndPush(
     if (markerCheck.exitCode !== 0) {
       const output = `${markerCheck.stdout}\n${markerCheck.stderr}`.trim();
       if (/conflict marker/i.test(output)) {
-        throw new UnresolvedConflictError(
-          `cannot commit with leftover conflict markers: ${output}`,
+        const addedDiff = await backend.exec(
+          workspace,
+          [
+            "git",
+            ...GIT_NO_HOOKS,
+            "--literal-pathspecs",
+            "diff",
+            "--cached",
+            "-U0",
+            "--",
+            ...conflictedPaths,
+          ],
+          { forwardEnv: false },
         );
-      }
-      if (markerCheck.exitCode !== 2) {
+        if (addedDiff.exitCode !== 0) {
+          throw new Error(
+            `git diff --cached -U0 failed: ${addedDiff.stderr.trim() || addedDiff.stdout.trim()}`,
+          );
+        }
+        if (/^\+(?:<{7}|>{7}|\|{7})(?:\s|$)/m.test(addedDiff.stdout)) {
+          throw new UnresolvedConflictError(
+            `cannot commit with leftover conflict markers: ${output}`,
+          );
+        }
+      } else if (markerCheck.exitCode !== 2) {
         throw new Error(`git diff --cached --check failed: ${output}`);
       }
     }

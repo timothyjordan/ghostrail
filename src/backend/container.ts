@@ -96,8 +96,10 @@ export interface ContainerBackendOptions {
   onWarn?: (message: string) => void;
   /** Timeout for fast container provisioning steps (default 120s). */
   provisionTimeoutMs?: number;
-  /** Timeout for network-heavy provisioning steps like `docker run` and `git clone` (default 10m). */
+  /** Timeout for network-heavy and large-transfer steps like `docker run`, `git clone`, and repo/bundle `docker cp` (default 10m). */
   networkProvisionTimeoutMs?: number;
+  /** Optional docker CLI runner override for unit testing timeout wiring without a Docker daemon. */
+  dockerRunner?: (args: readonly string[], timeoutMs: number) => Promise<ExecResult>;
 }
 
 /**
@@ -117,6 +119,7 @@ export class ContainerBackend implements Backend {
   private readonly onWarn: (message: string) => void;
   private readonly provisionTimeoutMs: number;
   private readonly networkProvisionTimeoutMs: number;
+  private readonly runDocker: (args: readonly string[], timeoutMs: number) => Promise<ExecResult>;
   /** Trusted `origin` URL captured at provision time per workspace id. */
   private readonly originUrlByWorkspace = new Map<string, string>();
   /** Provisioned `HEAD` SHA per workspace id, used to build thin push bundles. */
@@ -131,6 +134,7 @@ export class ContainerBackend implements Backend {
     this.provisionTimeoutMs = options.provisionTimeoutMs ?? DEFAULT_PROVISION_TIMEOUT_MS;
     this.networkProvisionTimeoutMs =
       options.networkProvisionTimeoutMs ?? DEFAULT_NETWORK_PROVISION_TIMEOUT_MS;
+    this.runDocker = options.dockerRunner ?? docker;
   }
 
   /** The forwarded keys that are actually set, optionally intersected with an allowlist. */
@@ -289,17 +293,20 @@ export class ContainerBackend implements Backend {
 
       const thinBase = await resolveThinBundleBase(hostClone, spec.repoPath);
 
-      const run = await docker(dockerRunArgs(name, image), this.networkProvisionTimeoutMs);
+      const run = await this.runDocker(dockerRunArgs(name, image), this.networkProvisionTimeoutMs);
       if (run.exitCode !== 0) {
         // Best-effort cleanup in case docker created the container right before
         // timing out or failing to start.
-        await docker(dockerRmArgs(name), this.provisionTimeoutMs).catch(() => {});
+        await this.runDocker(dockerRmArgs(name), this.provisionTimeoutMs).catch(() => {});
         throw new Error(`docker run failed: ${run.stderr.trim()}`);
       }
 
-      const cp = await docker(dockerCpArgs(`${hostClone}/.`, name), this.provisionTimeoutMs);
+      const cp = await this.runDocker(
+        dockerCpArgs(`${hostClone}/.`, name),
+        this.networkProvisionTimeoutMs,
+      );
       if (cp.exitCode !== 0) {
-        await docker(dockerRmArgs(name), this.provisionTimeoutMs);
+        await this.runDocker(dockerRmArgs(name), this.provisionTimeoutMs);
         throw new Error(`docker cp failed: ${cp.stderr.trim()}`);
       }
 
@@ -314,12 +321,12 @@ export class ContainerBackend implements Backend {
       // default has no git at all; refusing to provision such an image would
       // break a backend that otherwise works. When git is absent nothing inside
       // the container can use it, so there is nothing to make safe.
-      const hasGit = await docker(
+      const hasGit = await this.runDocker(
         dockerExecArgs(name, ["sh", "-c", "command -v git >/dev/null 2>&1"], {}),
         this.provisionTimeoutMs,
       );
       if (hasGit.exitCode === 0) {
-        const safe = await docker(
+        const safe = await this.runDocker(
           dockerExecArgs(
             name,
             ["git", "config", "--system", "--add", "safe.directory", CONTAINER_WORKDIR],
@@ -328,7 +335,7 @@ export class ContainerBackend implements Backend {
           this.provisionTimeoutMs,
         );
         if (safe.exitCode !== 0) {
-          await docker(dockerRmArgs(name), this.provisionTimeoutMs);
+          await this.runDocker(dockerRmArgs(name), this.provisionTimeoutMs);
           throw new Error(
             `marking ${CONTAINER_WORKDIR} as a safe git directory failed: ${safe.stderr.trim()}`,
           );
@@ -344,12 +351,12 @@ export class ContainerBackend implements Backend {
           ["user.email", CONTAINER_GIT_IDENTITY.email],
         ];
         for (const [key, value] of identityConfig) {
-          const identity = await docker(
+          const identity = await this.runDocker(
             dockerExecArgs(name, ["git", "config", "--system", key, value], {}),
             this.provisionTimeoutMs,
           );
           if (identity.exitCode !== 0) {
-            await docker(dockerRmArgs(name), this.provisionTimeoutMs);
+            await this.runDocker(dockerRmArgs(name), this.provisionTimeoutMs);
             throw new Error(`setting the container's git ${key} failed: ${identity.stderr.trim()}`);
           }
         }
@@ -359,20 +366,20 @@ export class ContainerBackend implements Backend {
       // copied in; the agent then points HOME at the in-container path.
       let profilePath: string | undefined;
       if (spec.profileDir !== undefined) {
-        const mk = await docker(
+        const mk = await this.runDocker(
           dockerExecArgs(name, ["mkdir", "-p", CONTAINER_PROFILE_DIR], {}),
           this.provisionTimeoutMs,
         );
         if (mk.exitCode !== 0) {
-          await docker(dockerRmArgs(name), this.provisionTimeoutMs);
+          await this.runDocker(dockerRmArgs(name), this.provisionTimeoutMs);
           throw new Error(`profile mkdir failed: ${mk.stderr.trim()}`);
         }
-        const cpProfile = await docker(
+        const cpProfile = await this.runDocker(
           dockerCpArgs(`${spec.profileDir}/.`, name, CONTAINER_PROFILE_DIR),
           this.provisionTimeoutMs,
         );
         if (cpProfile.exitCode !== 0) {
-          await docker(dockerRmArgs(name), this.provisionTimeoutMs);
+          await this.runDocker(dockerRmArgs(name), this.provisionTimeoutMs);
           throw new Error(`profile copy failed: ${cpProfile.stderr.trim()}`);
         }
         profilePath = CONTAINER_PROFILE_DIR;
@@ -471,9 +478,9 @@ export class ContainerBackend implements Backend {
         if (full.exitCode !== 0) return full;
       }
 
-      const cpOut = await docker(
+      const cpOut = await this.runDocker(
         ["cp", `${workspace.ref}:${containerBundlePath}`, hostBundlePath],
-        this.provisionTimeoutMs,
+        this.networkProvisionTimeoutMs,
       );
       if (cpOut.exitCode !== 0) return cpOut;
 
@@ -497,6 +504,6 @@ export class ContainerBackend implements Backend {
     this.originUrlByWorkspace.delete(workspace.id);
     this.baseShaByWorkspace.delete(workspace.id);
     this.objectsDirByWorkspace.delete(workspace.id);
-    await docker(dockerRmArgs(workspace.ref), this.provisionTimeoutMs);
+    await this.runDocker(dockerRmArgs(workspace.ref), this.provisionTimeoutMs);
   }
 }

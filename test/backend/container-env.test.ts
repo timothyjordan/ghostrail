@@ -291,4 +291,55 @@ describe("ContainerBackend provisioning timeout and non-interactive git options 
       env: { GIT_TERMINAL_PROMPT: "0", [CLONE_TOKEN_ENV]: "ghp_tok" },
     });
   });
+
+  it("passes networkProvisionTimeoutMs to repo copy-in and bundle copy-out docker cp calls while keeping provisionTimeoutMs for small calls", async () => {
+    const source = await makeSourceRepo();
+    const calls: { args: readonly string[]; timeoutMs: number }[] = [];
+    const okResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false };
+    try {
+      const backend = new ContainerBackend({
+        provisionTimeoutMs: 11_000,
+        networkProvisionTimeoutMs: 77_000,
+        dockerRunner: async (args, timeoutMs) => {
+          calls.push({ args, timeoutMs });
+          // Return non-zero on bundle cp-out so pushBranch stops right after recording the cp call.
+          if (args[0] === "cp" && args[1]?.includes("ghostrail-push-")) {
+            return { ...okResult, exitCode: 1, stderr: "simulated stop" };
+          }
+          return okResult;
+        },
+      });
+      // Stub exec for pushBranch's `git bundle create` inside the fake container.
+      backend.exec = async () => okResult;
+
+      const workspace = await backend.provision({
+        repoPath: source,
+        baseBranch: "main",
+        branch: "fix/timeout-test",
+        image: "alpine:3",
+      });
+      await backend.pushBranch(workspace, { branch: "fix/timeout-test" });
+      await backend.teardown(workspace);
+
+      const runCall = calls.find((c) => c.args[0] === "run");
+      const repoCpIn = calls.find((c) => c.args[0] === "cp" && c.args[2]?.endsWith(":/work"));
+      const bundleCpOut = calls.find(
+        (c) => c.args[0] === "cp" && c.args[1]?.includes("ghostrail-push-"),
+      );
+      const execCalls = calls.filter((c) => c.args[0] === "exec");
+      const rmCall = calls.find((c) => c.args[0] === "rm");
+
+      expect(runCall?.timeoutMs).toBe(77_000);
+      expect(repoCpIn?.timeoutMs).toBe(77_000);
+      expect(bundleCpOut?.timeoutMs).toBe(77_000);
+      expect(execCalls.length).toBeGreaterThan(0);
+      for (const execCall of execCalls) {
+        expect(execCall.timeoutMs).toBe(11_000);
+      }
+      expect(rmCall?.timeoutMs).toBe(11_000);
+    } finally {
+      const { rm } = await import("node:fs/promises");
+      await rm(source, { recursive: true, force: true });
+    }
+  });
 });

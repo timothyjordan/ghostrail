@@ -402,6 +402,9 @@ describe("respondTick: resolve conflicts and merge", () => {
           timedOut: false,
         };
       }
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("-U0")) {
+        return { ...ok, stdout: "+<<<<<<< HEAD\n" };
+      }
       return ok;
     });
     const { deps: d, agent } = deps(host, backend, { status: "done", summary: "tried" });

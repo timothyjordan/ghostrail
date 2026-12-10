@@ -106,6 +106,9 @@ describe("commitAndPush error classification (AUD-021)", () => {
           timedOut: false,
         };
       }
+      if (cmd.includes("diff") && cmd.includes("-U0")) {
+        return { ...ok, stdout: "+<<<<<<< HEAD\n" };
+      }
       return ok;
     });
     await expect(commitAndPush(backend, workspace, "merge")).rejects.toThrow(
@@ -373,6 +376,25 @@ describe("commitAndPush real git integration", () => {
         UnresolvedConflictError,
       );
       expect((await git(work, ["rev-parse", "HEAD"])).stdout.trim()).toBe(headBefore);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("commits a previously conflicted README.md resolved to contain a Markdown ======= setext heading", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ghostrail-commit-resolved-setext-"));
+    try {
+      const { work, ws } = await initConflictedRepo(root, "README.md");
+      const headBefore = (await git(work, ["rev-parse", "HEAD"])).stdout.trim();
+      const backend = realBackend(work);
+
+      // Resolve the conflict cleanly with a legitimate Markdown setext heading (`=======`).
+      await writeFile(join(work, "README.md"), "Title\n=======\n\nResolved body\n", "utf8");
+
+      const committed = await commitAndPush(backend, ws, "merge: resolve README.md", ["README.md"]);
+      expect(committed).toBe(true);
+      const headAfter = (await git(work, ["rev-parse", "HEAD"])).stdout.trim();
+      expect(headAfter).not.toBe(headBefore);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
