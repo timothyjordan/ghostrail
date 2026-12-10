@@ -34,16 +34,18 @@ export function checkConfig(
   };
 }
 
-export type PromptField = "agent.prompt" | "respond.prompt" | "triage.prompt";
+export type PromptField = "agent.prompt" | "respond.prompt" | "triage.prompt" | "release.prompt";
 
 export interface PromptFact {
   field: PromptField;
   path: string;
   exists: boolean;
   committed: boolean;
+  /** True when prompts live in an external greenroom directory outside the repo. */
+  external?: boolean;
 }
 
-/** One check per configured prompt path: exists on disk, and is committed. */
+/** One check per configured prompt path: exists on disk, and is committed (unless external). */
 export function checkPrompt(fact: PromptFact): DoctorCheck {
   const id = `prompt:${fact.field}`;
   const label = `prompt (${fact.field})`;
@@ -55,6 +57,9 @@ export function checkPrompt(fact: PromptFact): DoctorCheck {
       detail: `${fact.path} does not exist`,
       fix: `create ${fact.path}`,
     };
+  }
+  if (fact.external) {
+    return { id, label, status: "pass", detail: `${fact.path} exists (external config)` };
   }
   if (!fact.committed) {
     return {
@@ -473,6 +478,36 @@ export interface IgnoredAuthorsFacts {
   unfilteredAuthors: readonly string[];
 }
 
+const KNOWN_BOT_LOGINS = new Set([
+  "github-actions",
+  "copilot-pull-request-reviewer",
+  "gemini-code-assist",
+  "dependabot",
+  "renovate",
+  "changeset-bot",
+  "codecov",
+  "sonarcloud",
+  "netlify",
+  "vercel",
+  "coderabbit",
+  "coderabbitai",
+  "roborev",
+  "greptile",
+  "sourcery",
+  "qodo",
+  "mergify",
+  "linear",
+]);
+
+/** Whether a GitHub login looks like an automated bot account rather than a human reviewer. */
+export function isBotLikeAuthor(author: string): boolean {
+  const normalized = author.trim().toLowerCase();
+  if (normalized.endsWith("[bot]") || normalized.endsWith("-bot") || normalized.endsWith("_bot")) {
+    return true;
+  }
+  return KNOWN_BOT_LOGINS.has(normalized);
+}
+
 /**
  * Whether the respond pass is filtering the bots that comment on its PRs.
  *
@@ -485,6 +520,16 @@ export function checkRespondIgnoreAuthors(facts: IgnoredAuthorsFacts): DoctorChe
   const id = "respond:ignore-authors";
   const label = "respond comment filter";
   if (facts.ignored.length > 0) {
+    const unfilteredBots = facts.unfilteredAuthors.filter(isBotLikeAuthor);
+    if (unfilteredBots.length > 0) {
+      return {
+        id,
+        label,
+        status: "warn",
+        detail: `open factory PRs carry comments from bot(s) ${unfilteredBots.join(", ")}, and respond would act on them`,
+        fix: `add any bot among them to [respond].ignore_authors, e.g. ignore_authors = ["${unfilteredBots[0]}"]`,
+      };
+    }
     return {
       id,
       label,

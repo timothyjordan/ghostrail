@@ -184,6 +184,74 @@ describe("cmdDoctor", () => {
     expect(code).toBe(1);
     expect(c.all()).toContain("fail");
   });
+
+  it("supports greenroom .ghostrail-config repos without failing prompt commit checks", async () => {
+    const targetRepo = await mktempEmpty();
+    const greenroomDir = await mktempEmpty();
+    try {
+      git(targetRepo, "init", "--quiet");
+      git(targetRepo, "config", "user.email", "test@example.com");
+      git(targetRepo, "config", "user.name", "Test");
+      git(targetRepo, "remote", "add", "origin", "https://github.com/example/greenroom.git");
+      await writeFile(join(targetRepo, ".ghostrail-config"), `${greenroomDir}\n`, "utf8");
+      await writeFile(
+        join(targetRepo, "package.json"),
+        JSON.stringify({ name: "g", scripts: { lint: "biome check ." } }),
+        "utf8",
+      );
+
+      await mkdir(join(greenroomDir, "prompts"), { recursive: true });
+      await writeFile(join(greenroomDir, "prompts", "agent.md"), "greenroom prompt", "utf8");
+      await writeFile(
+        join(greenroomDir, "ghostrail.toml"),
+        `
+[factory]
+name = "greenroom"
+[source]
+kind = "linear"
+team = "TJ"
+eligible = { state = "Todo", label = "x", unassigned = true }
+[agent]
+kind = "claude-code"
+prompt = "prompts/agent.md"
+[backend]
+kind = "local-worktree"
+[gate]
+commands = ["pnpm lint"]
+`,
+        "utf8",
+      );
+
+      const c = capture();
+      const probePrCommentAuthors = vi.fn(async () => []);
+      const code = await cmdDoctor(
+        ["--repo", targetRepo, "--json"],
+        c.streams,
+        {
+          GHOSTRAIL_HOME: home,
+          ANTHROPIC_API_KEY: "sk-real",
+          LINEAR_API_KEY: "lin_real",
+          GH_TOKEN: "ghp_real",
+        },
+        { ...okDeps(), probePrCommentAuthors },
+      );
+
+      expect(code).toBe(0);
+      const parsed = JSON.parse(c.out.join("")) as {
+        ok: boolean;
+        checks: { id: string; status: string; detail: string }[];
+      };
+      expect(parsed.ok).toBe(true);
+      const promptCheck = parsed.checks.find((check) => check.id === "prompt:agent.prompt");
+      expect(promptCheck?.status).toBe("pass");
+      expect(probePrCommentAuthors).toHaveBeenCalledWith(
+        expect.objectContaining({ repoSlug: "example/greenroom" }),
+      );
+    } finally {
+      await rm(targetRepo, { recursive: true, force: true });
+      await rm(greenroomDir, { recursive: true, force: true });
+    }
+  });
 });
 
 async function mktempEmpty(): Promise<string> {

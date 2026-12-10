@@ -164,10 +164,10 @@ export function repoGhRunner(repoPath: string): GhRunner {
  * case `gh` falls back to inferring the repo from the local checkout.
  */
 export async function resolveRepoSlug(
-  config: GhostrailConfig,
+  config: GhostrailConfig | undefined,
   repoPath: string,
 ): Promise<string | undefined> {
-  const source = config.factory.source;
+  const source = config?.factory.source;
   if (source !== undefined) {
     const fromSource = parseRepoSlug(source);
     if (fromSource !== undefined) return fromSource;

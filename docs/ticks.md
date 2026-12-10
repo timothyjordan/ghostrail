@@ -96,7 +96,7 @@ early is that the cap bounds what is **started**, not what **finishes** — see
 | `budget_usd_per_item` | hard per-item agent spend, and the assumed charge for a run that reports no cost | `3` |
 | `max_cost_usd_per_run` | total spend for the whole tick, shared by every worker | `5` |
 | `timeout` | per-item wall clock | `30m` |
-| `claim_ttl` | lock TTL and claim expiry | `2h` |
+| `claim_ttl` | local `FileLock` TTL (does not expire Linear tracker claims automatically) | `2h` |
 | `[source].eligible` | what qualifies as work at all | n/a |
 
 Both budget keys also accept the string `"unlimited"` instead of a number,
