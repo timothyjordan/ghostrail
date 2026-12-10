@@ -2,6 +2,7 @@ export {
   type BoardOptions,
   createBoardServer,
   isLoopback,
+  isLoopbackHost,
   normalizeToken,
   parseRoute,
   type PrStatusReader,
