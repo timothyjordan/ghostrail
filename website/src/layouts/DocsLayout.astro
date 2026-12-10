@@ -52,7 +52,7 @@ const canonicalPath = doc.slug ? `/docs/${doc.slug}` : "/docs";
       </div>
     </aside>
 
-    <article class="docs-article prose">
+    <article class="docs-article prose" data-doc-slug={doc.slug || "index"}>
       <Fragment set:html={doc.html} />
     </article>
 

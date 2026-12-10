@@ -50,5 +50,9 @@ const canonicalUrl = new URL(canonicalPath, "https://ghostrail.dev").toString();
   <body>
     <a href="#main-content" class="skip-link">Skip to content</a>
     <slot />
+    <script>
+      import { initWebTelemetry } from "../lib/telemetry";
+      initWebTelemetry();
+    </script>
   </body>
 </html>
