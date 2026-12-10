@@ -205,7 +205,7 @@ describe("sanitizeEvent", () => {
         properties: {
           agent_kind: "claude-code",
           backend_kind: "local-worktree",
-          source_kind: "github",
+          source_kind: "github-issues",
           has_reporig: true,
           has_ci: false,
           has_pr_review: true,

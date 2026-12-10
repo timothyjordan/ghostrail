@@ -1,11 +1,12 @@
+import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import type { TelemetryProjectConfig } from "../config/schema.js";
+import { GA4_MEASUREMENT_ID, GA4_MP_API_SECRET } from "../generated/telemetry-config.js";
 import {
-  DEFAULT_POSTHOG_HOST,
-  DEFAULT_POSTHOG_KEY,
+  DEFAULT_GA4_ENDPOINT,
   type FetchLike,
+  Ga4TelemetryClient,
   NoopTelemetryClient,
-  PostHogTelemetryClient,
   type TelemetryClient,
 } from "./client.js";
 import {
@@ -32,7 +33,6 @@ export interface TelemetrySessionOptions {
   projectConfig?: TelemetryProjectConfig;
   fetchImpl?: FetchLike;
   home?: string;
-  now?: () => Date;
 }
 
 export interface TelemetrySession {
@@ -41,9 +41,19 @@ export interface TelemetrySession {
   state?: TelemetryState;
 }
 
+/** Generate a random 16-hex-character GA4 session ID for a single CLI invocation. */
+export function newSessionId(): string {
+  return randomBytes(8).toString("hex");
+}
+
+function isTruthyDebugFlag(value: string | undefined): boolean {
+  const norm = (value ?? "").trim().toLowerCase();
+  return norm === "1" || norm === "true";
+}
+
 /**
  * Resolve telemetry opt-out state, print the one-time notice if eligible, and
- * return either a PostHogTelemetryClient or a NoopTelemetryClient.
+ * return either a Ga4TelemetryClient or a NoopTelemetryClient.
  */
 export async function createTelemetrySession(
   options: TelemetrySessionOptions,
@@ -53,6 +63,16 @@ export async function createTelemetrySession(
   const decision = resolveTelemetryEnabled(options.env, existingState, options.projectConfig);
 
   if (!decision.enabled) {
+    return { client: new NoopTelemetryClient(), decision };
+  }
+
+  const measurementId = (
+    options.env.GHOSTRAIL_GA4_MEASUREMENT_ID ??
+    GA4_MEASUREMENT_ID ??
+    ""
+  ).trim();
+  const apiSecret = (options.env.GHOSTRAIL_GA4_API_SECRET ?? GA4_MP_API_SECRET ?? "").trim();
+  if (measurementId.length === 0 || apiSecret.length === 0) {
     return { client: new NoopTelemetryClient(), decision };
   }
 
@@ -67,21 +87,20 @@ export async function createTelemetrySession(
     }
   }
 
-  const host = options.env.GHOSTRAIL_POSTHOG_HOST ?? DEFAULT_POSTHOG_HOST;
-  const apiKey = options.env.GHOSTRAIL_POSTHOG_KEY ?? DEFAULT_POSTHOG_KEY;
+  const endpoint = options.env.GHOSTRAIL_GA4_ENDPOINT ?? DEFAULT_GA4_ENDPOINT;
+  const debug = isTruthyDebugFlag(options.env.GHOSTRAIL_GA4_DEBUG);
   const baseProperties = collectBaseProperties(options.cliVersion, options.isTty);
 
-  const client =
-    apiKey.trim().length > 0
-      ? new PostHogTelemetryClient({
-          apiKey,
-          distinctId: state.anonymousId,
-          baseProperties,
-          host,
-          ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
-          ...(options.now === undefined ? {} : { now: options.now }),
-        })
-      : new NoopTelemetryClient();
+  const client = new Ga4TelemetryClient({
+    measurementId,
+    apiSecret,
+    clientId: state.anonymousId,
+    sessionId: newSessionId(),
+    baseProperties,
+    endpoint,
+    debug,
+    ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
+  });
 
   return { client, decision, state };
 }

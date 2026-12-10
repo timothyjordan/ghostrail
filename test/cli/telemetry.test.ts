@@ -60,7 +60,11 @@ describe("ghostrail telemetry command", () => {
     // Disable telemetry via top-level CLI; should make zero calls and show no notice
     const disableCap = captureStreams();
     const disableCode = await run(["telemetry", "disable"], disableCap.streams, {
-      env: { ...env, GHOSTRAIL_POSTHOG_KEY: "phc_test_key" },
+      env: {
+        ...env,
+        GHOSTRAIL_GA4_MEASUREMENT_ID: "G-TEST123456",
+        GHOSTRAIL_GA4_API_SECRET: "secret-123",
+      },
       cwd: repo,
       isTty: true,
       fetchImpl: fetchSpy,
@@ -121,7 +125,11 @@ describe("ghostrail telemetry command", () => {
     const cap = captureStreams();
 
     const code = await run(["telemetry", "status", "--json"], cap.streams, {
-      env: { GHOSTRAIL_HOME: home, GHOSTRAIL_POSTHOG_KEY: "phc_test_key" },
+      env: {
+        GHOSTRAIL_HOME: home,
+        GHOSTRAIL_GA4_MEASUREMENT_ID: "G-TEST123456",
+        GHOSTRAIL_GA4_API_SECRET: "secret-123",
+      },
       cwd: repo,
       isTty: true,
       fetchImpl: fetchSpy,
@@ -132,9 +140,9 @@ describe("ghostrail telemetry command", () => {
     expect(cap.stderr()).toContain("Ghostrail collects anonymous usage metrics");
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const body = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body));
-    expect(body.event).toBe("cli_command_completed");
-    expect(body.properties.command).toBe("telemetry");
-    expect(body.properties.$ip).toBeNull();
+    expect(body.events[0]?.name).toBe("cli_command_completed");
+    expect(body.events[0]?.params?.command).toBe("telemetry");
+    expect(body.events[0]?.params?.app_name).toBe("cli");
   });
 
   it("makes zero network calls when disabled via env or project config", async () => {
@@ -147,7 +155,8 @@ describe("ghostrail telemetry command", () => {
       env: {
         GHOSTRAIL_HOME: home,
         GHOSTRAIL_TELEMETRY: "0",
-        GHOSTRAIL_POSTHOG_KEY: "phc_test_key",
+        GHOSTRAIL_GA4_MEASUREMENT_ID: "G-TEST123456",
+        GHOSTRAIL_GA4_API_SECRET: "secret-123",
       },
       cwd: repo,
       isTty: true,
@@ -163,7 +172,11 @@ describe("ghostrail telemetry command", () => {
     );
     const cap2 = captureStreams();
     const code2 = await run(["version"], cap2.streams, {
-      env: { GHOSTRAIL_HOME: home, GHOSTRAIL_POSTHOG_KEY: "phc_test_key" },
+      env: {
+        GHOSTRAIL_HOME: home,
+        GHOSTRAIL_GA4_MEASUREMENT_ID: "G-TEST123456",
+        GHOSTRAIL_GA4_API_SECRET: "secret-123",
+      },
       cwd: repo,
       isTty: true,
       fetchImpl: fetchSpy,
