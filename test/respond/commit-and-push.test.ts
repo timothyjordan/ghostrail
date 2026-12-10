@@ -10,13 +10,14 @@ import { GlobalStore } from "../../src/global/store.js";
 import type { AgentContext, AgentOutcome } from "../../src/loop/index.js";
 import type { GitHost, OpenPr, PrComment } from "../../src/publish/index.js";
 import {
+  MemoryGreenGateStore,
   MemoryWatermarkStore,
   type RespondConfig,
   type RespondDeps,
   commitAndPush,
   respondTick,
 } from "../../src/respond/index.js";
-import { UnresolvedConflictError } from "../../src/respond/shared.js";
+import { GitCommitError, UnresolvedConflictError } from "../../src/respond/shared.js";
 import type { RunEvent } from "../../src/store/index.js";
 
 const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false };
@@ -138,8 +139,109 @@ describe("commitAndPush error classification (AUD-021)", () => {
       return ok;
     });
     await expect(commitAndPush(backend, workspace, "fix: something")).rejects.toThrow(
-      /git commit failed: Author identity unknown/,
+      GitCommitError,
     );
+  });
+
+  it("advances watermark on GitCommitError in routeRespond so a second tick does not re-run the agent", async () => {
+    const pr: OpenPr = { number: 12, url: "http://x/12", headBranch: "fix/commit-err" };
+    const posted: { prNumber: number; body: string }[] = [];
+    const host: GitHost = {
+      openPr: vi.fn(async () => ({ number: 0, url: "" })),
+      listOpenPrs: vi.fn(async () => [pr]),
+      findOpenPrByBranch: vi.fn(async () => undefined),
+      listComments: vi.fn(async () => [
+        { author: "alice", body: "please tweak", createdAt: "2026-02-01T00:00:00Z" },
+      ]),
+      postComment: vi.fn(async (prNumber: number, body: string) => {
+        posted.push({ prNumber, body });
+      }),
+      getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
+      mergePr: vi.fn(async () => {}),
+    };
+    const { backend } = makeBackend((cmd) => {
+      if (cmd.includes("diff") && cmd.includes("--cached") && cmd.includes("--quiet")) {
+        return fail();
+      }
+      if (cmd.includes("commit")) return fail("Author identity unknown");
+      return ok;
+    });
+    const agentRun = vi.fn(async () => ({ status: "done" as const, summary: "fixed" }));
+    const watermarks = new MemoryWatermarkStore();
+    const deps: RespondDeps = {
+      repoPath: "/repo",
+      host,
+      backend,
+      agent: { run: agentRun },
+      watermarks,
+      baseBranch: "main",
+    };
+
+    const first = await respondTick(deps, respondConfig);
+    expect(first[0]?.state).toBe("failed");
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body).toContain("Author identity unknown");
+    expect(await watermarks.get(pr.number)).toBe("2026-02-01T00:00:00Z");
+
+    const second = await respondTick(deps, respondConfig);
+    expect(second[0]?.state).toBe("noop");
+    expect(agentRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("increments green-gate fixAttempts on GitCommitError so maxFixAttempts escalation can fire", async () => {
+    const pr: OpenPr = { number: 13, url: "http://x/13", headBranch: "fix/gg-commit-err" };
+    const host: GitHost = {
+      openPr: vi.fn(async () => ({ number: 0, url: "" })),
+      listOpenPrs: vi.fn(async () => [pr]),
+      findOpenPrByBranch: vi.fn(async () => undefined),
+      listComments: vi.fn(async () => []),
+      postComment: vi.fn(async () => {}),
+      getPrStatus: vi.fn(async () => ({
+        state: "open" as const,
+        url: pr.url,
+        checks: [{ name: "unit", status: "completed", conclusion: "failure" }],
+      })),
+      mergePr: vi.fn(async () => {}),
+    };
+    const { backend } = makeBackend((cmd) => {
+      if (cmd.includes("diff") && cmd.includes("--cached") && cmd.includes("--quiet")) {
+        return fail();
+      }
+      if (cmd.includes("commit")) return fail("commit hook error");
+      return ok;
+    });
+    const greenGateStore = new MemoryGreenGateStore();
+    const agentRun = vi.fn(async () => ({ status: "done" as const, summary: "attempted fix" }));
+    const deps: RespondDeps = {
+      repoPath: "/repo",
+      host,
+      backend,
+      agent: { run: agentRun },
+      watermarks: new MemoryWatermarkStore(),
+      greenGateStore,
+      baseBranch: "main",
+      now: () => "2026-02-01T00:10:00Z",
+    };
+    const ggConfig: RespondConfig = {
+      ...respondConfig,
+      review: {
+        waitForCi: true,
+        reviewers: [],
+        maxFixAttempts: 1,
+        openAsDraftUntilGreen: false,
+        settleWindowMs: 0,
+      },
+    };
+
+    const first = await respondTick(deps, ggConfig);
+    expect(first[0]?.state).toBe("failed");
+    expect((await greenGateStore.get(pr.number))?.fixAttempts).toBe(1);
+
+    // Second tick escalates because fixAttempts reached maxFixAttempts=1, without running agent again.
+    const second = await respondTick(deps, ggConfig);
+    expect(second[0]?.state).toBe("failed");
+    expect(second[0]?.summary).toContain("escalated");
+    expect(agentRun).toHaveBeenCalledTimes(1);
   });
 });
 

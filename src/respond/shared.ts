@@ -110,6 +110,14 @@ export class UnresolvedConflictError extends Error {
   }
 }
 
+/** Thrown by `commitAndPush` when `git commit` exits non-zero (distinct from transient push errors). */
+export class GitCommitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GitCommitError";
+  }
+}
+
 /**
  * Commit (with `message`) and push the workspace's changes to its branch.
  * Returns false only when nothing is staged and no merge is in progress.
@@ -208,7 +216,7 @@ export async function commitAndPush(
     forwardEnv: false,
   });
   if (commit.exitCode !== 0) {
-    throw new Error(`git commit failed: ${commit.stderr.trim() || commit.stdout.trim()}`);
+    throw new GitCommitError(`git commit failed: ${commit.stderr.trim() || commit.stdout.trim()}`);
   }
   const push =
     backend.pushBranch !== undefined

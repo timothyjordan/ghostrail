@@ -297,7 +297,7 @@ export class ContainerBackend implements Backend {
 
       const cp = await docker(dockerCpArgs(`${hostClone}/.`, name), this.provisionTimeoutMs);
       if (cp.exitCode !== 0) {
-        await docker(dockerRmArgs(name));
+        await docker(dockerRmArgs(name), this.provisionTimeoutMs);
         throw new Error(`docker cp failed: ${cp.stderr.trim()}`);
       }
 
@@ -314,6 +314,7 @@ export class ContainerBackend implements Backend {
       // the container can use it, so there is nothing to make safe.
       const hasGit = await docker(
         dockerExecArgs(name, ["sh", "-c", "command -v git >/dev/null 2>&1"], {}),
+        this.provisionTimeoutMs,
       );
       if (hasGit.exitCode === 0) {
         const safe = await docker(
@@ -322,9 +323,10 @@ export class ContainerBackend implements Backend {
             ["git", "config", "--system", "--add", "safe.directory", CONTAINER_WORKDIR],
             {},
           ),
+          this.provisionTimeoutMs,
         );
         if (safe.exitCode !== 0) {
-          await docker(dockerRmArgs(name));
+          await docker(dockerRmArgs(name), this.provisionTimeoutMs);
           throw new Error(
             `marking ${CONTAINER_WORKDIR} as a safe git directory failed: ${safe.stderr.trim()}`,
           );
@@ -342,9 +344,10 @@ export class ContainerBackend implements Backend {
         for (const [key, value] of identityConfig) {
           const identity = await docker(
             dockerExecArgs(name, ["git", "config", "--system", key, value], {}),
+            this.provisionTimeoutMs,
           );
           if (identity.exitCode !== 0) {
-            await docker(dockerRmArgs(name));
+            await docker(dockerRmArgs(name), this.provisionTimeoutMs);
             throw new Error(`setting the container's git ${key} failed: ${identity.stderr.trim()}`);
           }
         }
@@ -354,16 +357,20 @@ export class ContainerBackend implements Backend {
       // copied in; the agent then points HOME at the in-container path.
       let profilePath: string | undefined;
       if (spec.profileDir !== undefined) {
-        const mk = await docker(dockerExecArgs(name, ["mkdir", "-p", CONTAINER_PROFILE_DIR], {}));
+        const mk = await docker(
+          dockerExecArgs(name, ["mkdir", "-p", CONTAINER_PROFILE_DIR], {}),
+          this.provisionTimeoutMs,
+        );
         if (mk.exitCode !== 0) {
-          await docker(dockerRmArgs(name));
+          await docker(dockerRmArgs(name), this.provisionTimeoutMs);
           throw new Error(`profile mkdir failed: ${mk.stderr.trim()}`);
         }
         const cpProfile = await docker(
           dockerCpArgs(`${spec.profileDir}/.`, name, CONTAINER_PROFILE_DIR),
+          this.provisionTimeoutMs,
         );
         if (cpProfile.exitCode !== 0) {
-          await docker(dockerRmArgs(name));
+          await docker(dockerRmArgs(name), this.provisionTimeoutMs);
           throw new Error(`profile copy failed: ${cpProfile.stderr.trim()}`);
         }
         profilePath = CONTAINER_PROFILE_DIR;
@@ -462,7 +469,10 @@ export class ContainerBackend implements Backend {
         if (full.exitCode !== 0) return full;
       }
 
-      const cpOut = await docker(["cp", `${workspace.ref}:${containerBundlePath}`, hostBundlePath]);
+      const cpOut = await docker(
+        ["cp", `${workspace.ref}:${containerBundlePath}`, hostBundlePath],
+        this.provisionTimeoutMs,
+      );
       if (cpOut.exitCode !== 0) return cpOut;
 
       return await pushFromBundle({
@@ -485,6 +495,6 @@ export class ContainerBackend implements Backend {
     this.originUrlByWorkspace.delete(workspace.id);
     this.baseShaByWorkspace.delete(workspace.id);
     this.objectsDirByWorkspace.delete(workspace.id);
-    await docker(dockerRmArgs(workspace.ref));
+    await docker(dockerRmArgs(workspace.ref), this.provisionTimeoutMs);
   }
 }

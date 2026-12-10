@@ -32,6 +32,7 @@ import { findExistingRunId } from "./run-id.js";
 import { isMergeCommand, latestTimestamp, selectNewComments } from "./select.js";
 import {
   FEEDBACK_PATH,
+  GitCommitError,
   type RespondConfig,
   type RespondDeps,
   type RespondResult,
@@ -43,6 +44,7 @@ import {
 
 export {
   FEEDBACK_PATH,
+  GitCommitError,
   UnresolvedConflictError,
   commitAndPush,
   markedComment,
@@ -851,11 +853,25 @@ async function runGreenGateForPr(
         }
       }
 
-      const committed = await commitAndPush(
-        deps.backend,
-        workspace,
-        "respond: fix CI and automated review findings",
-      );
+      let committed: boolean;
+      try {
+        committed = await commitAndPush(
+          deps.backend,
+          workspace,
+          "respond: fix CI and automated review findings",
+        );
+      } catch (error) {
+        if (error instanceof GitCommitError || error instanceof UnresolvedConflictError) {
+          const message = redact(error.message, deps.secrets);
+          await deps.greenGateStore?.set(pr.number, {
+            ...currentState,
+            fixAttempts: nextAttempts,
+          });
+          logger.warn(`respond #${pr.number}: green-gate fix could not commit: ${message}`);
+          return { prNumber: pr.number, state: "failed", summary: message };
+        }
+        throw error;
+      }
       await deps.greenGateStore?.set(pr.number, {
         fixAttempts: nextAttempts,
         lastPushAt: (deps.now ?? (() => new Date().toISOString()))(),
@@ -950,11 +966,25 @@ async function routeRespond(
           return { prNumber: pr.number, state: "failed", summary };
         }
       }
-      const committed = await commitAndPush(
-        deps.backend,
-        workspace,
-        "respond: address review feedback",
-      );
+      let committed: boolean;
+      try {
+        committed = await commitAndPush(
+          deps.backend,
+          workspace,
+          "respond: address review feedback",
+        );
+      } catch (error) {
+        if (error instanceof GitCommitError || error instanceof UnresolvedConflictError) {
+          const message = redact(error.message, deps.secrets);
+          await deps.host.postComment(
+            pr.number,
+            markedComment(`The factory hit an error addressing the latest feedback: ${message}`),
+          );
+          logger.warn(`respond #${pr.number}: ${message}`);
+          return { prNumber: pr.number, state: "failed", summary: message };
+        }
+        throw error;
+      }
       if (!committed) {
         await deps.host.postComment(
           pr.number,
