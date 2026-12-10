@@ -44,11 +44,23 @@ const optOutKey = GA_OPT_OUT_STORAGE_KEY;
         } catch (_) {
           // Ignore restricted navigator access.
         }
-        try {
-          if (window.localStorage && window.localStorage.getItem(optOutKey) === "1") return;
-        } catch (_) {
-          // Ignore restricted localStorage access.
+        function isLocalOptedOut() {
+          try {
+            if (window.localStorage && window.localStorage.getItem(optOutKey) === "1") {
+              return true;
+            }
+          } catch (_) {
+            // Ignore restricted localStorage access.
+          }
+          return window["ga-disable-" + measurementId] === true;
         }
+
+        if (isLocalOptedOut()) return;
+
+        window.addEventListener("ghostrail:ga-opt-out-changed", function (event) {
+          var optedOut = Boolean(event && event.detail && event.detail.optedOut);
+          window["ga-disable-" + measurementId] = optedOut;
+        });
 
         var script = document.createElement("script");
         script.async = true;
@@ -80,6 +92,7 @@ const optOutKey = GA_OPT_OUT_STORAGE_KEY;
         }
 
         document.addEventListener("click", function (event) {
+          if (isLocalOptedOut()) return;
           var target = event.target;
           if (!target || typeof target.closest !== "function") return;
 
@@ -101,6 +114,7 @@ const optOutKey = GA_OPT_OUT_STORAGE_KEY;
         });
 
         document.addEventListener("copy", function (event) {
+          if (isLocalOptedOut()) return;
           var selection = window.getSelection ? window.getSelection() : null;
           var anchor = selection ? selection.anchorNode : null;
           var el =

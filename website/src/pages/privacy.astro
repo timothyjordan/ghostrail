@@ -144,12 +144,29 @@ const optOutKey = GA_OPT_OUT_STORAGE_KEY;
         : "Website analytics on <code>ghostrail.dev</code>: <strong>enabled</strong> (unless Do Not Track or Global Privacy Control is set).";
     }
 
+    function notifyOptOut(optedOut) {
+      try {
+        window.dispatchEvent(
+          new CustomEvent("ghostrail:ga-opt-out-changed", { detail: { optedOut: optedOut } }),
+        );
+      } catch (_) {
+        // Ignore environments without CustomEvent support.
+      }
+    }
+
     render(readOptOut());
 
     button.addEventListener("click", function () {
       var next = !readOptOut();
       if (writeOptOut(next)) {
+        notifyOptOut(next);
         render(next);
+      } else {
+        notifyOptOut(true);
+        statusEl.innerHTML =
+          "Browser storage is unavailable on this page, so your preference could not be saved. " +
+          "Analytics is disabled for this page view; to opt out persistently, enable " +
+          "<strong>Do Not Track</strong>, <strong>Global Privacy Control</strong>, or install Google's opt-out browser add-on.";
       }
     });
   })();

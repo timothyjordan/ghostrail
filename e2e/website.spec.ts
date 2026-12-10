@@ -312,7 +312,7 @@ test("GA4 website analytics honors DNT, GPC, /privacy opt-out toggle, and restri
     await context.close();
   }
 
-  // 2. /privacy toggle persists opt-out in localStorage and suppresses subsequent page loads
+  // 2. /privacy toggle persists opt-out, immediately stops same-page events, and suppresses subsequent loads
   {
     const context = await browser.newContext();
     const page = await context.newPage();
@@ -325,13 +325,34 @@ test("GA4 website analytics honors DNT, GPC, /privacy opt-out toggle, and restri
     await expect(toggle).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator("#ga-opt-out-status")).toContainText("opted out");
 
+    // Same-page events stop immediately and GA disable flag is set
+    const gaDisabled = await page.evaluate(
+      (id) => (globalThis as unknown as Record<string, unknown>)[`ga-disable-${id}`],
+      TEST_GA4_ID,
+    );
+    expect(gaDisabled).toBe(true);
+
+    const beforeLayerLen = await page.evaluate(
+      () => ((globalThis as unknown as { dataLayer?: unknown[] }).dataLayer ?? []).length,
+    );
+    await page.locator('[data-telemetry-cta="footer-github"]').evaluate((el) => {
+      el.addEventListener("click", (ev: { preventDefault(): void }) => ev.preventDefault(), {
+        once: true,
+      });
+    });
+    await page.locator('[data-telemetry-cta="footer-github"]').click();
+    const afterLayerLen = await page.evaluate(
+      () => ((globalThis as unknown as { dataLayer?: unknown[] }).dataLayer ?? []).length,
+    );
+    expect(afterLayerLen).toBe(beforeLayerLen);
+
     requests.length = 0;
     await page.goto(`${baseUrl}/`);
     expect(requests).toEqual([]);
     await context.close();
   }
 
-  // 3. Restricted localStorage throwing SecurityError never triggers page errors
+  // 3. Restricted localStorage throwing SecurityError surfaces fallback guidance with zero page errors
   {
     const context = await browser.newContext();
     const page = await context.newPage();
@@ -348,6 +369,7 @@ test("GA4 website analytics honors DNT, GPC, /privacy opt-out toggle, and restri
     await stubGoogleAnalytics(page);
     await page.goto(`${baseUrl}/privacy/`);
     await page.locator("#ga-opt-out-toggle").click();
+    await expect(page.locator("#ga-opt-out-status")).toContainText("Do Not Track");
     await page.goto(`${baseUrl}/`);
     expect(errors).toEqual([]);
     await context.close();

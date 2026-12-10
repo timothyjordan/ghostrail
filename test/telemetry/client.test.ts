@@ -243,31 +243,61 @@ describe("createTelemetrySession", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("returns NoopTelemetryClient and stays inert when explicit empty GA4 env override disables credentials", async () => {
-    const dir = await makeTempDir();
-    const fetchSpy = vi.fn<FetchLike>(async () => ({ ok: true, status: 204 }));
-    const errChunks: string[] = [];
+  it("returns NoopTelemetryClient and stays inert when explicit empty or whitespace GA4 env overrides non-empty baked credentials", async () => {
+    vi.resetModules();
+    vi.doMock("../../src/generated/telemetry-config.js", () => ({
+      GA4_MEASUREMENT_ID: "G-BAKED1234",
+      GA4_MP_API_SECRET: "baked-secret",
+    }));
+    const {
+      createTelemetrySession: createMockedSession,
+      NoopTelemetryClient: MockedNoop,
+      Ga4TelemetryClient: MockedGa4,
+    } = await import("../../src/telemetry/index.js");
 
-    const session = await createTelemetrySession({
-      env: {
-        GHOSTRAIL_HOME: dir,
-        GHOSTRAIL_GA4_MEASUREMENT_ID: "",
-        GHOSTRAIL_GA4_API_SECRET: "",
-      },
-      cliVersion: "0.24.0",
-      isTty: true,
-      writeErr: (t) => errChunks.push(t),
-      fetchImpl: fetchSpy,
-    });
+    try {
+      const dir = await makeTempDir();
+      const fetchSpy = vi.fn<FetchLike>(async () => ({ ok: true, status: 204 }));
 
-    expect(session.client).toBeInstanceOf(NoopTelemetryClient);
-    expect(errChunks).toEqual([]);
-    session.client.track({
-      event: "cli_command_completed",
-      properties: { command: "status", exit_code_bucket: "0", duration_ms_bucket: "<1s" },
-    });
-    await session.client.flush();
-    expect(fetchSpy).not.toHaveBeenCalled();
+      // Unset env overrides use baked credentials
+      const bakedSession = await createMockedSession({
+        env: { GHOSTRAIL_HOME: dir },
+        cliVersion: "0.24.0",
+        isTty: false,
+        writeErr: () => {},
+        fetchImpl: fetchSpy,
+      });
+      expect(bakedSession.client).toBeInstanceOf(MockedGa4);
+
+      // Overriding only measurement ID or only API secret with "" or whitespace disables sending
+      const disableCases: Array<Record<string, string>> = [
+        { GHOSTRAIL_GA4_MEASUREMENT_ID: "" },
+        { GHOSTRAIL_GA4_API_SECRET: "" },
+        { GHOSTRAIL_GA4_MEASUREMENT_ID: "   " },
+        { GHOSTRAIL_GA4_API_SECRET: "   " },
+      ];
+      for (const overrides of disableCases) {
+        const errChunks: string[] = [];
+        const session = await createMockedSession({
+          env: { GHOSTRAIL_HOME: dir, ...overrides },
+          cliVersion: "0.24.0",
+          isTty: true,
+          writeErr: (t) => errChunks.push(t),
+          fetchImpl: fetchSpy,
+        });
+        expect(session.client).toBeInstanceOf(MockedNoop);
+        expect(errChunks).toEqual([]);
+        session.client.track({
+          event: "cli_command_completed",
+          properties: { command: "status", exit_code_bucket: "0", duration_ms_bucket: "<1s" },
+        });
+        await session.client.flush();
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock("../../src/generated/telemetry-config.js");
+      vi.resetModules();
+    }
   });
 
   it("prints first-run notice once on interactive enabled run and posts GA4 events with 16-hex session_id", async () => {
