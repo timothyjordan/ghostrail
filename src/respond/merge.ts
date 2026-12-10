@@ -10,6 +10,7 @@ import { findExistingRunId } from "./run-id.js";
 import { latestTimestamp } from "./select.js";
 import {
   FEEDBACK_PATH,
+  GitCommitError,
   type RespondConfig,
   type RespondDeps,
   type RespondResult,
@@ -299,7 +300,7 @@ async function runMerge(
         `merge: resolve conflicts with ${deps.baseBranch}`,
       );
     } catch (error) {
-      if (error instanceof UnresolvedConflictError) {
+      if (error instanceof UnresolvedConflictError || error instanceof GitCommitError) {
         const detail = redact(error.message, deps.secrets);
         const body = `Could not resolve the conflicts with \`${deps.baseBranch}\`: ${detail}`;
         await deps.host.postComment(pr.number, markedComment(body));

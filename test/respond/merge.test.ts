@@ -422,6 +422,44 @@ describe("respondTick: resolve conflicts and merge", () => {
     expect(agent.run).toHaveBeenCalledTimes(1);
   });
 
+  it("posts a marked comment and advances the watermark on GitCommitError so the next tick does not re-run the agent", async () => {
+    const mergeComment = trigger();
+    const { host, posted, merged } = fakeHost([mergeComment], [PR]);
+    let unmergedChecks = 0;
+    const { backend } = fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
+        unmergedChecks++;
+        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\n" } : ok;
+      }
+      if (
+        cmd[0] === "git" &&
+        cmd[1] === "diff" &&
+        cmd.includes("--cached") &&
+        cmd.includes("--quiet")
+      ) {
+        return { ...ok, exitCode: 1 };
+      }
+      if (cmd[0] === "git" && cmd[1] === "commit") return fail("", "Author identity unknown");
+      return ok;
+    });
+    const { deps: d, agent } = deps(host, backend, { status: "done", summary: "resolved" });
+
+    const first = await respondTick(d, config);
+
+    expect(first[0]?.state).toBe("failed");
+    expect(merged).toEqual([]);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body).toContain("Could not resolve the conflicts with `main`");
+    expect(posted[0]?.body).toContain("Author identity unknown");
+    expect(posted[0]?.body).toContain(GHOSTRAIL_MARKER);
+    expect(await d.watermarks.get(PR.number)).toBe(mergeComment.createdAt);
+
+    const second = await respondTick(d, config);
+    expect(second[0]?.state).toBe("noop");
+    expect(agent.run).toHaveBeenCalledTimes(1);
+  });
+
   it("fails without posting a comment when the merge fails for a reason other than a conflict", async () => {
     const { host, posted, merged } = fakeHost([trigger()], [PR]);
     // `git merge` fails, but no unmerged paths afterward: not a real conflict.
