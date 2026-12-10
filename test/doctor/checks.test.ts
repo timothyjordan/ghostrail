@@ -454,6 +454,18 @@ describe("checkRespondIgnoreAuthors", () => {
     expect(check.fix).toBeUndefined();
   });
 
+  it("warns on GitHub App bot logins returned without a [bot] suffix such as github-actions", () => {
+    const check = checkRespondIgnoreAuthors({
+      ignored: ["linear"],
+      sourceHasKnownBot: true,
+      unfilteredAuthors: ["alice", "github-actions"],
+    });
+    expect(check.status).toBe("warn");
+    expect(check.detail).toContain("github-actions");
+    expect(check.detail).not.toContain("alice");
+    expect(check.fix).toContain("github-actions");
+  });
+
   it("passes when there is nothing to filter and nothing was seen", () => {
     const check = checkRespondIgnoreAuthors({
       ignored: [],

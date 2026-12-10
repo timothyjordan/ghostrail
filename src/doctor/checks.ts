@@ -479,8 +479,12 @@ export interface IgnoredAuthorsFacts {
 }
 
 const KNOWN_BOT_LOGINS = new Set([
+  "github-actions",
+  "copilot-pull-request-reviewer",
+  "gemini-code-assist",
   "dependabot",
   "renovate",
+  "changeset-bot",
   "codecov",
   "sonarcloud",
   "netlify",
