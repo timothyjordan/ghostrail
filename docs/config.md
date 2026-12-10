@@ -15,7 +15,7 @@ Run `ghostrail config --effective` (or `--json`) to inspect the merged values an
 Four rules apply across every table:
 
 - **Most-restrictive telemetry opt-out:** Setting `[telemetry].enabled = false` in any layer wins and cannot be re-enabled by another layer.
-- **Durations are strings:** Keys such as `timeout`, `claim_ttl`, `every`, and `retry_backoff` require a whole positive number plus one unit (`"90s"`, `"30m"`, `"2h"`, `"7d"`). A bare number (`30`) is a validation error.
+- **Durations are strings:** Keys such as `timeout`, `claim_ttl`, `every`, `settle_window`, `retry_backoff`, and `retry_backoff_cap` require a whole positive number plus `s`, `m`, or `h` (`"90s"`, `"30m"`, `"2h"`). Day units (`"7d"`, `"30d"`) are accepted only by `[retention]` windows and `[output].retain_merged_branches`. A bare number (`30`) is a validation error.
 - **Independent key validation:** Every key is checked independently so one typo does not hide errors elsewhere. If any error is recorded, `ghostrail run` and `ghostrail watch` refuse to start and print `config error at <path>: ...` lines to `stderr`.
 - **Optional tables use defaults:** `[backend]`, `[gate]`, `[guardrails]`, and `[output]` can be omitted entirely.
 
