@@ -3,6 +3,8 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Backend, Workspace } from "../backend/types.js";
 import type { AgentConfig, Guardrails } from "../config/schema.js";
+import { stageArtifacts } from "../global/stage.js";
+import type { GlobalStore } from "../global/store.js";
 import type { Agent, AgentOutcome, Logger, WorkItem } from "../loop/ports.js";
 import { redactSecrets } from "../secrets/redact.js";
 import { type EventSink, emitEvent } from "../store/events.js";
@@ -67,6 +69,8 @@ export async function clearReleaseRequest(stateDir: string): Promise<void> {
 /** Everything one release run needs. */
 export interface ReleaseDeps {
   repoPath: string;
+  /** Optional `[factory].source` URL/path to clone from instead of `repoPath`. */
+  source?: string;
   backend: Backend;
   agent: Agent;
   /** The branch a release lands on directly, e.g. "main". */
@@ -78,6 +82,10 @@ export interface ReleaseDeps {
    * run died on the first command it ran (TJ-1711).
    */
   image?: string;
+  /** Optional global store for staging shared artifacts into the workspace. */
+  globalStore?: GlobalStore;
+  /** Optional artifact names from `[artifacts]` to stage into the workspace. */
+  artifacts?: readonly string[];
   /** Host path to the composed Claude profile, staged into the workspace. */
   claudeProfileDir?: string;
   logger?: Logger;
@@ -140,15 +148,23 @@ async function runRelease(
   let workspace: Workspace | undefined;
   try {
     workspace = await deps.backend.provision({
-      repoPath: deps.repoPath,
+      repoPath: deps.source ?? deps.repoPath,
       baseBranch: deps.baseBranch,
       branch: deps.baseBranch,
       mode: "attach",
+      ...(deps.source === undefined ? {} : { clone: true }),
       // The configured image, not the backend's default: this pass runs git and
       // the agent inside the workspace and the default has neither (TJ-1711).
       ...(deps.image === undefined ? {} : { image: deps.image }),
       ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
     });
+    if (
+      deps.globalStore !== undefined &&
+      deps.artifacts !== undefined &&
+      deps.artifacts.length > 0
+    ) {
+      await stageArtifacts(deps.backend, workspace, deps.globalStore, deps.artifacts, logger);
+    }
     await emitEvent(deps.events, {
       type: "provisioned",
       runId,

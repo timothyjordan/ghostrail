@@ -488,10 +488,16 @@ async function runItem(
     });
 
     const result = await route(deps, config, item, workspace, outcome, logger);
-    if (result.state === "done") {
-      await rescheduleIfRecurring(deps, item, logger);
-    }
     await recordResult(deps.events, runId, result, deps.secrets);
+    if (result.state === "done") {
+      try {
+        await rescheduleIfRecurring(deps, item, logger);
+      } catch (error) {
+        const rawMessage = error instanceof Error ? error.message : String(error);
+        const message = redact(rawMessage, deps.secrets);
+        logger.warn(`${item.id}: failed to reschedule recurring item: ${message}`);
+      }
+    }
     return result;
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : String(error);

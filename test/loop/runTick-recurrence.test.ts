@@ -294,6 +294,25 @@ describe("runTick — rescheduling a recurring item on done", () => {
     expect(spies.comment).toHaveBeenCalledTimes(1);
     expect(spies.comment.mock.calls[0]?.[1]).not.toMatch(/ghostrail:recur/);
   });
+
+  it("isolates rescheduleIfRecurring errors so a completed PR run is not reset or misrecorded as failed (AUD-025)", async () => {
+    const { deps, spies } = makeDeps({
+      eligible: [item("A", "Weekly report #weekly")],
+      agent: () => ({ status: "done", summary: "shipped the report" }),
+    });
+    const warnings: string[] = [];
+    deps.logger = { info: () => {}, warn: (m) => warnings.push(m) };
+    deps.source.comment = vi.fn(async () => {
+      throw new Error("Linear API 503");
+    });
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(out.results[0]?.state).toBe("done");
+    expect(out.results[0]?.prUrl).toBeDefined();
+    expect(spies.reset).not.toHaveBeenCalled();
+    expect(warnings.some((w) => w.includes("failed to reschedule recurring item"))).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------

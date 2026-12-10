@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ContainerBackend } from "../../src/backend/container.js";
+import {
+  ContainerBackend,
+  DEFAULT_PROVISION_TIMEOUT_MS,
+  containerCloneExecOptions,
+} from "../../src/backend/container.js";
+import { CLONE_TOKEN_ENV } from "../../src/backend/git-credentials.js";
 import { spawnCollect } from "../../src/backend/proc.js";
 import type { ProvisionSpec, Workspace } from "../../src/backend/types.js";
 
@@ -264,5 +269,19 @@ describe("ContainerBackend.buildExecInvocation host CLI env isolation", () => {
       "echo",
       "ok",
     ]);
+  });
+});
+
+describe("ContainerBackend provisioning timeout and non-interactive git options (AUD-020)", () => {
+  it("sets DEFAULT_PROVISION_TIMEOUT_MS and GIT_TERMINAL_PROMPT=0 on clone exec options", () => {
+    expect(DEFAULT_PROVISION_TIMEOUT_MS).toBe(120_000);
+    expect(containerCloneExecOptions(undefined)).toEqual({
+      timeoutMs: DEFAULT_PROVISION_TIMEOUT_MS,
+      env: { GIT_TERMINAL_PROMPT: "0" },
+    });
+    expect(containerCloneExecOptions("ghp_tok")).toEqual({
+      timeoutMs: DEFAULT_PROVISION_TIMEOUT_MS,
+      env: { GIT_TERMINAL_PROMPT: "0", [CLONE_TOKEN_ENV]: "ghp_tok" },
+    });
   });
 });

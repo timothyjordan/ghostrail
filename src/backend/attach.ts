@@ -110,13 +110,21 @@ export function fetchBranchArgs(
   return ["git", ...credArgs, "-C", dir, "fetch", "--quiet", "--", "origin", branch];
 }
 
+/** Default timeout for non-interactive git fetch operations (120s). */
+export const DEFAULT_GIT_FETCH_TIMEOUT_MS = 120_000;
+
 /**
  * Exec options for a non-interactive `git fetch`: disables terminal credential
- * prompts so an unreachable or unauthorized remote fails fast, and passes the
- * token via {@link CLONE_TOKEN_ENV} when present.
+ * prompts so an unreachable or unauthorized remote fails fast, bounds runtime
+ * with a default timeout, and passes the token via {@link CLONE_TOKEN_ENV}
+ * when present.
  */
-export function fetchBranchExecOptions(token?: string): ExecOptions {
+export function fetchBranchExecOptions(
+  token?: string,
+  timeoutMs: number = DEFAULT_GIT_FETCH_TIMEOUT_MS,
+): ExecOptions {
   return {
+    timeoutMs,
     env: {
       GIT_TERMINAL_PROMPT: "0",
       ...(token === undefined ? {} : { [CLONE_TOKEN_ENV]: token }),

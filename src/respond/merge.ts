@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { writeWorkspaceFile } from "../backend/fs.js";
 import type { Backend, Workspace } from "../backend/types.js";
+import { stageArtifacts } from "../global/stage.js";
 import type { AgentOutcome, Logger, WorkItem } from "../loop/ports.js";
 import type { OpenPr, PrComment } from "../publish/githost.js";
 import { redactSecrets } from "../secrets/redact.js";
 import { emitEvent } from "../store/events.js";
+import { findExistingRunId } from "./run-id.js";
+import { latestTimestamp } from "./select.js";
 import {
   FEEDBACK_PATH,
   type RespondConfig,
@@ -12,9 +15,7 @@ import {
   type RespondResult,
   commitAndPush,
   markedComment,
-} from "./respond.js";
-import { findExistingRunId } from "./run-id.js";
-import { latestTimestamp } from "./select.js";
+} from "./shared.js";
 
 function redact(text: string, secrets?: readonly string[]): string {
   return secrets !== undefined && secrets.length > 0 ? redactSecrets(text, secrets) : text;
@@ -205,17 +206,25 @@ async function resolveConflictsAndMerge(
     }
 
     workspace = await deps.backend.provision({
-      repoPath: deps.repoPath,
+      repoPath: deps.repoSource ?? deps.repoPath,
       baseBranch: pr.headBranch,
       branch: pr.headBranch,
       mode: "attach",
+      ...(deps.repoSource === undefined ? {} : { clone: true }),
       // The configured image, not the backend's default: this pass runs git
       // inside the workspace and the default has none (TJ-1680).
       ...(deps.image === undefined ? {} : { image: deps.image }),
       ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
     });
+    if (
+      deps.globalStore !== undefined &&
+      deps.artifacts !== undefined &&
+      deps.artifacts.length > 0
+    ) {
+      await stageArtifacts(deps.backend, workspace, deps.globalStore, deps.artifacts, logger);
+    }
 
-    const result = await runMerge(deps, config, pr, workspace, logger);
+    const result = await runMerge(deps, config, pr, workspace, runId, logger);
     const summary = result.summary === undefined ? undefined : redact(result.summary, deps.secrets);
     await emitEvent(deps.events, {
       type: "outcome",
@@ -257,6 +266,7 @@ async function runMerge(
   config: RespondConfig,
   pr: OpenPr,
   workspace: Workspace,
+  runId: string,
   logger: Logger,
 ): Promise<RespondResult> {
   const merge = await mergeBaseIntoBranch(deps.backend, workspace, deps.baseBranch);
@@ -270,6 +280,13 @@ async function runMerge(
       deps.baseBranch,
       merge.files,
     );
+    await emitEvent(deps.events, {
+      type: "agent_finished",
+      runId,
+      ts: Date.now(),
+      status: outcome.status,
+      ...(outcome.costUsd === undefined ? {} : { costUsd: outcome.costUsd }),
+    });
     if (outcome.status !== "done") {
       return postUnresolved(deps, pr, deps.baseBranch, outcome);
     }

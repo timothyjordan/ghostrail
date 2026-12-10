@@ -55,8 +55,9 @@ describe("parseRecurrence", () => {
     expect(parseRecurrence("#weeklyish")).toBeUndefined();
   });
 
-  it("rejects a non-positive every-<n><unit> amount", () => {
+  it("rejects a non-positive or overflowingly large every-<n><unit> amount", () => {
     expect(parseRecurrence("#every-0d")).toBeUndefined();
+    expect(parseRecurrence("#every-999999999999999w")).toBeUndefined();
   });
 
   it("returns undefined for text with no recurrence tag", () => {
@@ -83,6 +84,13 @@ describe("nextDueAt / isDue", () => {
     const recurrence = { label: "weekly", intervalMs: 7 * 24 * 3_600_000 };
     const from = new Date("2026-01-01T00:00:00.000Z");
     expect(nextDueAt(recurrence, from).toISOString()).toBe("2026-01-08T00:00:00.000Z");
+  });
+
+  it("clamps extreme intervals in nextDueAt so toISOString never throws RangeError", () => {
+    const huge = { label: "every-huge", intervalMs: 1e20 };
+    const next = nextDueAt(huge, new Date("2026-01-01T00:00:00.000Z"));
+    expect(() => next.toISOString()).not.toThrow();
+    expect(Number.isNaN(next.getTime())).toBe(false);
   });
 
   it("is due when never scheduled", () => {

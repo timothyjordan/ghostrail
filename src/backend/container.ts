@@ -38,6 +38,23 @@ import type {
 
 const KIND = "container";
 
+/** Default timeout for container provisioning git and docker calls (120s). */
+export const DEFAULT_PROVISION_TIMEOUT_MS = 120_000;
+
+/** Non-interactive git subprocess options with a bounded timeout. */
+export function containerCloneExecOptions(
+  token?: string,
+  timeoutMs: number = DEFAULT_PROVISION_TIMEOUT_MS,
+): ExecOptions {
+  return {
+    timeoutMs,
+    env: {
+      GIT_TERMINAL_PROMPT: "0",
+      ...(token === undefined ? {} : { [CLONE_TOKEN_ENV]: token }),
+    },
+  };
+}
+
 /** Build `git clone` argv with `--` terminator before positional arguments. */
 export function containerCloneArgs(
   repoPath: string,
@@ -48,8 +65,11 @@ export function containerCloneArgs(
   return ["git", ...credArgs, "clone", "--quiet", "--", repoPath, hostClone];
 }
 
-async function docker(args: readonly string[], timeoutMs?: number): Promise<ExecResult> {
-  return spawnCollect(["docker", ...args], timeoutMs === undefined ? {} : { timeoutMs });
+async function docker(
+  args: readonly string[],
+  timeoutMs: number = DEFAULT_PROVISION_TIMEOUT_MS,
+): Promise<ExecResult> {
+  return spawnCollect(["docker", ...args], { timeoutMs });
 }
 
 /**
@@ -198,7 +218,7 @@ export class ContainerBackend implements Backend {
     try {
       const token = this.env.GH_TOKEN ?? this.env.GITHUB_TOKEN;
       const credArgs = cloneCredentialArgs(spec.repoPath, token !== undefined);
-      const cloneOpts = token === undefined ? {} : { env: { [CLONE_TOKEN_ENV]: token } };
+      const cloneOpts = containerCloneExecOptions(token);
       const clone = await spawnCollect(
         containerCloneArgs(spec.repoPath, hostClone, credArgs),
         cloneOpts,
@@ -214,14 +234,18 @@ export class ContainerBackend implements Backend {
       // appear to be a git repository". The image's gh credential helper
       // authenticates the real URL from the forwarded token. When `repoPath` is
       // already a URL this `git -C` fails and origin is left exactly as it is.
-      const sourceOrigin = await spawnCollect(originUrlArgs(spec.repoPath));
+      const gitOpts: ExecOptions = {
+        timeoutMs: DEFAULT_PROVISION_TIMEOUT_MS,
+        env: { GIT_TERMINAL_PROMPT: "0" },
+      };
+      const sourceOrigin = await spawnCollect(originUrlArgs(spec.repoPath), gitOpts);
       const originUrl =
         sourceOrigin.exitCode === 0
           ? resolveRemoteUrl(sourceOrigin.stdout.trim(), spec.repoPath)
           : "";
       const repointed = originUrl !== "" && originUrl !== spec.repoPath;
       if (repointed) {
-        const setUrl = await spawnCollect(setOriginArgs(hostClone, originUrl));
+        const setUrl = await spawnCollect(setOriginArgs(hostClone, originUrl), gitOpts);
         if (setUrl.exitCode !== 0) {
           throw new Error(`git remote set-url origin failed: ${setUrl.stderr.trim()}`);
         }
@@ -329,7 +353,7 @@ export class ContainerBackend implements Backend {
       }
 
       const sourcePushOrigin = repointed
-        ? await spawnCollect(originPushUrlArgs(spec.repoPath))
+        ? await spawnCollect(originPushUrlArgs(spec.repoPath), gitOpts)
         : undefined;
       const pushOriginUrl =
         sourcePushOrigin !== undefined && sourcePushOrigin.exitCode === 0

@@ -964,7 +964,7 @@ export async function cmdRespond(
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return 1;
   if (!assertForkSafe(loaded, streams)) return 1;
-  const { config, promptSourceDir } = loaded;
+  const { config, globalStore, promptSourceDir } = loaded;
 
   const linearApiKey = env.LINEAR_API_KEY ?? "";
   // The union of the source kind's built-in bots, `[respond].ignore_authors`,
@@ -995,6 +995,7 @@ export async function cmdRespond(
     stateDir: respondState.dir,
     linearApiKey,
     lock: { acquire: async () => true, release: async () => {} },
+    globalStore,
     selfLogins,
     ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
     ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
@@ -1036,7 +1037,7 @@ export async function cmdRelease(
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return 1;
   if (!assertForkSafe(loaded, streams)) return 1;
-  const { config, promptSourceDir } = loaded;
+  const { config, globalStore, promptSourceDir } = loaded;
   if (config.release === undefined) {
     streams.err("no [release] section in the config; add one to use `ghostrail release`\n");
     return 1;
@@ -1058,6 +1059,7 @@ export async function cmdRelease(
     stateDir: releaseState.dir,
     linearApiKey: env.LINEAR_API_KEY ?? "",
     lock: { acquire: async () => true, release: async () => {} },
+    globalStore,
     ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
     ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
     logger: makeLogger(streams, secrets),

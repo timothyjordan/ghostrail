@@ -152,9 +152,15 @@ export function buildSource(config: GhostrailConfig, ctx: BuildContext): Source 
   );
 }
 
+/** Default timeout for `gh` CLI calls run by `repoGhRunner` (60s). */
+export const DEFAULT_GH_TIMEOUT_MS = 60_000;
+
 /** A gh runner that shells out to `gh` in the repo directory. */
-export function repoGhRunner(repoPath: string): GhRunner {
-  return (args) => spawnCollect(["gh", ...args], { cwd: repoPath });
+export function repoGhRunner(
+  repoPath: string,
+  timeoutMs: number = DEFAULT_GH_TIMEOUT_MS,
+): GhRunner {
+  return (args) => spawnCollect(["gh", ...args], { cwd: repoPath, timeoutMs });
 }
 
 /**
@@ -253,6 +259,7 @@ export function buildRespondDeps(
   const respondStore = new FileStore(ctx.stateDir);
   const deps: RespondDeps = {
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
+    ...(config.factory.source === undefined ? {} : { repoSource: config.factory.source }),
     host,
     backend,
     agent: buildAgent(config, ctx),
@@ -266,6 +273,8 @@ export function buildRespondDeps(
     ...(config.backend.image === undefined ? {} : { image: config.backend.image }),
     // Fold in tracker (Linear) comments too, not just PR comments.
     source: buildSource(config, ctx),
+    ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
+    ...(config.artifacts.length === 0 ? {} : { artifacts: config.artifacts }),
     // One store, read and written: the sink records the pass, and the lookup
     // finds the row the item already has so the pass continues it (TJ-1665).
     events: respondStore,
@@ -306,6 +315,7 @@ export function buildReleaseDeps(
   }
   const deps: ReleaseDeps = {
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
+    ...(config.factory.source === undefined ? {} : { source: config.factory.source }),
     backend: buildBackend(config, ctx.logger),
     agent: buildAgent(config, ctx),
     baseBranch: config.factory.baseBranch,
@@ -314,6 +324,8 @@ export function buildReleaseDeps(
     // The same image the fix loop runs in. Omitted, the container backend uses
     // its own default, which carries no git and no agent (TJ-1711).
     ...(config.backend.image === undefined ? {} : { image: config.backend.image }),
+    ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
+    ...(config.artifacts.length === 0 ? {} : { artifacts: config.artifacts }),
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
     ...(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),

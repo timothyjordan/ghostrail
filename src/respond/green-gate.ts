@@ -2,6 +2,7 @@ import type { ReviewGateConfig } from "../config/schema.js";
 import {
   type CheckRun,
   GHOSTRAIL_MARKER,
+  NON_FAILING_CONCLUSIONS,
   type PrReviewFinding,
   type PrStatus,
 } from "../publish/githost.js";
@@ -114,7 +115,7 @@ export function evaluateGreenGate(input: GreenGateInput): GreenGateDecision {
 
   const pendingChecks = relevantChecks.filter((check) => check.conclusion === undefined);
   const failingChecks = relevantChecks.filter(
-    (check) => check.conclusion !== undefined && check.conclusion !== "success",
+    (check) => check.conclusion !== undefined && !NON_FAILING_CONCLUSIONS.has(check.conclusion),
   );
 
   const recentFindings =

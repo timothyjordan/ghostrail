@@ -24,6 +24,12 @@ function subIssueSpec(
   return description === undefined ? { title } : { title, description };
 }
 
+/** True when a `linkBlockedBy` error indicates the relation already exists. */
+function isDuplicateRelationError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /already exists|duplicate|relation already/i.test(message);
+}
+
 /**
  * Apply a validated triage plan through the source. For a split: create each
  * sub-issue (in order, unassigned), wire up the blocked-by links declared by
@@ -35,10 +41,11 @@ function subIssueSpec(
  *
  * **Resumable.** A previous run that died partway leaves real sub-issues behind,
  * so the plan is matched against the parent's existing children by title and
- * reuses them rather than creating duplicates. Blocked-by links are only made
- * when one side is newly created: if both already existed, the earlier run made
- * that link. The parent is marked decomposed last, so an interrupted run leaves
- * it in the triage queue to be retried.
+ * reuses them rather than creating duplicates. Blocked-by links are always
+ * applied on retry (even when both endpoints already existed, in case the
+ * earlier run failed before linking them), treating duplicate-relation errors
+ * as idempotent success. The parent is marked decomposed last, so an
+ * interrupted run leaves it in the triage queue to be retried.
  */
 export async function applyTriagePlan(
   source: TriageSource,
@@ -64,7 +71,6 @@ export async function applyTriagePlan(
 
   const created: WorkItem[] = [];
   const titles: string[] = [];
-  const isNew: boolean[] = [];
   let reused = 0;
   for (const spec of plan.subIssues) {
     const title = redact(spec.title, secrets);
@@ -74,12 +80,10 @@ export async function applyTriagePlan(
     const match = existing.get(title.trim());
     if (match !== undefined) {
       created.push(match);
-      isNew.push(false);
       reused++;
       continue;
     }
     created.push(await source.createSubIssue(parent, subIssueSpec(title, description)));
-    isNew.push(true);
   }
 
   for (let i = 0; i < plan.subIssues.length; i++) {
@@ -88,9 +92,12 @@ export async function applyTriagePlan(
     if (blocked === undefined) continue;
     for (const dep of deps) {
       const blocker = created[dep];
-      // Skip a link whose endpoints both predate this run: already linked.
-      if (blocker === undefined || (isNew[i] !== true && isNew[dep] !== true)) continue;
-      await source.linkBlockedBy(blocked, blocker);
+      if (blocker === undefined) continue;
+      try {
+        await source.linkBlockedBy(blocked, blocker);
+      } catch (error) {
+        if (!isDuplicateRelationError(error)) throw error;
+      }
     }
   }
 

@@ -171,11 +171,12 @@ export class HeadlessAgentRunner implements Agent {
     }
 
     if (run.exitCode !== 0) {
+      const killedBySignal = run.signal !== undefined || (run.exitCode > 128 && run.exitCode < 192);
       return {
         ...spend,
         status: "failed",
         error: parsed.failureSummary ?? describeAgentFailure(run.exitCode, run.stdout, run.stderr),
-        ...(run.signal === undefined ? {} : { transient: true }),
+        ...(killedBySignal ? { transient: true } : {}),
       };
     }
 

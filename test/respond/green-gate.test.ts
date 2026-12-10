@@ -331,7 +331,12 @@ describe("respondTick green-gate integration", () => {
         ref: "/tmp/w1",
         branch: spec.branch,
       }),
-      exec: vi.fn(async () => okExec),
+      exec: vi.fn(async (_ws: Workspace, cmd: readonly string[]) => {
+        if (cmd.includes("diff") && cmd.includes("--cached") && cmd.includes("--quiet")) {
+          return { ...okExec, exitCode: 1 };
+        }
+        return okExec;
+      }),
       stream: async () => okExec,
       teardown: async () => {},
     };

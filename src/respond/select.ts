@@ -21,6 +21,19 @@ export interface SelectOptions {
 }
 
 /**
+ * Compare two ISO-8601 timestamps numerically via `Date.parse()`, falling back
+ * to lexicographic comparison when either value cannot be parsed.
+ */
+function compareTimestamps(a: string, b: string): number {
+  const msA = Date.parse(a);
+  const msB = Date.parse(b);
+  if (!Number.isNaN(msA) && !Number.isNaN(msB)) {
+    return msA - msB;
+  }
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
  * Select the human comments the respond pass should act on: authored by someone
  * other than the bot (case-insensitive login match), not carrying the ghostrail
  * marker, from a trusted author association (when `authorAssociation` is present
@@ -44,7 +57,9 @@ export function selectNewComments(
     const authorId = comment.authorId?.toLowerCase();
     if (self.has(login) || (authorId !== undefined && self.has(authorId))) return false;
     if (comment.body.includes(options.marker)) return false;
-    if (options.since !== undefined && comment.createdAt <= options.since) return false;
+    if (options.since !== undefined && compareTimestamps(comment.createdAt, options.since) <= 0) {
+      return false;
+    }
     if (comment.authorAssociation !== undefined) {
       const assoc = comment.authorAssociation.toUpperCase();
       if (
@@ -79,13 +94,16 @@ export function isMergeCommand(body: string): boolean {
 }
 
 /**
- * The latest `createdAt` across the comments (lexicographic max, valid for
- * ISO-8601), or undefined when there are none. Used as the next watermark.
+ * The latest `createdAt` across the comments (chronological max via
+ * `Date.parse()`, falling back to lexicographic comparison for unparseable
+ * values), or undefined when there are none. Used as the next watermark.
  */
 export function latestTimestamp(comments: readonly PrComment[]): string | undefined {
   let latest: string | undefined;
   for (const comment of comments) {
-    if (latest === undefined || comment.createdAt > latest) latest = comment.createdAt;
+    if (latest === undefined || compareTimestamps(comment.createdAt, latest) > 0) {
+      latest = comment.createdAt;
+    }
   }
   return latest;
 }

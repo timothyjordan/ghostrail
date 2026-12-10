@@ -1,0 +1,259 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import type { Backend, ExecResult, ProvisionSpec, Workspace } from "../../src/backend/types.js";
+import type { AgentConfig, GhostrailConfig, Guardrails } from "../../src/config/index.js";
+import { buildRespondDeps } from "../../src/factory/build.js";
+import { GlobalStore } from "../../src/global/store.js";
+import type { AgentContext, AgentOutcome } from "../../src/loop/index.js";
+import type { GitHost, OpenPr, PrComment } from "../../src/publish/index.js";
+import {
+  MemoryWatermarkStore,
+  type RespondConfig,
+  type RespondDeps,
+  commitAndPush,
+  respondTick,
+} from "../../src/respond/index.js";
+import type { RunEvent } from "../../src/store/index.js";
+
+const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false };
+const fail = (stderr = "", stdout = ""): ExecResult => ({
+  exitCode: 1,
+  stdout,
+  stderr,
+  durationMs: 1,
+  timedOut: false,
+});
+
+const workspace: Workspace = { id: "w1", backend: "fake", ref: "/tmp/w1", branch: "fix/tj-1" };
+
+function makeBackend(execImpl: (cmd: readonly string[]) => ExecResult) {
+  const provisions: ProvisionSpec[] = [];
+  const exec = vi.fn(async (_ws: Workspace, cmd: readonly string[]) => execImpl(cmd));
+  const backend: Backend = {
+    kind: "fake",
+    provision: vi.fn(async (spec: ProvisionSpec) => {
+      provisions.push(spec);
+      return { id: "w1", backend: "fake", ref: "/tmp/w1", branch: spec.branch };
+    }),
+    exec,
+    stream: vi.fn(async () => ok),
+    teardown: vi.fn(async () => {}),
+  };
+  return { backend, provisions, exec };
+}
+
+const agentConfig: AgentConfig = { kind: "claude-code", prompt: "respond.md", allowedTools: [] };
+const guardrails: Guardrails = {
+  maxItemsPerRun: 3,
+  budgetUsdPerItem: 3,
+  timeoutMs: 1000,
+  maxCostUsdPerRun: 5,
+  claimTtlMs: 1000,
+  concurrency: 2,
+};
+const respondConfig: RespondConfig = {
+  label: "ghostrail",
+  selfLogins: ["ghostrail-bot"],
+  agent: agentConfig,
+  guardrails,
+};
+
+describe("commitAndPush error classification (AUD-021)", () => {
+  it("returns false when nothing is staged (git diff --cached --quiet exits 0)", async () => {
+    const { backend, exec } = makeBackend(() => ok);
+    const committed = await commitAndPush(backend, workspace, "test commit");
+    expect(committed).toBe(false);
+    expect(exec.mock.calls.some(([, cmd]) => cmd.includes("commit"))).toBe(false);
+  });
+
+  it("throws when unresolved merge conflicts remain in the index", async () => {
+    const { backend, exec } = makeBackend((cmd) => {
+      if (cmd.includes("diff") && cmd.includes("--diff-filter=U")) {
+        return { ...ok, stdout: "src/conflict.ts\nsrc/other.ts\n" };
+      }
+      return ok;
+    });
+    await expect(commitAndPush(backend, workspace, "merge")).rejects.toThrow(
+      /unresolved merge conflicts: src\/conflict\.ts, src\/other\.ts/,
+    );
+    expect(exec.mock.calls.some(([, cmd]) => cmd.includes("commit"))).toBe(false);
+  });
+
+  it("throws with stderr when changes are staged but git commit exits non-zero", async () => {
+    const { backend } = makeBackend((cmd) => {
+      if (cmd.includes("diff") && cmd.includes("--cached") && cmd.includes("--quiet")) {
+        return fail();
+      }
+      if (cmd.includes("commit")) {
+        return fail("Author identity unknown");
+      }
+      return ok;
+    });
+    await expect(commitAndPush(backend, workspace, "fix: something")).rejects.toThrow(
+      /git commit failed: Author identity unknown/,
+    );
+  });
+});
+
+describe("respondTick per-PR discovery error isolation (AUD-022)", () => {
+  it("records a failed result for the failing PR and continues processing other open PRs", async () => {
+    const pr1: OpenPr = { number: 1, url: "http://x/1", headBranch: "fix/a" };
+    const pr2: OpenPr = { number: 2, url: "http://x/2", headBranch: "fix/b" };
+    const posted: { prNumber: number; body: string }[] = [];
+    const host: GitHost = {
+      openPr: vi.fn(async () => ({ number: 0, url: "" })),
+      listOpenPrs: vi.fn(async () => [pr1, pr2]),
+      findOpenPrByBranch: vi.fn(async () => undefined),
+      listComments: vi.fn(async (prNumber: number): Promise<PrComment[]> => {
+        if (prNumber === 1) throw new Error("gh api 502 bad gateway");
+        return [{ author: "alice", body: "please update", createdAt: "2026-02-01T00:00:00Z" }];
+      }),
+      postComment: vi.fn(async (prNumber: number, body: string) => {
+        posted.push({ prNumber, body });
+      }),
+      getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
+      mergePr: vi.fn(async () => {}),
+    };
+    const { backend } = makeBackend((cmd) =>
+      cmd.includes("diff") && cmd.includes("--cached") ? fail() : ok,
+    );
+    const deps: RespondDeps = {
+      repoPath: "/repo",
+      host,
+      backend,
+      agent: {
+        run: vi.fn(
+          async (_ctx: AgentContext): Promise<AgentOutcome> => ({
+            status: "done",
+            summary: "updated pr 2",
+          }),
+        ),
+      },
+      watermarks: new MemoryWatermarkStore(),
+      baseBranch: "main",
+    };
+
+    const results = await respondTick(deps, respondConfig);
+    expect(results).toEqual([
+      { prNumber: 1, state: "failed", summary: "gh api 502 bad gateway" },
+      { prNumber: 2, state: "responded", summary: "updated pr 2" },
+    ]);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.prNumber).toBe(2);
+  });
+});
+
+describe("respond & merge provisioning parity and cost event emission (AUD-009, AUD-036)", () => {
+  it("provisions respond and merge with repoSource + clone: true and stages artifacts", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ghostrail-respond-parity-"));
+    try {
+      const globalStore = new GlobalStore(dir);
+      await mkdir(join(dir, "artifacts"), { recursive: true });
+      await writeFile(join(dir, "artifacts", "design.md"), "spec content", "utf8");
+
+      const pr: OpenPr = { number: 9, url: "http://x/9", headBranch: "fix/parity" };
+      const host: GitHost = {
+        openPr: vi.fn(async () => ({ number: 0, url: "" })),
+        listOpenPrs: vi.fn(async () => [pr]),
+        findOpenPrByBranch: vi.fn(async () => undefined),
+        listComments: vi.fn(async () => [
+          {
+            author: "alice",
+            body: "resolve conflicts and merge",
+            createdAt: "2026-02-01T00:00:00Z",
+          },
+        ]),
+        postComment: vi.fn(async () => {}),
+        getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
+        mergePr: vi.fn(async () => {}),
+      };
+
+      let staged = false;
+      const { backend, provisions, exec } = makeBackend((cmd) => {
+        if (cmd.includes("merge")) return fail("CONFLICT");
+        if (cmd.includes("add")) {
+          staged = true;
+          return ok;
+        }
+        if (cmd.includes("diff") && cmd.includes("--cached")) return fail();
+        if (cmd.includes("diff") && cmd.includes("--diff-filter=U")) {
+          return staged ? ok : { ...ok, stdout: "src/a.ts\n" };
+        }
+        return ok;
+      });
+      const events: RunEvent[] = [];
+      const deps: RespondDeps = {
+        repoPath: "/local/repo",
+        repoSource: "https://github.com/org/repo.git",
+        globalStore,
+        artifacts: ["design.md"],
+        host,
+        backend,
+        agent: {
+          run: vi.fn(async () => ({ status: "done" as const, summary: "merged", costUsd: 0.42 })),
+        },
+        watermarks: new MemoryWatermarkStore(),
+        baseBranch: "main",
+        events: { emit: vi.fn(async (e) => void events.push(e)) },
+      };
+
+      const results = await respondTick(deps, respondConfig);
+      expect(results[0]?.state).toBe("responded");
+      expect(provisions[0]).toMatchObject({
+        repoPath: "https://github.com/org/repo.git",
+        clone: true,
+        mode: "attach",
+      });
+      // Artifact staging wrote .ghostrail/artifacts/design.md via backend.exec
+      expect(
+        exec.mock.calls.some(([, cmd]) =>
+          cmd.some((part) => part.includes(".ghostrail/artifacts/design.md")),
+        ),
+      ).toBe(true);
+      // AUD-036: agent_finished event emitted with costUsd after resolveWithAgent
+      expect(events.find((e) => e.type === "agent_finished")).toMatchObject({
+        type: "agent_finished",
+        status: "done",
+        costUsd: 0.42,
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("buildRespondDeps forwards factory.source, globalStore, and artifacts", () => {
+    const globalStore = new GlobalStore("/tmp/fake-global");
+    const cfg: GhostrailConfig = {
+      factory: {
+        name: "demo",
+        baseBranch: "main",
+        source: "https://github.com/org/repo.git",
+      },
+      source: { kind: "linear", team: "TJ", eligible: { labels: [] } },
+      backend: { kind: "local-worktree", managedCheckout: true },
+      agent: { kind: "claude-code", prompt: "prompts/resolve.md", allowedTools: [] },
+      gate: { commands: [] },
+      output: {
+        openPr: true,
+        branchPrefix: "ghostrail",
+        draft: true,
+        autoMerge: false,
+        commitType: "fix",
+      },
+      guardrails,
+      artifacts: ["guide.md"],
+    };
+    const { deps } = buildRespondDeps(cfg, {
+      repoPath: "/repo",
+      stateDir: "/state",
+      linearApiKey: "lin_key",
+      lock: { acquire: async () => true, release: async () => {} },
+      globalStore,
+    });
+    expect(deps.repoSource).toBe("https://github.com/org/repo.git");
+    expect(deps.globalStore).toBe(globalStore);
+    expect(deps.artifacts).toEqual(["guide.md"]);
+  });
+});
