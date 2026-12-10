@@ -19,6 +19,15 @@ export type LinearRequester = (
 
 export const LINEAR_ENDPOINT = "https://api.linear.app/graphql";
 
+/** Default HTTP timeout for Linear GraphQL requests (30s). */
+export const DEFAULT_LINEAR_TIMEOUT_MS = 30_000;
+
+/** Maximum page size requested from Linear's `issues` connection. */
+const MAX_ELIGIBLE_PAGE_SIZE = 100;
+
+/** Minimum page size requested from Linear's `issues` connection. */
+const MIN_ELIGIBLE_PAGE_SIZE = 50;
+
 /** How much of a failed response body to keep in the thrown error message. */
 const ERROR_BODY_LIMIT = 500;
 
@@ -68,12 +77,14 @@ export function createFetchRequester(
   apiKey: string,
   endpoint: string = LINEAR_ENDPOINT,
   fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = DEFAULT_LINEAR_TIMEOUT_MS,
 ): LinearRequester {
   return async (query, variables) => {
     const response = await fetchImpl(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: apiKey },
       body: JSON.stringify({ query, variables }),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {
       // Linear puts the reason in the body: a validation failure names the
@@ -296,9 +307,17 @@ mutation CommentCreate($input: CommentCreateInput!) {
 const ISSUE_COMMENTS_QUERY = `
 query IssueComments($id: String!) {
   issue(id: $id) {
+    id
     comments(first: 100) {
       nodes { body createdAt user { id email displayName } }
     }
+  }
+}`;
+
+const ISSUE_ID_QUERY = `
+query IssueId($id: String!) {
+  issue(id: $id) {
+    id
   }
 }`;
 
@@ -365,6 +384,7 @@ export const LINEAR_DOCUMENTS: Readonly<Record<string, string>> = {
   IssueUpdate: ISSUE_UPDATE,
   CommentCreate: COMMENT_CREATE,
   IssueComments: ISSUE_COMMENTS_QUERY,
+  IssueId: ISSUE_ID_QUERY,
   IssueHistory: ISSUE_HISTORY_QUERY,
 };
 
@@ -467,13 +487,21 @@ export class LinearSource implements TriageSource {
     // Only "me" needs the viewer id, and only then do we pay for a bootstrap.
     const viewerId =
       this.opts.eligible.assignee === "me" ? (await this.ensureBootstrap()).viewerId : undefined;
+    const filter = buildIssueFilter(this.opts.eligible, {
+      teamKey: this.opts.team,
+      ...(this.opts.project === undefined ? {} : { project: this.opts.project }),
+      ...(viewerId === undefined ? {} : { viewerId }),
+    });
+    // Decouple GraphQL page size from maxItemsPerRun so client-side filtering
+    // (recurrence, retry backoff, epic dependencies) does not starve later items,
+    // while still honoring an explicit maxItems > MAX_ELIGIBLE_PAGE_SIZE.
+    const pageSize = Math.max(
+      this.opts.maxItems,
+      Math.min(Math.max(this.opts.maxItems * 5, MIN_ELIGIBLE_PAGE_SIZE), MAX_ELIGIBLE_PAGE_SIZE),
+    );
     const data = await this.request(ELIGIBLE_ISSUES_QUERY, {
-      filter: buildIssueFilter(this.opts.eligible, {
-        teamKey: this.opts.team,
-        ...(this.opts.project === undefined ? {} : { project: this.opts.project }),
-        ...(viewerId === undefined ? {} : { viewerId }),
-      }),
-      first: this.opts.maxItems,
+      filter,
+      first: pageSize,
     });
 
     // Epics and dependencies (TJ-1638): a root with children is an epic, whose
@@ -543,6 +571,10 @@ export class LinearSource implements TriageSource {
     // Linear's `issue(id:)` resolves the human identifier (e.g. "TJ-123"), so
     // this works in the respond pass without a prior listEligible.
     const data = await this.request(ISSUE_COMMENTS_QUERY, { id: item.id });
+    const issueId = (data.issue as { id?: unknown } | undefined)?.id;
+    if (typeof issueId === "string" && issueId.length > 0) {
+      this.uuidByIdentifier.set(item.id, issueId);
+    }
     return parseComments(data);
   }
 
@@ -667,6 +699,12 @@ export class LinearSource implements TriageSource {
   private async uuidFor(item: WorkItem): Promise<string> {
     const cached = this.uuidByIdentifier.get(item.id);
     if (cached !== undefined) return cached;
-    throw new Error(`Linear: unknown issue ${item.id} (list eligible before acting on it)`);
+    const data = await this.request(ISSUE_ID_QUERY, { id: item.id });
+    const id = (data.issue as { id?: unknown } | undefined)?.id;
+    if (typeof id === "string" && id.length > 0) {
+      this.uuidByIdentifier.set(item.id, id);
+      return id;
+    }
+    throw new Error(`Linear: unknown issue ${item.id}`);
   }
 }

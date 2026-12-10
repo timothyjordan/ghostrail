@@ -128,4 +128,21 @@ describe("a signal-killed agent run", () => {
     if (outcome.status !== "failed") return;
     expect(outcome.transient).toBeUndefined();
   });
+
+  it("treats POSIX signal exit codes (129..191) without run.signal as transient (AUD-026)", async () => {
+    for (const exitCode of [137, 143]) {
+      const containerKilled: ExecResult = { ...ok(), exitCode, stderr: "" };
+      const outcome = await new ClaudeCodeAgent().run(ctx(fakeBackend(containerKilled)));
+      expect(outcome).toMatchObject({ status: "failed", transient: true });
+    }
+
+    for (const exitCode of [1, 128, 192]) {
+      const nonSignal: ExecResult = { ...ok(), exitCode, stderr: "error" };
+      const outcome = await new ClaudeCodeAgent().run(ctx(fakeBackend(nonSignal)));
+      expect(outcome.status).toBe("failed");
+      if (outcome.status === "failed") {
+        expect(outcome.transient).toBeUndefined();
+      }
+    }
+  });
 });

@@ -1,33 +1,23 @@
 import { randomUUID } from "node:crypto";
 import { writeWorkspaceFile } from "../backend/fs.js";
-import type { Backend, Workspace } from "../backend/types.js";
-import type { AgentConfig, Guardrails, ReviewGateConfig } from "../config/schema.js";
+import type { Workspace } from "../backend/types.js";
+import type { ReviewGateConfig } from "../config/schema.js";
+import { stageArtifacts } from "../global/stage.js";
 import { type RunBudget, createRunBudget } from "../loop/budget.js";
 import { mapWithConcurrency } from "../loop/concurrency.js";
-import type {
-  Agent,
-  AgentOutcome,
-  Comment,
-  Gate,
-  Lock,
-  Logger,
-  Source,
-  WorkItem,
-} from "../loop/ports.js";
+import type { AgentOutcome, Comment, Logger, WorkItem } from "../loop/ports.js";
 import {
   GHOSTRAIL_MARKER,
-  type GitHost,
+  NON_FAILING_CONCLUSIONS,
   type OpenPr,
   type PrComment,
   type PrReviewFinding,
   type PrStatus,
-  gitStageAllArgs,
   hasFailingCheck,
 } from "../publish/githost.js";
 import { redactSecrets } from "../secrets/redact.js";
-import { type EventSink, emitEvent } from "../store/events.js";
+import { emitEvent } from "../store/events.js";
 import type { CiFixQueueStore } from "./ci-fix-queue.js";
-import type { GreenGateStore } from "./green-gate-store.js";
 import {
   GREEN_GATE_ESCALATED_MARKER,
   GREEN_GATE_READY_MARKER,
@@ -39,69 +29,35 @@ import {
 } from "./green-gate.js";
 import { resolveConflictsAndMergeSafely } from "./merge.js";
 import { findExistingRunId } from "./run-id.js";
-import type { RunLookup } from "./run-row.js";
 import { isMergeCommand, latestTimestamp, selectNewComments } from "./select.js";
-import type { WatermarkStore } from "./store.js";
+import {
+  FEEDBACK_PATH,
+  GitCommitError,
+  type RespondConfig,
+  type RespondDeps,
+  type RespondResult,
+  type RespondState,
+  UnresolvedConflictError,
+  commitAndPush,
+  markedComment,
+} from "./shared.js";
 
-/** Where the respond pass drops the human feedback for the agent to read. */
-export const FEEDBACK_PATH = ".ghostrail/feedback.md";
+export {
+  FEEDBACK_PATH,
+  GitCommitError,
+  UnresolvedConflictError,
+  commitAndPush,
+  markedComment,
+  type RespondConfig,
+  type RespondDeps,
+  type RespondResult,
+  type RespondState,
+};
 
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
 
 function redact(text: string, secrets?: readonly string[]): string {
   return secrets !== undefined && secrets.length > 0 ? redactSecrets(text, secrets) : text;
-}
-
-export interface RespondDeps {
-  repoPath: string;
-  host: GitHost;
-  backend: Backend;
-  agent: Agent;
-  watermarks: WatermarkStore;
-  /**
-   * The factory's base branch, e.g. "main". Only consulted by the
-   * resolve-conflicts-and-merge flow, to know what to merge into a PR branch
-   * before merging the PR itself.
-   */
-  baseBranch: string;
-  /**
-   * The configured container image, carried through to every workspace this
-   * pass provisions. Without it the container backend falls back to its own
-   * default (`alpine:3`), which has no git, no node, and no claude, so every
-   * respond pass died on the first command it ran (TJ-1680).
-   */
-  image?: string;
-  /** Optional tracker source; when set, the respond pass also folds in new
-   * tracker (e.g. Linear) comments on the PR's issue, not just PR comments. */
-  source?: Source;
-  /**
-   * Optional CI-fix request queue. When set, a PR a human queued (via the board
-   * or dashboard's "Fix CI" button) is picked up even with no fresh comments,
-   * as long as its live PR status still shows a failing check. Omitted, every
-   * PR is handled exactly as it was before this queue existed.
-   */
-  ciFixQueue?: CiFixQueueStore;
-  /** Optional per-repo lock preventing concurrent passes from colliding. */
-  lock?: Lock;
-  /** Host path to the composed Claude profile, staged into the workspace. */
-  claudeProfileDir?: string;
-  logger?: Logger;
-  /** Optional run-event sink (the store). Omit to record nothing. */
-  events?: EventSink;
-  /**
-   * Optional read side of the same store, used to find the row an item
-   * already has so a respond pass continues it instead of opening a sibling
-   * (TJ-1665). Omitted, every pass starts a row of its own.
-   */
-  runs?: RunLookup;
-  /** Optional per-PR green-gate state store. */
-  greenGateStore?: GreenGateStore;
-  /** Optional local gate runner verified before pushing a green-gate auto-fix. */
-  gate?: Gate;
-  /** Secret values to redact from persisted events and posted PR comments. */
-  secrets?: readonly string[];
-  /** Clock for green-gate settle-window evaluation; defaults to `new Date().toISOString()`. */
-  now?: () => string;
 }
 
 /** Match the issue id a branch was built for: `<prefix>/<team-number>[-slug]`. */
@@ -115,32 +71,6 @@ const ISSUE_ID_RE = /^[^/]+\/([a-z][a-z0-9]*-\d+)(?:-|$)/;
 export function extractIssueId(headBranch: string): string | undefined {
   const id = ISSUE_ID_RE.exec(headBranch)?.[1];
   return id === undefined ? undefined : id.toUpperCase();
-}
-
-export interface RespondConfig {
-  /** Label that marks factory PRs, e.g. "ghostrail". */
-  label: string;
-  /** Bot logins whose comments are ignored. */
-  selfLogins: readonly string[];
-  /** Agent config for the respond prompt (its `prompt` is the respond template). */
-  agent: AgentConfig;
-  guardrails: Guardrails;
-  /** Optional `[review]` green-gate configuration. */
-  review?: ReviewGateConfig;
-  /** Optional `[gate].commands` run before pushing respond or automated green-gate fixes. */
-  gateCommands?: readonly string[];
-  /** Optional GitHub author associations allowed to trigger respond actions. */
-  allowedAssociations?: readonly string[];
-  /** Optional author logins explicitly allowed regardless of authorAssociation. */
-  allowedAuthors?: readonly string[];
-}
-
-export type RespondState = "responded" | "blocked" | "noop" | "failed";
-
-export interface RespondResult {
-  prNumber: number;
-  state: RespondState;
-  summary?: string;
 }
 
 /**
@@ -169,7 +99,7 @@ export function renderFeedback(comments: readonly PrComment[]): string {
  */
 export function renderCiFailureFeedback(status: PrStatus): string {
   const failing = status.checks.filter(
-    (check) => check.conclusion !== undefined && check.conclusion !== "success",
+    (check) => check.conclusion !== undefined && !NON_FAILING_CONCLUSIONS.has(check.conclusion),
   );
   const lines = failing.map((check) => {
     const url = check.url === undefined ? "" : ` (${check.url})`;
@@ -181,7 +111,9 @@ export function renderCiFailureFeedback(status: PrStatus): string {
 /** The failing check names, for the announcement comment and log lines. */
 function failingCheckNames(status: PrStatus): string[] {
   return status.checks
-    .filter((check) => check.conclusion !== undefined && check.conclusion !== "success")
+    .filter(
+      (check) => check.conclusion !== undefined && !NON_FAILING_CONCLUSIONS.has(check.conclusion),
+    )
     .map((check) => check.name);
 }
 
@@ -206,11 +138,6 @@ export function ciFixAnnouncement(status: PrStatus): string {
 function noopComment(reason: string | undefined): string {
   const opening = "No changes were needed for the latest feedback.";
   return reason === undefined ? opening : `${opening}\n\n${reason}`;
-}
-
-/** Comment body ghostrail posts, always carrying the marker so it never re-reads its own. */
-export function markedComment(body: string): string {
-  return `${body}\n\n${GHOSTRAIL_MARKER}`;
 }
 
 /**
@@ -262,12 +189,39 @@ async function respondTickUnlocked(
 
   // Fresh comments and any queued CI-fix request are read once per PR, up
   // front, so the merge-command check below and the flow it dispatches to
-  // never re-fetch or re-filter them.
-  const withFresh = await mapWithConcurrency(prs, config.guardrails.concurrency, async (pr) => ({
-    pr,
-    fresh: await freshCommentsFor(deps, config, pr, logger),
-    ci: await resolveCiFixRequest(deps, pr, logger),
-  }));
+  // never re-fetch or re-filter them. Isolate per-PR discovery failures so one
+  // broken PR lookup never aborts the entire tick.
+  type PrDiscovery =
+    | { ok: true; pr: OpenPr; fresh: PrComment[]; ci: CiFixRequest }
+    | { ok: false; result: RespondResult };
+  const discovered: PrDiscovery[] = await mapWithConcurrency(
+    prs,
+    config.guardrails.concurrency,
+    async (pr): Promise<PrDiscovery> => {
+      try {
+        return {
+          ok: true,
+          pr,
+          fresh: await freshCommentsFor(deps, config, pr, logger),
+          ci: await resolveCiFixRequest(deps, pr, logger),
+        };
+      } catch (error) {
+        const rawMessage = error instanceof Error ? error.message : String(error);
+        const message = redact(rawMessage, deps.secrets);
+        logger.warn(`respond #${pr.number}: ${message}`);
+        return {
+          ok: false,
+          result: { prNumber: pr.number, state: "failed", summary: message },
+        };
+      }
+    },
+  );
+  const discoveryFailures = discovered
+    .filter((entry): entry is Extract<PrDiscovery, { ok: false }> => !entry.ok)
+    .map((entry) => entry.result);
+  const withFresh = discovered.filter(
+    (entry): entry is Extract<PrDiscovery, { ok: true }> => entry.ok,
+  );
 
   const budget = createRunBudget(
     config.guardrails.maxCostUsdPerRun,
@@ -355,6 +309,7 @@ async function respondTickUnlocked(
   }));
 
   const allResults = [
+    ...discoveryFailures,
     ...mergeResults.filter((r): r is RespondResult => r !== undefined),
     ...directResults.filter((r): r is RespondResult => r !== undefined),
     ...greenGateResults.filter((r): r is RespondResult => r !== undefined),
@@ -603,13 +558,21 @@ async function respondToPr(
     }
 
     workspace = await deps.backend.provision({
-      repoPath: deps.repoPath,
+      repoPath: deps.repoSource ?? deps.repoPath,
       baseBranch: pr.headBranch,
       branch: pr.headBranch,
       mode: "attach",
+      ...(deps.repoSource === undefined ? {} : { clone: true }),
       ...(deps.image === undefined ? {} : { image: deps.image }),
       ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
     });
+    if (
+      deps.globalStore !== undefined &&
+      deps.artifacts !== undefined &&
+      deps.artifacts.length > 0
+    ) {
+      await stageArtifacts(deps.backend, workspace, deps.globalStore, deps.artifacts, logger);
+    }
     // Only a section for what actually applies: a queued PR with no fresh
     // comments (the common case) gets just the CI section, not an empty
     // "New feedback to address" heading with nothing under it.
@@ -850,13 +813,21 @@ async function runGreenGateForPr(
   let workspace: Workspace | undefined;
   try {
     workspace = await deps.backend.provision({
-      repoPath: deps.repoPath,
+      repoPath: deps.repoSource ?? deps.repoPath,
       baseBranch: pr.headBranch,
       branch: pr.headBranch,
       mode: "attach",
+      ...(deps.repoSource === undefined ? {} : { clone: true }),
       ...(deps.image === undefined ? {} : { image: deps.image }),
       ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
     });
+    if (
+      deps.globalStore !== undefined &&
+      deps.artifacts !== undefined &&
+      deps.artifacts.length > 0
+    ) {
+      await stageArtifacts(deps.backend, workspace, deps.globalStore, deps.artifacts, logger);
+    }
 
     const feedback = renderGreenGateFeedback(decision.failingChecks, decision.reviewFindings);
     await writeWorkspaceFile(deps.backend, workspace, FEEDBACK_PATH, feedback);
@@ -903,11 +874,25 @@ async function runGreenGateForPr(
         }
       }
 
-      const committed = await commitAndPush(
-        deps.backend,
-        workspace,
-        "respond: fix CI and automated review findings",
-      );
+      let committed: boolean;
+      try {
+        committed = await commitAndPush(
+          deps.backend,
+          workspace,
+          "respond: fix CI and automated review findings",
+        );
+      } catch (error) {
+        if (error instanceof GitCommitError || error instanceof UnresolvedConflictError) {
+          const message = redact(error.message, deps.secrets);
+          await deps.greenGateStore?.set(pr.number, {
+            ...currentState,
+            fixAttempts: nextAttempts,
+          });
+          logger.warn(`respond #${pr.number}: green-gate fix could not commit: ${message}`);
+          return { prNumber: pr.number, state: "failed", summary: message };
+        }
+        throw error;
+      }
       await deps.greenGateStore?.set(pr.number, {
         fixAttempts: nextAttempts,
         lastPushAt: (deps.now ?? (() => new Date().toISOString()))(),
@@ -1002,11 +987,25 @@ async function routeRespond(
           return { prNumber: pr.number, state: "failed", summary };
         }
       }
-      const committed = await commitAndPush(
-        deps.backend,
-        workspace,
-        "respond: address review feedback",
-      );
+      let committed: boolean;
+      try {
+        committed = await commitAndPush(
+          deps.backend,
+          workspace,
+          "respond: address review feedback",
+        );
+      } catch (error) {
+        if (error instanceof GitCommitError || error instanceof UnresolvedConflictError) {
+          const message = redact(error.message, deps.secrets);
+          await deps.host.postComment(
+            pr.number,
+            markedComment(`The factory hit an error addressing the latest feedback: ${message}`),
+          );
+          logger.warn(`respond #${pr.number}: ${message}`);
+          return { prNumber: pr.number, state: "failed", summary: message };
+        }
+        throw error;
+      }
       if (!committed) {
         await deps.host.postComment(
           pr.number,
@@ -1020,48 +1019,4 @@ async function routeRespond(
       return { prNumber: pr.number, state: "responded", summary };
     }
   }
-}
-
-/**
- * Commit (with `message`) and push the workspace's changes to its branch.
- * Returns false if there was nothing to commit. Shared with the
- * resolve-conflicts-and-merge flow, where `message` names the merge rather
- * than the feedback that prompted it, and a conflicted merge's resolution is
- * committed the same way an ordinary feedback change is: stage everything but
- * the scratch dir, then commit.
- */
-const GIT_NO_HOOKS = ["-c", "core.hooksPath=/dev/null"] as const;
-const GIT_NETWORK_ENV = ["GH_TOKEN", "GITHUB_TOKEN"] as const;
-
-export async function commitAndPush(
-  backend: Backend,
-  workspace: Workspace,
-  message: string,
-): Promise<boolean> {
-  for (const args of gitStageAllArgs()) {
-    const staged = await backend.exec(workspace, ["git", ...GIT_NO_HOOKS, ...args], {
-      forwardEnv: false,
-    });
-    if (staged.exitCode !== 0) {
-      throw new Error(
-        `git ${args.join(" ")} failed: ${staged.stderr.trim() || staged.stdout.trim()}`,
-      );
-    }
-  }
-  const commit = await backend.exec(workspace, ["git", ...GIT_NO_HOOKS, "commit", "-m", message], {
-    forwardEnv: false,
-  });
-  if (commit.exitCode !== 0) return false;
-  const push =
-    backend.pushBranch !== undefined
-      ? await backend.pushBranch(workspace, { branch: workspace.branch })
-      : await backend.exec(
-          workspace,
-          ["git", ...GIT_NO_HOOKS, "-c", "credential.helper=", "push", "origin", workspace.branch],
-          { forwardEnv: GIT_NETWORK_ENV },
-        );
-  if (push.exitCode !== 0) {
-    throw new Error(`git push failed: ${push.stderr.trim() || push.stdout.trim()}`);
-  }
-  return true;
 }

@@ -20,10 +20,13 @@ const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, tim
 
 function fakeBackend(execImpl?: (cmd: readonly string[]) => ExecResult) {
   const provisions: ProvisionSpec[] = [];
-  const exec = vi.fn(
-    async (_ws: Workspace, cmd: readonly string[]): Promise<ExecResult> =>
-      execImpl ? execImpl(cmd) : ok,
-  );
+  const exec = vi.fn(async (_ws: Workspace, cmd: readonly string[]): Promise<ExecResult> => {
+    if (execImpl) return execImpl(cmd);
+    if (cmd.includes("diff") && cmd.includes("--cached") && cmd.includes("--quiet")) {
+      return { ...ok, exitCode: 1 };
+    }
+    return ok;
+  });
   const teardown = vi.fn(async () => {});
   const backend: Backend = {
     kind: "fake",
@@ -172,11 +175,10 @@ describe("respondTick", () => {
 
   it("treats a done outcome with no committable change as a noop", async () => {
     const { host, posted } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
-    // git commit returns non-zero (nothing to commit); everything else succeeds.
-    const { backend } = fakeBackend((cmd) => {
-      const sub = cmd[0] === "git" && cmd[1] === "-c" ? cmd[3] : cmd[1];
-      return cmd[0] === "git" && sub === "commit" ? { ...ok, exitCode: 1 } : ok;
-    });
+    // git diff --cached --quiet returns 0 (nothing staged) and no MERGE_HEAD exists.
+    const { backend } = fakeBackend((cmd) =>
+      cmd.includes("MERGE_HEAD") ? { ...ok, exitCode: 1 } : ok,
+    );
     const results = await respondTick(
       deps(host, backend, { status: "done", summary: "x" }),
       config,

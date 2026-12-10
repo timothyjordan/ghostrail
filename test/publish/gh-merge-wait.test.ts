@@ -169,8 +169,9 @@ describe("hasCaughtUp", () => {
     expect(hasCaughtUp({ headRefOid: STALE, mergeable: "MERGEABLE" }, PUSHED)).toBe(false);
   });
 
-  it("is false while mergeability is still being computed", () => {
+  it("is false while mergeability is still being computed or missing", () => {
     expect(hasCaughtUp({ headRefOid: PUSHED, mergeable: "UNKNOWN" }, PUSHED)).toBe(false);
+    expect(hasCaughtUp({ headRefOid: PUSHED }, PUSHED)).toBe(false);
   });
 
   it("is true once the pushed head has a settled answer, including a conflicting one", () => {

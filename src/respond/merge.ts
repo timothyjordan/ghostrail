@@ -1,20 +1,23 @@
 import { randomUUID } from "node:crypto";
 import { writeWorkspaceFile } from "../backend/fs.js";
 import type { Backend, Workspace } from "../backend/types.js";
+import { stageArtifacts } from "../global/stage.js";
 import type { AgentOutcome, Logger, WorkItem } from "../loop/ports.js";
 import type { OpenPr, PrComment } from "../publish/githost.js";
 import { redactSecrets } from "../secrets/redact.js";
 import { emitEvent } from "../store/events.js";
+import { findExistingRunId } from "./run-id.js";
+import { latestTimestamp } from "./select.js";
 import {
   FEEDBACK_PATH,
+  GitCommitError,
   type RespondConfig,
   type RespondDeps,
   type RespondResult,
+  UnresolvedConflictError,
   commitAndPush,
   markedComment,
-} from "./respond.js";
-import { findExistingRunId } from "./run-id.js";
-import { latestTimestamp } from "./select.js";
+} from "./shared.js";
 
 function redact(text: string, secrets?: readonly string[]): string {
   return secrets !== undefined && secrets.length > 0 ? redactSecrets(text, secrets) : text;
@@ -42,8 +45,8 @@ export function renderConflictInstruction(baseBranch: string, files: readonly st
     list,
     "",
     "Resolve every conflict so the result is correct and consistent with both",
-    "sides' intent, then stage the resolution. Do not address anything else —",
-    "no other feedback, no unrelated cleanup.",
+    "sides' intent. Do not address anything else: no other feedback, no",
+    "unrelated cleanup.",
   ].join("\n");
 }
 
@@ -104,10 +107,10 @@ async function mergeBaseIntoBranch(
 
   const unmerged = await backend.exec(
     workspace,
-    ["git", ...GIT_NO_HOOKS, "diff", "--name-only", "--diff-filter=U"],
+    ["git", ...GIT_NO_HOOKS, "diff", "-z", "--name-only", "--diff-filter=U"],
     { forwardEnv: false },
   );
-  const files = parseUnmergedPaths(unmerged.stdout);
+  const files = unmerged.stdout.split("\0").filter((path) => path.length > 0);
   if (files.length === 0) {
     throw new Error(
       `git merge origin/${baseBranch} failed: ${merge.stderr.trim() || merge.stdout.trim()}`,
@@ -205,17 +208,25 @@ async function resolveConflictsAndMerge(
     }
 
     workspace = await deps.backend.provision({
-      repoPath: deps.repoPath,
+      repoPath: deps.repoSource ?? deps.repoPath,
       baseBranch: pr.headBranch,
       branch: pr.headBranch,
       mode: "attach",
+      ...(deps.repoSource === undefined ? {} : { clone: true }),
       // The configured image, not the backend's default: this pass runs git
       // inside the workspace and the default has none (TJ-1680).
       ...(deps.image === undefined ? {} : { image: deps.image }),
       ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
     });
+    if (
+      deps.globalStore !== undefined &&
+      deps.artifacts !== undefined &&
+      deps.artifacts.length > 0
+    ) {
+      await stageArtifacts(deps.backend, workspace, deps.globalStore, deps.artifacts, logger);
+    }
 
-    const result = await runMerge(deps, config, pr, workspace, logger);
+    const result = await runMerge(deps, config, pr, workspace, runId, logger);
     const summary = result.summary === undefined ? undefined : redact(result.summary, deps.secrets);
     await emitEvent(deps.events, {
       type: "outcome",
@@ -257,6 +268,7 @@ async function runMerge(
   config: RespondConfig,
   pr: OpenPr,
   workspace: Workspace,
+  runId: string,
   logger: Logger,
 ): Promise<RespondResult> {
   const merge = await mergeBaseIntoBranch(deps.backend, workspace, deps.baseBranch);
@@ -270,14 +282,33 @@ async function runMerge(
       deps.baseBranch,
       merge.files,
     );
+    await emitEvent(deps.events, {
+      type: "agent_finished",
+      runId,
+      ts: Date.now(),
+      status: outcome.status,
+      ...(outcome.costUsd === undefined ? {} : { costUsd: outcome.costUsd }),
+    });
     if (outcome.status !== "done") {
       return postUnresolved(deps, pr, deps.baseBranch, outcome);
     }
-    const committed = await commitAndPush(
-      deps.backend,
-      workspace,
-      `merge: resolve conflicts with ${deps.baseBranch}`,
-    );
+    let committed: boolean;
+    try {
+      committed = await commitAndPush(
+        deps.backend,
+        workspace,
+        `merge: resolve conflicts with ${deps.baseBranch}`,
+        merge.files,
+      );
+    } catch (error) {
+      if (error instanceof UnresolvedConflictError || error instanceof GitCommitError) {
+        const detail = redact(error.message, deps.secrets);
+        const body = `Could not resolve the conflicts with \`${deps.baseBranch}\`: ${detail}`;
+        await deps.host.postComment(pr.number, markedComment(body));
+        return { prNumber: pr.number, state: "failed", summary: body };
+      }
+      throw error;
+    }
     if (!committed) {
       const body = `Could not resolve the conflicts with \`${deps.baseBranch}\`: the agent made no changes.`;
       await deps.host.postComment(pr.number, markedComment(body));

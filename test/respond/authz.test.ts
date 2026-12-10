@@ -69,6 +69,9 @@ function fakeBackend(callOrder?: string[]) {
   const exec = vi.fn(async (_ws: Workspace, cmd: readonly string[]): Promise<ExecResult> => {
     const sub = gitSubcommand(cmd);
     callOrder?.push(`exec:${cmd[0]}${sub === undefined ? "" : ` ${sub}`}`);
+    if (sub === "diff" && cmd.includes("--cached") && cmd.includes("--quiet")) {
+      return { ...ok, exitCode: 1 };
+    }
     return ok;
   });
   const teardown = vi.fn(async () => {});

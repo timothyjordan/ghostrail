@@ -48,10 +48,13 @@ function makeBackend(execImpl?: (cmd: readonly string[]) => ExecResult) {
       branch: spec.branch,
     }),
   );
-  const exec = vi.fn(
-    async (_ws: Workspace, cmd: readonly string[]): Promise<ExecResult> =>
-      execImpl ? execImpl(cmd) : ok,
-  );
+  const exec = vi.fn(async (_ws: Workspace, cmd: readonly string[]): Promise<ExecResult> => {
+    if (execImpl) return execImpl(cmd);
+    if (cmd.includes("diff") && cmd.includes("--cached") && cmd.includes("--quiet")) {
+      return { ...ok, exitCode: 1 };
+    }
+    return ok;
+  });
   const backend: Backend = {
     kind: "fake",
     provision,

@@ -24,7 +24,12 @@ function fakeBackend() {
       provisions.push(spec);
       return { id: "w", backend: "fake", ref: "/w", branch: spec.branch };
     }),
-    exec: vi.fn(async (): Promise<ExecResult> => ok),
+    exec: vi.fn(async (_ws: Workspace, cmd: readonly string[]): Promise<ExecResult> => {
+      if (cmd.includes("diff") && cmd.includes("--cached") && cmd.includes("--quiet")) {
+        return { ...ok, exitCode: 1 };
+      }
+      return ok;
+    }),
     stream: vi.fn(async () => ok),
     teardown: vi.fn(async () => {}),
   };

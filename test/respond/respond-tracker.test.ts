@@ -16,10 +16,13 @@ const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, tim
 
 function fakeBackend(execImpl?: (cmd: readonly string[]) => ExecResult) {
   const provisions: ProvisionSpec[] = [];
-  const exec = vi.fn(
-    async (_ws: Workspace, cmd: readonly string[]): Promise<ExecResult> =>
-      execImpl ? execImpl(cmd) : ok,
-  );
+  const exec = vi.fn(async (_ws: Workspace, cmd: readonly string[]): Promise<ExecResult> => {
+    if (execImpl) return execImpl(cmd);
+    if (cmd.includes("diff") && cmd.includes("--cached") && cmd.includes("--quiet")) {
+      return { ...ok, exitCode: 1 };
+    }
+    return ok;
+  });
   const teardown = vi.fn(async () => {});
   const backend: Backend = {
     kind: "fake",

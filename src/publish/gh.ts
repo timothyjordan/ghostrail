@@ -109,7 +109,11 @@ export function parsePrHead(stdout: string): PrHead {
  * "conflicting" and must not be mistaken for one.
  */
 export function hasCaughtUp(head: PrHead, expectedHeadSha: string): boolean {
-  return head.headRefOid === expectedHeadSha && head.mergeable !== "UNKNOWN";
+  return (
+    head.headRefOid === expectedHeadSha &&
+    typeof head.mergeable === "string" &&
+    head.mergeable !== "UNKNOWN"
+  );
 }
 
 /** Build `gh pr create` args from a PR spec (one `--label` per label, in order). */

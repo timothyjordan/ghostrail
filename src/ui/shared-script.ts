@@ -1,3 +1,5 @@
+import { NON_FAILING_CONCLUSIONS } from "../publish/githost.js";
+
 /**
  * Shared client-side JS helpers embedded into the inline HTML pages
  * (board, dashboard, and review). Kept as a single source of truth so
@@ -13,11 +15,11 @@ export interface SharedScriptOptions {
 
 const SUMMARY_HELPERS = `
 // Same rule as publish/githost.ts's hasFailingCheck: at least one check has
-// concluded and did not succeed.
+// concluded with a failing status (excluding success, skipped, and neutral).
 function ciFailed(status) {
   return !!(
     status && status.available && status.state === "open" &&
-    (status.checks || []).some((c) => c.conclusion && c.conclusion !== "success")
+    (status.checks || []).some((c) => c.conclusion && !NON_FAILING_CONCLUSIONS.has(c.conclusion))
   );
 }
 // "merged" and "closed" are terminal: once cached, no need to keep polling.
@@ -110,9 +112,14 @@ function gateStepsHtml(gate) {
   }).join("");
   return "<table class=subtable>" + rows + "</table>";
 }
+const NON_FAILING_CONCLUSIONS = new Set(${JSON.stringify([...NON_FAILING_CONCLUSIONS])});
 function checkLineHtml(c) {
   const label = c.conclusion || c.status;
-  const cls = c.conclusion === "success" ? "done" : c.conclusion ? "failed" : "muted";
+  const cls = c.conclusion === "success"
+    ? "done"
+    : c.conclusion && !NON_FAILING_CONCLUSIONS.has(c.conclusion)
+      ? "failed"
+      : "muted";
   const name = extLink(c.url, esc(c.name));
   return "<li>" + name + ": <span class='" + cls + "'>" + esc(label) + "</span></li>";
 }

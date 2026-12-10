@@ -199,11 +199,15 @@ describe("applyTriagePlan resumability", () => {
     });
   });
 
-  it("skips the blocked-by link when both endpoints were reused", async () => {
+  it("re-applies blocked-by links when both endpoints were reused and ignores duplicate-relation errors", async () => {
     const { source, calls } = makeFakeSource([
       { id: "OLD-A", title: "A" },
       { id: "OLD-B", title: "B" },
     ]);
+    source.linkBlockedBy = async (blocked, blocker) => {
+      calls.push({ kind: "linkBlockedBy", blocked, blocker });
+      throw new Error("Linear GraphQL error: Issue relation already exists");
+    };
     const plan: TriagePlan = {
       status: "split",
       subIssues: [{ title: "A" }, { title: "B", dependsOn: [0] }],
@@ -212,12 +216,28 @@ describe("applyTriagePlan resumability", () => {
     const result: TriageResult = await applyTriagePlan(source, parent, plan);
 
     expect(countKind(calls, "createSubIssue")).toBe(0);
-    expect(countKind(calls, "linkBlockedBy")).toBe(0);
+    expect(countKind(calls, "linkBlockedBy")).toBe(1);
     expect(result).toEqual({
       itemId: parent.id,
       state: "split",
       createdIds: ["OLD-A", "OLD-B"],
     });
+  });
+
+  it("propagates non-duplicate linkBlockedBy errors on retry", async () => {
+    const { source } = makeFakeSource([
+      { id: "OLD-A", title: "A" },
+      { id: "OLD-B", title: "B" },
+    ]);
+    source.linkBlockedBy = async () => {
+      throw new Error("Linear HTTP 500: internal server error");
+    };
+    const plan: TriagePlan = {
+      status: "split",
+      subIssues: [{ title: "A" }, { title: "B", dependsOn: [0] }],
+    };
+
+    await expect(applyTriagePlan(source, parent, plan)).rejects.toThrow("Linear HTTP 500");
   });
 
   it("makes the blocked-by link when one endpoint is newly created", async () => {
