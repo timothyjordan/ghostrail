@@ -109,7 +109,11 @@ export function parsePrHead(stdout: string): PrHead {
  * "conflicting" and must not be mistaken for one.
  */
 export function hasCaughtUp(head: PrHead, expectedHeadSha: string): boolean {
-  return head.headRefOid === expectedHeadSha && head.mergeable !== "UNKNOWN";
+  return (
+    head.headRefOid === expectedHeadSha &&
+    typeof head.mergeable === "string" &&
+    head.mergeable !== "UNKNOWN"
+  );
 }
 
 /** Build `gh pr create` args from a PR spec (one `--label` per label, in order). */
@@ -182,9 +186,14 @@ export function parseCommentList(stdout: string): PrComment[] {
     if (row === null || typeof row !== "object") continue;
     const record = row as Record<string, unknown>;
     const author = (record.author as { login?: unknown } | undefined)?.login;
-    const { body, createdAt } = record;
+    const { body, createdAt, authorAssociation } = record;
     if (typeof author === "string" && typeof body === "string" && typeof createdAt === "string") {
-      result.push({ author, body, createdAt });
+      result.push({
+        author,
+        body,
+        createdAt,
+        ...(typeof authorAssociation === "string" ? { authorAssociation } : {}),
+      });
     }
   }
   return result;

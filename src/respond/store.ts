@@ -1,5 +1,5 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { readFile } from "node:fs/promises";
+import { atomicWriteFile } from "../store/atomic-write.js";
 
 /** Per-PR watermark: the timestamp of the newest comment already handled. */
 export interface WatermarkStore {
@@ -67,8 +67,7 @@ export class FileWatermarkStore implements WatermarkStore {
   private async write(prNumber: number, iso: string): Promise<void> {
     const marks = await this.read();
     marks[String(prNumber)] = iso;
-    await mkdir(dirname(this.path), { recursive: true });
-    await writeFile(this.path, `${JSON.stringify(marks, null, 2)}\n`, "utf8");
+    await atomicWriteFile(this.path, `${JSON.stringify(marks, null, 2)}\n`);
   }
 
   private async read(): Promise<Record<string, string>> {

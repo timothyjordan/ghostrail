@@ -90,7 +90,7 @@ function makeFakeRequester(opts: FakeOptions = {}): {
 const baseEligible: EligibleFilter = { labels: [] };
 
 describe("LinearSource.listEligible", () => {
-  it("maps EligibleIssues nodes to WorkItem[] keyed by identifier and passes first: maxItems", async () => {
+  it("maps EligibleIssues nodes to WorkItem[] keyed by identifier and decouples GraphQL page size from maxItems", async () => {
     const fake = makeFakeRequester({
       eligibleNodes: [
         { id: "uuid-a", identifier: "TJ-12", title: "Do a thing", url: "https://x/TJ-12" },
@@ -112,16 +112,36 @@ describe("LinearSource.listEligible", () => {
 
     const call = fake.callFor("EligibleIssues");
     expect(call).toBeDefined();
-    expect(call?.variables.first).toBe(7);
+    // 7 * 5 = 35, floored at 50 so client-side filtering does not starve later items.
+    expect(call?.variables.first).toBe(50);
   });
 
-  it("defaults first to maxItems=50 when not provided", async () => {
-    const fake = makeFakeRequester({ eligibleNodes: [] });
-    const source = new LinearSource(fake.requester, { team: "TJ", eligible: baseEligible });
+  it("scales GraphQL page size with maxItems and caps at 100", async () => {
+    const fakeMid = makeFakeRequester({ eligibleNodes: [] });
+    const midSource = new LinearSource(fakeMid.requester, {
+      team: "TJ",
+      eligible: baseEligible,
+      maxItems: 15,
+    });
+    await midSource.listEligible();
+    expect(fakeMid.callFor("EligibleIssues")?.variables.first).toBe(75);
 
-    await source.listEligible();
+    const fakeDefault = makeFakeRequester({ eligibleNodes: [] });
+    const defaultSource = new LinearSource(fakeDefault.requester, {
+      team: "TJ",
+      eligible: baseEligible,
+    });
+    await defaultSource.listEligible();
+    expect(fakeDefault.callFor("EligibleIssues")?.variables.first).toBe(100);
 
-    expect(fake.callFor("EligibleIssues")?.variables.first).toBe(50);
+    const fakeLarge = makeFakeRequester({ eligibleNodes: [] });
+    const largeSource = new LinearSource(fakeLarge.requester, {
+      team: "TJ",
+      eligible: baseEligible,
+      maxItems: 150,
+    });
+    await largeSource.listEligible();
+    expect(fakeLarge.callFor("EligibleIssues")?.variables.first).toBe(150);
   });
 
   it("issues Bootstrap before EligibleIssues when assignee is 'me'", async () => {

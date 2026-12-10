@@ -61,11 +61,17 @@ export interface LoopDeps {
   globalStore?: GlobalStore;
   /** Host path to the composed Claude profile, staged into each workspace. */
   claudeProfileDir?: string;
-  /** Secret values to redact from persisted or posted gate failure output. */
+  /** Secret values to redact from persisted or posted output, outcomes, and errors. */
   secrets?: readonly string[];
+  /** Optional allowlist of comment authors whose recurrence markers are trusted. */
+  trustedRecurrenceAuthors?: readonly string[];
 }
 
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
+
+function redact(text: string, secrets?: readonly string[]): string {
+  return secrets !== undefined && secrets.length > 0 ? redactSecrets(text, secrets) : text;
+}
 
 /**
  * Say plainly when a tick is running with an uncapped guardrail. "unlimited"
@@ -90,20 +96,9 @@ async function recordResult(
 ): Promise<void> {
   if (sink === undefined) return;
   const ts = Date.now();
-  const hasSecrets = secrets !== undefined && secrets.length > 0;
   for (const step of result.gate?.steps ?? []) {
-    const stdout =
-      step.stdout === undefined
-        ? undefined
-        : hasSecrets
-          ? redactSecrets(step.stdout, secrets)
-          : step.stdout;
-    const stderr =
-      step.stderr === undefined
-        ? undefined
-        : hasSecrets
-          ? redactSecrets(step.stderr, secrets)
-          : step.stderr;
+    const stdout = step.stdout === undefined ? undefined : redact(step.stdout, secrets);
+    const stderr = step.stderr === undefined ? undefined : redact(step.stderr, secrets);
     await emitEvent(sink, {
       type: "gate_step",
       runId,
@@ -125,13 +120,15 @@ async function recordResult(
       prUrl: result.prUrl,
     });
   }
+  const error = result.error === undefined ? undefined : redact(result.error, secrets);
+  const summary = result.summary === undefined ? undefined : redact(result.summary, secrets);
   await emitEvent(sink, {
     type: "outcome",
     runId,
     ts,
     state: result.state,
-    ...(result.error === undefined ? {} : { error: result.error }),
-    ...(result.summary === undefined ? {} : { summary: result.summary }),
+    ...(error === undefined ? {} : { error }),
+    ...(summary === undefined ? {} : { summary }),
     ...(result.failureKind === undefined ? {} : { failureKind: result.failureKind }),
   });
 }
@@ -157,13 +154,17 @@ interface DueItems {
  * read yields the branch tag that keeps this cycle off the previous cycle's
  * branch (TJ-1689).
  */
-async function filterDue(source: Source, items: WorkItem[]): Promise<DueItems> {
+async function filterDue(
+  source: Source,
+  items: WorkItem[],
+  trustedAuthors?: ReadonlySet<string>,
+): Promise<DueItems> {
   const now = new Date();
   const checked = await Promise.all(
     items.map(async (item) => {
       const recurrence = parseRecurrence(issueText(item));
       if (recurrence === undefined) return { item, due: true, scheduledAt: undefined };
-      const scheduledAt = lastScheduledAt(await source.listComments(item));
+      const scheduledAt = lastScheduledAt(await source.listComments(item), trustedAuthors);
       return { item, due: isDue(scheduledAt, now), scheduledAt };
     }),
   );
@@ -244,7 +245,27 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
   let results: RunResult[] = [];
   try {
     const eligible = await deps.source.listEligible();
-    const { items: due, cycleTags } = await filterDue(deps.source, eligible);
+    const hasRecurring = eligible.some((item) => parseRecurrence(issueText(item)) !== undefined);
+    const resolvedAuthors: string[] = [];
+    if (deps.trustedRecurrenceAuthors !== undefined) {
+      for (const author of deps.trustedRecurrenceAuthors) {
+        const trimmed = author.trim();
+        if (trimmed.length > 0) resolvedAuthors.push(trimmed.toLowerCase());
+      }
+    }
+    if (hasRecurring && deps.source.getTrustedAuthors !== undefined) {
+      for (const author of await deps.source.getTrustedAuthors()) {
+        const trimmed = author.trim();
+        if (trimmed.length > 0) resolvedAuthors.push(trimmed.toLowerCase());
+      }
+    }
+    const trustedRecurrenceAuthors =
+      resolvedAuthors.length > 0 ? new Set(resolvedAuthors) : undefined;
+    const { items: due, cycleTags } = await filterDue(
+      deps.source,
+      eligible,
+      trustedRecurrenceAuthors,
+    );
     if (due.length < eligible.length) {
       logger.info(`${eligible.length - due.length} recurring item(s) not yet due, skipping`);
     }
@@ -366,10 +387,11 @@ async function giveUp(
     await deps.source.comment(item, reason);
     await deps.source.reassignToHuman(item);
     const result: RunResult = { itemId: item.id, state: "abandoned", summary: reason };
-    await recordResult(deps.events, runId, result);
+    await recordResult(deps.events, runId, result, deps.secrets);
     return result;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = redact(rawMessage, deps.secrets);
     logger.warn(`${item.id}: errored while giving up, resetting: ${message}`);
     await ignoreErrors(() => deps.source.reset(item));
     await emitEvent(deps.events, {
@@ -466,13 +488,20 @@ async function runItem(
     });
 
     const result = await route(deps, config, item, workspace, outcome, logger);
-    if (result.state === "done") {
-      await rescheduleIfRecurring(deps, item, logger);
-    }
     await recordResult(deps.events, runId, result, deps.secrets);
+    if (result.state === "done") {
+      try {
+        await rescheduleIfRecurring(deps, item, logger);
+      } catch (error) {
+        const rawMessage = error instanceof Error ? error.message : String(error);
+        const message = redact(rawMessage, deps.secrets);
+        logger.warn(`${item.id}: failed to reschedule recurring item: ${message}`);
+      }
+    }
     return result;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = redact(rawMessage, deps.secrets);
     logger.warn(`${item.id}: errored, resetting: ${message}`);
     await ignoreErrors(() => deps.source.reset(item));
     // Everything that lands here happened outside the agent's own work
@@ -516,7 +545,8 @@ async function route(
 ): Promise<RunResult> {
   switch (outcome.status) {
     case "noop": {
-      const { reason } = outcome;
+      const reason =
+        outcome.reason === undefined ? undefined : redact(outcome.reason, deps.secrets);
       logger.info(
         reason === undefined ? `${item.id}: no change` : `${item.id}: no change, ${reason}`,
       );
@@ -535,21 +565,24 @@ async function route(
       };
     }
 
-    case "blocked":
+    case "blocked": {
+      const questions = redact(outcome.questions, deps.secrets);
       logger.info(`${item.id}: blocked, handing back to a human`);
-      await deps.source.comment(item, outcome.questions);
+      await deps.source.comment(item, questions);
       // Hand back to the last human and leave it there. We do NOT reset/unassign:
       // that would either re-queue it or drop the assignment, and the point of
       // "blocked" is that a specific person now owns the open question.
       await deps.source.reassignToHuman(item);
-      return { itemId: item.id, state: "blocked", summary: outcome.questions };
+      return { itemId: item.id, state: "blocked", summary: questions };
+    }
 
     case "failed": {
       const failureKind = outcome.transient === true ? "transient" : "persistent";
+      const error = redact(outcome.error, deps.secrets);
       logger.info(`${item.id}: agent failed, resetting`);
-      await deps.source.comment(item, outcome.error);
+      await deps.source.comment(item, error);
       await deps.source.reset(item);
-      return { itemId: item.id, state: "failed", error: outcome.error, failureKind };
+      return { itemId: item.id, state: "failed", error, failureKind };
     }
 
     case "done":
@@ -570,10 +603,17 @@ async function routeDone(
   config: GhostrailConfig,
   item: WorkItem,
   workspace: Workspace,
-  summary: string,
-  content: PullRequestContent,
+  rawSummary: string,
+  rawContent: PullRequestContent,
   logger: Logger,
 ): Promise<RunResult> {
+  const summary = redact(rawSummary, deps.secrets);
+  const content: PullRequestContent = {
+    ...(rawContent.commitType === undefined ? {} : { commitType: rawContent.commitType }),
+    ...(rawContent.testPlan === undefined
+      ? {}
+      : { testPlan: redact(rawContent.testPlan, deps.secrets) }),
+  };
   if (config.gate.commands.length > 0) {
     const gate = await deps.gate.run({
       backend: deps.backend,
@@ -584,14 +624,12 @@ async function routeDone(
     });
     if (!gate.passed) {
       const failed = gate.steps.find((step) => step.exitCode !== 0);
-      const reason = failed ? `gate failed at step "${failed.name}"` : "gate failed";
+      const reason = redact(
+        failed ? `gate failed at step "${failed.name}"` : "gate failed",
+        deps.secrets,
+      );
       const rawOutput = failed === undefined ? undefined : formatGateStepOutput(failed);
-      const output =
-        rawOutput === undefined
-          ? undefined
-          : deps.secrets === undefined || deps.secrets.length === 0
-            ? rawOutput
-            : redactSecrets(rawOutput, deps.secrets);
+      const output = rawOutput === undefined ? undefined : redact(rawOutput, deps.secrets);
       const comment = output === undefined ? reason : `${reason}\n\n\`\`\`\n${output}\n\`\`\``;
       logger.info(`${item.id}: ${reason}, resetting`);
       await deps.source.comment(item, comment);

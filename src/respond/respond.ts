@@ -1,30 +1,23 @@
 import { randomUUID } from "node:crypto";
 import { writeWorkspaceFile } from "../backend/fs.js";
-import type { Backend, Workspace } from "../backend/types.js";
-import type { AgentConfig, Guardrails, ReviewGateConfig } from "../config/schema.js";
+import type { Workspace } from "../backend/types.js";
+import type { ReviewGateConfig } from "../config/schema.js";
+import { stageArtifacts } from "../global/stage.js";
+import { type RunBudget, createRunBudget } from "../loop/budget.js";
 import { mapWithConcurrency } from "../loop/concurrency.js";
-import type {
-  Agent,
-  AgentOutcome,
-  Comment,
-  Gate,
-  Logger,
-  Source,
-  WorkItem,
-} from "../loop/ports.js";
+import type { AgentOutcome, Comment, Logger, WorkItem } from "../loop/ports.js";
 import {
   GHOSTRAIL_MARKER,
-  type GitHost,
+  NON_FAILING_CONCLUSIONS,
   type OpenPr,
   type PrComment,
   type PrReviewFinding,
   type PrStatus,
-  gitStageAllArgs,
   hasFailingCheck,
 } from "../publish/githost.js";
-import { type EventSink, emitEvent } from "../store/events.js";
+import { redactSecrets } from "../secrets/redact.js";
+import { emitEvent } from "../store/events.js";
 import type { CiFixQueueStore } from "./ci-fix-queue.js";
-import type { GreenGateStore } from "./green-gate-store.js";
 import {
   GREEN_GATE_ESCALATED_MARKER,
   GREEN_GATE_READY_MARKER,
@@ -36,61 +29,35 @@ import {
 } from "./green-gate.js";
 import { resolveConflictsAndMergeSafely } from "./merge.js";
 import { findExistingRunId } from "./run-id.js";
-import type { RunLookup } from "./run-row.js";
 import { isMergeCommand, latestTimestamp, selectNewComments } from "./select.js";
-import type { WatermarkStore } from "./store.js";
+import {
+  FEEDBACK_PATH,
+  GitCommitError,
+  type RespondConfig,
+  type RespondDeps,
+  type RespondResult,
+  type RespondState,
+  UnresolvedConflictError,
+  commitAndPush,
+  markedComment,
+} from "./shared.js";
 
-/** Where the respond pass drops the human feedback for the agent to read. */
-export const FEEDBACK_PATH = ".ghostrail/feedback.md";
+export {
+  FEEDBACK_PATH,
+  GitCommitError,
+  UnresolvedConflictError,
+  commitAndPush,
+  markedComment,
+  type RespondConfig,
+  type RespondDeps,
+  type RespondResult,
+  type RespondState,
+};
 
 const nullLogger: Logger = { info: () => {}, warn: () => {} };
 
-export interface RespondDeps {
-  repoPath: string;
-  host: GitHost;
-  backend: Backend;
-  agent: Agent;
-  watermarks: WatermarkStore;
-  /**
-   * The factory's base branch, e.g. "main". Only consulted by the
-   * resolve-conflicts-and-merge flow, to know what to merge into a PR branch
-   * before merging the PR itself.
-   */
-  baseBranch: string;
-  /**
-   * The configured container image, carried through to every workspace this
-   * pass provisions. Without it the container backend falls back to its own
-   * default (`alpine:3`), which has no git, no node, and no claude, so every
-   * respond pass died on the first command it ran (TJ-1680).
-   */
-  image?: string;
-  /** Optional tracker source; when set, the respond pass also folds in new
-   * tracker (e.g. Linear) comments on the PR's issue, not just PR comments. */
-  source?: Source;
-  /**
-   * Optional CI-fix request queue. When set, a PR a human queued (via the board
-   * or dashboard's "Fix CI" button) is picked up even with no fresh comments,
-   * as long as its live PR status still shows a failing check. Omitted, every
-   * PR is handled exactly as it was before this queue existed.
-   */
-  ciFixQueue?: CiFixQueueStore;
-  /** Host path to the composed Claude profile, staged into the workspace. */
-  claudeProfileDir?: string;
-  logger?: Logger;
-  /** Optional run-event sink (the store). Omit to record nothing. */
-  events?: EventSink;
-  /**
-   * Optional read side of the same store, used to find the row an item
-   * already has so a respond pass continues it instead of opening a sibling
-   * (TJ-1665). Omitted, every pass starts a row of its own.
-   */
-  runs?: RunLookup;
-  /** Optional per-PR green-gate state store. */
-  greenGateStore?: GreenGateStore;
-  /** Optional local gate runner verified before pushing a green-gate auto-fix. */
-  gate?: Gate;
-  /** Clock for green-gate settle-window evaluation; defaults to `new Date().toISOString()`. */
-  now?: () => string;
+function redact(text: string, secrets?: readonly string[]): string {
+  return secrets !== undefined && secrets.length > 0 ? redactSecrets(text, secrets) : text;
 }
 
 /** Match the issue id a branch was built for: `<prefix>/<team-number>[-slug]`. */
@@ -104,28 +71,6 @@ const ISSUE_ID_RE = /^[^/]+\/([a-z][a-z0-9]*-\d+)(?:-|$)/;
 export function extractIssueId(headBranch: string): string | undefined {
   const id = ISSUE_ID_RE.exec(headBranch)?.[1];
   return id === undefined ? undefined : id.toUpperCase();
-}
-
-export interface RespondConfig {
-  /** Label that marks factory PRs, e.g. "ghostrail". */
-  label: string;
-  /** Bot logins whose comments are ignored. */
-  selfLogins: readonly string[];
-  /** Agent config for the respond prompt (its `prompt` is the respond template). */
-  agent: AgentConfig;
-  guardrails: Guardrails;
-  /** Optional `[review]` green-gate configuration. */
-  review?: ReviewGateConfig;
-  /** Optional `[gate].commands` run before pushing an automated green-gate fix. */
-  gateCommands?: readonly string[];
-}
-
-export type RespondState = "responded" | "blocked" | "noop" | "failed";
-
-export interface RespondResult {
-  prNumber: number;
-  state: RespondState;
-  summary?: string;
 }
 
 /**
@@ -154,7 +99,7 @@ export function renderFeedback(comments: readonly PrComment[]): string {
  */
 export function renderCiFailureFeedback(status: PrStatus): string {
   const failing = status.checks.filter(
-    (check) => check.conclusion !== undefined && check.conclusion !== "success",
+    (check) => check.conclusion !== undefined && !NON_FAILING_CONCLUSIONS.has(check.conclusion),
   );
   const lines = failing.map((check) => {
     const url = check.url === undefined ? "" : ` (${check.url})`;
@@ -166,7 +111,9 @@ export function renderCiFailureFeedback(status: PrStatus): string {
 /** The failing check names, for the announcement comment and log lines. */
 function failingCheckNames(status: PrStatus): string[] {
   return status.checks
-    .filter((check) => check.conclusion !== undefined && check.conclusion !== "success")
+    .filter(
+      (check) => check.conclusion !== undefined && !NON_FAILING_CONCLUSIONS.has(check.conclusion),
+    )
     .map((check) => check.name);
 }
 
@@ -193,11 +140,6 @@ function noopComment(reason: string | undefined): string {
   return reason === undefined ? opening : `${opening}\n\n${reason}`;
 }
 
-/** Comment body ghostrail posts, always carrying the marker so it never re-reads its own. */
-export function markedComment(body: string): string {
-  return `${body}\n\n${GHOSTRAIL_MARKER}`;
-}
-
 /**
  * The respond pass: for every open factory PR, act only on human comments newer
  * than the per-PR watermark that do not carry the ghostrail marker (so it never
@@ -214,6 +156,27 @@ export async function respondTick(
   config: RespondConfig,
 ): Promise<RespondResult[]> {
   const logger = deps.logger ?? nullLogger;
+  if (deps.lock !== undefined) {
+    const acquired = await deps.lock.acquire();
+    if (!acquired) {
+      logger.warn("another tick holds the lock; skipping");
+      return [];
+    }
+  }
+  try {
+    return await respondTickUnlocked(deps, config, logger);
+  } finally {
+    if (deps.lock !== undefined) {
+      await deps.lock.release();
+    }
+  }
+}
+
+async function respondTickUnlocked(
+  deps: RespondDeps,
+  config: RespondConfig,
+  logger: Logger,
+): Promise<RespondResult[]> {
   const prs = await deps.host.listOpenPrs(config.label);
   logger.info(`respond: ${prs.length} open ${config.label} PR(s)`);
 
@@ -226,35 +189,133 @@ export async function respondTick(
 
   // Fresh comments and any queued CI-fix request are read once per PR, up
   // front, so the merge-command check below and the flow it dispatches to
-  // never re-fetch or re-filter them.
-  const withFresh = await mapWithConcurrency(prs, config.guardrails.concurrency, async (pr) => ({
-    pr,
-    fresh: await freshCommentsFor(deps, config, pr, logger),
-    ci: await resolveCiFixRequest(deps, pr, logger),
-  }));
+  // never re-fetch or re-filter them. Isolate per-PR discovery failures so one
+  // broken PR lookup never aborts the entire tick.
+  type PrDiscovery =
+    | { ok: true; pr: OpenPr; fresh: PrComment[]; ci: CiFixRequest }
+    | { ok: false; result: RespondResult };
+  const discovered: PrDiscovery[] = await mapWithConcurrency(
+    prs,
+    config.guardrails.concurrency,
+    async (pr): Promise<PrDiscovery> => {
+      try {
+        return {
+          ok: true,
+          pr,
+          fresh: await freshCommentsFor(deps, config, pr, logger),
+          ci: await resolveCiFixRequest(deps, pr, logger),
+        };
+      } catch (error) {
+        const rawMessage = error instanceof Error ? error.message : String(error);
+        const message = redact(rawMessage, deps.secrets);
+        logger.warn(`respond #${pr.number}: ${message}`);
+        return {
+          ok: false,
+          result: { prNumber: pr.number, state: "failed", summary: message },
+        };
+      }
+    },
+  );
+  const discoveryFailures = discovered
+    .filter((entry): entry is Extract<PrDiscovery, { ok: false }> => !entry.ok)
+    .map((entry) => entry.result);
+  const withFresh = discovered.filter(
+    (entry): entry is Extract<PrDiscovery, { ok: true }> => entry.ok,
+  );
+
+  const budget = createRunBudget(
+    config.guardrails.maxCostUsdPerRun,
+    config.guardrails.budgetUsdPerItem,
+  );
+  const maxItems =
+    Number.isFinite(config.guardrails.maxItemsPerRun) && config.guardrails.maxItemsPerRun >= 0
+      ? Math.floor(config.guardrails.maxItemsPerRun)
+      : Number.POSITIVE_INFINITY;
 
   const mergeRequests = withFresh.filter(({ fresh }) => fresh.some((c) => isMergeCommand(c.body)));
   const normal = withFresh.filter(({ fresh }) => !fresh.some((c) => isMergeCommand(c.body)));
+  const directNormal = normal.filter(({ fresh, ci }) => fresh.length > 0 || ci.actionable);
+  const greenGateOnly =
+    config.review !== undefined
+      ? normal.filter(({ fresh, ci }) => fresh.length === 0 && !ci.actionable)
+      : [];
+  const normalNoop =
+    config.review === undefined
+      ? normal.filter(({ fresh, ci }) => fresh.length === 0 && !ci.actionable)
+      : [];
+
+  let agentRunsStarted = 0;
+  let deferredByCap = 0;
+  const tryClaimAgentSlot = (): boolean => {
+    if (agentRunsStarted >= maxItems) {
+      deferredByCap += 1;
+      return false;
+    }
+    agentRunsStarted += 1;
+    return true;
+  };
+
+  // Charge any agent run invoked during conflict resolution in merge passes.
+  const budgetedMergeDeps: RespondDeps = {
+    ...deps,
+    agent: {
+      run: async (ctx) => {
+        const outcome = await deps.agent.run(ctx);
+        budget.charge(outcome.costUsd);
+        return outcome;
+      },
+    },
+  };
 
   // Merge requests are pipelined one at a time regardless of the configured
   // concurrency: two of them racing the same base branch would only worsen the
   // conflict situation this feature exists to fix.
-  const mergeResults = await mapWithConcurrency(mergeRequests, 1, ({ pr, fresh }) =>
-    resolveConflictsAndMergeSafely(deps, config, pr, fresh, logger),
-  );
-  // Same helper the fix loop and triage use, on the same guardrail. Each PR is
-  // an independent agent run of comparable cost and duration, so a sequential
-  // pass took as long as the sum of them, and this is the pass a human is most
-  // likely to be waiting on: it exists to answer review comments.
-  const normalResults = await mapWithConcurrency(
-    normal,
+  const mergeResults = await mapWithConcurrency(mergeRequests, 1, async ({ pr, fresh }) => {
+    if (budget.exhausted()) {
+      logger.info(
+        `respond #${pr.number}: run budget of $${config.guardrails.maxCostUsdPerRun} reached ($${budget.spentUsd().toFixed(2)} spent), leaving merge for the next tick`,
+      );
+      return undefined;
+    }
+    if (!tryClaimAgentSlot()) {
+      return undefined;
+    }
+    return resolveConflictsAndMergeSafely(budgetedMergeDeps, config, pr, fresh, logger);
+  });
+  // Prioritize PRs with fresh human comments or queued CI fixes ahead of
+  // green-gate-only PRs so cheap status checks never starve human feedback.
+  const directResults = await mapWithConcurrency(
+    directNormal,
     config.guardrails.concurrency,
-    ({ pr, fresh, ci }) => respondToPrSafely(deps, config, pr, fresh, ci, logger),
+    ({ pr, fresh, ci }) =>
+      respondToPrSafely(deps, config, pr, fresh, ci, logger, budget, tryClaimAgentSlot),
   );
+  // Cheap green-gate status checks (pending/green/escalated) always run without
+  // consuming an item slot; only green-gate `needs_fix` agent runs consume a slot.
+  const greenGateResults = await mapWithConcurrency(
+    greenGateOnly,
+    config.guardrails.concurrency,
+    ({ pr, fresh, ci }) =>
+      respondToPrSafely(deps, config, pr, fresh, ci, logger, budget, tryClaimAgentSlot),
+  );
+  if (deferredByCap > 0) {
+    logger.info(
+      `respond: max_items_per_run (${maxItems}) reached, deferring ${deferredByCap} PR(s) to the next tick`,
+    );
+  }
+  const noopResults: RespondResult[] = normalNoop.map(({ pr }) => ({
+    prNumber: pr.number,
+    state: "noop",
+  }));
 
-  const byNumber = new Map(
-    [...mergeResults, ...normalResults].map((result) => [result.prNumber, result] as const),
-  );
+  const allResults = [
+    ...discoveryFailures,
+    ...mergeResults.filter((r): r is RespondResult => r !== undefined),
+    ...directResults.filter((r): r is RespondResult => r !== undefined),
+    ...greenGateResults.filter((r): r is RespondResult => r !== undefined),
+    ...noopResults,
+  ];
+  const byNumber = new Map(allResults.map((result) => [result.prNumber, result] as const));
   return prs
     .map((pr) => byNumber.get(pr.number))
     .filter((result): result is RespondResult => result !== undefined);
@@ -279,6 +340,10 @@ async function freshCommentsFor(
     selfLogins: config.selfLogins,
     marker: GHOSTRAIL_MARKER,
     ...(since === undefined ? {} : { since }),
+    ...(config.allowedAssociations === undefined
+      ? {}
+      : { allowedAssociations: config.allowedAssociations }),
+    ...(config.allowedAuthors === undefined ? {} : { allowedAuthors: config.allowedAuthors }),
   });
 }
 
@@ -390,11 +455,14 @@ async function respondToPrSafely(
   fresh: readonly PrComment[],
   ci: CiFixRequest,
   logger: Logger,
-): Promise<RespondResult> {
+  budget: RunBudget,
+  tryClaimAgentSlot: () => boolean,
+): Promise<RespondResult | undefined> {
   try {
-    return await respondToPr(deps, config, pr, fresh, ci, logger);
+    return await respondToPr(deps, config, pr, fresh, ci, logger, budget, tryClaimAgentSlot);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = redact(rawMessage, deps.secrets);
     logger.warn(`respond #${pr.number}: ${message}`);
     return { prNumber: pr.number, state: "failed", summary: message };
   }
@@ -432,12 +500,24 @@ async function respondToPr(
   fresh: readonly PrComment[],
   ci: CiFixRequest,
   logger: Logger,
-): Promise<RespondResult> {
+  budget: RunBudget,
+  tryClaimAgentSlot: () => boolean,
+): Promise<RespondResult | undefined> {
   if (fresh.length === 0 && !ci.actionable) {
     if (config.review !== undefined) {
-      return runGreenGateForPr(deps, config, config.review, pr, logger);
+      return runGreenGateForPr(deps, config, config.review, pr, logger, budget, tryClaimAgentSlot);
     }
     return { prNumber: pr.number, state: "noop" };
+  }
+
+  if (budget.exhausted()) {
+    logger.info(
+      `respond #${pr.number}: run budget of $${config.guardrails.maxCostUsdPerRun} reached ($${budget.spentUsd().toFixed(2)} spent), leaving it for the next tick`,
+    );
+    return undefined;
+  }
+  if (!tryClaimAgentSlot()) {
+    return undefined;
   }
 
   // The row this PR already has, if any: a respond pass is more work on the
@@ -478,13 +558,21 @@ async function respondToPr(
     }
 
     workspace = await deps.backend.provision({
-      repoPath: deps.repoPath,
+      repoPath: deps.repoSource ?? deps.repoPath,
       baseBranch: pr.headBranch,
       branch: pr.headBranch,
       mode: "attach",
+      ...(deps.repoSource === undefined ? {} : { clone: true }),
       ...(deps.image === undefined ? {} : { image: deps.image }),
       ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
     });
+    if (
+      deps.globalStore !== undefined &&
+      deps.artifacts !== undefined &&
+      deps.artifacts.length > 0
+    ) {
+      await stageArtifacts(deps.backend, workspace, deps.globalStore, deps.artifacts, logger);
+    }
     // Only a section for what actually applies: a queued PR with no fresh
     // comments (the common case) gets just the CI section, not an empty
     // "New feedback to address" heading with nothing under it.
@@ -501,6 +589,7 @@ async function respondToPr(
       guardrails: config.guardrails,
       passKind: "respond",
     });
+    budget.charge(outcome.costUsd);
     // Respond recorded no cost at all until now, so a pass spent money that
     // never showed up anywhere. On a continued row it adds to the item's
     // running total (TJ-1665), which is what makes that total mean "what this
@@ -512,18 +601,15 @@ async function respondToPr(
       status: outcome.status,
       ...(outcome.costUsd === undefined ? {} : { costUsd: outcome.costUsd }),
     });
-    const result = await routeRespond(deps, pr, workspace, outcome, logger);
+    const result = await routeRespond(deps, config, pr, workspace, outcome, logger);
+    const summary = result.summary === undefined ? undefined : redact(result.summary, deps.secrets);
     await emitEvent(deps.events, {
       type: "outcome",
       runId,
       ts: Date.now(),
       state: result.state,
-      ...(result.state === "failed" && result.summary !== undefined
-        ? { error: result.summary }
-        : {}),
-      ...(result.state !== "failed" && result.summary !== undefined
-        ? { summary: result.summary }
-        : {}),
+      ...(result.state === "failed" && summary !== undefined ? { error: summary } : {}),
+      ...(result.state !== "failed" && summary !== undefined ? { summary } : {}),
     });
 
     if (result.state === "responded" && deps.greenGateStore !== undefined) {
@@ -551,7 +637,8 @@ async function respondToPr(
     }
     return result;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = redact(rawMessage, deps.secrets);
     logger.warn(`respond #${pr.number}: errored: ${message}`);
     await emitEvent(deps.events, {
       type: "outcome",
@@ -582,14 +669,23 @@ async function runGreenGateForPr(
   reviewConfig: ReviewGateConfig,
   pr: OpenPr,
   logger: Logger,
-): Promise<RespondResult> {
+  budget: RunBudget,
+  tryClaimAgentSlot: () => boolean,
+): Promise<RespondResult | undefined> {
   const now = (deps.now ?? (() => new Date().toISOString()))();
   const status = await deps.host.getPrStatus(pr.number);
   const prComments = await deps.host.listComments(pr.number);
   const formalReviews = (await deps.host.listPrReviews?.(pr.number)) ?? [];
 
-  const hasReadyMarker = prComments.some((c) => c.body.includes(GREEN_GATE_READY_MARKER));
-  const hasEscalatedMarker = prComments.some((c) => c.body.includes(GREEN_GATE_ESCALATED_MARKER));
+  const selfLogins = new Set(config.selfLogins.map((login) => login.toLowerCase()));
+  const isSelfComment = (c: PrComment): boolean =>
+    selfLogins.size > 0 && selfLogins.has(c.author.toLowerCase());
+  const hasReadyMarker = prComments.some(
+    (c) => isSelfComment(c) && c.body.includes(GREEN_GATE_READY_MARKER),
+  );
+  const hasEscalatedMarker = prComments.some(
+    (c) => isSelfComment(c) && c.body.includes(GREEN_GATE_ESCALATED_MARKER),
+  );
 
   const stored = await deps.greenGateStore?.get(pr.number);
   const currentState = stored ?? {
@@ -658,10 +754,13 @@ async function runGreenGateForPr(
     if (!alreadyEscalated) {
       await deps.host.postComment(
         pr.number,
-        renderGreenGateEscalatedComment(
-          decision.attempts,
-          decision.failingChecks,
-          decision.reviewFindings,
+        redact(
+          renderGreenGateEscalatedComment(
+            decision.attempts,
+            decision.failingChecks,
+            decision.reviewFindings,
+          ),
+          deps.secrets,
         ),
       );
       if (reviewConfig.notifyAssignee !== undefined) {
@@ -693,6 +792,16 @@ async function runGreenGateForPr(
   }
 
   // decision.state === "needs_fix"
+  if (budget.exhausted()) {
+    logger.info(
+      `respond #${pr.number}: run budget of $${config.guardrails.maxCostUsdPerRun} reached ($${budget.spentUsd().toFixed(2)} spent), leaving green-gate fix for the next tick`,
+    );
+    return undefined;
+  }
+  if (!tryClaimAgentSlot()) {
+    return undefined;
+  }
+
   const existingRunId = await findExistingRunId(deps, pr, logger);
   const runId = existingRunId ?? randomUUID();
   const item: WorkItem = {
@@ -704,13 +813,21 @@ async function runGreenGateForPr(
   let workspace: Workspace | undefined;
   try {
     workspace = await deps.backend.provision({
-      repoPath: deps.repoPath,
+      repoPath: deps.repoSource ?? deps.repoPath,
       baseBranch: pr.headBranch,
       branch: pr.headBranch,
       mode: "attach",
+      ...(deps.repoSource === undefined ? {} : { clone: true }),
       ...(deps.image === undefined ? {} : { image: deps.image }),
       ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
     });
+    if (
+      deps.globalStore !== undefined &&
+      deps.artifacts !== undefined &&
+      deps.artifacts.length > 0
+    ) {
+      await stageArtifacts(deps.backend, workspace, deps.globalStore, deps.artifacts, logger);
+    }
 
     const feedback = renderGreenGateFeedback(decision.failingChecks, decision.reviewFindings);
     await writeWorkspaceFile(deps.backend, workspace, FEEDBACK_PATH, feedback);
@@ -723,6 +840,7 @@ async function runGreenGateForPr(
       guardrails: config.guardrails,
       passKind: "respond",
     });
+    budget.charge(outcome.costUsd);
 
     await emitEvent(deps.events, {
       type: "agent_finished",
@@ -740,6 +858,7 @@ async function runGreenGateForPr(
           workspace,
           commands: config.gateCommands ?? [],
           timeoutMs: config.guardrails.timeoutMs,
+          ...(deps.secrets === undefined ? {} : { secrets: deps.secrets }),
         });
         if (!gateResult.passed) {
           await deps.greenGateStore?.set(pr.number, {
@@ -755,11 +874,25 @@ async function runGreenGateForPr(
         }
       }
 
-      const committed = await commitAndPush(
-        deps.backend,
-        workspace,
-        "respond: fix CI and automated review findings",
-      );
+      let committed: boolean;
+      try {
+        committed = await commitAndPush(
+          deps.backend,
+          workspace,
+          "respond: fix CI and automated review findings",
+        );
+      } catch (error) {
+        if (error instanceof GitCommitError || error instanceof UnresolvedConflictError) {
+          const message = redact(error.message, deps.secrets);
+          await deps.greenGateStore?.set(pr.number, {
+            ...currentState,
+            fixAttempts: nextAttempts,
+          });
+          logger.warn(`respond #${pr.number}: green-gate fix could not commit: ${message}`);
+          return { prNumber: pr.number, state: "failed", summary: message };
+        }
+        throw error;
+      }
       await deps.greenGateStore?.set(pr.number, {
         fixAttempts: nextAttempts,
         lastPushAt: (deps.now ?? (() => new Date().toISOString()))(),
@@ -769,15 +902,16 @@ async function runGreenGateForPr(
       if (!committed) {
         return { prNumber: pr.number, state: "noop" };
       }
+      const summary = redact(outcome.summary, deps.secrets);
       logger.info(`respond #${pr.number}: pushed green-gate fix attempt ${nextAttempts}`);
-      return { prNumber: pr.number, state: "responded", summary: outcome.summary };
+      return { prNumber: pr.number, state: "responded", summary };
     }
 
     await deps.greenGateStore?.set(pr.number, {
       ...currentState,
       fixAttempts: nextAttempts,
     });
-    return routeRespond(deps, pr, workspace, outcome, logger);
+    return routeRespond(deps, config, pr, workspace, outcome, logger);
   } finally {
     if (workspace !== undefined) {
       try {
@@ -791,33 +925,87 @@ async function runGreenGateForPr(
 
 async function routeRespond(
   deps: RespondDeps,
+  config: RespondConfig,
   pr: OpenPr,
   workspace: Workspace,
   outcome: AgentOutcome,
   logger: Logger,
 ): Promise<RespondResult> {
   switch (outcome.status) {
-    case "blocked":
-      await deps.host.postComment(pr.number, markedComment(outcome.questions));
-      return { prNumber: pr.number, state: "blocked", summary: outcome.questions };
+    case "blocked": {
+      const questions = redact(outcome.questions, deps.secrets);
+      await deps.host.postComment(pr.number, markedComment(questions));
+      return { prNumber: pr.number, state: "blocked", summary: questions };
+    }
 
-    case "failed":
+    case "failed": {
+      const error = redact(outcome.error, deps.secrets);
       await deps.host.postComment(
         pr.number,
-        markedComment(`The factory hit an error addressing the latest feedback: ${outcome.error}`),
+        markedComment(`The factory hit an error addressing the latest feedback: ${error}`),
       );
-      return { prNumber: pr.number, state: "failed", summary: outcome.error };
+      return { prNumber: pr.number, state: "failed", summary: error };
+    }
 
-    case "noop":
-      await deps.host.postComment(pr.number, markedComment(noopComment(outcome.reason)));
+    case "noop": {
+      const reason =
+        outcome.reason === undefined ? undefined : redact(outcome.reason, deps.secrets);
+      await deps.host.postComment(pr.number, markedComment(noopComment(reason)));
       return { prNumber: pr.number, state: "noop" };
+    }
 
     case "done": {
-      const committed = await commitAndPush(
-        deps.backend,
-        workspace,
-        "respond: address review feedback",
-      );
+      if (
+        deps.gate !== undefined &&
+        config.gateCommands !== undefined &&
+        config.gateCommands.length > 0
+      ) {
+        const gateResult = await deps.gate.run({
+          backend: deps.backend,
+          workspace,
+          commands: config.gateCommands,
+          timeoutMs: config.guardrails.timeoutMs,
+          ...(deps.secrets === undefined ? {} : { secrets: deps.secrets }),
+        });
+        if (!gateResult.passed) {
+          const failedSteps = gateResult.steps
+            .filter((s) => s.exitCode !== 0)
+            .map((s) => `\`${s.name}\` (exit ${s.exitCode})`)
+            .join(", ");
+          const detail = failedSteps.length > 0 ? `: ${failedSteps}` : "";
+          const summary = redact(`gate failed${detail}`, deps.secrets);
+          await deps.host.postComment(
+            pr.number,
+            markedComment(
+              redact(
+                `The factory could not push changes for the latest feedback because the local gate failed${detail}.`,
+                deps.secrets,
+              ),
+            ),
+          );
+          logger.warn(`respond #${pr.number}: ${summary}`);
+          return { prNumber: pr.number, state: "failed", summary };
+        }
+      }
+      let committed: boolean;
+      try {
+        committed = await commitAndPush(
+          deps.backend,
+          workspace,
+          "respond: address review feedback",
+        );
+      } catch (error) {
+        if (error instanceof GitCommitError || error instanceof UnresolvedConflictError) {
+          const message = redact(error.message, deps.secrets);
+          await deps.host.postComment(
+            pr.number,
+            markedComment(`The factory hit an error addressing the latest feedback: ${message}`),
+          );
+          logger.warn(`respond #${pr.number}: ${message}`);
+          return { prNumber: pr.number, state: "failed", summary: message };
+        }
+        throw error;
+      }
       if (!committed) {
         await deps.host.postComment(
           pr.number,
@@ -825,39 +1013,10 @@ async function routeRespond(
         );
         return { prNumber: pr.number, state: "noop" };
       }
-      await deps.host.postComment(pr.number, markedComment(outcome.summary));
+      const summary = redact(outcome.summary, deps.secrets);
+      await deps.host.postComment(pr.number, markedComment(summary));
       logger.info(`respond #${pr.number}: pushed an update`);
-      return { prNumber: pr.number, state: "responded", summary: outcome.summary };
+      return { prNumber: pr.number, state: "responded", summary };
     }
   }
-}
-
-/**
- * Commit (with `message`) and push the workspace's changes to its branch.
- * Returns false if there was nothing to commit. Shared with the
- * resolve-conflicts-and-merge flow, where `message` names the merge rather
- * than the feedback that prompted it, and a conflicted merge's resolution is
- * committed the same way an ordinary feedback change is: stage everything but
- * the scratch dir, then commit.
- */
-export async function commitAndPush(
-  backend: Backend,
-  workspace: Workspace,
-  message: string,
-): Promise<boolean> {
-  for (const args of gitStageAllArgs()) {
-    const staged = await backend.exec(workspace, ["git", ...args]);
-    if (staged.exitCode !== 0) {
-      throw new Error(
-        `git ${args.join(" ")} failed: ${staged.stderr.trim() || staged.stdout.trim()}`,
-      );
-    }
-  }
-  const commit = await backend.exec(workspace, ["git", "commit", "-m", message]);
-  if (commit.exitCode !== 0) return false;
-  const push = await backend.exec(workspace, ["git", "push", "origin", workspace.branch]);
-  if (push.exitCode !== 0) {
-    throw new Error(`git push failed: ${push.stderr.trim() || push.stdout.trim()}`);
-  }
-  return true;
 }

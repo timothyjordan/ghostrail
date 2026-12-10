@@ -270,9 +270,11 @@ export function renderDashboardUnit(
     // `Environment=GHOSTRAIL_BOARD_TOKEN=` would set the variable to nothing,
     // which is the blank-token case that made the dashboard accept everyone.
     // The caller normalizes too; this is the surface that makes the promise.
+    // `%` is doubled because systemd expands specifiers (`%h` and friends)
+    // inside `Environment=` values.
     ...(token === undefined || token.trim().length === 0
       ? []
-      : [`Environment=GHOSTRAIL_BOARD_TOKEN="${token}"`]),
+      : [`Environment=GHOSTRAIL_BOARD_TOKEN="${token.replace(/%/g, "%%")}"`]),
     // Quoted for the same reason as the ghostrail unit's ExecStart.
     `ExecStart="${exec}" dashboard --port ${port} --bind ${bind}${
       allowNoToken === true && (token === undefined || token.trim().length === 0)

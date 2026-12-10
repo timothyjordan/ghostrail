@@ -1,6 +1,6 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawnCollect } from "../../src/backend/proc.js";
 import {
@@ -8,6 +8,7 @@ import {
   describeMigration,
   migrateLegacyStore,
   repoIdFor,
+  resolveStateDir,
   stateDirFor,
 } from "../../src/factory/state.js";
 
@@ -80,6 +81,47 @@ describe("a repo's state lives outside its checkouts", () => {
 
     expect(await repoIdFor(lonely)).toBe(`local:${lonely}`);
   });
+
+  it("follows .ghostrail-config greenroom pointer in resolveStateDir", async () => {
+    const repo = join(root, "greenroom-repo");
+    const greenroom = join(root, "greenroom-cfg");
+    await mkdir(repo, { recursive: true });
+    await mkdir(greenroom, { recursive: true });
+    await git(repo, "init", "-q", "-b", "main");
+    await writeFile(join(repo, ".ghostrail-config"), `${greenroom}\n`, "utf8");
+    await writeFile(
+      join(greenroom, "ghostrail.toml"),
+      `
+[factory]
+name = "greenroom"
+source = "https://github.com/acme/greenroom-widgets.git"
+[source]
+kind = "linear"
+team = "TJ"
+eligible = { state = "Todo", label = "x", unassigned = true }
+[agent]
+kind = "claude-code"
+prompt = "prompts/agent.md"
+`,
+      "utf8",
+    );
+
+    const stateEnv = { XDG_STATE_HOME: join(home, "state"), GHOSTRAIL_HOME: join(home, "cfg") };
+    const resolved = await resolveStateDir(repo, stateEnv, home);
+    const expected = await stateDirFor(
+      repo,
+      {
+        factory: {
+          name: "greenroom",
+          baseBranch: "main",
+          source: "https://github.com/acme/greenroom-widgets.git",
+        },
+      } as never,
+      stateEnv,
+      home,
+    );
+    expect(resolved).toBe(expected.dir);
+  });
 });
 
 describe("carrying a .factory over from inside a checkout", () => {
@@ -150,5 +192,15 @@ describe("carrying a .factory over from inside a checkout", () => {
     // The first checkout's history is intact, not overwritten by the second's.
     expect(await readFile(join(state.dir, "runs", "r1.json"), "utf8")).toBe('{"runId":"from-a"}');
     expect(describeMigration(second)).toContain("not a choice to make for you");
+  });
+
+  it("migrates atomically via a staging directory and leaves no .migrating-* directories behind", async () => {
+    const a = await checkout(root, "a", '{"runId":"atomic-1"}');
+    const state = await stateDirFor(a, undefined, env(), home);
+
+    const outcome = await migrateLegacyStore(state.legacy, state.dir);
+    expect(outcome.kind).toBe("migrated");
+    const siblings = await readdir(dirname(state.dir));
+    expect(siblings.filter((name) => name.includes(".migrating-"))).toEqual([]);
   });
 });

@@ -19,6 +19,15 @@ export type LinearRequester = (
 
 export const LINEAR_ENDPOINT = "https://api.linear.app/graphql";
 
+/** Default HTTP timeout for Linear GraphQL requests (30s). */
+export const DEFAULT_LINEAR_TIMEOUT_MS = 30_000;
+
+/** Maximum page size requested from Linear's `issues` connection. */
+const MAX_ELIGIBLE_PAGE_SIZE = 100;
+
+/** Minimum page size requested from Linear's `issues` connection. */
+const MIN_ELIGIBLE_PAGE_SIZE = 50;
+
 /** How much of a failed response body to keep in the thrown error message. */
 const ERROR_BODY_LIMIT = 500;
 
@@ -68,12 +77,14 @@ export function createFetchRequester(
   apiKey: string,
   endpoint: string = LINEAR_ENDPOINT,
   fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = DEFAULT_LINEAR_TIMEOUT_MS,
 ): LinearRequester {
   return async (query, variables) => {
     const response = await fetchImpl(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: apiKey },
       body: JSON.stringify({ query, variables }),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {
       // Linear puts the reason in the body: a validation failure names the
@@ -247,9 +258,9 @@ export function parseIssueNodes(data: Record<string, unknown>): IssueNode[] {
   return parsed;
 }
 
-const BOOTSTRAP_QUERY = `
+export const BOOTSTRAP_QUERY = `
 query Bootstrap($teamKey: String!) {
-  viewer { id }
+  viewer { id email }
   teams(filter: { key: { eq: $teamKey } }) { nodes { id } }
   workflowStates(filter: { team: { key: { eq: $teamKey } } }) {
     nodes { id name }
@@ -296,9 +307,17 @@ mutation CommentCreate($input: CommentCreateInput!) {
 const ISSUE_COMMENTS_QUERY = `
 query IssueComments($id: String!) {
   issue(id: $id) {
+    id
     comments(first: 100) {
-      nodes { body createdAt user { displayName } }
+      nodes { body createdAt user { id email displayName } }
     }
+  }
+}`;
+
+const ISSUE_ID_QUERY = `
+query IssueId($id: String!) {
+  issue(id: $id) {
+    id
   }
 }`;
 
@@ -312,8 +331,26 @@ export function parseComments(data: Record<string, unknown>): Comment[] {
     const record = node as Record<string, unknown>;
     const { body, createdAt } = record;
     if (typeof body !== "string" || typeof createdAt !== "string") continue;
-    const author = (record.user as { displayName?: unknown } | null | undefined)?.displayName;
-    out.push({ author: typeof author === "string" ? author : "unknown", body, createdAt });
+    const user = record.user as
+      | { id?: unknown; email?: unknown; displayName?: unknown }
+      | null
+      | undefined;
+    const author =
+      typeof user?.displayName === "string" && user.displayName.trim().length > 0
+        ? user.displayName
+        : "unknown";
+    const authorId =
+      typeof user?.email === "string" && user.email.trim().length > 0
+        ? user.email.trim()
+        : typeof user?.id === "string" && user.id.trim().length > 0
+          ? user.id.trim()
+          : undefined;
+    out.push({
+      author,
+      ...(authorId === undefined ? {} : { authorId }),
+      body,
+      createdAt,
+    });
   }
   return out;
 }
@@ -347,6 +384,7 @@ export const LINEAR_DOCUMENTS: Readonly<Record<string, string>> = {
   IssueUpdate: ISSUE_UPDATE,
   CommentCreate: COMMENT_CREATE,
   IssueComments: ISSUE_COMMENTS_QUERY,
+  IssueId: ISSUE_ID_QUERY,
   IssueHistory: ISSUE_HISTORY_QUERY,
 };
 
@@ -394,6 +432,7 @@ export function lastAssigneeBeforeBot(history: HistoryEntry[], botId: string): s
 /** Resolved, cached identifiers for the acting user, the team, and its states. */
 interface Bootstrap {
   viewerId: string;
+  viewerEmail?: string;
   teamId: string;
   stateIdByName: Map<string, string>;
 }
@@ -448,13 +487,21 @@ export class LinearSource implements TriageSource {
     // Only "me" needs the viewer id, and only then do we pay for a bootstrap.
     const viewerId =
       this.opts.eligible.assignee === "me" ? (await this.ensureBootstrap()).viewerId : undefined;
+    const filter = buildIssueFilter(this.opts.eligible, {
+      teamKey: this.opts.team,
+      ...(this.opts.project === undefined ? {} : { project: this.opts.project }),
+      ...(viewerId === undefined ? {} : { viewerId }),
+    });
+    // Decouple GraphQL page size from maxItemsPerRun so client-side filtering
+    // (recurrence, retry backoff, epic dependencies) does not starve later items,
+    // while still honoring an explicit maxItems > MAX_ELIGIBLE_PAGE_SIZE.
+    const pageSize = Math.max(
+      this.opts.maxItems,
+      Math.min(Math.max(this.opts.maxItems * 5, MIN_ELIGIBLE_PAGE_SIZE), MAX_ELIGIBLE_PAGE_SIZE),
+    );
     const data = await this.request(ELIGIBLE_ISSUES_QUERY, {
-      filter: buildIssueFilter(this.opts.eligible, {
-        teamKey: this.opts.team,
-        ...(this.opts.project === undefined ? {} : { project: this.opts.project }),
-        ...(viewerId === undefined ? {} : { viewerId }),
-      }),
-      first: this.opts.maxItems,
+      filter,
+      first: pageSize,
     });
 
     // Epics and dependencies (TJ-1638): a root with children is an epic, whose
@@ -524,6 +571,10 @@ export class LinearSource implements TriageSource {
     // Linear's `issue(id:)` resolves the human identifier (e.g. "TJ-123"), so
     // this works in the respond pass without a prior listEligible.
     const data = await this.request(ISSUE_COMMENTS_QUERY, { id: item.id });
+    const issueId = (data.issue as { id?: unknown } | undefined)?.id;
+    if (typeof issueId === "string" && issueId.length > 0) {
+      this.uuidByIdentifier.set(item.id, issueId);
+    }
     return parseComments(data);
   }
 
@@ -603,10 +654,21 @@ export class LinearSource implements TriageSource {
     });
   }
 
+  async getTrustedAuthors(): Promise<readonly string[]> {
+    const { viewerId, viewerEmail } = await this.ensureBootstrap();
+    const authors: string[] = [];
+    if (viewerEmail !== undefined) authors.push(viewerEmail);
+    const trimmedId = viewerId.trim();
+    if (trimmedId.length > 0 && !authors.includes(trimmedId)) {
+      authors.push(trimmedId);
+    }
+    return authors;
+  }
+
   private async ensureBootstrap(): Promise<Bootstrap> {
     if (this.bootstrap !== undefined) return this.bootstrap;
     const data = await this.request(BOOTSTRAP_QUERY, { teamKey: this.opts.team });
-    const viewer = data.viewer as { id?: unknown } | undefined;
+    const viewer = data.viewer as { id?: unknown; email?: unknown } | undefined;
     const states = (data.workflowStates as { nodes?: unknown } | undefined)?.nodes;
     const stateIdByName = new Map<string, string>();
     if (Array.isArray(states)) {
@@ -618,16 +680,31 @@ export class LinearSource implements TriageSource {
       }
     }
     if (typeof viewer?.id !== "string") throw new Error("Linear bootstrap: no viewer id");
+    const viewerEmail =
+      typeof viewer.email === "string" && viewer.email.trim().length > 0
+        ? viewer.email.trim()
+        : undefined;
     const teamNodes = (data.teams as { nodes?: unknown } | undefined)?.nodes;
     const firstTeam = Array.isArray(teamNodes) ? (teamNodes[0] as { id?: unknown }) : undefined;
     const teamId = typeof firstTeam?.id === "string" ? firstTeam.id : "";
-    this.bootstrap = { viewerId: viewer.id, teamId, stateIdByName };
+    this.bootstrap = {
+      viewerId: viewer.id,
+      ...(viewerEmail === undefined ? {} : { viewerEmail }),
+      teamId,
+      stateIdByName,
+    };
     return this.bootstrap;
   }
 
   private async uuidFor(item: WorkItem): Promise<string> {
     const cached = this.uuidByIdentifier.get(item.id);
     if (cached !== undefined) return cached;
-    throw new Error(`Linear: unknown issue ${item.id} (list eligible before acting on it)`);
+    const data = await this.request(ISSUE_ID_QUERY, { id: item.id });
+    const id = (data.issue as { id?: unknown } | undefined)?.id;
+    if (typeof id === "string" && id.length > 0) {
+      this.uuidByIdentifier.set(item.id, id);
+      return id;
+    }
+    throw new Error(`Linear: unknown issue ${item.id}`);
   }
 }

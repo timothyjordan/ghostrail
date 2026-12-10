@@ -35,16 +35,14 @@ describe("worktree-first isolation policy", () => {
     }
   });
 
-  it("returns a warning advisory when a selfSandboxed connector is wrapped in container", () => {
+  it("returns ok when a selfSandboxed connector uses container (never warns to switch to local-worktree)", () => {
     for (const connector of listAgentConnectors()) {
       const advisory = checkIsolationPolicy(
         { kind: "container", managedCheckout: true, image: "ghostrail:local" },
         connector,
       );
-      expect(advisory.level).toBe("warn");
-      expect(advisory.detail).toContain(connector.kind);
-      expect(advisory.detail).toContain("already provides its own sandbox");
-      expect(advisory.fix).toBe('set [backend] kind = "local-worktree"');
+      expect(advisory.level).toBe("ok");
+      expect(advisory.fix).toBeUndefined();
     }
   });
 

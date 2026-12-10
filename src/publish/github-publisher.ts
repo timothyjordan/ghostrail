@@ -1,4 +1,4 @@
-import type { Backend, Workspace } from "../backend/types.js";
+import type { Backend, ExecResult, Workspace } from "../backend/types.js";
 import type { Publisher, PullRequest, PullRequestContent, WorkItem } from "../loop/ports.js";
 import type { GitHost } from "./githost.js";
 import { commitMessage, gitStageAllArgs, isNonFastForward, prBody } from "./githost.js";
@@ -12,6 +12,9 @@ export interface PublisherOptions {
   /** Open PRs as drafts (the content-factory default). */
   draft?: boolean;
 }
+
+const GIT_NO_HOOKS = ["-c", "core.hooksPath=/dev/null"] as const;
+const GIT_NETWORK_ENV = ["GH_TOKEN", "GITHUB_TOKEN"] as const;
 
 /**
  * Opens the pull request for a green run and never merges. It commits the
@@ -44,12 +47,11 @@ export class GitHubPublisher implements Publisher {
   ): Promise<PullRequest> {
     const type = content.commitType ?? this.commitType;
     for (const args of gitStageAllArgs()) await this.git(workspace, args);
-    const commit = await this.backend.exec(workspace, [
-      "git",
-      "commit",
-      "-m",
-      commitMessage(item.id, item.title, type),
-    ]);
+    const commit = await this.backend.exec(
+      workspace,
+      ["git", ...GIT_NO_HOOKS, "commit", "-m", commitMessage(item.id, item.title, type)],
+      { forwardEnv: false },
+    );
     if (commit.exitCode !== 0) {
       throw new Error(
         `commit failed (no changes to commit?): ${commit.stderr.trim() || commit.stdout.trim()}`,
@@ -90,9 +92,23 @@ export class GitHubPublisher implements Publisher {
    * for a lease to check and it would refuse. The open-PR check is the safety
    * gate, and it runs before anything is overwritten.
    */
+  private async execPush(workspace: Workspace, force: boolean): Promise<ExecResult> {
+    if (this.backend.pushBranch !== undefined) {
+      return this.backend.pushBranch(workspace, { branch: workspace.branch, force });
+    }
+    const args = force
+      ? ["push", "--force", "-u", "origin", workspace.branch]
+      : ["push", "-u", "origin", workspace.branch];
+    return this.backend.exec(
+      workspace,
+      ["git", ...GIT_NO_HOOKS, "-c", "credential.helper=", ...args],
+      { forwardEnv: GIT_NETWORK_ENV },
+    );
+  }
+
   private async push(workspace: Workspace): Promise<void> {
     const args = ["push", "-u", "origin", workspace.branch];
-    const result = await this.backend.exec(workspace, ["git", ...args]);
+    const result = await this.execPush(workspace, false);
     if (result.exitCode === 0) return;
 
     const output = `${result.stderr}\n${result.stdout}`;
@@ -109,11 +125,22 @@ export class GitHubPublisher implements Publisher {
       );
     }
 
-    await this.git(workspace, ["push", "--force", "-u", "origin", workspace.branch]);
+    const forceResult = await this.execPush(workspace, true);
+    if (forceResult.exitCode !== 0) {
+      throw new Error(
+        `git push --force -u origin ${workspace.branch} failed: ${forceResult.stderr.trim() || forceResult.stdout.trim()}`,
+      );
+    }
   }
 
-  private async git(workspace: Workspace, args: readonly string[]): Promise<void> {
-    const result = await this.backend.exec(workspace, ["git", ...args]);
+  private async git(
+    workspace: Workspace,
+    args: readonly string[],
+    forwardEnv: readonly string[] | false = false,
+  ): Promise<void> {
+    const result = await this.backend.exec(workspace, ["git", ...GIT_NO_HOOKS, ...args], {
+      forwardEnv,
+    });
     if (result.exitCode !== 0) {
       throw new Error(
         `git ${args.join(" ")} failed: ${result.stderr.trim() || result.stdout.trim()}`,

@@ -16,6 +16,7 @@ import {
   renderConflictInstruction,
   respondTick,
 } from "../../src/respond/index.js";
+import { REDACTION } from "../../src/secrets/redact.js";
 import { type RunEvent, type RunRow, emptyRow } from "../../src/store/index.js";
 
 const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false };
@@ -24,13 +25,43 @@ function fail(stdout = "", stderr = ""): ExecResult {
   return { exitCode: 1, stdout, stderr, durationMs: 1, timedOut: false };
 }
 
+/** Drop global git flags (like `-c core.hooksPath=/dev/null`) between `git` and the subcommand. */
+function stripGitGlobalFlags(cmd: readonly string[]): string[] {
+  if (cmd[0] !== "git") return [...cmd];
+  let i = 1;
+  while (i < cmd.length) {
+    const token = cmd[i];
+    if (token === undefined) break;
+    if (token === "-C" || token === "-c" || token === "--git-dir" || token === "--work-tree") {
+      i += 2;
+      continue;
+    }
+    if (token.startsWith("-")) {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  return ["git", ...cmd.slice(i)];
+}
+
 /** A backend whose `exec` dispatches on the git subcommand, so each test only names what it cares about. */
 function fakeBackend(execImpl?: (cmd: readonly string[]) => ExecResult) {
   const provisions: ProvisionSpec[] = [];
   const calls: string[][] = [];
   const exec = vi.fn(async (_ws: Workspace, cmd: readonly string[]): Promise<ExecResult> => {
-    calls.push([...cmd]);
-    return execImpl ? execImpl(cmd) : ok;
+    const normalized = stripGitGlobalFlags(cmd);
+    calls.push(normalized);
+    if (execImpl) return execImpl(normalized);
+    if (
+      normalized[0] === "git" &&
+      normalized[1] === "diff" &&
+      normalized.includes("--cached") &&
+      normalized.includes("--quiet")
+    ) {
+      return { ...ok, exitCode: 1 };
+    }
+    return ok;
   });
   const teardown = vi.fn(async () => {});
   const backend: Backend = {
@@ -184,9 +215,21 @@ describe("respondTick: resolve conflicts and merge", () => {
 
   it("resolves a real conflict with the agent, commits, pushes, and merges", async () => {
     const { host, posted, merged } = fakeHost([trigger()], [PR]);
+    let unmergedChecks = 0;
     const { backend, calls } = fakeBackend((cmd) => {
       if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
-      if (cmd[0] === "git" && cmd[1] === "diff") return { ...ok, stdout: "src/a.ts\n" };
+      if (
+        cmd[0] === "git" &&
+        cmd[1] === "diff" &&
+        cmd.includes("--cached") &&
+        cmd.includes("--quiet")
+      ) {
+        return { ...ok, exitCode: 1 };
+      }
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
+        unmergedChecks++;
+        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\0" } : ok;
+      }
       return ok;
     });
     const { deps: d, agent } = deps(host, backend, {
@@ -220,9 +263,21 @@ describe("respondTick: resolve conflicts and merge", () => {
   it("tells the host which commit it just pushed, so the merge is not asked too early", async () => {
     const RESOLVED = "c0ffee".padEnd(40, "0");
     const { host, mergeHeads, merged } = fakeHost([trigger()], [PR]);
+    let unmergedChecks = 0;
     const { backend } = fakeBackend((cmd) => {
       if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
-      if (cmd[0] === "git" && cmd[1] === "diff") return { ...ok, stdout: "src/a.ts\n" };
+      if (
+        cmd[0] === "git" &&
+        cmd[1] === "diff" &&
+        cmd.includes("--cached") &&
+        cmd.includes("--quiet")
+      ) {
+        return { ...ok, exitCode: 1 };
+      }
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
+        unmergedChecks++;
+        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\0" } : ok;
+      }
       if (cmd[0] === "git" && cmd[1] === "rev-parse") return { ...ok, stdout: `${RESOLVED}\n` };
       return ok;
     });
@@ -273,9 +328,21 @@ describe("respondTick: resolve conflicts and merge", () => {
 
   it("treats an agent noop on a real conflict as a failure, not a merge", async () => {
     const { host, posted, merged } = fakeHost([trigger()], [PR]);
+    let unmergedChecks = 0;
     const { backend } = fakeBackend((cmd) => {
       if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
-      if (cmd[0] === "git" && cmd[1] === "diff") return { ...ok, stdout: "src/a.ts\n" };
+      if (
+        cmd[0] === "git" &&
+        cmd[1] === "diff" &&
+        cmd.includes("--cached") &&
+        cmd.includes("--quiet")
+      ) {
+        return { ...ok, exitCode: 1 };
+      }
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
+        unmergedChecks++;
+        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\0" } : ok;
+      }
       return ok;
     });
     const { deps: d } = deps(host, backend, { status: "noop" });
@@ -289,10 +356,24 @@ describe("respondTick: resolve conflicts and merge", () => {
 
   it("treats a done outcome that commits nothing as a failure, and never merges", async () => {
     const { host, posted, merged } = fakeHost([trigger()], [PR]);
+    let unmergedChecks = 0;
     const { backend } = fakeBackend((cmd) => {
       if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
-      if (cmd[0] === "git" && cmd[1] === "diff") return { ...ok, stdout: "src/a.ts\n" };
-      if (cmd[0] === "git" && cmd[1] === "commit") return fail();
+      if (
+        cmd[0] === "git" &&
+        cmd[1] === "diff" &&
+        cmd.includes("--cached") &&
+        cmd.includes("--quiet")
+      ) {
+        return ok;
+      }
+      if (cmd[0] === "git" && cmd[1] === "rev-parse" && cmd.includes("MERGE_HEAD")) {
+        return fail();
+      }
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
+        unmergedChecks++;
+        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\0" } : ok;
+      }
       return ok;
     });
     const { deps: d } = deps(host, backend, { status: "done", summary: "did nothing useful" });
@@ -302,6 +383,117 @@ describe("respondTick: resolve conflicts and merge", () => {
     expect(results[0]?.state).toBe("failed");
     expect(merged).toEqual([]);
     expect(posted[0]?.body).toContain("the agent made no changes");
+  });
+
+  it("posts a marked comment and advances the watermark when leftover conflict markers remain so the next tick does not re-run the agent", async () => {
+    const mergeComment = trigger();
+    const { host, posted, merged } = fakeHost([mergeComment], [PR]);
+    const { backend } = fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
+        return { ...ok, stdout: cmd.includes("-z") ? "src/a.ts\0" : "src/a.ts\n" };
+      }
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--check")) {
+        return {
+          exitCode: 2,
+          stdout: "src/a.ts:1: leftover conflict marker\n",
+          stderr: "",
+          durationMs: 1,
+          timedOut: false,
+        };
+      }
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("-U0")) {
+        return { ...ok, stdout: "+<<<<<<< HEAD\n" };
+      }
+      return ok;
+    });
+    const { deps: d, agent } = deps(host, backend, { status: "done", summary: "tried" });
+
+    const first = await respondTick(d, config);
+
+    expect(first[0]?.state).toBe("failed");
+    expect(merged).toEqual([]);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body).toContain("Could not resolve the conflicts with `main`");
+    expect(posted[0]?.body).toContain("leftover conflict markers");
+    expect(posted[0]?.body).toContain(GHOSTRAIL_MARKER);
+    expect(await d.watermarks.get(PR.number)).toBe(mergeComment.createdAt);
+
+    // Second tick must not re-run the paid conflict-resolution agent on the same merge comment.
+    const second = await respondTick(d, config);
+    expect(second[0]?.state).toBe("noop");
+    expect(agent.run).toHaveBeenCalledTimes(1);
+  });
+
+  it("posts a marked comment and advances the watermark on GitCommitError so the next tick does not re-run the agent", async () => {
+    const mergeComment = trigger();
+    const { host, posted, merged } = fakeHost([mergeComment], [PR]);
+    let unmergedChecks = 0;
+    const { backend } = fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
+        unmergedChecks++;
+        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\0" } : ok;
+      }
+      if (
+        cmd[0] === "git" &&
+        cmd[1] === "diff" &&
+        cmd.includes("--cached") &&
+        cmd.includes("--quiet")
+      ) {
+        return { ...ok, exitCode: 1 };
+      }
+      if (cmd[0] === "git" && cmd[1] === "commit") return fail("", "Author identity unknown");
+      return ok;
+    });
+    const { deps: d, agent } = deps(host, backend, { status: "done", summary: "resolved" });
+
+    const first = await respondTick(d, config);
+
+    expect(first[0]?.state).toBe("failed");
+    expect(merged).toEqual([]);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body).toContain("Could not resolve the conflicts with `main`");
+    expect(posted[0]?.body).toContain("Author identity unknown");
+    expect(posted[0]?.body).toContain(GHOSTRAIL_MARKER);
+    expect(await d.watermarks.get(PR.number)).toBe(mergeComment.createdAt);
+
+    const second = await respondTick(d, config);
+    expect(second[0]?.state).toBe("noop");
+    expect(agent.run).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves unquoted non-ASCII conflicted filenames via git diff -z and passes them to --check", async () => {
+    const { host, merged } = fakeHost([trigger()], [PR]);
+    let checkCmd: readonly string[] | undefined;
+    let unmergedChecks = 0;
+    const { backend } = fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
+        unmergedChecks++;
+        expect(cmd).toContain("-z");
+        return unmergedChecks === 1 ? { ...ok, stdout: "café.md\0" } : ok;
+      }
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--check")) {
+        checkCmd = cmd;
+        return ok;
+      }
+      if (
+        cmd[0] === "git" &&
+        cmd[1] === "diff" &&
+        cmd.includes("--cached") &&
+        cmd.includes("--quiet")
+      ) {
+        return { ...ok, exitCode: 1 };
+      }
+      return ok;
+    });
+    const { deps: d } = deps(host, backend, { status: "done", summary: "resolved café.md" });
+
+    const results = await respondTick(d, config);
+    expect(results[0]?.state).toBe("responded");
+    expect(merged).toEqual([PR.number]);
+    expect(checkCmd?.slice(-2)).toEqual(["--", "café.md"]);
   });
 
   it("fails without posting a comment when the merge fails for a reason other than a conflict", async () => {
@@ -325,9 +517,21 @@ describe("respondTick: resolve conflicts and merge", () => {
     const { host, posted, merged } = fakeHost([trigger()], [PR], {
       mergeError: "Pull request is not mergeable: required status check has not completed",
     });
+    let unmergedChecks = 0;
     const { backend } = fakeBackend((cmd) => {
       if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
-      if (cmd[0] === "git" && cmd[1] === "diff") return { ...ok, stdout: "src/a.ts\n" };
+      if (
+        cmd[0] === "git" &&
+        cmd[1] === "diff" &&
+        cmd.includes("--cached") &&
+        cmd.includes("--quiet")
+      ) {
+        return { ...ok, exitCode: 1 };
+      }
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
+        unmergedChecks++;
+        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\0" } : ok;
+      }
       return ok;
     });
     const { deps: d } = deps(host, backend, { status: "done", summary: "resolved" });
@@ -543,5 +747,133 @@ describe("the merge pass provisions with the configured image", () => {
 
     expect(provisions).toHaveLength(1);
     expect(provisions[0]).toMatchObject({ image: "factory:local", mode: "attach" });
+  });
+});
+
+describe("the merge pass redacts secrets from comments, results, and events", () => {
+  const SECRET = "ghp_superSecretMergeToken987654";
+
+  function conflictBackend() {
+    return fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT");
+      if (cmd[0] === "git" && cmd[1] === "diff") return { ...ok, stdout: "src/app.ts\n" };
+      return ok;
+    });
+  }
+
+  it("redacts secrets from blocked agent questions in PR comment, summary, and outcome event", async () => {
+    const { host, posted } = fakeHost([trigger()], [PR]);
+    const { backend } = conflictBackend();
+    const { deps: d, events } = depsWithEvents(host, backend, {
+      status: "blocked",
+      questions: `Need token ${SECRET} to decide`,
+    });
+
+    const results = await respondTick({ ...d, secrets: [SECRET] }, config);
+
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body).not.toContain(SECRET);
+    expect(posted[0]?.body).toContain(REDACTION);
+    expect(results[0]?.summary).not.toContain(SECRET);
+    expect(results[0]?.summary).toContain(REDACTION);
+
+    const outcome = events.find((e) => e.type === "outcome");
+    expect(outcome).toBeDefined();
+    expect(JSON.stringify(outcome)).not.toContain(SECRET);
+    expect(JSON.stringify(outcome)).toContain(REDACTION);
+  });
+
+  it("redacts secrets from failed agent error in PR comment, summary, and outcome event", async () => {
+    const { host, posted } = fakeHost([trigger()], [PR]);
+    const { backend } = conflictBackend();
+    const { deps: d, events } = depsWithEvents(host, backend, {
+      status: "failed",
+      error: `auth failed with ${SECRET}`,
+    });
+
+    const results = await respondTick({ ...d, secrets: [SECRET] }, config);
+
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body).not.toContain(SECRET);
+    expect(posted[0]?.body).toContain(REDACTION);
+    expect(results[0]?.summary).not.toContain(SECRET);
+    expect(results[0]?.summary).toContain(REDACTION);
+
+    const outcome = events.find((e) => e.type === "outcome");
+    expect(outcome).toBeDefined();
+    expect(JSON.stringify(outcome)).not.toContain(SECRET);
+    expect(JSON.stringify(outcome)).toContain(REDACTION);
+  });
+
+  it("redacts secrets from noop agent reason in PR comment, summary, and outcome event", async () => {
+    const { host, posted } = fakeHost([trigger()], [PR]);
+    const { backend } = conflictBackend();
+    const { deps: d, events } = depsWithEvents(host, backend, {
+      status: "noop",
+      reason: `skipped because ${SECRET} was missing`,
+    });
+
+    const results = await respondTick({ ...d, secrets: [SECRET] }, config);
+
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body).not.toContain(SECRET);
+    expect(posted[0]?.body).toContain(REDACTION);
+    expect(results[0]?.summary).not.toContain(SECRET);
+    expect(results[0]?.summary).toContain(REDACTION);
+
+    const outcome = events.find((e) => e.type === "outcome");
+    expect(outcome).toBeDefined();
+    expect(JSON.stringify(outcome)).not.toContain(SECRET);
+    expect(JSON.stringify(outcome)).toContain(REDACTION);
+  });
+
+  it("redacts secrets from mergePr errors in PR comment, summary, and outcome event", async () => {
+    const { host, posted } = fakeHost([trigger()], [PR], {
+      mergeError: `API rejected bearer ${SECRET}`,
+    });
+    const { backend } = fakeBackend((cmd) =>
+      cmd[0] === "git" && cmd[1] === "rev-parse" ? { ...ok, stdout: "abc123" } : ok,
+    );
+    const { deps: d, events } = depsWithEvents(host, backend, { status: "noop" });
+
+    const results = await respondTick({ ...d, secrets: [SECRET] }, config);
+
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body).not.toContain(SECRET);
+    expect(posted[0]?.body).toContain(REDACTION);
+    expect(results[0]?.summary).not.toContain(SECRET);
+    expect(results[0]?.summary).toContain(REDACTION);
+
+    const outcome = events.find((e) => e.type === "outcome");
+    expect(outcome).toBeDefined();
+    expect(JSON.stringify(outcome)).not.toContain(SECRET);
+    expect(JSON.stringify(outcome)).toContain(REDACTION);
+  });
+
+  it("redacts secrets from git push failures in summary and outcome event", async () => {
+    const { host } = fakeHost([trigger()], [PR]);
+    let revParseCount = 0;
+    const { backend } = fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "rev-parse") {
+        revParseCount += 1;
+        return { ...ok, stdout: revParseCount === 1 ? "aaa111" : "bbb222" };
+      }
+      if (cmd[0] === "git" && cmd[1] === "push") {
+        return fail("", `fatal: https://x-access-token:${SECRET}@github.com/org/repo.git failed`);
+      }
+      return ok;
+    });
+    const { deps: d, events } = depsWithEvents(host, backend, { status: "noop" });
+
+    const results = await respondTick({ ...d, secrets: [SECRET] }, config);
+
+    expect(results[0]?.state).toBe("failed");
+    expect(results[0]?.summary).not.toContain(SECRET);
+    expect(results[0]?.summary).toContain(REDACTION);
+
+    const outcome = events.find((e) => e.type === "outcome");
+    expect(outcome).toBeDefined();
+    expect(JSON.stringify(outcome)).not.toContain(SECRET);
+    expect(JSON.stringify(outcome)).toContain(REDACTION);
   });
 });

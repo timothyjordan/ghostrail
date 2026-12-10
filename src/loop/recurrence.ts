@@ -19,6 +19,12 @@ const UNIT_MS: Record<string, number> = {
   w: 7 * 24 * 3_600_000,
 };
 
+/** Maximum allowed recurrence interval (100 years), keeping `Date` math safe from overflow. */
+export const MAX_RECURRENCE_INTERVAL_MS = 100 * 365 * 24 * 3_600_000;
+
+/** Maximum finite timestamp supported by JavaScript `Date` (`±8.64e15` ms). */
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
 // #daily, #weekly, #monthly, or #every-<n><h|d|w> (e.g. #every-3d), case
 // insensitive. The trailing \b keeps "#dailymeeting" from matching "#daily".
 const RECURRENCE_TAG = /#(daily|weekly|monthly|every-(\d+)(h|d|w))\b/i;
@@ -45,7 +51,15 @@ export function parseRecurrence(text: string): Recurrence | undefined {
   const amount = Number(match[2]);
   const unit = match[3]?.toLowerCase();
   if (!Number.isSafeInteger(amount) || amount <= 0 || unit === undefined) return undefined;
-  return { label: `every-${amount}${unit}`, intervalMs: amount * (UNIT_MS[unit] as number) };
+  const intervalMs = amount * (UNIT_MS[unit] as number);
+  if (
+    !Number.isSafeInteger(intervalMs) ||
+    intervalMs <= 0 ||
+    intervalMs > MAX_RECURRENCE_INTERVAL_MS
+  ) {
+    return undefined;
+  }
+  return { label: `every-${amount}${unit}`, intervalMs };
 }
 
 /**
@@ -66,9 +80,13 @@ export function cycleTag(scheduledAt: Date): string {
   return `${iso.slice(0, 10).replace(/-/g, "")}-${iso.slice(11, 16).replace(":", "")}`;
 }
 
-/** The timestamp a recurring item next becomes eligible, `interval` after `from`. */
+/** The timestamp a recurring item next becomes eligible, `interval` after `from`, clamped to valid Date bounds. */
 export function nextDueAt(recurrence: Recurrence, from: Date): Date {
-  return new Date(from.getTime() + recurrence.intervalMs);
+  const raw = from.getTime() + recurrence.intervalMs;
+  const clamped = Number.isFinite(raw)
+    ? Math.min(Math.max(raw, -MAX_DATE_MS), MAX_DATE_MS)
+    : MAX_DATE_MS;
+  return new Date(clamped);
 }
 
 /** Whether an item scheduled for `scheduledAt` is due to run as of `now`. Undefined means "never scheduled", i.e. due. */
@@ -91,10 +109,22 @@ export function recurrenceComment(recurrence: Recurrence, scheduledAt: Date): st
 /**
  * The most recent "next eligible" timestamp recorded across `comments`, or
  * undefined if none carry the marker (or none parse as a valid date).
+ * When `trustedAuthors` is provided, comments whose immutable `authorId`
+ * (falling back to `author` only when `authorId` is absent, matched
+ * case-insensitively) is not in the set are ignored.
  */
-export function lastScheduledAt(comments: readonly Comment[]): Date | undefined {
+export function lastScheduledAt(
+  comments: readonly Comment[],
+  trustedAuthors?: ReadonlySet<string>,
+): Date | undefined {
+  const allowed =
+    trustedAuthors === undefined
+      ? undefined
+      : new Set([...trustedAuthors].map((author) => author.toLowerCase()));
   let latest: Date | undefined;
   for (const comment of comments) {
+    const identity = (comment.authorId ?? comment.author).toLowerCase();
+    if (allowed !== undefined && !allowed.has(identity)) continue;
     const match = RECUR_MARKER_RE.exec(comment.body);
     if (match === null) continue;
     const iso = match[1];

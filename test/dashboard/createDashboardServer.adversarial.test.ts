@@ -735,3 +735,59 @@ describe("createDashboardServer: the rest of the dashboard with no PR status dep
     expect(page.status).toBe(200);
   });
 });
+
+describe("createDashboardServer: cross-origin Origin rejection on mutating routes (TJ-2163)", () => {
+  const mutatingRoutes = [
+    {
+      label: "POST /api/release",
+      path: `/api/release?path=${encodeURIComponent(ENTRY_ONE.path)}`,
+    },
+    {
+      label: "POST /api/merge",
+      path: `/api/merge?path=${encodeURIComponent(ENTRY_ONE.path)}&run=run-1`,
+    },
+    {
+      label: "POST /api/queue-ci-fix",
+      path: `/api/queue-ci-fix?path=${encodeURIComponent(ENTRY_ONE.path)}&run=run-1`,
+    },
+    {
+      label: "POST /api/watch",
+      path: "/api/watch",
+    },
+  ];
+
+  for (const { label, path } of mutatingRoutes) {
+    it(`${label} rejects cross-origin Origin with 403 even without Sec-Fetch-Site or Content-Type`, async () => {
+      const h = await start({ rows: { "run-1": row({ prNumber: 42 }) } });
+      const res = await fetch(`${h.base}${path}`, {
+        method: "POST",
+        headers: { origin: "http://untrusted.example" },
+      });
+      expect(res.status).toBe(403);
+      const body = await json(res);
+      expect(typeof body.error).toBe("string");
+      expect(h.calls.writeRegistry).toBe(0);
+      expect(h.calls.getRun).toEqual([]);
+    });
+  }
+});
+
+describe("createDashboardServer: frame protection headers on HTML pages (TJ-2163)", () => {
+  it("sets X-Frame-Options and CSP frame-ancestors on GET /", async () => {
+    const h = await start();
+    const res = await fetch(`${h.base}/`);
+    await res.text();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
+    expect(res.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
+  });
+
+  it("sets X-Frame-Options and CSP frame-ancestors on GET /review", async () => {
+    const h = await start();
+    const res = await fetch(`${h.base}/review`);
+    await res.text();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
+    expect(res.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
+  });
+});

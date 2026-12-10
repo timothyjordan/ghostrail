@@ -1,3 +1,4 @@
+import { access, readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 
 /**
@@ -23,4 +24,34 @@ export function parseGreenroomPointer(raw: string): string | undefined {
  */
 export function resolveGreenroomDir(repo: string, pointer: string): string {
   return isAbsolute(pointer) ? pointer : join(repo, pointer);
+}
+
+/**
+ * The effective `ghostrail.toml` path for a repo: the repo's own file if it
+ * exists, else the `ghostrail.toml` inside the directory named by
+ * `.ghostrail-config`, else undefined.
+ */
+export async function resolveGreenroomConfigPath(repo: string): Promise<string | undefined> {
+  const local = join(repo, "ghostrail.toml");
+  try {
+    await access(local);
+    return local;
+  } catch {
+    // Fall through to .ghostrail-config pointer.
+  }
+  let pointerRaw: string;
+  try {
+    pointerRaw = await readFile(join(repo, GREENROOM_POINTER_FILE), "utf8");
+  } catch {
+    return undefined;
+  }
+  const pointer = parseGreenroomPointer(pointerRaw);
+  if (pointer === undefined) return undefined;
+  const external = join(resolveGreenroomDir(repo, pointer), "ghostrail.toml");
+  try {
+    await access(external);
+    return external;
+  } catch {
+    return undefined;
+  }
 }

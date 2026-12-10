@@ -73,7 +73,7 @@ describe("TJ-1703 fetch credential and exec option builders", () => {
     expect(args[1]).toBe("-c");
     expect(args[2]).toContain("credential.https://github.com.helper=");
     expect(args[2]).toContain(`$${CLONE_TOKEN_ENV}`);
-    expect(args.slice(3)).toEqual(["-C", "/clone", "fetch", "--quiet", "origin", "main"]);
+    expect(args.slice(3)).toEqual(["-C", "/clone", "fetch", "--quiet", "--", "origin", "main"]);
   });
 
   it("disables terminal prompts and passes the token only via environment", () => {

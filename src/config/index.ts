@@ -6,6 +6,8 @@ export {
   type ResolveEffectiveOptions,
   deploymentConfigPath,
   formatEffectiveConfig,
+  formatStrippedRepoKeysWarning,
+  isPathInsideDir,
   loadLayeredConfigForRepo,
   readDeploymentConfig,
   readOriginUrl,
@@ -21,10 +23,13 @@ export {
   renderForkDeploymentToml,
 } from "./fork-guard.js";
 export {
+  type ParseMergedConfigOptions,
+  type StripUntrustedResult,
   deepMerge,
   parseConfig,
   parseMergedConfig,
   parseTomlTable,
+  stripUntrustedRepoKeys,
   validateConfigObject,
 } from "./load.js";
 export type { ConfigError, Result } from "./result.js";

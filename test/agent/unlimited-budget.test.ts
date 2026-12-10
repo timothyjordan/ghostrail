@@ -21,8 +21,14 @@ const ok = (stdout = ""): ExecResult => ({
 
 function fakeBackend(claudeArgs: string[][]): Backend {
   const exec = vi.fn(async (_ws: Workspace, command: readonly string[]) => {
-    if (command[0] === "cat" && command[1] === "p.md") return ok("work on {{id}}");
-    if (command[0] === "cat" && (command[1] ?? "").endsWith("result.json")) {
+    const target =
+      command[0] === "cat"
+        ? command[1]
+        : command[0] === "sh" && command[1] === "-c" && command[3] === "_"
+          ? command[4]
+          : undefined;
+    if (target === "p.md") return ok("work on {{id}}");
+    if (target?.endsWith("result.json")) {
       return { ...ok(), exitCode: 1 };
     }
     if (command[0] === "claude") {

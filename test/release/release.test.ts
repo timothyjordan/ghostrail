@@ -1,9 +1,12 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Backend, ExecResult, ProvisionSpec, Workspace } from "../../src/backend/types.js";
+import type { GhostrailConfig } from "../../src/config/index.js";
 import type { AgentConfig, Guardrails } from "../../src/config/index.js";
+import { buildReleaseDeps } from "../../src/factory/build.js";
+import { GlobalStore } from "../../src/global/store.js";
 import type { AgentContext, AgentOutcome } from "../../src/loop/index.js";
 import {
   type ReleaseDeps,
@@ -111,6 +114,43 @@ describe("requestRelease", () => {
     expect(second).toEqual(first);
     expect(events.events).toHaveLength(1);
   });
+
+  it("deduplicates concurrent requestRelease calls atomically without emitting duplicate claimed rows", async () => {
+    const events = new MemorySink();
+    const results = await Promise.all(
+      Array.from({ length: 8 }, () => requestRelease(stateDir, events)),
+    );
+    const uniqueRunIds = new Set(results.map((r) => r.runId));
+    expect(uniqueRunIds.size).toBe(1);
+    expect(events.events.filter((e) => e.type === "claimed")).toHaveLength(1);
+    const files = await readdir(stateDir);
+    expect(files.filter((name) => name.includes(".tmp-"))).toEqual([]);
+  });
+
+  it("replaces a stale malformed release-request.json cleanly and deduplicates concurrent callers", async () => {
+    const reqPath = join(stateDir, "release-request.json");
+    await writeFile(reqPath, "{corrupt", "utf8");
+    const oldTime = new Date(Date.now() - 60_000);
+    await utimes(reqPath, oldTime, oldTime);
+
+    const events = new MemorySink();
+    const results = await Promise.all(
+      Array.from({ length: 4 }, () => requestRelease(stateDir, events)),
+    );
+    const uniqueRunIds = new Set(results.map((r) => r.runId));
+    expect(uniqueRunIds.size).toBe(1);
+    expect(events.events.filter((e) => e.type === "claimed")).toHaveLength(1);
+    await expect(readReleaseRequest(stateDir)).resolves.toEqual(results[0]);
+  });
+
+  it("refuses to overwrite a freshly written unreadable release-request.json", async () => {
+    const reqPath = join(stateDir, "release-request.json");
+    await writeFile(reqPath, "{corrupt", "utf8");
+
+    const events = new MemorySink();
+    await expect(requestRelease(stateDir, events)).rejects.toThrow(/unreadable/);
+    expect(events.events).toHaveLength(0);
+  });
 });
 
 describe("releaseTick", () => {
@@ -182,6 +222,41 @@ describe("releaseTick", () => {
     expect(result?.state).toBe(state);
     expect(result?.summary).toBe(summary);
   });
+
+  it("skips when lock is held and leaves the pending request intact", async () => {
+    const events = new MemorySink();
+    const pending = await requestRelease(stateDir, events);
+    const { backend } = fakeBackend();
+    const lock = { acquire: vi.fn(async () => false), release: vi.fn(async () => {}) };
+    const result = await releaseTick(
+      { ...deps(backend, events, stateDir, { status: "done", summary: "ok" }), lock },
+      config,
+    );
+    expect(result).toBeUndefined();
+    expect(backend.provision).not.toHaveBeenCalled();
+    expect(lock.release).not.toHaveBeenCalled();
+    await expect(readReleaseRequest(stateDir)).resolves.toEqual(pending);
+  });
+
+  it("clears release-request.json under lock before launching runRelease", async () => {
+    const events = new MemorySink();
+    await requestRelease(stateDir, events);
+    const { backend } = fakeBackend();
+    let requestPresentDuringProvision: boolean | undefined;
+    backend.provision = vi.fn(async (spec) => {
+      requestPresentDuringProvision = (await readReleaseRequest(stateDir)) !== undefined;
+      return { id: "w", backend: "fake", ref: "/w", branch: spec.branch };
+    });
+    const lock = { acquire: vi.fn(async () => true), release: vi.fn(async () => {}) };
+    const result = await releaseTick(
+      { ...deps(backend, events, stateDir, { status: "done", summary: "ok" }), lock },
+      config,
+    );
+    expect(result?.state).toBe("released");
+    expect(requestPresentDuringProvision).toBe(false);
+    expect(lock.acquire).toHaveBeenCalledOnce();
+    expect(lock.release).toHaveBeenCalledOnce();
+  });
 });
 
 describe("releaseNow", () => {
@@ -207,6 +282,45 @@ describe("releaseNow", () => {
     expect(result.runId).toBe(pending.runId);
     expect(events.events.filter((e) => e.type === "claimed")).toHaveLength(1);
   });
+
+  it("queues the release on disk when lock is held so watch picks it up", async () => {
+    const events = new MemorySink();
+    const { backend } = fakeBackend();
+    const lock = { acquire: vi.fn(async () => false), release: vi.fn(async () => {}) };
+    const result = await releaseNow(
+      { ...deps(backend, events, stateDir, { status: "done", summary: "ok" }), lock },
+      config,
+    );
+    expect(result.state).toBe("queued");
+    expect(result.runId).toBeTruthy();
+    expect(backend.provision).not.toHaveBeenCalled();
+    expect(lock.release).not.toHaveBeenCalled();
+    expect(events.events.filter((e) => e.type === "claimed")).toHaveLength(1);
+    const queued = await readReleaseRequest(stateDir);
+    expect(queued?.runId).toBe(result.runId);
+  });
+
+  it("returns noop when lock is held and another pass already cleared release-request.json", async () => {
+    const events = new MemorySink();
+    const { backend } = fakeBackend();
+    const lock = {
+      acquire: vi.fn(async () => {
+        // Simulate another pass claiming and clearing the request while holding the lock.
+        await clearReleaseRequest(stateDir);
+        return false;
+      }),
+      release: vi.fn(async () => {}),
+    };
+    const result = await releaseNow(
+      { ...deps(backend, events, stateDir, { status: "done", summary: "ok" }), lock },
+      config,
+    );
+    expect(result.state).toBe("noop");
+    expect(result.summary).toContain("already being handled by another pass");
+    expect(backend.provision).not.toHaveBeenCalled();
+    expect(lock.release).not.toHaveBeenCalled();
+    await expect(readReleaseRequest(stateDir)).resolves.toBeUndefined();
+  });
 });
 
 describe("readReleaseRequest / writeReleaseRequest / clearReleaseRequest", () => {
@@ -227,5 +341,119 @@ describe("readReleaseRequest / writeReleaseRequest / clearReleaseRequest", () =>
 
   it("clearing an already-absent request is not an error", async () => {
     await expect(clearReleaseRequest(stateDir)).resolves.toBeUndefined();
+  });
+});
+
+describe("release provisioning parity (AUD-009)", () => {
+  it("provisions with source + clone: true and stages artifacts when configured", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ghostrail-release-parity-"));
+    try {
+      const globalStore = new GlobalStore(dir);
+      await mkdir(join(dir, "artifacts"), { recursive: true });
+      await writeFile(join(dir, "artifacts", "release-notes.md"), "notes", "utf8");
+
+      const provisions: ProvisionSpec[] = [];
+      const execCalls: (readonly string[])[] = [];
+      const ok: ExecResult = {
+        exitCode: 0,
+        stdout: "",
+        stderr: "",
+        durationMs: 1,
+        timedOut: false,
+      };
+      const backend: Backend = {
+        kind: "fake",
+        provision: vi.fn(async (spec: ProvisionSpec): Promise<Workspace> => {
+          provisions.push(spec);
+          return { id: "w", backend: "fake", ref: "/w", branch: spec.branch };
+        }),
+        exec: vi.fn(async (_ws: Workspace, cmd: readonly string[]) => {
+          execCalls.push(cmd);
+          return ok;
+        }),
+        stream: vi.fn(async () => ok),
+        teardown: vi.fn(async () => {}),
+      };
+
+      const result = await releaseNow(
+        {
+          repoPath: "/local/repo",
+          source: "https://github.com/org/repo.git",
+          globalStore,
+          artifacts: ["release-notes.md"],
+          backend,
+          agent: { run: vi.fn(async () => ({ status: "done" as const, summary: "v1.0.0" })) },
+          baseBranch: "main",
+          stateDir: dir,
+        },
+        {
+          agent: { kind: "claude-code", prompt: "prompts/release.md", allowedTools: [] },
+          guardrails: {
+            maxItemsPerRun: 1,
+            budgetUsdPerItem: 2,
+            timeoutMs: 1000,
+            maxCostUsdPerRun: 5,
+            claimTtlMs: 1000,
+            concurrency: 1,
+          },
+        },
+      );
+
+      expect(result.state).toBe("released");
+      expect(provisions[0]).toMatchObject({
+        repoPath: "https://github.com/org/repo.git",
+        clone: true,
+        mode: "attach",
+      });
+      expect(
+        execCalls.some((cmd) =>
+          cmd.some((part) => part.includes(".ghostrail/artifacts/release-notes.md")),
+        ),
+      ).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("buildReleaseDeps forwards factory.source, globalStore, and artifacts", () => {
+    const globalStore = new GlobalStore("/tmp/fake-global");
+    const cfg: GhostrailConfig = {
+      factory: {
+        name: "demo",
+        baseBranch: "main",
+        source: "https://github.com/org/repo.git",
+      },
+      source: { kind: "linear", team: "TJ", eligible: { labels: [] } },
+      backend: { kind: "local-worktree", managedCheckout: true },
+      agent: { kind: "claude-code", prompt: "prompts/resolve.md", allowedTools: [] },
+      gate: { commands: [] },
+      output: {
+        openPr: true,
+        branchPrefix: "ghostrail",
+        draft: true,
+        autoMerge: false,
+        commitType: "fix",
+      },
+      guardrails: {
+        maxItemsPerRun: 1,
+        budgetUsdPerItem: 2,
+        timeoutMs: 1000,
+        maxCostUsdPerRun: 5,
+        claimTtlMs: 1000,
+        concurrency: 1,
+      },
+      release: { prompt: "prompts/release.md" },
+      artifacts: ["release-notes.md"],
+    };
+    const { deps } = buildReleaseDeps(cfg, {
+      repoPath: "/repo",
+      stateDir: "/state",
+      linearApiKey: "",
+      lock: { acquire: async () => true, release: async () => {} },
+      globalStore,
+    });
+    expect(deps.source).toBe("https://github.com/org/repo.git");
+    expect(deps.globalStore).toBe(globalStore);
+    expect(deps.artifacts).toEqual(["release-notes.md"]);
   });
 });

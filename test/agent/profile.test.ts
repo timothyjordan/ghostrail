@@ -17,8 +17,14 @@ function fakeBackend() {
   const calls: { cmd: readonly string[]; options?: ExecOptions }[] = [];
   const exec = vi.fn(async (_ws: Workspace, cmd: readonly string[], options?: ExecOptions) => {
     calls.push({ cmd, options });
-    if (cmd[0] === "cat" && cmd[1] === "p.md") return ok("fix {{id}}");
-    if (cmd[0] === "cat" && cmd[1] === ".ghostrail/result.json") {
+    const target =
+      cmd[0] === "cat"
+        ? cmd[1]
+        : cmd[0] === "sh" && cmd[1] === "-c" && cmd[3] === "_"
+          ? cmd[4]
+          : undefined;
+    if (target === "p.md") return ok("fix {{id}}");
+    if (target === ".ghostrail/result.json") {
       return ok('{"status":"done","summary":"ok"}');
     }
     return ok();

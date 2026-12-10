@@ -114,6 +114,16 @@ export interface RespondConfigSection {
    */
   ignoreAuthors: string[];
   /**
+   * Optional author logins explicitly allowed to trigger respond actions
+   * regardless of their GitHub `authorAssociation`.
+   */
+  allowedAuthors?: readonly string[];
+  /**
+   * Optional GitHub `authorAssociation` values allowed to trigger respond
+   * actions (defaults to OWNER, MEMBER, COLLABORATOR when omitted).
+   */
+  allowedAssociations?: readonly string[];
+  /**
    * How often `watch` runs this pass, in milliseconds. Undefined when
    * `every = "off"`, which keeps `ghostrail respond` working by hand while
    * leaving it out of the watch loop.
@@ -261,6 +271,30 @@ export interface TelemetryProjectConfig {
   enabled: boolean;
 }
 
+/** Optional run-store retention settings (`[retention]` in `ghostrail.toml`). */
+export interface RetentionConfig {
+  /** Set false to disable automatic run-store pruning during watch maintenance. Defaults to true. */
+  enabled: boolean;
+  /** Drop run rows older than this many ms (default 30d). Undefined disables row pruning. */
+  retainRunsMs?: number;
+  /** Drop events older than this many ms (default 30d). Undefined disables event pruning. */
+  retainEventsMs?: number;
+  /** Drop artifacts older than this many ms (default 30d). Undefined disables age-based artifact pruning. */
+  retainArtifactsMs?: number;
+  /** Cap total artifact bytes (default 256 MiB). Undefined disables the size cap. */
+  maxArtifactBytes?: number;
+}
+
+export const DEFAULT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+export const DEFAULT_MAX_ARTIFACT_BYTES = 256 * 1024 * 1024;
+export const DEFAULT_RETENTION: RetentionConfig = {
+  enabled: true,
+  retainRunsMs: DEFAULT_RETENTION_MS,
+  retainEventsMs: DEFAULT_RETENTION_MS,
+  retainArtifactsMs: DEFAULT_RETENTION_MS,
+  maxArtifactBytes: DEFAULT_MAX_ARTIFACT_BYTES,
+};
+
 export interface GhostrailConfig {
   factory: FactoryConfig;
   source: SourceConfig;
@@ -281,6 +315,8 @@ export interface GhostrailConfig {
   review?: ReviewGateConfig;
   /** Optional telemetry opt-out config for this repository. */
   telemetry?: TelemetryProjectConfig;
+  /** Optional run-store retention policy for periodic watch maintenance. */
+  retention?: RetentionConfig;
 }
 
 /** Default agent tool allowlist: read + write files and run shell/search only. */

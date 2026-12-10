@@ -562,4 +562,16 @@ describe("an outcome supersedes the row's account without discarding it", () => 
     expect(row.outcomes).toEqual([{ ts: 5, state: "failed", error: "boom" }]);
     expect(row.state).toBe("failed");
   });
+
+  it("clears stale failureKind when a subsequent outcome omits failureKind", () => {
+    let row = applyEvent(
+      emptyRow("r1"),
+      outcome({ ts: 1, state: "failed", error: "gate red", failureKind: "persistent" }),
+    );
+    expect(row.failureKind).toBe("persistent");
+
+    row = applyEvent(row, outcome({ ts: 2, state: "done", summary: "fixed on retry" }));
+    expect(row.state).toBe("done");
+    expect(row.failureKind).toBeUndefined();
+  });
 });

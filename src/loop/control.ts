@@ -1,5 +1,6 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { atomicWriteFile } from "../store/atomic-write.js";
 
 /** Whether a ghostrail's watch loop should keep picking up new ticks. */
 export interface ControlState {
@@ -33,8 +34,7 @@ export async function readControl(dir: string): Promise<ControlState> {
 
 /** Persist the run/pause state so any process reading the same directory sees it. */
 export async function writeControl(dir: string, state: ControlState): Promise<void> {
-  await mkdir(dir, { recursive: true });
-  await writeFile(controlPath(dir), `${JSON.stringify(state)}\n`, "utf8");
+  await atomicWriteFile(controlPath(dir), `${JSON.stringify(state)}\n`);
 }
 
 /**

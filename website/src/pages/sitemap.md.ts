@@ -23,7 +23,7 @@ export const GET: APIRoute = () => {
         ? `https://ghostrail.dev/docs/${doc.slug}`
         : "https://ghostrail.dev/docs";
       const mdUrl = `https://ghostrail.dev${doc.mdEndpoint}`;
-      return `- [${doc.navTitle}](${htmlUrl}) — raw: [${doc.mdEndpoint}](${mdUrl}) (last_updated: ${doc.lastUpdated})`;
+      return `- [${doc.navTitle}](${htmlUrl}), raw: [${doc.mdEndpoint}](${mdUrl}) (last_updated: ${doc.lastUpdated})`;
     }),
     `- [Architecture Spec (SPEC.md)](https://ghostrail.dev/SPEC.md) (last_updated: ${spec.lastUpdated})`,
     "",

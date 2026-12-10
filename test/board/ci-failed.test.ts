@@ -139,7 +139,10 @@ describe("the board page's CI-failed state and Fix CI button", () => {
     const btn = { disabled: false, textContent: "fix CI" };
     await ctx.queueCiFix("abcdef1234567890", btn);
     expect(queueCalls).toEqual([
-      { url: "api/runs/abcdef1234567890/queue-ci-fix", init: { method: "POST" } },
+      {
+        url: "api/runs/abcdef1234567890/queue-ci-fix",
+        init: { method: "POST", headers: { "content-type": "application/json" } },
+      },
     ]);
     expect(btn.disabled).toBe(true);
     expect(btn.textContent).toBe("queued");

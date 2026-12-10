@@ -337,3 +337,238 @@ describe("detailBodyHtml: earlier passes", () => {
     expect(html).toContain("&lt;img");
   });
 });
+
+describe("PAGE_HTML: token forwarding, polling, and in-flight control state (TJ-2215)", () => {
+  it("forwards ?token= from location.search on all fetch() calls and artifact links", async () => {
+    const script = /<script>([\s\S]*?)<\/script>/.exec(PAGE_HTML)?.[1];
+    if (script === undefined) throw new Error("the page has no script block");
+
+    const fetched: string[] = [];
+    const stubEl = () => ({ innerHTML: "", addEventListener: () => {}, checked: false });
+    const ctx = vm.createContext({
+      location: { search: "?token=sec%20ret" },
+      URLSearchParams,
+      URL,
+      document: { getElementById: () => stubEl(), querySelector: () => null },
+      fetch: async (url: string) => {
+        fetched.push(url);
+        if (url.startsWith("api/runs?")) return { ok: true, json: async () => [] };
+        if (url.startsWith("api/stats?")) {
+          return { ok: true, json: async () => ({ total: 0, successRate: 0, prCount: 0 }) };
+        }
+        return { ok: true, json: async () => ({ enabled: true }) };
+      },
+      setInterval: () => {},
+    });
+    vm.runInContext(script, ctx);
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(fetched).toContain("api/runs?token=sec%20ret");
+    expect(fetched).toContain("api/stats?token=sec%20ret");
+    expect(fetched).toContain("api/control?token=sec%20ret");
+
+    const detailHtmlFn = vm.runInContext("detailBodyHtml", ctx) as (r: RunRow) => string;
+    const html = detailHtmlFn(row({ artifacts: [{ name: "log.txt", hash: "a".repeat(64) }] }));
+    expect(html).toContain(`api/artifacts/${"a".repeat(64)}?token=sec%20ret`);
+  });
+
+  it("polls pr-status only once per collapsed done row during refresh()", async () => {
+    const script = /<script>([\s\S]*?)<\/script>/.exec(PAGE_HTML)?.[1];
+    if (script === undefined) throw new Error("the page has no script block");
+
+    let prStatusCalls = 0;
+    const stubEl = () => ({ innerHTML: "", addEventListener: () => {}, checked: false });
+    const ctx = vm.createContext({
+      document: { getElementById: () => stubEl(), querySelector: () => null },
+      fetch: async (url: string) => {
+        if (url === "api/runs") {
+          return {
+            ok: true,
+            json: async () => [row({ runId: "r-open", state: "done", prNumber: 42 })],
+          };
+        }
+        if (url === "api/stats") {
+          return { ok: true, json: async () => ({ total: 1, successRate: 1, prCount: 1 }) };
+        }
+        if (url === "api/control") return { ok: true, json: async () => ({ enabled: true }) };
+        if (url === "api/runs/r-open/pr-status") {
+          prStatusCalls += 1;
+          return { ok: true, json: async () => ({ available: true, state: "open", checks: [] }) };
+        }
+        throw new Error(`unexpected fetch ${url}`);
+      },
+      setInterval: () => {},
+    });
+    vm.runInContext(script, ctx);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(prStatusCalls).toBe(1);
+  });
+
+  it("keeps Fix CI button disabled across re-renders while queueCiFix is in flight", async () => {
+    const script = /<script>([\s\S]*?)<\/script>/.exec(PAGE_HTML)?.[1];
+    if (script === undefined) throw new Error("the page has no script block");
+
+    let resolveQueue: (() => void) | undefined;
+    const stubEl = () => ({ innerHTML: "", addEventListener: () => {}, checked: false });
+    const ctx = vm.createContext({
+      document: { getElementById: () => stubEl(), querySelector: () => null },
+      fetch: async (url: string) => {
+        if (url.includes("queue-ci-fix")) {
+          await new Promise<void>((r) => {
+            resolveQueue = r;
+          });
+          return { ok: true, json: async () => ({ queued: true }) };
+        }
+        if (url === "api/runs") return { ok: true, json: async () => [] };
+        if (url === "api/stats") {
+          return { ok: true, json: async () => ({ total: 0, successRate: 0, prCount: 0 }) };
+        }
+        return { ok: true, json: async () => ({ enabled: true }) };
+      },
+      setInterval: () => {},
+    });
+    vm.runInContext(script, ctx);
+
+    const cache = vm.runInContext("prStatusCache", ctx) as Map<string, unknown>;
+    cache.set("r1", {
+      available: true,
+      state: "open",
+      checks: [{ name: "ci", status: "completed", conclusion: "failure" }],
+    });
+    const queueCiFix = vm.runInContext("queueCiFix", ctx) as (
+      id: string,
+      btn: { disabled: boolean; textContent: string },
+    ) => Promise<void>;
+    const rowHtmlFn = vm.runInContext("rowHtml", ctx) as (r: RunRow) => string;
+
+    const btn = { disabled: false, textContent: "fix CI" };
+    const inFlight = queueCiFix("r1", btn);
+    expect(rowHtmlFn(row({ runId: "r1", state: "done", prNumber: 7 }))).toContain(
+      "data-run-id='r1' disabled>fix CI</button>",
+    );
+
+    resolveQueue?.();
+    await inFlight;
+    expect(rowHtmlFn(row({ runId: "r1", state: "done", prNumber: 7 }))).toContain(
+      "data-run-id='r1' disabled>queued</button>",
+    );
+  });
+
+  it("ignores a stale in-flight refresh() that resolves after a confirmed runningBox toggle", async () => {
+    const script = /<script>([\s\S]*?)<\/script>/.exec(PAGE_HTML)?.[1];
+    if (script === undefined) throw new Error("the page has no script block");
+
+    let resolveStaleControl: (() => void) | undefined;
+    let controlGets = 0;
+    const running: CheckboxEl & { listeners: Record<string, () => void | Promise<void>> } = {
+      checked: true,
+      disabled: false,
+      indeterminate: false,
+      listeners: {},
+      addEventListener(type, fn) {
+        this.listeners[type] = fn;
+      },
+    };
+    const stubEl = () => ({ innerHTML: "", addEventListener: () => {}, checked: false });
+    const elements: Record<string, unknown> = { running, rows: stubEl(), stats: stubEl() };
+
+    const ctx = vm.createContext({
+      document: { getElementById: (id: string) => elements[id], querySelector: () => null },
+      fetch: async (url: string, init?: { method?: string; body?: string }) => {
+        if (url === "api/control" && init?.method === "POST") {
+          return { ok: true, json: async () => ({ enabled: false }) };
+        }
+        if (url === "api/control") {
+          controlGets += 1;
+          if (controlGets === 1) {
+            // Startup poll stays in flight with stale enabled: true until after toggle confirms.
+            await new Promise<void>((r) => {
+              resolveStaleControl = r;
+            });
+          }
+          return { ok: true, json: async () => ({ enabled: true }) };
+        }
+        if (url === "api/runs") return { ok: true, json: async () => [] };
+        return { ok: true, json: async () => ({ total: 0, successRate: 0, prCount: 0 }) };
+      },
+      setInterval: () => {},
+      JSON,
+    });
+    vm.runInContext(script, ctx);
+
+    // User toggles running off while initial refresh() is still in flight.
+    running.checked = false;
+    await running.listeners.change?.();
+    expect(running.checked).toBe(false);
+
+    // Now the stale refresh() completes with enabled: true.
+    resolveStaleControl?.();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(running.checked).toBe(false);
+  });
+
+  it("does not starve #rows rendering when a slow /pr-status outlasts the poll interval", async () => {
+    const script = /<script>([\s\S]*?)<\/script>/.exec(PAGE_HTML)?.[1];
+    if (script === undefined) throw new Error("the page has no script block");
+
+    let resolvePrStatus: (() => void) | undefined;
+    let runsFetches = 0;
+    let tick: (() => void) | undefined;
+    const rowsEl = { innerHTML: "", addEventListener: () => {} };
+    const statsEl = { innerHTML: "" };
+    const runningEl = {
+      checked: true,
+      disabled: false,
+      indeterminate: false,
+      addEventListener: () => {},
+    };
+    const elements: Record<string, unknown> = { rows: rowsEl, stats: statsEl, running: runningEl };
+
+    const ctx = vm.createContext({
+      document: { getElementById: (id: string) => elements[id], querySelector: () => null },
+      fetch: async (url: string) => {
+        if (url === "api/runs") {
+          runsFetches += 1;
+          return {
+            ok: true,
+            json: async () => [
+              row({ runId: "r-slow", title: "Slow PR run", state: "done", prNumber: 7 }),
+            ],
+          };
+        }
+        if (url === "api/stats") {
+          return { ok: true, json: async () => ({ total: 1, successRate: 1, prCount: 1 }) };
+        }
+        if (url === "api/control") return { ok: true, json: async () => ({ enabled: true }) };
+        if (url === "api/runs/r-slow/pr-status") {
+          await new Promise<void>((r) => {
+            resolvePrStatus = r;
+          });
+          return { ok: true, json: async () => ({ available: true, state: "open", checks: [] }) };
+        }
+        throw new Error(`unexpected fetch ${url}`);
+      },
+      setInterval: (fn: () => void) => {
+        tick = fn;
+      },
+    });
+    vm.runInContext(script, ctx);
+
+    // Wait until the initial refresh() is blocked on /pr-status.
+    await new Promise((r) => setTimeout(r, 15));
+    expect(runsFetches).toBe(1);
+    expect(resolvePrStatus).toBeDefined();
+
+    // Simulate multiple 5s interval ticks firing while /pr-status is still slow.
+    tick?.();
+    tick?.();
+    await new Promise((r) => setTimeout(r, 15));
+    // Overlapping ticks must return early rather than starting competing polls.
+    expect(runsFetches).toBe(1);
+
+    // Once /pr-status resolves, the first refresh must still render #rows.
+    resolvePrStatus?.();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(rowsEl.innerHTML).toContain("Slow PR run");
+  });
+});

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  MAX_TRIAGE_SUB_ISSUES,
   type ParsedPlan,
   type SubIssuePlan,
   type TriagePlan,
@@ -132,6 +133,30 @@ describe("parseTriagePlan — valid split", () => {
       subIssues: [{ title: "Zero", dependsOn: [] }],
     });
   });
+
+  it("deduplicates dependsOn indices while preserving order", () => {
+    const result = parseTriagePlan(
+      JSON.stringify({
+        status: "split",
+        subIssues: [{ title: "Zero" }, { title: "One" }, { title: "Two", dependsOn: [1, 0, 1, 0] }],
+      }),
+    );
+    expect(result).toEqual({
+      status: "split",
+      subIssues: [{ title: "Zero" }, { title: "One" }, { title: "Two", dependsOn: [1, 0] }],
+    });
+  });
+
+  it("accepts exactly MAX_TRIAGE_SUB_ISSUES sub-issues", () => {
+    const subIssues = Array.from({ length: MAX_TRIAGE_SUB_ISSUES }, (_, i) => ({
+      title: `Sub ${i + 1}`,
+    }));
+    const result = parseTriagePlan(JSON.stringify({ status: "split", subIssues }));
+    expect(result.status).toBe("split");
+    if (result.status === "split") {
+      expect(result.subIssues).toHaveLength(MAX_TRIAGE_SUB_ISSUES);
+    }
+  });
 });
 
 describe("parseTriagePlan — invalid: parsing / shape", () => {
@@ -181,6 +206,15 @@ describe("parseTriagePlan — invalid: subIssues container", () => {
 
   it("rejects a split with an empty subIssues array", () => {
     assertInvalid(parseTriagePlan(JSON.stringify({ status: "split", subIssues: [] })));
+  });
+
+  it("rejects a split with more than MAX_TRIAGE_SUB_ISSUES sub-issues", () => {
+    const subIssues = Array.from({ length: MAX_TRIAGE_SUB_ISSUES + 1 }, (_, i) => ({
+      title: `Sub ${i + 1}`,
+    }));
+    const result = parseTriagePlan(JSON.stringify({ status: "split", subIssues }));
+    assertInvalid(result);
+    expect(result.error).toContain(String(MAX_TRIAGE_SUB_ISSUES));
   });
 
   it("rejects subIssues that is not an array", () => {

@@ -68,11 +68,12 @@ function findExecStartLine(unit: string): string {
 }
 
 describe("renderDashboardUnit property: non-blank token is written faithfully", () => {
-  it("writes Environment=GHOSTRAIL_BOARD_TOKEN with the exact untrimmed token, quoted", () => {
+  it("writes Environment=GHOSTRAIL_BOARD_TOKEN with the exact untrimmed token, quoted, with % doubled for systemd", () => {
     fc.assert(
       fc.property(execPathArb, portArb, bindArb, nonBlankTokenArb, (exec, port, bind, token) => {
         const unit = renderDashboardUnit(exec, port, bind, token);
-        expect(unit).toContain(`Environment=GHOSTRAIL_BOARD_TOKEN="${token}"`);
+        const escaped = token.replace(/%/g, "%%");
+        expect(unit).toContain(`Environment=GHOSTRAIL_BOARD_TOKEN="${escaped}"`);
       }),
     );
   });

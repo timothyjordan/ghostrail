@@ -4,24 +4,26 @@ import { describe, expect, it } from "vitest";
 import { isCrossOriginWrite } from "../../src/dashboard/routes.js";
 
 /**
- * Oracle: the `isCrossOriginWrite` section of the dashboard spec (TJ-1547).
+ * Oracle: the `isCrossOriginWrite` section of the dashboard spec (TJ-1547)
+ * and the security audit remediation spec (TJ-2163, Wave 5).
  *
- * The spec states exactly two independent rejection conditions and one
- * deliberate allowance:
+ * The spec states three independent rejection conditions and one deliberate
+ * allowance:
  *
  *   1. `Sec-Fetch-Site` is present and is not `same-origin`  -> reject
- *   2. `Content-Type` is one of the three form types         -> reject
+ *   2. `Origin` is present and `Host` is missing/empty, or
+ *      any `Origin` fails URL parsing or its host != `Host`  -> reject
+ *   3. `Content-Type` is one of the three form types         -> reject
  *        application/x-www-form-urlencoded
  *        multipart/form-data
  *        text/plain
- *   3. neither signal present (e.g. curl sending JSON)       -> ALLOW
+ *   4. none of the above signals present (e.g. curl JSON)    -> ALLOW
  *
  * Header *name* lookups are explicitly required to be case-insensitive.
  *
- * This guards a mutating route with no token in front of it by default, so a
- * false negative (returning false for a cross-origin form POST) means any page
- * the operator visits can flip their watch flags. Every "allowed" assertion
- * below is therefore written to be exactly as narrow as the spec is.
+ * This guards mutating routes with no token in front of them by default, so a
+ * false negative (returning false for a cross-origin write) means any page
+ * the operator visits can trigger mutating actions.
  */
 
 const h = (o: Record<string, string | string[] | undefined>): IncomingHttpHeaders =>
@@ -78,14 +80,57 @@ describe("isCrossOriginWrite: the deliberate allowance (neither signal)", () => 
     ).toBe(false);
   });
 
-  it("allows an Origin header on its own: the spec names Sec-Fetch-Site, not Origin", () => {
-    // Origin is forgeable-adjacent and deliberately not one of the two signals.
-    // If this ever fails, the guard grew a third condition the spec does not state.
-    expect(isCrossOriginWrite(h({ origin: "https://evil.example" }))).toBe(false);
+  it("allows a Referer header on its own", () => {
+    expect(isCrossOriginWrite(h({ referer: "https://evil.example/form.html" }))).toBe(false);
+  });
+});
+
+describe("isCrossOriginWrite: Origin header validation (TJ-2163)", () => {
+  it("rejects an Origin header when Host is missing", () => {
+    expect(isCrossOriginWrite(h({ origin: "http://untrusted.example" }))).toBe(true);
   });
 
-  it("allows a Referer header on its own for the same reason", () => {
-    expect(isCrossOriginWrite(h({ referer: "https://evil.example/form.html" }))).toBe(false);
+  it("rejects an Origin header when Host is empty or whitespace", () => {
+    expect(isCrossOriginWrite(h({ origin: "http://127.0.0.1:5051", host: "" }))).toBe(true);
+    expect(isCrossOriginWrite(h({ origin: "http://127.0.0.1:5051", host: "   " }))).toBe(true);
+  });
+
+  it("rejects an Origin whose host does not match Host", () => {
+    expect(
+      isCrossOriginWrite(h({ origin: "http://untrusted.example", host: "127.0.0.1:5051" })),
+    ).toBe(true);
+  });
+
+  it("rejects a null or unparseable Origin", () => {
+    expect(isCrossOriginWrite(h({ origin: "null", host: "127.0.0.1:5051" }))).toBe(true);
+    expect(isCrossOriginWrite(h({ origin: "not-a-url", host: "127.0.0.1:5051" }))).toBe(true);
+    expect(isCrossOriginWrite(h({ origin: "", host: "127.0.0.1:5051" }))).toBe(true);
+  });
+
+  it("allows an Origin whose host matches Host", () => {
+    expect(isCrossOriginWrite(h({ origin: "http://127.0.0.1:5051", host: "127.0.0.1:5051" }))).toBe(
+      false,
+    );
+  });
+
+  it("matches Origin and Host case-insensitively on header names and host values", () => {
+    expect(isCrossOriginWrite(h({ Origin: "http://LOCALHOST:5051", Host: "localhost:5051" }))).toBe(
+      false,
+    );
+    expect(
+      isCrossOriginWrite(h({ ORIGIN: "http://untrusted.example", HOST: "localhost:5051" })),
+    ).toBe(true);
+  });
+
+  it("rejects repeated Origin headers when any value mismatches Host", () => {
+    expect(
+      isCrossOriginWrite(
+        h({
+          origin: ["http://127.0.0.1:5051", "http://untrusted.example"],
+          host: "127.0.0.1:5051",
+        }),
+      ),
+    ).toBe(true);
   });
 });
 

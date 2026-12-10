@@ -1,4 +1,5 @@
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
+import { isCrossOriginWrite } from "../dashboard/routes.js";
 import type { RunControl } from "../loop/control.js";
 import type { PrStatus } from "../publish/githost.js";
 import type { CiFixQueueStore } from "../respond/ci-fix-queue.js";
@@ -16,7 +17,16 @@ export type Route =
   | { kind: "stats" }
   | { kind: "artifact"; hash: string }
   | { kind: "control" }
+  | { kind: "badrequest" }
   | { kind: "notfound" };
+
+function safeDecode(segment: string): string | undefined {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return undefined;
+  }
+}
 
 /** Map a request pathname to a board route. Pure. */
 export function parseRoute(pathname: string): Route {
@@ -26,7 +36,8 @@ export function parseRoute(pathname: string): Route {
 
   if (parts[1] === "runs") {
     if (parts.length === 2) return { kind: "runs" };
-    const id = decodeURIComponent(parts[2] ?? "");
+    const id = safeDecode(parts[2] ?? "");
+    if (id === undefined) return { kind: "badrequest" };
     if (parts.length === 3) return { kind: "run", id };
     if (parts.length === 4 && parts[3] === "events") return { kind: "events", id };
     if (parts.length === 4 && parts[3] === "pr-status") return { kind: "prStatus", id };
@@ -40,7 +51,8 @@ export function parseRoute(pathname: string): Route {
     // path segment until this call turns it back into slashes. A hash that is
     // not a sha256 digest names nothing the store holds, so it is a 404 here
     // rather than a path handed downward and hoped about.
-    const hash = decodeURIComponent(parts[2] ?? "");
+    const hash = safeDecode(parts[2] ?? "");
+    if (hash === undefined) return { kind: "badrequest" };
     return isArtifactHash(hash) ? { kind: "artifact", hash } : { kind: "notfound" };
   }
   return { kind: "notfound" };
@@ -105,6 +117,19 @@ export function isLoopback(bind: string): boolean {
   return bind === "127.0.0.1" || bind === "::1" || bind === "localhost";
 }
 
+/**
+ * True when an HTTP `Host` header names a loopback host (`127.0.0.1`,
+ * `localhost`, or `[::1]`, with an optional port).
+ *
+ * Used to block DNS rebinding attacks against loopback servers: an attacker's
+ * domain that resolves to `127.0.0.1` still sends `Host: evil.example:<port>`,
+ * which this check rejects with 403.
+ */
+export function isLoopbackHost(host: string | undefined): boolean {
+  if (host === undefined) return false;
+  return /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/.test(host.trim().toLowerCase());
+}
+
 function sendJson(res: ServerResponse, status: number, data: unknown): void {
   const body = JSON.stringify(data);
   res.writeHead(status, { "content-type": "application/json" });
@@ -127,7 +152,7 @@ export function createBoardServer(store: RunStore, options: BoardOptions = {}): 
   // everyone. `GHOSTRAIL_BOARD_TOKEN=` left blank in a profile reaches this.
   const token = normalizeToken(options.token);
   const { token: _discarded, ...rest } = options;
-  const effective: BoardOptions = { ...rest, ...(token === undefined ? {} : { token }) };
+  const effective: BoardOptions = { ...rest, bind, ...(token === undefined ? {} : { token }) };
 
   if (!isLoopback(bind) && token === undefined && options.allowNoToken !== true) {
     throw new Error(
@@ -161,6 +186,11 @@ async function handle(
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
+  if (isLoopback(options.bind ?? "127.0.0.1") && !isLoopbackHost(req.headers.host)) {
+    sendJson(res, 403, { error: "forbidden host" });
+    return;
+  }
+
   const url = new URL(req.url ?? "/", "http://localhost");
 
   if (options.token !== undefined) {
@@ -174,7 +204,11 @@ async function handle(
   const route = parseRoute(url.pathname);
   switch (route.kind) {
     case "page":
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "x-frame-options": "DENY",
+        "content-security-policy": "frame-ancestors 'none'",
+      });
       res.end(PAGE_HTML);
       return;
     case "runs": {
@@ -228,6 +262,10 @@ async function handle(
         sendJson(res, 405, { error: "use POST" });
         return;
       }
+      if (isCrossOriginWrite(req.headers)) {
+        sendJson(res, 403, { error: "cross-origin writes are refused" });
+        return;
+      }
       const row = await store.getRun(route.id);
       if (row === undefined) {
         sendJson(res, 404, { error: "not found" });
@@ -254,6 +292,10 @@ async function handle(
       // global at compile time and threw at runtime.
       const control = options.control;
       if (req.method === "POST") {
+        if (isCrossOriginWrite(req.headers)) {
+          sendJson(res, 403, { error: "cross-origin writes are refused" });
+          return;
+        }
         let payload: unknown;
         try {
           payload = JSON.parse(await readBody(req));
@@ -288,6 +330,9 @@ async function handle(
       res.end(blob);
       return;
     }
+    case "badrequest":
+      sendJson(res, 400, { error: "malformed request path" });
+      return;
     case "notfound":
       sendJson(res, 404, { error: "not found" });
       return;

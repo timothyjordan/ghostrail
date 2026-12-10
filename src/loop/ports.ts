@@ -26,8 +26,10 @@ export interface WorkItem {
 
 /** A comment on a tracker item (shape shared with PR comments). */
 export interface Comment {
-  /** Author handle/name. */
+  /** Author handle/name for display. */
   author: string;
+  /** Immutable author identifier (e.g. email or user id) used for trust checks. */
+  authorId?: string;
   body: string;
   /** ISO-8601 timestamp. */
   createdAt: string;
@@ -52,6 +54,11 @@ export interface Source {
    * recurring item's `done` outcome so it can run again on its schedule).
    */
   reset(item: WorkItem): Promise<void>;
+  /**
+   * Optional identifiers (e.g. email, user id, or login) of the acting bot
+   * account whose recurrence markers on tracker comments are trusted.
+   */
+  getTrustedAuthors?(): Promise<readonly string[]>;
 }
 
 /** A sub-issue to create under a parent during triage. */

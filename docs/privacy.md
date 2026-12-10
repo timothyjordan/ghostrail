@@ -74,7 +74,7 @@ When telemetry is enabled, Ghostrail generates a random UUID v4 with `crypto.ran
 
 ## Transport and reliability
 
-The CLI posts directly to PostHog (`https://us.i.posthog.com/capture/`) using Node 22 native `fetch` with a 1500ms timeout and no third-party telemetry SDK dependency. Network errors, DNS failures, timeouts, and non-2xx responses are discarded silently. Telemetry never alters a command's exit code or writes errors to `stdout` or `stderr`.
+The CLI posts directly to PostHog (`https://us.i.posthog.com/capture/`) using Node 22 native `fetch` with a 1500 ms timeout and no third-party telemetry SDK dependency. Network errors, DNS failures, timeouts, and non-2xx responses are discarded silently. Telemetry never alters a command's exit code or writes errors to `stdout` or `stderr`.
 
 ## Website telemetry (`ghostrail.dev`)
 
@@ -100,4 +100,4 @@ Ghostrail's PostHog project discards client IP addresses at ingest and has GeoIP
 
 ## Difference from OpenTelemetry operator observability
 
-Anonymous product usage telemetry described on this page is separate from Ghostrail's operator observability (OpenTelemetry traces and metrics, tracked under `TJ-1400`). Operator observability is opt-in and exports detailed per-run telemetry strictly to an operator's own observability backend, never to Ghostrail.
+Anonymous product usage telemetry described on this page is separate from Ghostrail's operator observability (OpenTelemetry traces and metrics). Operator observability is opt-in and exports detailed per-run telemetry strictly to an operator's own observability backend, never to Ghostrail.

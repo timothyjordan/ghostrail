@@ -26,7 +26,7 @@ const flows = [
     badge: "LOCAL STORE",
     commands: ["ghostrail watch --interval 5m", "ghostrail board  # 127.0.0.1:5050"],
     summary:
-      "Append-only event log, folded run rows, and local artifacts (prompt, transcript, gate logs, diff) served on loopback with zero cloud dependency.",
+      "Append-only event log, folded run rows, gate step results, and live GitHub PR check status served on loopback with zero cloud dependency.",
   },
 ];
 
@@ -38,11 +38,11 @@ const backends = [
     summary: "Managed bare-clone git worktree. Zero infrastructure, fastest local start.",
   },
   {
-    name: "container-per-run",
+    name: "container",
     rung: "Rung 2",
     status: "Shipped",
     summary:
-      "Fresh disposable container per issue on its own branch. Safe default for concurrency.",
+      "One fresh disposable container per run on its own branch. Safe default for unattended or concurrent runs.",
   },
   {
     name: "firecracker",
@@ -74,7 +74,7 @@ prompt = "prompts/resolve-issue.md"
 
 [backend]
 kind = "container"
-image = "ghostrail-dev:latest"
+image = "ghostrail-factory:local"
 
 [gate]
 commands = ["pnpm lint", "pnpm typecheck", "pnpm test:unit", "pnpm build"]
@@ -83,35 +83,34 @@ commands = ["pnpm lint", "pnpm typecheck", "pnpm test:unit", "pnpm build"]
 open_pr = true
 auto_merge = false`;
 
-const contentToml = `[factory]
+const contentToml = `artifacts = ["voice-and-style-profile"]
+
+[factory]
 name = "draft-queue"
 base_branch = "main"
 
 [source]
 kind = "linear"
-team = "TJ"
+team = "ENG"
 project = "editorial"
-eligible = { state = "Todo", label = "draft", assignee = "me" }
+eligible = { state = "Todo", label = "draft", assignee = "unassigned" }
 
 [agent]
 kind = "claude-code"
-prompt = "prompts/write-draft.md"
-allowed_tools = ["Read", "Edit", "Write", "Grep", "Glob"]
+prompt = "prompts/draft.md"
 
 [backend]
 kind = "local-worktree"
 
-[gate]
-commands = ["pnpm check:links", "pnpm check:frontmatter"]
-
 [output]
 open_pr = true
+draft = true
 auto_merge = false`;
 ---
 
 <BaseLayout
-  title="Ghostrail — Open source software factory for coding agents"
-  description="Open source software factory for coding agents. One config file, one prompt, pluggable isolation backends, and a human merge gate."
+  title="Ghostrail: Open source software factory for coding agents"
+  description="Keep your coding agent but put it on rails. One config file turns any repo into a guardrail-bound software factory: isolated runs, CI-mirrored gates, hard spend caps, and a human merge gate."
   canonicalPath="/"
   markdownAlternate="/index.md"
 >
@@ -214,8 +213,9 @@ auto_merge = false`;
             Ghostrail: Software <br />Factory on Rails.
           </h1>
           <p class="viaduct-subtitle">
-            One config file, one prompt, pluggable isolation backends. Coding agents open PRs; you
-            own the merge.
+            Keep your coding agent but put it on rails. One config file turns any repo into a
+            guardrail-bound software factory: isolated runs, CI-mirrored gates, hard spend caps,
+            and a human merge gate.
           </p>
 
           <div class="ticket-actions">
@@ -456,7 +456,7 @@ auto_merge = false`;
           <li class="setup-step">
             <code class="step-cmd">ghostrail doctor</code>
             <p>
-              Probes your real agent call, Linear query, CI gate commands, and container image
+              Probes your real agent call, tracker query, CI gate commands, and container image
               before the first tick.
             </p>
           </li>
@@ -474,16 +474,17 @@ auto_merge = false`;
             <span class="phase-label tabular">Phase 0</span>
             <span class="phase-state">Shipped</span>
             <p>
-              Config-driven loop, Linear source, Claude Code headless agent, worktree &amp;
-              container backends, CI gate, respond/triage/release passes, local board.
+              Config-driven loop, Linear &amp; GitHub Issues sources, headless agent connectors
+              (<code>claude-code</code>, <code>codex</code>, <code>antigravity</code>,{" "}
+              <code>muse</code>), worktree &amp; container backends, CI gate, <code>[review]</code>{" "}
+              green-gate loop, respond/triage/release passes, local board.
             </p>
           </div>
           <div class="phase-row active">
             <span class="phase-label tabular">Phase 1 &ndash; 2</span>
             <span class="phase-state">In Progress</span>
             <p>
-              GitHub Issues source adapter, Beads dependency queue, Firecracker, E2B, and remote
-              sandbox backends.
+              Beads dependency queue, Firecracker, E2B, and remote sandbox backends.
             </p>
           </div>
           <div class="phase-row upcoming">

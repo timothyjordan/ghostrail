@@ -117,6 +117,14 @@ test("rendered docs, legal pages, and agent-readable endpoints resolve cleanly",
   await page.goto(`${baseUrl}/docs/backends/`);
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 
+  await page.goto(`${baseUrl}/docs/config/`);
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("Configuration reference");
+
+  await page.goto(`${baseUrl}/docs/board/`);
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "Using the board and dashboard",
+  );
+
   // Public legal pages unblocking TJ-1483
   await page.goto(`${baseUrl}/privacy/`);
   await expect(page.getByRole("heading", { level: 1 })).toContainText("Privacy Policy");
@@ -127,13 +135,27 @@ test("rendered docs, legal pages, and agent-readable endpoints resolve cleanly",
   // Agent-readable endpoints
   const llms = await request.get(`${baseUrl}/llms.txt`);
   expect(llms.status()).toBe(200);
-  expect(await llms.text()).toContain("# Ghostrail");
+  const llmsText = await llms.text();
+  expect(llmsText).toContain("# Ghostrail");
+  expect(llmsText).toContain("https://ghostrail.dev/config.md");
+  expect(llmsText).not.toContain("/templates/code");
 
   const sitemap = await request.get(`${baseUrl}/sitemap.md`);
   expect(sitemap.status()).toBe(200);
-  expect(await sitemap.text()).toContain("https://ghostrail.dev/ticks.md");
+  const sitemapText = await sitemap.text();
+  expect(sitemapText).toContain("https://ghostrail.dev/ticks.md");
+  expect(sitemapText).toContain("https://ghostrail.dev/config.md");
+  expect(sitemapText).toContain("https://ghostrail.dev/board.md");
 
   const rawIndex = await request.get(`${baseUrl}/index.md`);
   expect(rawIndex.status()).toBe(200);
   expect(await rawIndex.text()).toContain("canonical: https://ghostrail.dev/index.md");
+
+  const rawConfig = await request.get(`${baseUrl}/config.md`);
+  expect(rawConfig.status()).toBe(200);
+  expect(await rawConfig.text()).toContain("canonical: https://ghostrail.dev/config.md");
+
+  const rawBoard = await request.get(`${baseUrl}/board.md`);
+  expect(rawBoard.status()).toBe(200);
+  expect(await rawBoard.text()).toContain("canonical: https://ghostrail.dev/board.md");
 });

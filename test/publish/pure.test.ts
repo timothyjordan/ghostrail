@@ -309,6 +309,29 @@ describe("parseCommentList", () => {
     ]);
   });
 
+  it("preserves authorAssociation when it is a string", () => {
+    const stdout = JSON.stringify({
+      comments: [
+        {
+          author: { login: "alice" },
+          body: "hi",
+          createdAt: "2026-01-01",
+          authorAssociation: "OWNER",
+        },
+        {
+          author: { login: "bob" },
+          body: "yo",
+          createdAt: "2026-01-02",
+          authorAssociation: "NONE",
+        },
+      ],
+    });
+    expect(parseCommentList(stdout)).toEqual([
+      { author: "alice", body: "hi", createdAt: "2026-01-01", authorAssociation: "OWNER" },
+      { author: "bob", body: "yo", createdAt: "2026-01-02", authorAssociation: "NONE" },
+    ]);
+  });
+
   it("skips a comment missing author.login", () => {
     const stdout = JSON.stringify({
       comments: [
