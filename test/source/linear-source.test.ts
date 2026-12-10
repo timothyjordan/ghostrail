@@ -133,6 +133,15 @@ describe("LinearSource.listEligible", () => {
     });
     await defaultSource.listEligible();
     expect(fakeDefault.callFor("EligibleIssues")?.variables.first).toBe(100);
+
+    const fakeLarge = makeFakeRequester({ eligibleNodes: [] });
+    const largeSource = new LinearSource(fakeLarge.requester, {
+      team: "TJ",
+      eligible: baseEligible,
+      maxItems: 150,
+    });
+    await largeSource.listEligible();
+    expect(fakeLarge.callFor("EligibleIssues")?.variables.first).toBe(150);
   });
 
   it("issues Bootstrap before EligibleIssues when assignee is 'me'", async () => {

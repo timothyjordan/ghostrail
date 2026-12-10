@@ -493,10 +493,11 @@ export class LinearSource implements TriageSource {
       ...(viewerId === undefined ? {} : { viewerId }),
     });
     // Decouple GraphQL page size from maxItemsPerRun so client-side filtering
-    // (recurrence, retry backoff, epic dependencies) does not starve later items.
-    const pageSize = Math.min(
-      Math.max(this.opts.maxItems * 5, MIN_ELIGIBLE_PAGE_SIZE),
-      MAX_ELIGIBLE_PAGE_SIZE,
+    // (recurrence, retry backoff, epic dependencies) does not starve later items,
+    // while still honoring an explicit maxItems > MAX_ELIGIBLE_PAGE_SIZE.
+    const pageSize = Math.max(
+      this.opts.maxItems,
+      Math.min(Math.max(this.opts.maxItems * 5, MIN_ELIGIBLE_PAGE_SIZE), MAX_ELIGIBLE_PAGE_SIZE),
     );
     const data = await this.request(ELIGIBLE_ISSUES_QUERY, {
       filter,
