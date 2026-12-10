@@ -107,10 +107,10 @@ async function mergeBaseIntoBranch(
 
   const unmerged = await backend.exec(
     workspace,
-    ["git", ...GIT_NO_HOOKS, "diff", "--name-only", "--diff-filter=U"],
+    ["git", ...GIT_NO_HOOKS, "diff", "-z", "--name-only", "--diff-filter=U"],
     { forwardEnv: false },
   );
-  const files = parseUnmergedPaths(unmerged.stdout);
+  const files = unmerged.stdout.split("\0").filter((path) => path.length > 0);
   if (files.length === 0) {
     throw new Error(
       `git merge origin/${baseBranch} failed: ${merge.stderr.trim() || merge.stdout.trim()}`,

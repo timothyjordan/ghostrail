@@ -26,6 +26,8 @@ export interface FetchBranchOptions {
   originUrl?: string;
   /** GitHub token for private HTTPS repos, passed via env to the inline helper. */
   token?: string;
+  /** Optional timeout for the `git fetch` subprocess. */
+  timeoutMs?: number;
 }
 
 /** Options for fetching a base branch before branching from it. */
@@ -144,7 +146,7 @@ export async function fetchBranch(
       : cloneCredentialArgs(options.originUrl, options.token !== undefined);
   return spawnCollect(
     fetchBranchArgs(dir, branch, credArgs),
-    fetchBranchExecOptions(options.token),
+    fetchBranchExecOptions(options.token, options.timeoutMs),
   );
 }
 

@@ -276,11 +276,13 @@ export class ContainerBackend implements Backend {
           ? await attachToBranch(hostClone, spec.branch, {
               originUrl: effectiveOrigin,
               token,
+              timeoutMs: this.networkProvisionTimeoutMs,
             })
           : await createBranch(hostClone, spec.branch, spec.baseBranch, {
               fetchFromOrigin: repointed,
               originUrl: effectiveOrigin,
               token,
+              timeoutMs: this.networkProvisionTimeoutMs,
               onWarn: this.onWarn,
             });
       if (branch.exitCode !== 0) throw new Error(`git checkout failed: ${branch.stderr.trim()}`);

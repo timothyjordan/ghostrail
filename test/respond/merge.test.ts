@@ -228,7 +228,7 @@ describe("respondTick: resolve conflicts and merge", () => {
       }
       if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
         unmergedChecks++;
-        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\n" } : ok;
+        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\0" } : ok;
       }
       return ok;
     });
@@ -276,7 +276,7 @@ describe("respondTick: resolve conflicts and merge", () => {
       }
       if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
         unmergedChecks++;
-        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\n" } : ok;
+        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\0" } : ok;
       }
       if (cmd[0] === "git" && cmd[1] === "rev-parse") return { ...ok, stdout: `${RESOLVED}\n` };
       return ok;
@@ -341,7 +341,7 @@ describe("respondTick: resolve conflicts and merge", () => {
       }
       if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
         unmergedChecks++;
-        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\n" } : ok;
+        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\0" } : ok;
       }
       return ok;
     });
@@ -372,7 +372,7 @@ describe("respondTick: resolve conflicts and merge", () => {
       }
       if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
         unmergedChecks++;
-        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\n" } : ok;
+        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\0" } : ok;
       }
       return ok;
     });
@@ -430,7 +430,7 @@ describe("respondTick: resolve conflicts and merge", () => {
       if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
       if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
         unmergedChecks++;
-        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\n" } : ok;
+        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\0" } : ok;
       }
       if (
         cmd[0] === "git" &&
@@ -458,6 +458,39 @@ describe("respondTick: resolve conflicts and merge", () => {
     const second = await respondTick(d, config);
     expect(second[0]?.state).toBe("noop");
     expect(agent.run).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves unquoted non-ASCII conflicted filenames via git diff -z and passes them to --check", async () => {
+    const { host, merged } = fakeHost([trigger()], [PR]);
+    let checkCmd: readonly string[] | undefined;
+    let unmergedChecks = 0;
+    const { backend } = fakeBackend((cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "merge") return fail("", "CONFLICT (content)");
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
+        unmergedChecks++;
+        expect(cmd).toContain("-z");
+        return unmergedChecks === 1 ? { ...ok, stdout: "café.md\0" } : ok;
+      }
+      if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--check")) {
+        checkCmd = cmd;
+        return ok;
+      }
+      if (
+        cmd[0] === "git" &&
+        cmd[1] === "diff" &&
+        cmd.includes("--cached") &&
+        cmd.includes("--quiet")
+      ) {
+        return { ...ok, exitCode: 1 };
+      }
+      return ok;
+    });
+    const { deps: d } = deps(host, backend, { status: "done", summary: "resolved café.md" });
+
+    const results = await respondTick(d, config);
+    expect(results[0]?.state).toBe("responded");
+    expect(merged).toEqual([PR.number]);
+    expect(checkCmd?.slice(-2)).toEqual(["--", "café.md"]);
   });
 
   it("fails without posting a comment when the merge fails for a reason other than a conflict", async () => {
@@ -494,7 +527,7 @@ describe("respondTick: resolve conflicts and merge", () => {
       }
       if (cmd[0] === "git" && cmd[1] === "diff" && cmd.includes("--diff-filter=U")) {
         unmergedChecks++;
-        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\n" } : ok;
+        return unmergedChecks === 1 ? { ...ok, stdout: "src/a.ts\0" } : ok;
       }
       return ok;
     });

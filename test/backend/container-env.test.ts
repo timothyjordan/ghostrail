@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { fetchBranchExecOptions } from "../../src/backend/attach.js";
 import {
   ContainerBackend,
   DEFAULT_NETWORK_PROVISION_TIMEOUT_MS,
@@ -283,6 +284,10 @@ describe("ContainerBackend provisioning timeout and non-interactive git options 
     });
     expect(containerCloneExecOptions("ghp_tok", 300_000)).toEqual({
       timeoutMs: 300_000,
+      env: { GIT_TERMINAL_PROMPT: "0", [CLONE_TOKEN_ENV]: "ghp_tok" },
+    });
+    expect(fetchBranchExecOptions("ghp_tok", DEFAULT_NETWORK_PROVISION_TIMEOUT_MS)).toEqual({
+      timeoutMs: DEFAULT_NETWORK_PROVISION_TIMEOUT_MS,
       env: { GIT_TERMINAL_PROMPT: "0", [CLONE_TOKEN_ENV]: "ghp_tok" },
     });
   });
