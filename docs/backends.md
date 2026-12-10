@@ -53,13 +53,14 @@ Two things to know before you pick it:
 
 - **The agent and the gate run inside the workspace**, so the image needs the real
   toolchain (node, pnpm, git, gh, the Claude CLI), not a bare shell. Build the
-  factory image once (`scripts/build-factory-image.sh`) and point
+  factory image once with `ghostrail image build` (or
+  `scripts/build-factory-image.sh` from a repo checkout) and point
   `[backend].image` at it. The conformance default, `alpine:3`, is only enough for
   the test suite.
 - **A composed Claude profile does cross into the container.** It is copied in at
   provision, outside the repo directory so it is never committed, and the agent's
   `HOME` points at the in-container copy. Agent *authentication* is still an env
-  var (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`) — the profile carries
+  var (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`); the profile carries
   pinned skills, `CLAUDE.md`, and settings, not credentials.
 
 Reach for it when a run should not be able to touch the host: unattended
@@ -95,8 +96,3 @@ The intent: `firecracker` for hardware-level isolation on your own machine, `e2b
 and `remote` for pushing runs off your machine entirely. Each will join the same
 conformance suite the two shipping backends already pass, which is the point of
 the five-verb contract.
-
-> **Note.** Phase 1 also calls for mapping these backends onto published
-> AI-autonomy levels. That mapping is deliberately not written here yet: it
-> depends on a specific external taxonomy, and this page sticks to what the code
-> actually does rather than paraphrasing a framework from memory.
