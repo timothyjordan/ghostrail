@@ -36,7 +36,7 @@ Ship the public `ghostrail.dev` website and visual brand identity as a static As
   - `/llms.txt` (sourced directly from `docs/llms.txt`)
   - `/sitemap.md` (auto-generated markdown index of all pages and `.md` endpoints)
   - `/index.md`, `/backends.md`, `/ticks.md`, `/cutover.md`, `/cutover-echotime.md`, `/SPEC.md` (raw markdown served directly alongside HTML)
-  - `<link rel="canonical">`, `<meta name="last-updated">`, and `<link rel="alternate" type="text/markdown">` on every page.
+  - `<link rel="canonical">`, `<meta name="last-updated">`, and `<link rel="alternate" type="text/markdown">` on every content page (the 404 page is `noindex` and omits canonical and markdown alternate links).
 
 ### 5. Cloudflare Workers Static Assets Readiness
 - Pure static output (`output: 'static'`) deployed via `website/wrangler.jsonc` (`assets.directory = "./dist"`, `html_handling = "auto-trailing-slash"`, `not_found_handling = "404-page"`).
