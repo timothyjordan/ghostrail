@@ -1,5 +1,7 @@
 # Spec: Anonymous Usage Telemetry via PostHog (CLI and `ghostrail.dev`)
 
+> **Superseded:** Replaced by `specs/ga4-usage-telemetry.spec.md` (Google Analytics 4 migration). Retained for historical reference.
+
 Source of intent: TJ-2117. Written before the implementation.
 
 ## Problem
