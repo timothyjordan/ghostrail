@@ -7,11 +7,10 @@ import {
 
 export const DEFAULT_POSTHOG_HOST = "https://us.i.posthog.com";
 /**
- * Public PostHog project write key (ingest-only). Leave empty until the
- * Ghostrail PostHog project key is configured; override via
- * `GHOSTRAIL_POSTHOG_KEY` for staging or tests.
+ * Public PostHog project write key (ingest-only, safe to embed in open-source
+ * clients). Override via `GHOSTRAIL_POSTHOG_KEY` for staging or tests.
  */
-export const DEFAULT_POSTHOG_KEY = "";
+export const DEFAULT_POSTHOG_KEY = "phc_qiDNpQrV2o7YkbjLR7gzRteP2obnFXXxskQVsCDrHBM6";
 export const DEFAULT_TELEMETRY_TIMEOUT_MS = 1_500;
 
 export type FetchLike = (

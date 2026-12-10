@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  DEFAULT_POSTHOG_HOST,
+  DEFAULT_POSTHOG_KEY,
   type FetchLike,
   NoopTelemetryClient,
   PostHogTelemetryClient,
@@ -226,5 +228,48 @@ describe("createTelemetrySession", () => {
     });
     expect(second.decision.enabled).toBe(true);
     expect(errChunks).toHaveLength(1);
+  });
+
+  it("uses the configured DEFAULT_POSTHOG_KEY when GHOSTRAIL_POSTHOG_KEY is unset", async () => {
+    const dir = await makeTempDir();
+    const fetchSpy = vi.fn<FetchLike>(async () => ({ ok: true, status: 200 }));
+
+    const session = await createTelemetrySession({
+      env: {
+        GHOSTRAIL_HOME: dir,
+      },
+      cliVersion: "0.24.0",
+      isTty: false,
+      writeErr: () => {},
+      fetchImpl: fetchSpy,
+    });
+
+    expect(DEFAULT_POSTHOG_KEY).toBe("phc_qiDNpQrV2o7YkbjLR7gzRteP2obnFXXxskQVsCDrHBM6");
+    expect(session.client).toBeInstanceOf(PostHogTelemetryClient);
+
+    session.client.track({
+      event: "cli_command_completed",
+      properties: { command: "status", exit_code_bucket: "0", duration_ms_bucket: "<1s" },
+    });
+    await session.client.flush();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toBe(`${DEFAULT_POSTHOG_HOST}/capture/`);
+    const body = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body));
+    expect(body.api_key).toBe(DEFAULT_POSTHOG_KEY);
+    expect(body.properties.$ip).toBeNull();
+
+    // Explicit empty env override still disables network calls cleanly.
+    const emptySession = await createTelemetrySession({
+      env: {
+        GHOSTRAIL_HOME: dir,
+        GHOSTRAIL_POSTHOG_KEY: "",
+      },
+      cliVersion: "0.24.0",
+      isTty: false,
+      writeErr: () => {},
+      fetchImpl: fetchSpy,
+    });
+    expect(emptySession.client).toBeInstanceOf(NoopTelemetryClient);
   });
 });
