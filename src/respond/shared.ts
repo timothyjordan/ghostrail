@@ -129,11 +129,14 @@ export async function commitAndPush(
   backend: Backend,
   workspace: Workspace,
   message: string,
+  knownConflictedPaths: readonly string[] = [],
 ): Promise<boolean> {
   // Capture conflicted paths BEFORE `git add -A`, because the agent edits
   // conflicted files in the working tree without running `git add` (and
   // `git add` clears the unmerged index stages). `-z` outputs NUL-delimited
-  // raw paths without C-quoting non-ASCII filenames.
+  // raw paths without C-quoting non-ASCII filenames. Union with any
+  // caller-supplied `knownConflictedPaths` in case the agent already ran
+  // `git add` on a file that still carries conflict markers.
   const unmerged = await backend.exec(
     workspace,
     ["git", ...GIT_NO_HOOKS, "diff", "-z", "--name-only", "--diff-filter=U"],
@@ -144,7 +147,10 @@ export async function commitAndPush(
       `git diff -z --name-only --diff-filter=U failed: ${unmerged.stderr.trim() || unmerged.stdout.trim()}`,
     );
   }
-  const conflictedPaths = unmerged.stdout.split("\0").filter((path) => path.length > 0);
+  const unmergedPaths = unmerged.stdout.split("\0").filter((path) => path.length > 0);
+  const conflictedPaths = Array.from(
+    new Set([...knownConflictedPaths.filter((path) => path.length > 0), ...unmergedPaths]),
+  );
 
   for (const args of gitStageAllArgs()) {
     const staged = await backend.exec(workspace, ["git", ...GIT_NO_HOOKS, ...args], {

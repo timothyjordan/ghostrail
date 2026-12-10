@@ -359,6 +359,25 @@ describe("commitAndPush real git integration", () => {
     }
   });
 
+  it("rejects a conflicted file with leftover markers even when the agent already ran git add, via knownConflictedPaths", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ghostrail-commit-prestaged-"));
+    try {
+      const { work, ws } = await initConflictedRepo(root, "conflict.txt");
+      const headBefore = (await git(work, ["rev-parse", "HEAD"])).stdout.trim();
+      const backend = realBackend(work);
+
+      // Simulate an agent running `git add` while conflict markers still remain.
+      await git(work, ["add", "conflict.txt"]);
+
+      await expect(commitAndPush(backend, ws, "merge: conflict", ["conflict.txt"])).rejects.toThrow(
+        UnresolvedConflictError,
+      );
+      expect((await git(work, ["rev-parse", "HEAD"])).stdout.trim()).toBe(headBefore);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("commits a non-conflicted Markdown file containing ======= heading underlines normally", async () => {
     const root = await mkdtemp(join(tmpdir(), "ghostrail-commit-markdown-"));
     try {

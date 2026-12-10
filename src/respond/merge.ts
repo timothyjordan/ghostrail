@@ -45,8 +45,8 @@ export function renderConflictInstruction(baseBranch: string, files: readonly st
     list,
     "",
     "Resolve every conflict so the result is correct and consistent with both",
-    "sides' intent, then stage the resolution. Do not address anything else —",
-    "no other feedback, no unrelated cleanup.",
+    "sides' intent. Do not address anything else: no other feedback, no",
+    "unrelated cleanup.",
   ].join("\n");
 }
 
@@ -298,6 +298,7 @@ async function runMerge(
         deps.backend,
         workspace,
         `merge: resolve conflicts with ${deps.baseBranch}`,
+        merge.files,
       );
     } catch (error) {
       if (error instanceof UnresolvedConflictError || error instanceof GitCommitError) {
