@@ -1145,7 +1145,7 @@ export function auditRepo(cwd) {
       title: 'Fragmented always-on instruction files outside AGENTS.md',
       detail: `Additional root rules load alongside or instead of AGENTS.md: ${fileSummary}.`,
       recommendation:
-        'Consolidate universal rules into AGENTS.md, bridge CLAUDE.md via @AGENTS.md, and move path-specific rules into Tier 2 scoped files or .agents/references/.',
+        'Consolidate universal rules into AGENTS.md, bridge CLAUDE.md via @AGENTS.md (or remove CLAUDE.md and set claudeBridge: false in .agents/reporig.json for Claude Code v2.1.277+), and move path-specific rules into Tier 2 scoped files or .agents/references/.',
     });
   }
 

@@ -46,7 +46,7 @@
 
 6. **Commit and push cadence:** Commit atomically after each completed plan task; push the feature branch once all planned tasks and local checks pass.
 
-7. **PR and merge gate:** Push feature branch when automated checks pass, open a PR, monitor CI and roborev, fix any issues that come up, and provide verification and testing steps once CI and roborev are green. never merge without explicit user approval. Confirm GitHub Actions checks pass.
+7. **PR and merge gate:** Push feature branch when automated checks pass, open a PR, monitor CI and roborev, fix any issues that come up, and provide verification and testing steps once CI and roborev are green. Never merge without explicit user approval. Confirm GitHub Actions checks pass.
 
 8. **Issue tracking:** Track all work in Linear (project: `ghostrail`) through `Todo` -> `In Progress` -> `In Review` -> `Done`. Reference exact issue IDs in commits and PRs only when directly addressed.
 

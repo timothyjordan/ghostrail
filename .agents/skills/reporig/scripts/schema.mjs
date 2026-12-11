@@ -154,6 +154,9 @@ export function buildConfigFromPreset(presetId, partialOverrides = {}) {
     },
     harnesses,
     customHarnesses,
+    claudeBridge: Object.prototype.hasOwnProperty.call(overrides, 'claudeBridge')
+      ? overrides.claudeBridge
+      : true,
     sdlc: {
       preset: sdlcOverrides.preset ?? preset.id,
       intentPlanning: sdlcOverrides.intentPlanning ?? preset.intentPlanning,
@@ -255,6 +258,9 @@ export function validateConfig(raw) {
   }
   if (raw.updatedAt !== undefined && !isNonEmptyString(raw.updatedAt)) {
     errors.push('updatedAt must be an ISO timestamp string when provided.');
+  }
+  if (raw.claudeBridge !== undefined && typeof raw.claudeBridge !== 'boolean') {
+    errors.push('claudeBridge must be a boolean when provided.');
   }
 
   let normalizedEvaluatedUpgrades = [];
@@ -721,6 +727,7 @@ export function validateConfig(raw) {
       project: normalizedProject,
       harnesses: normalizedHarnesses,
       customHarnesses: normalizedCustomHarnesses,
+      claudeBridge: raw.claudeBridge ?? true,
       sdlc: normalizedSdlc,
       providers: normalizedProviders,
       skills: normalizedSkills,

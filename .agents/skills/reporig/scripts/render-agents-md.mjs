@@ -86,6 +86,14 @@ function stripTrailingPeriod(text) {
   return text.trim().replace(/\.+$/, '');
 }
 
+function capitalizeFirst(text) {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  return trimmed[0].toUpperCase() + trimmed.slice(1);
+}
+
 function describeSourceProvider(sourceSlot) {
   if (sourceSlot.id === 'custom') {
     return sourceSlot.customName || 'custom Git host';
@@ -293,7 +301,7 @@ function buildWorkflowRulesSection(cfg, flags) {
     );
   } else {
     numberedRules.push(
-      `7. **PR and merge gate:** ${ensureSentencePeriod(sdlc.prGateCustom ?? 'Follow project PR policy')} ${ensureSentencePeriod(mergeText)}${ciCheckClause}`,
+      `7. **PR and merge gate:** ${ensureSentencePeriod(sdlc.prGateCustom ?? 'Follow project PR policy')} ${ensureSentencePeriod(capitalizeFirst(mergeText))}${ciCheckClause}`,
     );
   }
 

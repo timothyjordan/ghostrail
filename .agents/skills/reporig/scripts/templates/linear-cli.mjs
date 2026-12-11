@@ -1,12 +1,16 @@
 #!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 
 const DEFAULT_API_URL = 'https://api.linear.app/graphql';
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const BOOLEAN_FLAGS = new Set(['json', 'help']);
+const BOOLEAN_FLAGS = new Set(['json', 'help', 'stdin']);
+const MULTI_VALUE_FLAGS = new Set(['label', 'add-label']);
 const VALUE_FLAGS = new Set([
   'team',
   'project',
@@ -18,6 +22,7 @@ const VALUE_FLAGS = new Set([
   'description-file',
   'priority',
   'parent',
+  'from-file',
 ]);
 
 function printUsage() {
@@ -25,18 +30,36 @@ function printUsage() {
     'Usage: linear <command> [options]',
     '',
     'Commands:',
-    '  auth-key <YOUR_LINEAR_API_KEY>               Verify key and save linear-token (0600)',
+    '  auth-key --from-file <path>                  Read key from file, verify, and save linear-token (0600)',
+    '  auth-key --stdin (or auth-key -)             Read key from stdin, verify, and save linear-token (0600)',
+    '  auth-key                                     Prompt interactively (no echo on TTY) and save linear-token (0600)',
+    '  auth-key <YOUR_LINEAR_API_KEY>               Verify key and save linear-token (0600; legacy fallback)',
     '  me | whoami [--json]                         Show authenticated Linear user',
     '  teams [--json]                               List workspace teams',
     '  projects [--json]                            List workspace projects',
     '  states [--team <KEY>] [--json]               List workflow states',
-    '  issues | list [filters] [--json]             List issues (--project, --team, --state, --assignee, --limit)',
+    '  labels [--team <KEY>] [--json]               List issue labels',
+    '  issues | list [filters] [--json]             List issues (--project, --team, --state, --assignee, --label, --limit)',
     '  view <ISSUE-ID> [--json]                     View full issue details and comments',
-    '  create --title <text> [options] [--json]     Create an issue (defaults: --state Todo, --assignee me)',
+    '  create --title <text> [options] [--json]     Create an issue (defaults: --state Todo, --assignee me; supports --label)',
     '  state <ISSUE-ID> "<state-name>" [--json]     Transition issue state on its team',
-    '  update <ISSUE-ID> [options] [--json]         Update issue fields',
+    '  update <ISSUE-ID> [options] [--json]         Update issue fields (supports --label, --add-label)',
     '  comment <ISSUE-ID> "<text>" [--json]         Add a comment to an issue',
     '  graphql "<query>" [\'{"var":"val"}\']          Execute raw GraphQL query or mutation',
+    '',
+    'Assignee values (--assignee):',
+    '  me, none, email address, display name, or user UUID',
+    '',
+    'API key resolution order:',
+    '  1. LINEAR_CLI_API_KEY environment variable',
+    '  2. LINEAR_CLI_API_KEY_FILE environment variable (path to a key file)',
+    '  3. <APP_DATA_DIR>/linear-token (saved by linear auth-key)',
+    '  4. Mounted or staged key files: ~/upload/linear-key.txt, ~/upload/.linear-key,',
+    '     ~/linear-key.txt, ~/.linear-key, ./linear-key.txt, ./.linear-key',
+    '  5. LINEAR_API_KEY / LINEAR_API_KEY_FILE (legacy fallback)',
+    '',
+    'Endpoint override:',
+    '  LINEAR_CLI_API_URL (default: https://api.linear.app/graphql; LINEAR_API_URL is ignored)',
   ];
   process.stdout.write(`${lines.join('\n')}\n`);
 }
@@ -70,6 +93,23 @@ function parseCliArgs(argv) {
           inlineValue === undefined ? true : inlineValue !== 'false';
         continue;
       }
+      if (MULTI_VALUE_FLAGS.has(rawName)) {
+        let val;
+        if (inlineValue !== undefined) {
+          val = inlineValue;
+        } else {
+          if (i + 1 >= argv.length) {
+            throw new Error(`Missing value for flag --${rawName}.`);
+          }
+          i += 1;
+          val = argv[i];
+        }
+        if (!Array.isArray(flags[rawName])) {
+          flags[rawName] = [];
+        }
+        flags[rawName].push(val);
+        continue;
+      }
       if (VALUE_FLAGS.has(rawName)) {
         if (inlineValue !== undefined) {
           flags[rawName] = inlineValue;
@@ -91,7 +131,8 @@ function parseCliArgs(argv) {
 }
 
 function resolveEnvPaths() {
-  const apiUrl = (process.env.LINEAR_API_URL || DEFAULT_API_URL).trim();
+  const apiUrl =
+    (process.env.LINEAR_CLI_API_URL || '').trim() || DEFAULT_API_URL;
   const appDataDir =
     (process.env.ANTIGRAVITY_APP_DATA_DIR || '').trim() ||
     path.join(os.homedir(), '.gemini', 'jetski');
@@ -99,23 +140,115 @@ function resolveEnvPaths() {
   return { apiUrl, appDataDir, tokenPath };
 }
 
-function resolveApiKey(tokenPath) {
-  const envKey = (process.env.LINEAR_API_KEY || '').trim();
-  if (envKey.length > 0) {
-    return envKey;
-  }
+function readExplicitKeyFile(envVarName, filePath) {
+  let fileKey;
   try {
-    const fileKey = fs.readFileSync(tokenPath, 'utf8').trim();
-    if (fileKey.length > 0) {
-      return fileKey;
-    }
+    fileKey = fs.readFileSync(filePath, 'utf8').trim();
   } catch (err) {
-    if (!err || err.code !== 'ENOENT') {
-      throw new Error(`Unable to read ${tokenPath}: ${err.message}`);
+    throw new Error(
+      `Unable to read ${envVarName} (${filePath}): ${err.message}`,
+    );
+  }
+  if (fileKey.length === 0) {
+    throw new Error(`${envVarName} (${filePath}) is empty.`);
+  }
+  return fileKey;
+}
+
+function readOptionalKeyFile(filePath, { ignoreNonFile = false } = {}) {
+  try {
+    const fileKey = fs.readFileSync(filePath, 'utf8').trim();
+    return fileKey.length > 0 ? fileKey : null;
+  } catch (err) {
+    if (
+      !err ||
+      err.code === 'ENOENT' ||
+      (ignoreNonFile && (err.code === 'ENOTDIR' || err.code === 'EISDIR'))
+    ) {
+      return null;
+    }
+    throw new Error(`Unable to read ${filePath}: ${err.message}`);
+  }
+}
+
+function isGitTrackedFile(filePath, cwd) {
+  try {
+    execFileSync('git', ['ls-files', '--error-unmatch', '--', filePath], {
+      cwd,
+      stdio: 'ignore',
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveApiKey(tokenPath) {
+  const cliEnvKey = (process.env.LINEAR_CLI_API_KEY || '').trim();
+  if (cliEnvKey.length > 0) {
+    return cliEnvKey;
+  }
+
+  const cliKeyFileEnv = (process.env.LINEAR_CLI_API_KEY_FILE || '').trim();
+  if (cliKeyFileEnv.length > 0) {
+    return readExplicitKeyFile('LINEAR_CLI_API_KEY_FILE', cliKeyFileEnv);
+  }
+
+  const savedToken = readOptionalKeyFile(tokenPath);
+  if (savedToken !== null) {
+    return savedToken;
+  }
+
+  const homeDir = os.homedir();
+  const cwd = process.cwd();
+  const homeCandidates = [
+    path.join(homeDir, 'upload', 'linear-key.txt'),
+    path.join(homeDir, 'upload', '.linear-key'),
+    path.join(homeDir, 'linear-key.txt'),
+    path.join(homeDir, '.linear-key'),
+  ];
+
+  for (const candidatePath of homeCandidates) {
+    const candidateKey = readOptionalKeyFile(candidatePath, {
+      ignoreNonFile: true,
+    });
+    if (candidateKey !== null) {
+      return candidateKey;
     }
   }
+
+  const cwdCandidates = [
+    path.join(cwd, 'linear-key.txt'),
+    path.join(cwd, '.linear-key'),
+  ];
+
+  for (const candidatePath of cwdCandidates) {
+    const candidateKey = readOptionalKeyFile(candidatePath, {
+      ignoreNonFile: true,
+    });
+    if (candidateKey !== null) {
+      if (isGitTrackedFile(candidatePath, cwd)) {
+        process.stderr.write(
+          `Ignoring git-tracked key file ${candidatePath} (Linear key files must not be tracked in git).\n`,
+        );
+        continue;
+      }
+      return candidateKey;
+    }
+  }
+
+  const legacyEnvKey = (process.env.LINEAR_API_KEY || '').trim();
+  if (legacyEnvKey.length > 0) {
+    return legacyEnvKey;
+  }
+
+  const legacyKeyFileEnv = (process.env.LINEAR_API_KEY_FILE || '').trim();
+  if (legacyKeyFileEnv.length > 0) {
+    return readExplicitKeyFile('LINEAR_API_KEY_FILE', legacyKeyFileEnv);
+  }
+
   throw new Error(
-    'No Linear API key found. Set LINEAR_API_KEY or run: linear auth-key <YOUR_LINEAR_API_KEY>',
+    'No Linear API key found. Set LINEAR_CLI_API_KEY or LINEAR_CLI_API_KEY_FILE, mount linear-key.txt or .linear-key (in ~/upload/, ~/, or the current directory), or run: linear auth-key --from-file <path>',
   );
 }
 
@@ -186,12 +319,48 @@ async function fetchTeams(ctx) {
 }
 
 async function fetchProjects(ctx) {
-  const payload = await graphqlRequest({
-    ...ctx,
-    query:
-      'query Projects { projects(first: 250) { nodes { id name state slugId teams(first: 50) { nodes { id key name } } } } }',
-  });
-  return payload.data?.projects?.nodes ?? [];
+  const MAX_PAGES = 20;
+  const allProjects = [];
+  let after = null;
+
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const variables = after ? { first: 50, after } : { first: 50 };
+    const payload = await graphqlRequest({
+      ...ctx,
+      query: `query Projects($first: Int!, $after: String) {
+        projects(first: $first, after: $after) {
+          nodes {
+            id
+            name
+            state
+            slugId
+            teams(first: 10) {
+              nodes {
+                id
+                key
+                name
+              }
+            }
+          }
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+        }
+      }`,
+      variables,
+    });
+    const connection = payload.data?.projects;
+    const nodes = connection?.nodes ?? [];
+    allProjects.push(...nodes);
+    const pageInfo = connection?.pageInfo;
+    if (!pageInfo?.hasNextPage || !pageInfo?.endCursor) {
+      break;
+    }
+    after = pageInfo.endCursor;
+  }
+
+  return allProjects;
 }
 
 async function fetchWorkflowStates(ctx, teamId = null) {
@@ -267,8 +436,49 @@ async function resolveStateOnTeam(ctx, teamId, stateName, preloadedStates = null
   return match;
 }
 
+async function fetchUsers(ctx) {
+  const MAX_PAGES = 20;
+  const allUsers = [];
+  let after = null;
+
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const variables = after ? { first: 250, after } : { first: 250 };
+    const payload = await graphqlRequest({
+      ...ctx,
+      query: `query Users($first: Int!, $after: String) {
+        users(first: $first, after: $after) {
+          nodes {
+            id
+            name
+            displayName
+            email
+          }
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+        }
+      }`,
+      variables,
+    });
+    const connection = payload.data?.users;
+    const nodes = connection?.nodes ?? [];
+    allUsers.push(...nodes);
+    const pageInfo = connection?.pageInfo;
+    if (!pageInfo?.hasNextPage || !pageInfo?.endCursor) {
+      break;
+    }
+    after = pageInfo.endCursor;
+  }
+
+  return allUsers;
+}
+
 async function resolveAssigneeId(ctx, assigneeRef, { allowNullForNone = false } = {}) {
-  const trimmed = assigneeRef.trim();
+  const trimmed = String(assigneeRef ?? '').trim();
+  if (!trimmed) {
+    throw new Error('Invalid --assignee: value cannot be empty.');
+  }
   const lower = trimmed.toLowerCase();
   if (lower === 'none') {
     return allowNullForNone ? null : undefined;
@@ -277,19 +487,38 @@ async function resolveAssigneeId(ctx, assigneeRef, { allowNullForNone = false } 
     const viewer = await fetchViewer(ctx);
     return viewer.id;
   }
-  if (trimmed.includes('@')) {
-    const payload = await graphqlRequest({
-      ...ctx,
-      query: 'query Users { users(first: 250) { nodes { id name email } } }',
-    });
-    const users = payload.data?.users?.nodes ?? [];
-    const match = users.find((u) => u.email?.toLowerCase() === lower);
-    if (!match) {
-      throw new Error(`No Linear user found with email "${trimmed}".`);
-    }
-    return match.id;
+  if (UUID_RE.test(trimmed)) {
+    return trimmed;
   }
-  return trimmed;
+
+  const users = await fetchUsers(ctx);
+  const emailMatches = users.filter(
+    (u) => u.email?.trim().toLowerCase() === lower,
+  );
+  const matches =
+    emailMatches.length > 0
+      ? emailMatches
+      : users.filter(
+          (u) =>
+            u.name?.trim().toLowerCase() === lower ||
+            u.displayName?.trim().toLowerCase() === lower,
+        );
+
+  if (matches.length === 1) {
+    return matches[0].id;
+  }
+  if (matches.length > 1) {
+    const candidates = matches
+      .map((u) => {
+        const label = u.name || u.displayName || u.id;
+        return u.email ? `${label} <${u.email}>` : label;
+      })
+      .join(', ');
+    throw new Error(
+      `Multiple Linear users match "${trimmed}": ${candidates}. Pass an email address or user UUID instead.`,
+    );
+  }
+  throw new Error(`No Linear user found matching "${trimmed}".`);
 }
 
 function parsePriority(rawPriority) {
@@ -318,6 +547,118 @@ function readDescriptionFlag(flags) {
     return flags.description;
   }
   return undefined;
+}
+
+function parseLabelArgs(rawValues) {
+  const list = Array.isArray(rawValues) ? rawValues : [rawValues];
+  const seen = new Set();
+  const tokens = [];
+  for (const item of list) {
+    for (const part of String(item ?? '').split(',')) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        tokens.push(trimmed);
+      }
+    }
+  }
+  return tokens;
+}
+
+function normalizeTeamIdSet(teamIds) {
+  if (!teamIds) return null;
+  const arr = Array.isArray(teamIds) ? teamIds : [teamIds];
+  const filtered = arr.filter(Boolean);
+  return filtered.length > 0 ? new Set(filtered) : null;
+}
+
+async function fetchLabels(ctx, teamIds = null) {
+  const MAX_PAGES = 20;
+  const allLabels = [];
+  let after = null;
+
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const variables = after ? { first: 250, after } : { first: 250 };
+    const payload = await graphqlRequest({
+      ...ctx,
+      query: `query IssueLabels($first: Int!, $after: String) {
+        issueLabels(first: $first, after: $after) {
+          nodes {
+            id
+            name
+            team {
+              id
+              key
+              name
+            }
+          }
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+        }
+      }`,
+      variables,
+    });
+    const connection = payload.data?.issueLabels;
+    const nodes = connection?.nodes ?? [];
+    allLabels.push(...nodes);
+    const pageInfo = connection?.pageInfo;
+    if (!pageInfo?.hasNextPage || !pageInfo?.endCursor) {
+      break;
+    }
+    after = pageInfo.endCursor;
+  }
+
+  const teamIdSet = normalizeTeamIdSet(teamIds);
+  if (!teamIdSet) {
+    return allLabels;
+  }
+  return allLabels.filter(
+    (label) => !label.team || teamIdSet.has(label.team.id),
+  );
+}
+
+async function resolveLabelIds(
+  ctx,
+  teamIds,
+  rawValues,
+  { matchAll = false } = {},
+) {
+  const tokens = parseLabelArgs(rawValues);
+  if (tokens.length === 0) {
+    throw new Error('Expected at least one non-empty label name or ID.');
+  }
+  const availableLabels = await fetchLabels(ctx, teamIds);
+  const resolved = [];
+  const seenIds = new Set();
+
+  for (const token of tokens) {
+    const target = token.toLowerCase();
+    const matches = availableLabels.filter(
+      (label) =>
+        label.id?.toLowerCase() === target ||
+        label.name?.trim().toLowerCase() === target,
+    );
+    if (matches.length === 0) {
+      const available =
+        availableLabels.map((label) => label.name).join(', ') || 'none';
+      throw new Error(
+        `Label "${token}" not found. Available labels: ${available}`,
+      );
+    }
+    const chosen = matchAll ? matches : [matches[0]];
+    for (const match of chosen) {
+      if (!seenIds.has(match.id)) {
+        seenIds.add(match.id);
+        resolved.push(match.id);
+      }
+    }
+  }
+
+  return resolved;
 }
 
 async function resolveIssueWithTeam(ctx, issueRef) {
@@ -355,6 +696,62 @@ function writeJson(value) {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
 }
 
+function promptSecretFromTty(promptText) {
+  return new Promise((resolve, reject) => {
+    const stdin = process.stdin;
+    const canRaw = typeof stdin.setRawMode === 'function';
+    const wasRaw = Boolean(stdin.isRaw);
+    let value = '';
+
+    const cleanup = () => {
+      stdin.removeListener('data', onData);
+      if (canRaw) {
+        try {
+          stdin.setRawMode(wasRaw);
+        } catch {
+          // Ignore terminal raw-mode restore failures.
+        }
+      }
+      stdin.pause();
+      process.stderr.write('\n');
+    };
+
+    const onData = (chunk) => {
+      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      for (const ch of text) {
+        if (ch === '\u0003') {
+          cleanup();
+          reject(new Error('Aborted.'));
+          return;
+        }
+        if (ch === '\r' || ch === '\n' || ch === '\u0004') {
+          cleanup();
+          resolve(value.trim());
+          return;
+        }
+        if (ch === '\u007f' || ch === '\b') {
+          value = value.slice(0, -1);
+          continue;
+        }
+        if (ch >= ' ') {
+          value += ch;
+        }
+      }
+    };
+
+    process.stderr.write(promptText);
+    if (canRaw) {
+      stdin.setRawMode(true);
+    }
+    stdin.setEncoding('utf8');
+    stdin.resume();
+    stdin.on('data', onData);
+  });
+}
+
+const AUTH_KEY_USAGE =
+  'Usage: linear auth-key [--from-file <path> | --stdin | <YOUR_LINEAR_API_KEY>] (or auth-key -)';
+
 async function run() {
   const { flags, positionals } = parseCliArgs(process.argv.slice(2));
   const command = positionals[0];
@@ -367,10 +764,55 @@ async function run() {
   const { apiUrl, appDataDir, tokenPath } = resolveEnvPaths();
 
   if (command === 'auth-key') {
-    const rawKey = (positionals[1] || '').trim();
-    if (!rawKey) {
-      throw new Error('Usage: linear auth-key <YOUR_LINEAR_API_KEY>');
+    const fromFile = flags['from-file'];
+    const useFlagStdin = Boolean(flags.stdin);
+    const positionalArg = positionals[1];
+    const useDashStdin = positionalArg === '-';
+    const literalPositionalKey =
+      positionalArg !== undefined && !useDashStdin ? positionalArg : undefined;
+    const sourceCount =
+      (fromFile !== undefined ? 1 : 0) +
+      (useFlagStdin ? 1 : 0) +
+      (useDashStdin ? 1 : 0) +
+      (literalPositionalKey !== undefined ? 1 : 0);
+
+    if (sourceCount > 1 || positionals.length > 2) {
+      throw new Error(AUTH_KEY_USAGE);
     }
+
+    let rawKey = '';
+    if (fromFile !== undefined) {
+      const keyPath = fromFile.trim();
+      if (!keyPath) {
+        throw new Error('Flag --from-file requires a non-empty file path.');
+      }
+      try {
+        rawKey = fs.readFileSync(keyPath, 'utf8').trim();
+      } catch (err) {
+        throw new Error(`Unable to read key file ${keyPath}: ${err.message}`);
+      }
+      if (!rawKey) {
+        throw new Error(`Key file ${keyPath} is empty.`);
+      }
+    } else if (useFlagStdin || useDashStdin) {
+      rawKey = fs.readFileSync(0, 'utf8').trim();
+      if (!rawKey) {
+        throw new Error('No Linear API key received on stdin.');
+      }
+    } else if (literalPositionalKey !== undefined) {
+      rawKey = literalPositionalKey.trim();
+      if (!rawKey) {
+        throw new Error(AUTH_KEY_USAGE);
+      }
+    } else if (process.stdin.isTTY) {
+      rawKey = await promptSecretFromTty('Enter Linear API key: ');
+      if (!rawKey) {
+        throw new Error('No Linear API key provided.');
+      }
+    } else {
+      throw new Error(AUTH_KEY_USAGE);
+    }
+
     const viewer = await fetchViewer({ apiUrl, apiKey: rawKey });
     fs.mkdirSync(appDataDir, { recursive: true });
     fs.writeFileSync(tokenPath, `${rawKey}\n`, {
@@ -451,6 +893,24 @@ async function run() {
     return;
   }
 
+  if (command === 'labels') {
+    let teamFilterId = null;
+    if (flags.team !== undefined) {
+      const team = await resolveTeam(ctx, flags.team);
+      teamFilterId = team.id;
+    }
+    const labels = await fetchLabels(ctx, teamFilterId);
+    if (flags.json) {
+      writeJson(labels);
+    } else {
+      for (const label of labels) {
+        const scope = label.team ? label.team.key : 'workspace';
+        process.stdout.write(`${scope}\t${label.name}\t(${label.id})\n`);
+      }
+    }
+    return;
+  }
+
   if (command === 'issues' || command === 'list') {
     const first = flags.limit !== undefined ? Number(flags.limit) : 50;
     if (!Number.isInteger(first) || first < 1 || first > 250) {
@@ -460,13 +920,21 @@ async function run() {
     }
 
     const filter = {};
+    let filterTeamIds = null;
     if (flags.project !== undefined) {
       const project = await resolveProject(ctx, flags.project);
       filter.project = { id: { eq: project.id } };
+      const projectTeamIds = (project.teams?.nodes ?? [])
+        .map((t) => t.id)
+        .filter(Boolean);
+      if (projectTeamIds.length > 0) {
+        filterTeamIds = projectTeamIds;
+      }
     }
     if (flags.team !== undefined) {
       const team = await resolveTeam(ctx, flags.team);
       filter.team = { id: { eq: team.id } };
+      filterTeamIds = [team.id];
     }
     if (flags.state !== undefined) {
       filter.state = { name: { eqIgnoreCase: flags.state.trim() } };
@@ -478,6 +946,12 @@ async function run() {
         const assigneeId = await resolveAssigneeId(ctx, flags.assignee);
         filter.assignee = { id: { eq: assigneeId } };
       }
+    }
+    if (flags.label !== undefined) {
+      const labelIds = await resolveLabelIds(ctx, filterTeamIds, flags.label, {
+        matchAll: true,
+      });
+      filter.labels = { some: { id: { in: labelIds } } };
     }
 
     const variables =
@@ -496,6 +970,7 @@ async function run() {
             team { id key name }
             project { id name }
             assignee { id name email }
+            labels(first: 10) { nodes { id name } }
           }
         }
       }`,
@@ -534,6 +1009,7 @@ async function run() {
           team { id key name }
           project { id name }
           assignee { id name email }
+          labels(first: 20) { nodes { id name } }
           comments {
             nodes {
               id
@@ -555,6 +1031,7 @@ async function run() {
       return;
     }
 
+    const labelNames = (issue.labels?.nodes ?? []).map((l) => l.name);
     const lines = [
       `${issue.identifier}: ${issue.title}`,
       `URL: ${issue.url ?? ''}`,
@@ -562,6 +1039,7 @@ async function run() {
       `Team: ${issue.team ? `${issue.team.name} (${issue.team.key})` : ''}`,
       `Project: ${issue.project?.name ?? 'none'}`,
       `Assignee: ${issue.assignee ? `${issue.assignee.name} <${issue.assignee.email}>` : 'unassigned'}`,
+      `Labels: ${labelNames.length > 0 ? labelNames.join(', ') : 'none'}`,
       `Branch: ${issue.branchName ?? ''}`,
       '',
       'Description:',
@@ -597,12 +1075,21 @@ async function run() {
       const team = await resolveTeam(ctx, flags.team);
       teamId = team.id;
     } else if (resolvedProject) {
-      teamId = resolvedProject.teams?.nodes?.[0]?.id ?? null;
-      if (!teamId) {
+      const projectTeams = resolvedProject.teams?.nodes ?? [];
+      if (projectTeams.length === 0) {
         throw new Error(
           `Project "${resolvedProject.name}" has no associated team; pass --team <KEY>.`,
         );
       }
+      if (projectTeams.length > 1) {
+        const teamKeys = projectTeams
+          .map((t) => t.key || t.name || t.id)
+          .join(', ');
+        throw new Error(
+          `Project "${resolvedProject.name}" belongs to multiple teams (${teamKeys}); pass --team <KEY>.`,
+        );
+      }
+      teamId = projectTeams[0].id;
     } else {
       const teams = await fetchTeams(ctx);
       if (teams.length === 1) {
@@ -643,6 +1130,9 @@ async function run() {
       const parentIssue = await resolveIssueWithTeam(ctx, flags.parent);
       input.parentId = parentIssue.id;
     }
+    if (flags.label !== undefined) {
+      input.labelIds = await resolveLabelIds(ctx, teamId, flags.label);
+    }
 
     const payload = await graphqlRequest({
       ...ctx,
@@ -658,6 +1148,7 @@ async function run() {
             team { id key name }
             project { id name }
             assignee { id name email }
+            labels(first: 20) { nodes { id name } }
           }
         }
       }`,
@@ -732,6 +1223,9 @@ async function run() {
     if (!issueRef) {
       throw new Error('Usage: linear update <ISSUE-ID> [options] [--json]');
     }
+    if (flags.label !== undefined && flags['add-label'] !== undefined) {
+      throw new Error('Cannot combine --label and --add-label in the same update.');
+    }
     const description = readDescriptionFlag(flags);
     const issue = await resolveIssueWithTeam(ctx, issueRef);
     const input = {};
@@ -771,10 +1265,20 @@ async function run() {
     if (flags.priority !== undefined) {
       input.priority = parsePriority(flags.priority);
     }
+    if (flags.label !== undefined) {
+      input.labelIds = await resolveLabelIds(ctx, issue.team.id, flags.label);
+    }
+    if (flags['add-label'] !== undefined) {
+      input.addedLabelIds = await resolveLabelIds(
+        ctx,
+        issue.team.id,
+        flags['add-label'],
+      );
+    }
 
     if (Object.keys(input).length === 0) {
       throw new Error(
-        'No update fields provided. Pass --state, --title, --description, --project, --assignee, or --priority.',
+        'No update fields provided. Pass --state, --title, --description, --project, --assignee, --priority, --label, or --add-label.',
       );
     }
 
@@ -792,6 +1296,7 @@ async function run() {
             team { id key name }
             project { id name }
             assignee { id name email }
+            labels(first: 20) { nodes { id name } }
           }
         }
       }`,
