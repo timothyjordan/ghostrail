@@ -2,18 +2,22 @@
 import Footer from "../components/Footer.astro";
 import Header from "../components/Header.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
+import { GA_OPT_OUT_STORAGE_KEY } from "../lib/analytics-helpers.mjs";
+
+const optOutKey = GA_OPT_OUT_STORAGE_KEY;
 ---
 
 <BaseLayout
   title="Privacy Policy | Ghostrail"
-  description="Ghostrail privacy policy. Static website with no user accounts, no stored Linear tokens, anonymous usage telemetry controls, and local-first software factory execution."
+  description="Ghostrail privacy policy. Static website with no user accounts, no stored Linear tokens, anonymous Google Analytics 4 usage telemetry controls, and local-first software factory execution."
   canonicalPath="/privacy"
+  lastUpdated="2026-12-10"
 >
   <Header active="privacy" />
 
   <main id="main-content" class="container legal-page prose">
     <h1>Privacy Policy</h1>
-    <p class="legal-date tabular">Last updated: 2026-12-07</p>
+    <p class="legal-date tabular">Last updated: 2026-12-10</p>
 
     <h2>Local-first by design</h2>
     <p>
@@ -24,8 +28,8 @@ import BaseLayout from "../layouts/BaseLayout.astro";
     <h2>This website (ghostrail.dev)</h2>
     <p>
       <code>ghostrail.dev</code> is a static documentation and project website hosted on Cloudflare
-      Workers (Static Assets). It does not offer user accounts, does not set advertising cookies, and
-      does not run a backend server that stores OAuth tokens or personal credentials.
+      Workers (Static Assets). It does not offer user accounts, does not run advertising trackers,
+      and does not run a backend server that stores OAuth tokens or personal credentials.
     </p>
 
     <h2>Third-party integrations (Linear &amp; GitHub)</h2>
@@ -37,12 +41,56 @@ import BaseLayout from "../layouts/BaseLayout.astro";
 
     <h2>Anonymous usage telemetry</h2>
     <p>
-      Ghostrail collects minimal, anonymous usage metrics from the CLI and <code>ghostrail.dev</code>{" "}
-      using cookieless, allowlist-sanitized events with no source code, prompts, paths, issue data,
-      or IP addresses. See <a href="/docs/privacy">Telemetry &amp; Privacy</a> for the complete
-      event list, retention period, and opt-out controls (<code>DO_NOT_TRACK=1</code>,{" "}
-      <code>GHOSTRAIL_TELEMETRY=0</code>, <code>ghostrail telemetry disable</code>, and{" "}
-      <code>[telemetry] enabled = false</code>).
+      Ghostrail sends minimal, strictly allowlisted anonymous usage metrics from the CLI and{" "}
+      <code>ghostrail.dev</code> to a single Google Analytics 4 (GA4) property, with Google Signals
+      and ad personalization disabled, IP anonymization enabled at ingest, and 14-month data
+      retention. No source code, prompts, file paths, repository names, or issue content are ever
+      collected.
+    </p>
+    <ul>
+      <li>
+        <strong>Website (<code>ghostrail.dev</code>):</strong> Uses standard GA4 web measurement
+        (sets a <code>_ga</code> cookie unless opted out) plus allowlisted{" "}
+        <code>docs_section_view</code>, <code>docs_copy_command</code>, and{" "}
+        <code>cta_clicked</code> events. Honors browser <em>Do Not Track</em>,{" "}
+        <em>Global Privacy Control</em>, and the site opt-out toggle below; when any opt-out signal
+        is active, no GA script is loaded.
+      </li>
+      <li>
+        <strong>CLI (<code>ghostrail</code>):</strong> Sends allowlisted lifecycle events via the
+        GA4 Measurement Protocol with a random local UUID v4. Enabled by default on interactive,
+        non-CI runs with a one-time notice to <code>stderr</code>. Opt out anytime via{" "}
+        <code>ghostrail telemetry disable</code>, <code>DO_NOT_TRACK=1</code>,{" "}
+        <code>GHOSTRAIL_TELEMETRY=0</code>, or <code>[telemetry] enabled = false</code> in{" "}
+        <code>ghostrail.toml</code>.
+      </li>
+    </ul>
+
+    <div class="opt-out-box" role="region" aria-label="Website analytics opt-out">
+      <p id="ga-opt-out-status" class="opt-out-status">
+        Website analytics on <code>ghostrail.dev</code>: <strong>checking preference...</strong>
+      </p>
+      <button type="button" id="ga-opt-out-toggle" class="opt-out-button" aria-pressed="false">
+        Opt out of website analytics
+      </button>
+      <p class="opt-out-note">
+        Stores a local browser preference in <code>localStorage</code> on this site only. You can
+        also install Google's{" "}
+        <a
+          href="https://tools.google.com/dlpage/gaoptout"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Google Analytics opt-out browser add-on
+        </a>
+        .
+      </p>
+    </div>
+
+    <p>
+      See <a href="/docs/privacy">Telemetry &amp; Privacy</a> (or raw Markdown at{" "}
+      <a href="/privacy.md">/privacy.md</a>) for the complete event table, property allowlist, and
+      opt-out precedence.
     </p>
 
     <h2>Contact</h2>
@@ -58,6 +106,72 @@ import BaseLayout from "../layouts/BaseLayout.astro";
   <Footer />
 </BaseLayout>
 
+<script is:inline define:vars={{ optOutKey }}>
+  (function () {
+    var button = document.getElementById("ga-opt-out-toggle");
+    var statusEl = document.getElementById("ga-opt-out-status");
+    if (!button || !statusEl) return;
+
+    function readOptOut() {
+      try {
+        return window.localStorage && window.localStorage.getItem(optOutKey) === "1";
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function writeOptOut(nextOptOut) {
+      try {
+        if (!window.localStorage) return false;
+        if (nextOptOut) {
+          window.localStorage.setItem(optOutKey, "1");
+        } else {
+          window.localStorage.removeItem(optOutKey);
+        }
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function render(optedOut) {
+      button.setAttribute("aria-pressed", optedOut ? "true" : "false");
+      button.textContent = optedOut
+        ? "Re-enable website analytics"
+        : "Opt out of website analytics";
+      statusEl.innerHTML = optedOut
+        ? "Website analytics on <code>ghostrail.dev</code>: <strong>opted out on this browser</strong>."
+        : "Website analytics on <code>ghostrail.dev</code>: <strong>enabled</strong> (unless Do Not Track or Global Privacy Control is set).";
+    }
+
+    function notifyOptOut(optedOut) {
+      try {
+        window.dispatchEvent(
+          new CustomEvent("ghostrail:ga-opt-out-changed", { detail: { optedOut: optedOut } }),
+        );
+      } catch (_) {
+        // Ignore environments without CustomEvent support.
+      }
+    }
+
+    render(readOptOut());
+
+    button.addEventListener("click", function () {
+      var next = !readOptOut();
+      if (writeOptOut(next)) {
+        notifyOptOut(next);
+        render(next);
+      } else {
+        notifyOptOut(true);
+        statusEl.innerHTML =
+          "Browser storage is unavailable on this page, so your preference could not be saved. " +
+          "Analytics is disabled for this page view; to opt out persistently, enable " +
+          "<strong>Do Not Track</strong>, <strong>Global Privacy Control</strong>, or install Google's opt-out browser add-on.";
+      }
+    });
+  })();
+</script>
+
 <style>
   .legal-page {
     padding-top: 3rem;
@@ -68,5 +182,38 @@ import BaseLayout from "../layouts/BaseLayout.astro";
     font-size: 0.85rem;
     color: var(--ink-muted);
     margin-bottom: 2rem;
+  }
+
+  .opt-out-box {
+    margin: 1.5rem 0;
+    padding: 1.15rem 1.35rem;
+    border-radius: 10px;
+    border: 1px solid var(--border-timber);
+    background: var(--bg-timber-elevated);
+  }
+
+  .opt-out-status {
+    margin: 0 0 0.85rem;
+  }
+
+  .opt-out-button {
+    font-family: var(--font-mono);
+    font-size: 0.88rem;
+    padding: 0.55rem 0.95rem;
+    border-radius: 7px;
+    border: 1px solid var(--border-brass);
+    background: var(--bg-rail-slot);
+    color: var(--lantern-bright);
+    cursor: pointer;
+  }
+
+  .opt-out-button:hover {
+    filter: brightness(1.08);
+  }
+
+  .opt-out-note {
+    margin: 0.85rem 0 0;
+    font-size: 0.86rem;
+    color: var(--ink-muted);
   }
 </style>

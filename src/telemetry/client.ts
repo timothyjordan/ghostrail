@@ -1,17 +1,11 @@
 import {
-  type PostHogPayload,
+  type Ga4MpPayload,
   type TelemetryBaseProperties,
   type TelemetryEvent,
   sanitizeEvent,
 } from "./schema.js";
 
-export const DEFAULT_POSTHOG_HOST = "https://us.i.posthog.com";
-/**
- * Public PostHog project write key (ingest-only). Leave empty until the
- * Ghostrail PostHog project key is configured; override via
- * `GHOSTRAIL_POSTHOG_KEY` for staging or tests.
- */
-export const DEFAULT_POSTHOG_KEY = "";
+export const DEFAULT_GA4_ENDPOINT = "https://www.google-analytics.com";
 export const DEFAULT_TELEMETRY_TIMEOUT_MS = 1_500;
 
 export type FetchLike = (
@@ -30,54 +24,56 @@ export class NoopTelemetryClient implements TelemetryClient {
   async flush(_timeoutMs?: number): Promise<void> {}
 }
 
-export interface PostHogClientOptions {
-  apiKey: string;
-  distinctId: string;
+export interface Ga4ClientOptions {
+  measurementId: string;
+  apiSecret: string;
+  clientId: string;
+  sessionId: string;
   baseProperties: TelemetryBaseProperties;
-  host?: string;
+  endpoint?: string;
+  debug?: boolean;
   timeoutMs?: number;
   fetchImpl?: FetchLike;
-  now?: () => Date;
 }
 
 /**
- * Fire-and-forget PostHog HTTP `/capture/` client built on Node 22 native
+ * Fire-and-forget GA4 Measurement Protocol client built on Node 22 native
  * `fetch`. Never throws, never writes to stdout or stderr, and caps every
  * request and flush to a short timeout so offline runs stay fast.
  */
-export class PostHogTelemetryClient implements TelemetryClient {
-  private readonly endpoint: string;
-  private readonly apiKey: string;
-  private readonly distinctId: string;
+export class Ga4TelemetryClient implements TelemetryClient {
+  private readonly url: string;
+  private readonly configured: boolean;
+  private readonly clientId: string;
+  private readonly sessionId: string;
   private readonly baseProperties: TelemetryBaseProperties;
   private readonly timeoutMs: number;
   private readonly fetchImpl: FetchLike;
-  private readonly now: () => Date;
   private readonly pending = new Set<Promise<void>>();
 
-  constructor(options: PostHogClientOptions) {
-    const rawHost = (options.host ?? DEFAULT_POSTHOG_HOST).trim() || DEFAULT_POSTHOG_HOST;
-    this.endpoint = `${rawHost.replace(/\/+$/, "")}/capture/`;
-    this.apiKey = options.apiKey.trim();
-    this.distinctId = options.distinctId;
+  constructor(options: Ga4ClientOptions) {
+    const measurementId = options.measurementId.trim();
+    const apiSecret = options.apiSecret.trim();
+    this.configured = measurementId.length > 0 && apiSecret.length > 0;
+
+    const rawEndpoint = (options.endpoint ?? DEFAULT_GA4_ENDPOINT).trim() || DEFAULT_GA4_ENDPOINT;
+    const base = rawEndpoint.replace(/\/+$/, "");
+    const path = options.debug ? "/debug/mp/collect" : "/mp/collect";
+    this.url = `${base}${path}?measurement_id=${encodeURIComponent(measurementId)}&api_secret=${encodeURIComponent(apiSecret)}`;
+
+    this.clientId = options.clientId;
+    this.sessionId = options.sessionId;
     this.baseProperties = options.baseProperties;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TELEMETRY_TIMEOUT_MS;
     this.fetchImpl = options.fetchImpl ?? (globalThis.fetch as FetchLike);
-    this.now = options.now ?? (() => new Date());
   }
 
   track(event: TelemetryEvent): void {
-    if (this.apiKey.length === 0) return;
+    if (!this.configured) return;
 
-    let payload: PostHogPayload;
+    let payload: Ga4MpPayload;
     try {
-      payload = sanitizeEvent(
-        event,
-        this.baseProperties,
-        this.distinctId,
-        this.apiKey,
-        this.now().toISOString(),
-      );
+      payload = sanitizeEvent(event, this.baseProperties, this.clientId, this.sessionId);
     } catch {
       return;
     }
@@ -107,9 +103,9 @@ export class PostHogTelemetryClient implements TelemetryClient {
     }
   }
 
-  private async send(payload: PostHogPayload): Promise<void> {
+  private async send(payload: Ga4MpPayload): Promise<void> {
     try {
-      await this.fetchImpl(this.endpoint, {
+      await this.fetchImpl(this.url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

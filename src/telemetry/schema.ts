@@ -184,14 +184,16 @@ export type TelemetryEvent =
       };
     };
 
-export type TelemetryPropertyValue = string | number | boolean | string[] | null;
+export type Ga4ParamValue = string | number;
 
-export interface PostHogPayload {
-  api_key: string;
-  event: TelemetryEventName;
-  distinct_id: string;
-  timestamp: string;
-  properties: Record<string, TelemetryPropertyValue>;
+export interface Ga4Event {
+  name: TelemetryEventName;
+  params: Record<string, Ga4ParamValue>;
+}
+
+export interface Ga4MpPayload {
+  client_id: string;
+  events: Ga4Event[];
 }
 
 const EVENT_NAME_SET = new Set<string>(TELEMETRY_EVENT_NAMES);
@@ -270,6 +272,29 @@ export function sanitizeCheckIds(values: unknown): AllowedCheckId[] {
   return [...seen];
 }
 
+const MAX_GA4_PARAM_LENGTH = 100;
+
+/**
+ * Filter, deduplicate, and sort failed doctor check IDs into a GA4-safe
+ * comma-separated string capped at 100 characters without truncating mid-ID.
+ */
+export function formatFailedCheckIds(values: unknown): string {
+  const sorted = sanitizeCheckIds(values).sort();
+  if (sorted.length === 0) return "none";
+
+  let out = "";
+  for (const id of sorted) {
+    const candidate = out.length === 0 ? id : `${out},${id}`;
+    if (candidate.length > MAX_GA4_PARAM_LENGTH) break;
+    out = candidate;
+  }
+  return out.length > 0 ? out : "none";
+}
+
+function boolToGa4String(value: unknown): "true" | "false" {
+  return value ? "true" : "false";
+}
+
 function sanitizeVersion(value: unknown): string {
   if (typeof value === "string" && SEMVER_RE.test(value)) {
     return value;
@@ -332,35 +357,37 @@ export function collectBaseProperties(
 
 /**
  * Pure allowlist sanitizer. Copies only declared allowlisted keys for the event
- * plus base properties and `$ip: null`. Unknown keys are stripped and disallowed
- * enum values are coerced or dropped.
+ * plus GA4 base and session parameters. Unknown keys are stripped, disallowed
+ * enum values are coerced or dropped, booleans are stringified, and all values
+ * stay within GA4 Measurement Protocol limits.
  */
 export function sanitizeEvent(
   event: TelemetryEvent,
   base: TelemetryBaseProperties,
-  distinctId: string,
-  apiKey: string,
-  nowIso: string,
-): PostHogPayload {
+  clientId: string,
+  sessionId: string,
+): Ga4MpPayload {
   if (typeof event?.event !== "string" || !EVENT_NAME_SET.has(event.event)) {
     throw new RangeError(`Disallowed telemetry event name: ${String(event?.event)}`);
   }
 
-  const baseProps: Record<string, TelemetryPropertyValue> = {
-    $ip: null,
+  const baseParams: Record<string, Ga4ParamValue> = {
+    app_name: "cli",
     cli_version: sanitizeVersion(base.cli_version),
     os_platform: sanitizePlatform(base.os_platform),
     os_arch: sanitizeArch(base.os_arch),
     node_major: sanitizeNonNegativeInt(base.node_major),
-    is_tty: Boolean(base.is_tty),
+    is_tty: boolToGa4String(base.is_tty),
+    session_id: String(sessionId).slice(0, MAX_GA4_PARAM_LENGTH),
+    engagement_time_msec: 1,
   };
 
   const raw = (event.properties ?? {}) as Record<string, unknown>;
-  let eventProps: Record<string, TelemetryPropertyValue>;
+  let eventParams: Record<string, Ga4ParamValue>;
 
   switch (event.event) {
     case "cli_command_completed":
-      eventProps = {
+      eventParams = {
         command: sanitizeCommand(raw.command),
         exit_code_bucket: sanitizeEnum<ExitCodeBucket>(
           raw.exit_code_bucket,
@@ -375,30 +402,30 @@ export function sanitizeEvent(
       };
       break;
     case "factory_init_completed":
-      eventProps = {
+      eventParams = {
         agent_kind: sanitizeAgentKind(raw.agent_kind),
         backend_kind: sanitizeBackendKind(raw.backend_kind),
         source_kind: sanitizeSourceKind(raw.source_kind),
-        has_reporig: Boolean(raw.has_reporig),
-        has_ci: Boolean(raw.has_ci),
-        has_pr_review: Boolean(raw.has_pr_review),
-        interactive: Boolean(raw.interactive),
+        has_reporig: boolToGa4String(raw.has_reporig),
+        has_ci: boolToGa4String(raw.has_ci),
+        has_pr_review: boolToGa4String(raw.has_pr_review),
+        interactive: boolToGa4String(raw.interactive),
       };
       break;
     case "factory_doctor_completed":
-      eventProps = {
+      eventParams = {
         agent_kind: sanitizeAgentKind(raw.agent_kind),
         backend_kind: sanitizeBackendKind(raw.backend_kind),
         source_kind: sanitizeSourceKind(raw.source_kind),
-        quick: Boolean(raw.quick),
+        quick: boolToGa4String(raw.quick),
         pass_count: sanitizeNonNegativeInt(raw.pass_count),
         warn_count: sanitizeNonNegativeInt(raw.warn_count),
         fail_count: sanitizeNonNegativeInt(raw.fail_count),
-        failed_check_ids: sanitizeCheckIds(raw.failed_check_ids),
+        failed_check_ids: formatFailedCheckIds(raw.failed_check_ids),
       };
       break;
     case "factory_run_completed":
-      eventProps = {
+      eventParams = {
         agent_kind: sanitizeAgentKind(raw.agent_kind),
         backend_kind: sanitizeBackendKind(raw.backend_kind),
         source_kind: sanitizeSourceKind(raw.source_kind),
@@ -411,14 +438,14 @@ export function sanitizeEvent(
       };
       break;
     case "factory_respond_completed":
-      eventProps = {
+      eventParams = {
         agent_kind: sanitizeAgentKind(raw.agent_kind),
         trigger: sanitizeEnum<RespondTrigger>(raw.trigger, RESPOND_TRIGGER_SET, "human_comment"),
         outcome: sanitizeEnum<RespondOutcome>(raw.outcome, RESPOND_OUTCOME_SET, "failed"),
       };
       break;
     case "factory_triage_completed":
-      eventProps = {
+      eventParams = {
         agent_kind: sanitizeAgentKind(raw.agent_kind),
         outcome: sanitizeEnum<TriageOutcome>(raw.outcome, TRIAGE_OUTCOME_SET, "failed"),
       };
@@ -426,13 +453,15 @@ export function sanitizeEvent(
   }
 
   return {
-    api_key: apiKey,
-    event: event.event,
-    distinct_id: distinctId,
-    timestamp: nowIso,
-    properties: {
-      ...baseProps,
-      ...eventProps,
-    },
+    client_id: clientId,
+    events: [
+      {
+        name: event.event,
+        params: {
+          ...baseParams,
+          ...eventParams,
+        },
+      },
+    ],
   };
 }

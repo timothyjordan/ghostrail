@@ -19,6 +19,7 @@ import {
   bucketDurationMs,
   bucketExitCode,
   collectBaseProperties,
+  formatFailedCheckIds,
   sanitizeEvent,
 } from "../../src/telemetry/schema.js";
 
@@ -30,11 +31,19 @@ const SAMPLE_BASE: TelemetryBaseProperties = {
   is_tty: true,
 };
 
-const DISTINCT_ID = "11111111-2222-4333-8444-555555555555";
-const API_KEY = "phc_test_key";
-const NOW_ISO = "2026-04-20T12:00:00.000Z";
+const CLIENT_ID = "11111111-2222-4333-8444-555555555555";
+const SESSION_ID = "0123456789abcdef";
 
-const BASE_KEYS = new Set(["$ip", "cli_version", "os_platform", "os_arch", "node_major", "is_tty"]);
+const BASE_KEYS = new Set([
+  "app_name",
+  "cli_version",
+  "os_platform",
+  "os_arch",
+  "node_major",
+  "is_tty",
+  "session_id",
+  "engagement_time_msec",
+]);
 
 const EVENT_ALLOWED_KEYS: Record<(typeof TELEMETRY_EVENT_NAMES)[number], ReadonlySet<string>> = {
   cli_command_completed: new Set(["command", "exit_code_bucket", "duration_ms_bucket"]),
@@ -68,7 +77,7 @@ const EVENT_ALLOWED_KEYS: Record<(typeof TELEMETRY_EVENT_NAMES)[number], Readonl
   factory_triage_completed: new Set(["agent_kind", "outcome"]),
 };
 
-describe("bucketing helpers", () => {
+describe("bucketing and formatting helpers", () => {
   it("buckets durations into coarse ranges", () => {
     expect(bucketDurationMs(-5)).toBe("<1s");
     expect(bucketDurationMs(Number.NaN)).toBe("<1s");
@@ -119,10 +128,29 @@ describe("bucketing helpers", () => {
       is_tty: false,
     });
   });
+
+  it("formats failed_check_ids deterministically within GA4 100-char limit without slicing IDs", () => {
+    expect(formatFailedCheckIds(undefined)).toBe("none");
+    expect(formatFailedCheckIds([])).toBe("none");
+    expect(formatFailedCheckIds(["not-a-check", "/etc/passwd"])).toBe("none");
+    expect(formatFailedCheckIds(["probe:linear-auth", "config", "config", "bad"])).toBe(
+      "config,probe:linear-auth",
+    );
+
+    const allFormatted = formatFailedCheckIds([...ALLOWED_CHECK_IDS]);
+    expect(allFormatted.length).toBeLessThanOrEqual(100);
+    expect(allFormatted).not.toBe("none");
+    const tokens = allFormatted.split(",");
+    expect(tokens.length).toBeGreaterThan(1);
+    for (const token of tokens) {
+      expect(ALLOWED_CHECK_IDS).toContain(token);
+    }
+    expect(tokens).toEqual([...tokens].sort());
+  });
 });
 
 describe("sanitizeEvent", () => {
-  it("builds a clean PostHog payload with $ip: null", () => {
+  it("builds a clean GA4 Measurement Protocol payload with stringified booleans and session metadata", () => {
     const payload = sanitizeEvent(
       {
         event: "factory_doctor_completed",
@@ -134,37 +162,67 @@ describe("sanitizeEvent", () => {
           pass_count: 8,
           warn_count: 1,
           fail_count: 2,
-          failed_check_ids: ["config", "probe:linear-auth"],
+          failed_check_ids: ["probe:linear-auth", "config"],
         },
       },
       SAMPLE_BASE,
-      DISTINCT_ID,
-      API_KEY,
-      NOW_ISO,
+      CLIENT_ID,
+      SESSION_ID,
     );
 
     expect(payload).toEqual({
-      api_key: API_KEY,
-      event: "factory_doctor_completed",
-      distinct_id: DISTINCT_ID,
-      timestamp: NOW_ISO,
-      properties: {
-        $ip: null,
-        cli_version: "0.24.0",
-        os_platform: "linux",
-        os_arch: "x64",
-        node_major: 22,
-        is_tty: true,
-        agent_kind: "claude-code",
-        backend_kind: "local-worktree",
-        source_kind: "linear",
-        quick: true,
-        pass_count: 8,
-        warn_count: 1,
-        fail_count: 2,
-        failed_check_ids: ["config", "probe:linear-auth"],
-      },
+      client_id: CLIENT_ID,
+      events: [
+        {
+          name: "factory_doctor_completed",
+          params: {
+            app_name: "cli",
+            cli_version: "0.24.0",
+            os_platform: "linux",
+            os_arch: "x64",
+            node_major: 22,
+            is_tty: "true",
+            session_id: SESSION_ID,
+            engagement_time_msec: 1,
+            agent_kind: "claude-code",
+            backend_kind: "local-worktree",
+            source_kind: "linear",
+            quick: "true",
+            pass_count: 8,
+            warn_count: 1,
+            fail_count: 2,
+            failed_check_ids: "config,probe:linear-auth",
+          },
+        },
+      ],
     });
+  });
+
+  it("serializes init booleans as 'true' and 'false' strings", () => {
+    const payload = sanitizeEvent(
+      {
+        event: "factory_init_completed",
+        properties: {
+          agent_kind: "claude-code",
+          backend_kind: "local-worktree",
+          source_kind: "github-issues",
+          has_reporig: true,
+          has_ci: false,
+          has_pr_review: true,
+          interactive: false,
+        },
+      },
+      { ...SAMPLE_BASE, is_tty: false },
+      CLIENT_ID,
+      SESSION_ID,
+    );
+
+    const params = payload.events[0]?.params;
+    expect(params?.is_tty).toBe("false");
+    expect(params?.has_reporig).toBe("true");
+    expect(params?.has_ci).toBe("false");
+    expect(params?.has_pr_review).toBe("true");
+    expect(params?.interactive).toBe("false");
   });
 
   it("rejects unknown event names", () => {
@@ -172,14 +230,13 @@ describe("sanitizeEvent", () => {
       sanitizeEvent(
         { event: "custom_secret_event", properties: {} } as unknown as TelemetryEvent,
         SAMPLE_BASE,
-        DISTINCT_ID,
-        API_KEY,
-        NOW_ISO,
+        CLIENT_ID,
+        SESSION_ID,
       ),
     ).toThrow(RangeError);
   });
 
-  it("strips unknown keys, PII, repo URLs, file paths, prompts, and overrides $ip to null (property)", () => {
+  it("strips unknown keys, PII, repo URLs, paths, and enforces GA4 limits (property)", () => {
     const piiSampleArb = fc.oneof(
       fc.constant("https://github.com/acme-corp/secret-monorepo.git"),
       fc.constant("/Users/alice/work/secret-project/src/auth.ts"),
@@ -201,6 +258,7 @@ describe("sanitizeEvent", () => {
         fc.constant("stack"),
         fc.constant("hostname"),
         fc.constant("$ip"),
+        fc.constant("api_key"),
         fc.string({ minLength: 1, maxLength: 24 }),
       ),
       piiSampleArb,
@@ -212,7 +270,7 @@ describe("sanitizeEvent", () => {
         fc.constantFrom(...TELEMETRY_EVENT_NAMES),
         extraPropsArb,
         piiSampleArb,
-        fc.array(fc.oneof(fc.constantFrom(...ALLOWED_CHECK_IDS), piiSampleArb), { maxLength: 10 }),
+        fc.array(fc.oneof(fc.constantFrom(...ALLOWED_CHECK_IDS), piiSampleArb), { maxLength: 25 }),
         (eventName, extraProps, poisonedValue, rawCheckIds) => {
           const poisonedEvent = {
             event: eventName,
@@ -248,57 +306,72 @@ describe("sanitizeEvent", () => {
             repo_path: poisonedValue,
           } as unknown as TelemetryBaseProperties;
 
-          const payload = sanitizeEvent(poisonedEvent, poisonedBase, DISTINCT_ID, API_KEY, NOW_ISO);
+          const payload = sanitizeEvent(poisonedEvent, poisonedBase, CLIENT_ID, SESSION_ID);
+          expect(payload.client_id).toBe(CLIENT_ID);
+          expect(payload.events).toHaveLength(1);
 
-          // Exact allowlisted keys only
+          const ev = payload.events[0];
+          expect(ev?.name).toBe(eventName);
+          expect(ev?.name).toMatch(/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/);
+
+          const params = ev?.params ?? {};
           const expectedKeys = new Set([...BASE_KEYS, ...EVENT_ALLOWED_KEYS[eventName]]);
-          expect(new Set(Object.keys(payload.properties))).toEqual(expectedKeys);
+          expect(new Set(Object.keys(params))).toEqual(expectedKeys);
+          expect(Object.keys(params).length).toBeLessThanOrEqual(25);
 
-          // IP is unconditionally nulled
-          expect(payload.properties.$ip).toBeNull();
-
-          // No poisoned string or PII can appear anywhere in serialized properties
-          const serializedProps = JSON.stringify(payload.properties);
-          expect(serializedProps).not.toContain(poisonedValue);
-          for (const v of Object.values(extraProps)) {
-            expect(serializedProps).not.toContain(v);
+          for (const [k, v] of Object.entries(params)) {
+            expect(k.length).toBeLessThanOrEqual(40);
+            expect(typeof v === "string" || typeof v === "number").toBe(true);
+            if (typeof v === "string") {
+              expect(v.length).toBeLessThanOrEqual(100);
+            }
           }
 
-          // Enum fields are strictly bounded to their allowlists
-          expect(OS_PLATFORMS).toContain(payload.properties.os_platform);
-          expect(OS_ARCHS).toContain(payload.properties.os_arch);
-          expect(payload.properties.cli_version).toBe("unknown");
-          expect(payload.properties.node_major).toBe(0);
+          const serializedParams = JSON.stringify(params);
+          expect(serializedParams).not.toContain(poisonedValue);
+          for (const v of Object.values(extraProps)) {
+            expect(serializedParams).not.toContain(v);
+          }
+
+          expect(OS_PLATFORMS).toContain(params.os_platform);
+          expect(OS_ARCHS).toContain(params.os_arch);
+          expect(params.cli_version).toBe("unknown");
+          expect(params.node_major).toBe(0);
+          expect(params.app_name).toBe("cli");
+          expect(params.engagement_time_msec).toBe(1);
 
           if (eventName === "cli_command_completed") {
-            expect(ALLOWED_COMMANDS).toContain(payload.properties.command);
-            expect(EXIT_CODE_BUCKETS).toContain(payload.properties.exit_code_bucket);
-            expect(DURATION_BUCKETS).toContain(payload.properties.duration_ms_bucket);
+            expect(ALLOWED_COMMANDS).toContain(params.command);
+            expect(EXIT_CODE_BUCKETS).toContain(params.exit_code_bucket);
+            expect(DURATION_BUCKETS).toContain(params.duration_ms_bucket);
           }
-          if ("agent_kind" in payload.properties) {
-            expect([...AGENT_KINDS, "other"]).toContain(payload.properties.agent_kind);
+          if ("agent_kind" in params) {
+            expect([...AGENT_KINDS, "other"]).toContain(params.agent_kind);
           }
-          if ("backend_kind" in payload.properties) {
-            expect([...BACKEND_KINDS, "other"]).toContain(payload.properties.backend_kind);
+          if ("backend_kind" in params) {
+            expect([...BACKEND_KINDS, "other"]).toContain(params.backend_kind);
           }
-          if ("source_kind" in payload.properties) {
-            expect([...SOURCE_KINDS, "other"]).toContain(payload.properties.source_kind);
+          if ("source_kind" in params) {
+            expect([...SOURCE_KINDS, "other"]).toContain(params.source_kind);
           }
           if (eventName === "factory_doctor_completed") {
-            const ids = payload.properties.failed_check_ids as string[];
-            for (const id of ids) {
-              expect(ALLOWED_CHECK_IDS).toContain(id);
+            const formatted = String(params.failed_check_ids);
+            expect(formatted.length).toBeLessThanOrEqual(100);
+            if (formatted !== "none") {
+              for (const id of formatted.split(",")) {
+                expect(ALLOWED_CHECK_IDS).toContain(id);
+              }
             }
           }
           if (eventName === "factory_run_completed") {
-            expect(RUN_OUTCOMES).toContain(payload.properties.outcome);
+            expect(RUN_OUTCOMES).toContain(params.outcome);
           }
           if (eventName === "factory_respond_completed") {
-            expect(RESPOND_TRIGGERS).toContain(payload.properties.trigger);
-            expect(RESPOND_OUTCOMES).toContain(payload.properties.outcome);
+            expect(RESPOND_TRIGGERS).toContain(params.trigger);
+            expect(RESPOND_OUTCOMES).toContain(params.outcome);
           }
           if (eventName === "factory_triage_completed") {
-            expect(TRIAGE_OUTCOMES).toContain(payload.properties.outcome);
+            expect(TRIAGE_OUTCOMES).toContain(params.outcome);
           }
         },
       ),

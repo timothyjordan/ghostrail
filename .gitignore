@@ -17,6 +17,9 @@ coverage/
 !.env.example
 .ghostrail.env
 
+# Generated build-time telemetry config
+src/generated/
+
 .DS_Store
 # macOS AppleDouble sidecars (._foo next to foo)
 ._*
