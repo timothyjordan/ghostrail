@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "reporigVersion": "0.1.3",
-  "updatedAt": "2026-12-11T20:19:26.835Z",
+  "updatedAt": "2026-12-11T23:37:44.243Z",
   "evaluatedUpgrades": [
     "2026-11-13-decouple-testbotpro",
     "2026-11-13-neutral-no-em-dashes",
@@ -119,7 +119,7 @@
           "writing-skills"
         ],
         "commitSha": "22f0b463e7a5e579904dd6211a520321035526f7",
-        "installedAt": "2026-12-04T20:41:22.907Z"
+        "installedAt": "2026-12-11T23:37:43.589Z"
       },
       {
         "source": "cloudflare/security-audit-skill",
@@ -129,25 +129,7 @@
           "security-audit"
         ],
         "commitSha": "b76cf16b6b6b9d386f37ca15dbc8b4d292c9a7f6",
-        "installedAt": "2026-12-11T20:19:25.959Z"
-      },
-      {
-        "source": "trailofbits/skills#appsec",
-        "url": "https://github.com/trailofbits/skills.git",
-        "kind": "verification",
-        "installedDirs": [
-          "codeql",
-          "differential-review",
-          "fp-check",
-          "property-based-testing",
-          "sarif-parsing",
-          "semgrep",
-          "sharp-edges",
-          "spec-to-code-compliance",
-          "supply-chain-risk-auditor"
-        ],
-        "commitSha": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
-        "installedAt": "2026-12-11T20:19:25.959Z"
+        "installedAt": "2026-12-11T23:37:43.589Z"
       },
       {
         "source": "blader/humanizer",
@@ -157,7 +139,7 @@
           "humanizer"
         ],
         "commitSha": "a32f24407364c74c812b43c15926d638bee1e072",
-        "installedAt": "2026-12-04T20:41:22.907Z"
+        "installedAt": "2026-12-11T23:37:43.589Z"
       },
       {
         "source": "pbakaus/impeccable",
@@ -166,8 +148,8 @@
         "installedDirs": [
           "impeccable"
         ],
-        "commitSha": "bc91dceb9443dfa14e8c2f4b1e50cfeb30a8d382",
-        "installedAt": "2026-12-11T20:19:25.959Z"
+        "commitSha": "8693e5f8046858886ab24a99ab1051b2ef0797ae",
+        "installedAt": "2026-12-11T23:37:43.589Z"
       },
       {
         "source": "emilkowalski/skills",
@@ -196,7 +178,7 @@
           "write-swift"
         ],
         "commitSha": "8191efe18fc813cc77854c0b7dc10960d18130fa",
-        "installedAt": "2026-12-11T20:19:25.959Z"
+        "installedAt": "2026-12-11T23:37:43.589Z"
       },
       {
         "source": "addyosmani/web-quality-skills",
@@ -211,7 +193,7 @@
           "web-quality-audit"
         ],
         "commitSha": "afa8da942115f2961fdbfa80807ea0b232ff6c00",
-        "installedAt": "2026-12-04T20:41:22.907Z"
+        "installedAt": "2026-12-11T23:37:43.589Z"
       },
       {
         "source": "timothyjordan/a14y",
@@ -220,8 +202,8 @@
         "installedDirs": [
           "a14y"
         ],
-        "commitSha": "7faa31f47193baa59161ec4ac59d3544c956852c",
-        "installedAt": "2026-12-11T20:19:25.959Z"
+        "commitSha": "77c683f93cea58f7a5c6fd8136c136b1c19886c1",
+        "installedAt": "2026-12-11T23:37:43.589Z"
       },
       {
         "source": "currents-dev/playwright-best-practices-skill",
@@ -231,7 +213,7 @@
           "playwright-best-practices"
         ],
         "commitSha": "0b75b5835a87de1fdd202ba965f3bc5a27738fdf",
-        "installedAt": "2026-12-04T20:41:22.907Z"
+        "installedAt": "2026-12-11T23:37:43.589Z"
       },
       {
         "source": "vercel-labs/agent-skills#writing-guidelines",
@@ -241,7 +223,7 @@
           "writing-guidelines"
         ],
         "commitSha": "18e8440f8e9eebe072fe1617bf19af957e942a97",
-        "installedAt": "2026-12-11T20:19:25.959Z"
+        "installedAt": "2026-12-11T23:37:43.589Z"
       }
     ],
     "spinePrecedence": null
