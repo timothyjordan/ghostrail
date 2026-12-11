@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "reporigVersion": "0.1.3",
-  "updatedAt": "2026-12-04T21:02:25.053Z",
+  "updatedAt": "2026-12-11T20:19:26.835Z",
   "evaluatedUpgrades": [
     "2026-11-13-decouple-testbotpro",
     "2026-11-13-neutral-no-em-dashes",
@@ -37,6 +37,7 @@
   },
   "harnesses": [],
   "customHarnesses": [],
+  "claudeBridge": true,
   "sdlc": {
     "preset": "adversarial-zero-trust",
     "intentPlanning": "spec-and-plan",
@@ -127,8 +128,8 @@
         "installedDirs": [
           "security-audit"
         ],
-        "commitSha": "c1c8a8c1471069fb0e188eeaff69b8e8db6564a8",
-        "installedAt": "2026-12-04T20:41:22.907Z"
+        "commitSha": "b76cf16b6b6b9d386f37ca15dbc8b4d292c9a7f6",
+        "installedAt": "2026-12-11T20:19:25.959Z"
       },
       {
         "source": "trailofbits/skills#appsec",
@@ -145,8 +146,8 @@
           "spec-to-code-compliance",
           "supply-chain-risk-auditor"
         ],
-        "commitSha": "149d7b21f4067765b82e67029730b42d228ef4b4",
-        "installedAt": "2026-12-04T20:41:22.907Z"
+        "commitSha": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+        "installedAt": "2026-12-11T20:19:25.959Z"
       },
       {
         "source": "blader/humanizer",
@@ -165,8 +166,8 @@
         "installedDirs": [
           "impeccable"
         ],
-        "commitSha": "160d91b474822861cdc0613f3d5d65738c2d97ac",
-        "installedAt": "2026-12-04T20:41:22.907Z"
+        "commitSha": "bc91dceb9443dfa14e8c2f4b1e50cfeb30a8d382",
+        "installedAt": "2026-12-11T20:19:25.959Z"
       },
       {
         "source": "emilkowalski/skills",
@@ -185,6 +186,7 @@
           "fix-layout-shift",
           "gestures",
           "improve-animations",
+          "interrupt-ui",
           "learn-taste",
           "mobile-native",
           "pick-ui-library",
@@ -193,8 +195,8 @@
           "review-animations",
           "write-swift"
         ],
-        "commitSha": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf",
-        "installedAt": "2026-12-04T20:41:22.907Z"
+        "commitSha": "8191efe18fc813cc77854c0b7dc10960d18130fa",
+        "installedAt": "2026-12-11T20:19:25.959Z"
       },
       {
         "source": "addyosmani/web-quality-skills",
@@ -218,8 +220,8 @@
         "installedDirs": [
           "a14y"
         ],
-        "commitSha": "5ef40ec923caa520d39c327a40b5ea871840470c",
-        "installedAt": "2026-12-04T20:41:22.907Z"
+        "commitSha": "7faa31f47193baa59161ec4ac59d3544c956852c",
+        "installedAt": "2026-12-11T20:19:25.959Z"
       },
       {
         "source": "currents-dev/playwright-best-practices-skill",
@@ -238,8 +240,8 @@
         "installedDirs": [
           "writing-guidelines"
         ],
-        "commitSha": "5a37a6329fbad3666c3207392a6a7c0110e92efb",
-        "installedAt": "2026-12-04T20:41:22.907Z"
+        "commitSha": "18e8440f8e9eebe072fe1617bf19af957e942a97",
+        "installedAt": "2026-12-11T20:19:25.959Z"
       }
     ],
     "spinePrecedence": null

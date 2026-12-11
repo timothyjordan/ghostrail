@@ -35,3 +35,7 @@ blob-report/
 .impeccable/questions/
 .impeccable/config.local.json
 
+.env*
+!.env.example
+linear-key.txt
+.linear-key

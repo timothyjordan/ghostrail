@@ -57,6 +57,7 @@ function extractFromNormalizedConfig(validated) {
   return {
     harnesses: [...validated.harnesses],
     customHarnesses: structuredClone(validated.customHarnesses),
+    claudeBridge: validated.claudeBridge,
     sdlc: {
       ...structuredClone(validated.sdlc),
       autonomy: {
@@ -96,6 +97,9 @@ function validatePreferencesObject(rawPreferences, contextLabel = 'preferences',
     },
     harnesses: rawPreferences.harnesses,
     customHarnesses: rawPreferences.customHarnesses ?? [],
+    ...(rawPreferences.claudeBridge !== undefined
+      ? { claudeBridge: rawPreferences.claudeBridge }
+      : {}),
     sdlc: rawSdlc
       ? {
           ...rawSdlc,
@@ -219,6 +223,7 @@ export function summarizePreferences(preferences) {
   return {
     preset: normalized.sdlc.preset,
     prGate: normalized.sdlc.prGate,
+    claudeBridge: normalized.claudeBridge,
     harnesses: [...normalized.harnesses],
     providers: {
       source: normalized.providers.source.id,
@@ -301,6 +306,7 @@ export function draftConfigFromProfile({ profile, inspection }) {
     },
     harnesses: [...adapted.harnesses],
     customHarnesses: structuredClone(adapted.customHarnesses),
+    claudeBridge: adapted.claudeBridge,
     sdlc: {
       ...structuredClone(adapted.sdlc),
       autonomy: {
@@ -386,6 +392,7 @@ function canonicalizePreferences(preferences) {
   return JSON.stringify({
     harnesses: [...new Set(p.harnesses)].sort(),
     customHarnesses: sortedCustomHarnesses,
+    claudeBridge: p.claudeBridge,
     sdlc: {
       preset: p.sdlc.preset,
       intentPlanning: p.sdlc.intentPlanning,
