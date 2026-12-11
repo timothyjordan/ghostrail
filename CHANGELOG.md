@@ -4,6 +4,77 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.25.0] - 2026-12-11
+
+### Added
+
+- **Pluggable headless agent connectors and worktree-first isolation.** Added a
+  shared `AgentConnector` contract and `HeadlessAgentRunner` supporting
+  `claude-code`, `codex`, `antigravity`, and `muse`, along with `[agent]`
+  `model`, `binary`, and `extra_args` configuration options and worktree-first
+  backend defaults (TJ-2114, #152).
+- **GitHub Issues source adapter.** Added native GitHub Issues support
+  (`source.kind = "github"`) with trusted-author verification alongside Linear
+  (TJ-1395, #153).
+- **Handheld setup, five-component doctor audit, and green-gate PR loop.**
+  `ghostrail init` inspects repository readiness, `ghostrail doctor` audits all
+  five factory components and `AGENTS.md`/reporig readiness, unattended runs
+  inject an explicit precedence preamble for `AGENTS.md` compatibility, and
+  `[review]` supports draft-until-green PR promotion (TJ-2115, TJ-2116, #155).
+- **Merged branch pruning.** Added `ghostrail prune` and automatic post-tick
+  pruning controlled by `output.retain_merged_branches` while protecting
+  unmerged commits on closed PRs (TJ-1567, #156).
+- **Per-repo deployment config and fork-safety guard.** Added layered
+  deployment config loading, fork detection to prevent accidental writes against
+  upstream trackers, and `ghostrail config --effective` (TJ-2140, #157).
+- **Anonymous GA4 usage telemetry with opt-out controls.** Added allowlisted
+  CLI usage telemetry (`ghostrail telemetry status|enable|disable`, respecting
+  `DO_NOT_TRACK`, `GHOSTRAIL_TELEMETRY`, CI defaults, and `[telemetry]`) backed
+  by Google Analytics 4 Measurement Protocol with build-time config injection,
+  plus direct async GA4 tracking and a `/privacy` opt-out toggle on
+  `ghostrail.dev` (TJ-2117, #154, #168).
+- **Failed gate output capture and retry context.** Captured bounded, redacted
+  output from failed gate commands and passed prior failure context into retry
+  prompts (TJ-1574, TJ-1575, #150).
+- **Configurable state and artifact retention.** Added `[retention]` settings
+  (`enabled`, `runs`, `events`, `artifacts`, `max_artifact_bytes`) with 30-day
+  and 256 MiB defaults (TJ-2216, #162).
+- **Public documentation site and community docs.** Shipped the `ghostrail.dev`
+  Astro site configured for Cloudflare Workers Static Assets, restructured
+  documentation, and added `CONTRIBUTING.md` and `SECURITY.md` (TJ-1496,
+  TJ-1415, #158, #159, #161, #166).
+
+### Security
+
+- **Security audit remediation.** Remediated all 25 confirmed security audit
+  findings and 2 hardening leads across repo config and environment confinement,
+  artifact and prompt symlink validation, GitHub `authorAssociation` and
+  reviewer enforcement, board/dashboard XSS and CSRF protection, host-side git
+  bundle pushes so `GH_TOKEN` stays out of agent containers, and `self-update`
+  registry and semver hardening (TJ-2158..TJ-2165, #160).
+
+### Fixed
+
+- **Locking and atomic state persistence.** Hardened `FileLock` owner tokens
+  and stale lock reclaim, wired locking across `respond` and `release` passes,
+  and moved store, queue, watermark, and release-request writes onto atomic file
+  operations (TJ-2216, #162).
+- **Board, dashboard, and service hardening.** Hardened loopback host checks,
+  URI decoding, request body limits, href validation, overlapping poll ticks,
+  and systemd unit percent escaping (TJ-2215, #164).
+- **Doctor and config parity.** Closed `claudeProfileDir` and container staging
+  gaps in `ghostrail doctor`, unified layered config loading across CLI
+  commands, and recognized GitHub App bot logins without a `[bot]` suffix
+  (TJ-2218, #163).
+- **Provisioning, git conflict handling, and tracker reliability.** Fixed
+  conflict detection before staging, `UnresolvedConflictError` and
+  `GitCommitError` handling in `respond` and `merge`, Docker/clone I/O timeouts,
+  and Linear pagination above 100 items (TJ-2217, #165).
+- **Worktree base fetch and factory naming.** Fetched the remote base branch in
+  create mode (TJ-1703, #148), derived default `[factory].name` from the repo
+  directory, and resolved live factory names in the registry (TJ-1577, TJ-1578,
+  #149).
+
 ## [0.24.0] - 2026-09-08
 
 ### Added
