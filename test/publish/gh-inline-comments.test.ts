@@ -203,4 +203,67 @@ describe("GhHost inline review comments, replies, and reactions", () => {
     await expect(host.replyToReviewComment(1, "../evil", "x")).rejects.toThrow(/invalid/i);
     await expect(host.addCommentReaction("abc", "inline", "rocket")).rejects.toThrow(/invalid/i);
   });
+
+  it("uses parent review submitted_at as effective createdAt and skips PENDING draft reviews", async () => {
+    const calls: string[][] = [];
+    const commentsPayload = JSON.stringify([
+      {
+        id: 1001,
+        pull_request_review_id: 500,
+        user: { login: "alice" },
+        author_association: "OWNER",
+        path: "docs/report.md",
+        line: 10,
+        body: "Drafted at 10:00, submitted at 10:10",
+        created_at: "2026-03-01T10:00:00Z",
+      },
+      {
+        id: 1002,
+        pull_request_review_id: 501,
+        user: { login: "alice" },
+        author_association: "OWNER",
+        path: "docs/report.md",
+        line: 20,
+        body: "Still pending draft",
+        created_at: "2026-03-01T10:02:00Z",
+      },
+      {
+        id: 1003,
+        pull_request_review_id: 502,
+        user: { login: "bob" },
+        author_association: "COLLABORATOR",
+        path: "docs/report.md",
+        line: 30,
+        body: "Created after review submitted_at",
+        created_at: "2026-03-01T10:15:00Z",
+      },
+    ]);
+    const reviewsPayload = JSON.stringify([
+      { id: 500, state: "CHANGES_REQUESTED", submitted_at: "2026-03-01T10:10:00Z" },
+      { id: 501, state: "PENDING", submitted_at: null },
+      { id: 502, state: "COMMENTED", submitted_at: "2026-03-01T10:12:00Z" },
+    ]);
+
+    const host = new GhHost(async (args) => {
+      calls.push([...args]);
+      if (args[1]?.endsWith("/comments")) {
+        return { exitCode: 0, stdout: commentsPayload, stderr: "" };
+      }
+      if (args[1]?.endsWith("/reviews")) {
+        return { exitCode: 0, stdout: reviewsPayload, stderr: "" };
+      }
+      return { exitCode: 0, stdout: "[]", stderr: "" };
+    }, "acme/docs");
+
+    const comments = await host.listReviewComments(42);
+    expect(calls).toEqual([
+      ["api", "repos/acme/docs/pulls/42/comments", "--paginate"],
+      ["api", "repos/acme/docs/pulls/42/reviews", "--paginate"],
+    ]);
+    // Pending draft (1002) is excluded; 1001 uses submitted_at (10:10); 1003 keeps later created_at (10:15).
+    expect(comments.map((c) => ({ id: c.id, createdAt: c.createdAt }))).toEqual([
+      { id: "1001", createdAt: "2026-03-01T10:10:00Z" },
+      { id: "1003", createdAt: "2026-03-01T10:15:00Z" },
+    ]);
+  });
 });

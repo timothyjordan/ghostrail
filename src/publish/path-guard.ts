@@ -18,6 +18,14 @@ export interface PathGuardRules {
    * `git commit`s cannot bypass checks).
    */
   baseBranch?: string;
+  /**
+   * Optional commit SHA or ref representing the merged base tip during a
+   * merge-conflict pass (e.g. `MERGE_HEAD` or `origin/<baseBranch>`). When set,
+   * the staged index is diffed against `mergeTargetRef` instead of `HEAD` so
+   * base-branch files brought in verbatim by the merge are not flagged, while
+   * any branch or agent edits to forbidden/unallowed paths are still caught.
+   */
+  mergeTargetRef?: string;
 }
 
 export interface PathGuardViolation {
@@ -256,32 +264,80 @@ export async function assertStagedPathsAllowed(
   rules?: PathGuardRules,
 ): Promise<void> {
   if (!hasPathGuardRules(rules) || rules === undefined) return;
-  const diff = await backend.exec(
-    workspace,
-    ["git", ...GIT_NO_HOOKS, "diff", "-z", "--no-renames", "--cached", "--name-only"],
-    { forwardEnv: false },
-  );
+  const mergeTarget = rules.mergeTargetRef?.trim();
+  const stagedDiffArgs =
+    mergeTarget !== undefined && mergeTarget.length > 0
+      ? [
+          "git",
+          ...GIT_NO_HOOKS,
+          "diff",
+          "-z",
+          "--no-renames",
+          "--cached",
+          "--name-only",
+          mergeTarget,
+        ]
+      : ["git", ...GIT_NO_HOOKS, "diff", "-z", "--no-renames", "--cached", "--name-only"];
+  const diff = await backend.exec(workspace, stagedDiffArgs, { forwardEnv: false });
   if (diff.exitCode !== 0) {
     throw new Error(
-      `git diff -z --no-renames --cached --name-only failed: ${diff.stderr.trim() || diff.stdout.trim()}`,
+      `${stagedDiffArgs.join(" ")} failed: ${diff.stderr.trim() || diff.stdout.trim()}`,
     );
   }
   const touchedPaths = new Set(parseStagedPathsOutput(diff.stdout));
 
-  const compareBase = await resolveCompareBase(backend, workspace, rules);
-  if (compareBase !== undefined) {
-    const committedDiff = await backend.exec(
-      workspace,
-      ["git", ...GIT_NO_HOOKS, "diff", "-z", "--no-renames", "--name-only", compareBase, "HEAD"],
-      { forwardEnv: false },
-    );
-    if (committedDiff.exitCode !== 0) {
-      throw new Error(
-        `git diff -z --no-renames --name-only ${compareBase} HEAD failed: ${committedDiff.stderr.trim() || committedDiff.stdout.trim()}`,
+  if (mergeTarget !== undefined && mergeTarget.length > 0) {
+    // Only compare HEAD against mergeTarget if the agent moved HEAD itself
+    // via `git commit`; otherwise HEAD is still the pre-merge branch tip.
+    const preAgentHead = rules.baseRef?.trim();
+    if (preAgentHead !== undefined && HEX_SHA_RE.test(preAgentHead)) {
+      const currentHead = await backend.exec(
+        workspace,
+        ["git", ...GIT_NO_HOOKS, "rev-parse", "--verify", "HEAD"],
+        { forwardEnv: false },
       );
+      const headSha = currentHead.stdout.trim();
+      if (currentHead.exitCode === 0 && HEX_SHA_RE.test(headSha) && headSha !== preAgentHead) {
+        const committedDiff = await backend.exec(
+          workspace,
+          [
+            "git",
+            ...GIT_NO_HOOKS,
+            "diff",
+            "-z",
+            "--no-renames",
+            "--name-only",
+            mergeTarget,
+            "HEAD",
+          ],
+          { forwardEnv: false },
+        );
+        if (committedDiff.exitCode !== 0) {
+          throw new Error(
+            `git diff -z --no-renames --name-only ${mergeTarget} HEAD failed: ${committedDiff.stderr.trim() || committedDiff.stdout.trim()}`,
+          );
+        }
+        for (const p of parseStagedPathsOutput(committedDiff.stdout)) {
+          touchedPaths.add(p);
+        }
+      }
     }
-    for (const p of parseStagedPathsOutput(committedDiff.stdout)) {
-      touchedPaths.add(p);
+  } else {
+    const compareBase = await resolveCompareBase(backend, workspace, rules);
+    if (compareBase !== undefined) {
+      const committedDiff = await backend.exec(
+        workspace,
+        ["git", ...GIT_NO_HOOKS, "diff", "-z", "--no-renames", "--name-only", compareBase, "HEAD"],
+        { forwardEnv: false },
+      );
+      if (committedDiff.exitCode !== 0) {
+        throw new Error(
+          `git diff -z --no-renames --name-only ${compareBase} HEAD failed: ${committedDiff.stderr.trim() || committedDiff.stdout.trim()}`,
+        );
+      }
+      for (const p of parseStagedPathsOutput(committedDiff.stdout)) {
+        touchedPaths.add(p);
+      }
     }
   }
 

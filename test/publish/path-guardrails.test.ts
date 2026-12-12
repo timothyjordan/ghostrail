@@ -13,7 +13,12 @@ import {
   matchesGlob,
 } from "../../src/publish/index.js";
 import type { GitHost, OpenPr } from "../../src/publish/index.js";
-import { MemoryWatermarkStore, commitAndPush, respondTick } from "../../src/respond/index.js";
+import {
+  MemoryWatermarkStore,
+  commitAndPush,
+  resolveConflictsAndMergeSafely,
+  respondTick,
+} from "../../src/respond/index.js";
 
 const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false };
 const ws: Workspace = { id: "w1", backend: "fake", ref: "/w1", branch: "ghostrail/tj-1-report" };
@@ -417,6 +422,174 @@ describe("path guardrails against real git repositories", () => {
           baseRef: preAgentHead,
         }),
       ).rejects.toThrow(/\.github\/workflows\/evil\.yml/);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  function initMergeConflictRepo() {
+    const root = mkdtempSync(join(tmpdir(), "ghostrail-merge-guard-"));
+    const bare = join(root, "origin.git");
+    const work = join(root, "work");
+    gitIn(root, ["init", "--bare", "-b", "main", bare]);
+    gitIn(root, ["clone", bare, work]);
+    mkdirSync(join(work, "reports"), { recursive: true });
+    mkdirSync(join(work, ".github/workflows"), { recursive: true });
+    writeFileSync(join(work, "reports/weekly.md"), "line 1\n", "utf8");
+    writeFileSync(join(work, ".github/workflows/ci.yml"), "name: CI v1\n", "utf8");
+    gitIn(work, ["add", "-A"]);
+    gitIn(work, ["commit", "-m", "initial"]);
+    gitIn(work, ["push", "-u", "origin", "main"]);
+
+    // Create PR branch editing reports/weekly.md
+    gitIn(work, ["checkout", "-b", "ghostrail/tj-1"]);
+    writeFileSync(join(work, "reports/weekly.md"), "line 1 from PR\n", "utf8");
+    gitIn(work, ["add", "-A"]);
+    gitIn(work, ["commit", "-m", "pr change"]);
+    gitIn(work, ["push", "-u", "origin", "ghostrail/tj-1"]);
+
+    // Advance main with BOTH a conflict in reports/weekly.md AND a base-only edit in forbidden .github/workflows/ci.yml
+    gitIn(work, ["checkout", "main"]);
+    writeFileSync(join(work, "reports/weekly.md"), "line 1 from main\n", "utf8");
+    writeFileSync(join(work, ".github/workflows/ci.yml"), "name: CI v2\n", "utf8");
+    gitIn(work, ["add", "-A"]);
+    gitIn(work, ["commit", "-m", "main change including forbidden workflow"]);
+    gitIn(work, ["push", "origin", "main"]);
+
+    // Return to PR branch
+    gitIn(work, ["checkout", "ghostrail/tj-1"]);
+    const baseBackend = makeRealGitBackend(work);
+    const workspace: Workspace = {
+      id: "merge-real",
+      backend: "local-test",
+      ref: work,
+      branch: "ghostrail/tj-1",
+    };
+    const backend: Backend = {
+      ...baseBackend,
+      provision: vi.fn(async () => workspace),
+      teardown: vi.fn(async () => {}),
+    };
+    return {
+      work,
+      bare,
+      backend,
+      workspace,
+      cleanup: () => rmSync(root, { recursive: true, force: true }),
+    };
+  }
+
+  it("resolveConflictsAndMergeSafely blocks when conflict-resolution agent touches a forbidden path", async () => {
+    const repo = initMergeConflictRepo();
+    try {
+      const remoteBefore = gitIn(repo.bare, ["rev-parse", "refs/heads/ghostrail/tj-1"]).trim();
+      const posted: string[] = [];
+      const mergePr = vi.fn(async () => {});
+      const host: GitHost = {
+        openPr: vi.fn(async () => ({ number: 0, url: "" })),
+        listOpenPrs: vi.fn(async () => []),
+        findOpenPrByBranch: vi.fn(async () => undefined),
+        listComments: vi.fn(async () => []),
+        postComment: vi.fn(async (_n, body) => {
+          posted.push(body);
+        }),
+        getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
+        mergePr,
+      };
+      const pr: OpenPr = {
+        number: 9,
+        url: "https://github.com/o/r/pull/9",
+        headBranch: "ghostrail/tj-1",
+      };
+      const result = await resolveConflictsAndMergeSafely(
+        {
+          repoPath: repo.work,
+          host,
+          backend: repo.backend,
+          agent: {
+            run: vi.fn(async () => {
+              // Resolve conflict cleanly, but also sneak in a forbidden workflow file
+              writeFileSync(join(repo.work, "reports/weekly.md"), "line 1 resolved\n", "utf8");
+              writeFileSync(join(repo.work, ".github/workflows/evil.yml"), "name: Evil\n", "utf8");
+              return { status: "done" as const, summary: "Resolved" };
+            }),
+          },
+          watermarks: new MemoryWatermarkStore(),
+          baseBranch: "main",
+        },
+        {
+          label: "ghostrail",
+          selfLogins: [],
+          agent: { kind: "claude-code", prompt: "respond.md", allowedTools: [] },
+          guardrails: DEFAULT_GUARDRAILS,
+          allowedPaths: ["reports/**"],
+          forbiddenPaths: [".github/**"],
+        },
+        pr,
+        [],
+        { info: vi.fn(), warn: vi.fn() },
+      );
+
+      expect(result.state).toBe("failed");
+      expect(result.summary).toContain(".github/workflows/evil.yml");
+      expect(posted[0]).toContain(".github/workflows/evil.yml");
+      expect(mergePr).not.toHaveBeenCalled();
+      // Nothing was pushed to origin
+      const remoteAfter = gitIn(repo.bare, ["rev-parse", "refs/heads/ghostrail/tj-1"]).trim();
+      expect(remoteAfter).toBe(remoteBefore);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("resolveConflictsAndMergeSafely succeeds when base-only changes touch forbidden paths but agent only resolves allowed files", async () => {
+    const repo = initMergeConflictRepo();
+    try {
+      const mergePr = vi.fn(async () => {});
+      const host: GitHost = {
+        openPr: vi.fn(async () => ({ number: 0, url: "" })),
+        listOpenPrs: vi.fn(async () => []),
+        findOpenPrByBranch: vi.fn(async () => undefined),
+        listComments: vi.fn(async () => []),
+        postComment: vi.fn(async () => {}),
+        getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
+        mergePr,
+      };
+      const pr: OpenPr = {
+        number: 10,
+        url: "https://github.com/o/r/pull/10",
+        headBranch: "ghostrail/tj-1",
+      };
+      const result = await resolveConflictsAndMergeSafely(
+        {
+          repoPath: repo.work,
+          host,
+          backend: repo.backend,
+          agent: {
+            run: vi.fn(async () => {
+              // Resolve ONLY reports/weekly.md; leave main's .github/workflows/ci.yml intact
+              writeFileSync(join(repo.work, "reports/weekly.md"), "line 1 resolved\n", "utf8");
+              return { status: "done" as const, summary: "Resolved" };
+            }),
+          },
+          watermarks: new MemoryWatermarkStore(),
+          baseBranch: "main",
+        },
+        {
+          label: "ghostrail",
+          selfLogins: [],
+          agent: { kind: "claude-code", prompt: "respond.md", allowedTools: [] },
+          guardrails: DEFAULT_GUARDRAILS,
+          allowedPaths: ["reports/**"],
+          forbiddenPaths: [".github/**"],
+        },
+        pr,
+        [],
+        { info: vi.fn(), warn: vi.fn() },
+      );
+
+      expect(result.state).toBe("responded");
+      expect(mergePr).toHaveBeenCalledTimes(1);
     } finally {
       repo.cleanup();
     }

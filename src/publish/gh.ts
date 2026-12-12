@@ -290,8 +290,57 @@ function numericIdString(value: unknown): string | undefined {
   return undefined;
 }
 
-/** Parse `gh api repos/{owner}/{repo}/pulls/{pr}/comments --paginate` output into inline PR comments. */
-export function parseInlineCommentList(stdout: string): PrComment[] {
+export interface ReviewSubmissionInfo {
+  state?: string;
+  submittedAt?: string;
+}
+
+function laterTimestamp(a: string, b: string): string {
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (!Number.isNaN(ta) && !Number.isNaN(tb)) {
+    return tb > ta ? b : a;
+  }
+  return b > a ? b : a;
+}
+
+/**
+ * Parse `gh api repos/{owner}/{repo}/pulls/{pr}/reviews --paginate` output
+ * into a map keyed by numeric review ID.
+ */
+export function parseReviewSubmissionMap(stdout: string): Map<string, ReviewSubmissionInfo> {
+  const rows = parsePaginatedJsonArrays(stdout);
+  const map = new Map<string, ReviewSubmissionInfo>();
+  for (const row of rows) {
+    if (row === null || typeof row !== "object") continue;
+    const record = row as Record<string, unknown>;
+    const id = numericIdString(record.id);
+    if (id === undefined) continue;
+    const state = typeof record.state === "string" ? record.state.toUpperCase() : undefined;
+    const submittedAt =
+      typeof record.submitted_at === "string" && record.submitted_at.length > 0
+        ? record.submitted_at
+        : undefined;
+    map.set(id, {
+      ...(state === undefined ? {} : { state }),
+      ...(submittedAt === undefined ? {} : { submittedAt }),
+    });
+  }
+  return map;
+}
+
+/**
+ * Parse `gh api repos/{owner}/{repo}/pulls/{pr}/comments --paginate` output
+ * into inline PR comments. When `reviews` is provided, comments belonging to
+ * unsubmitted `PENDING` reviews are skipped, and each submitted comment's
+ * `createdAt` is normalized to the later of `created_at` and its parent
+ * review's `submitted_at` so comments drafted before an earlier watermark are
+ * not silently dropped once submitted.
+ */
+export function parseInlineCommentList(
+  stdout: string,
+  reviews?: ReadonlyMap<string, ReviewSubmissionInfo>,
+): PrComment[] {
   const rows = parsePaginatedJsonArrays(stdout);
   const result: PrComment[] = [];
   for (const row of rows) {
@@ -299,9 +348,24 @@ export function parseInlineCommentList(stdout: string): PrComment[] {
     const record = row as Record<string, unknown>;
     const author = (record.user as { login?: unknown } | null | undefined)?.login;
     const body = record.body;
-    const createdAt = record.created_at;
-    if (typeof author !== "string" || typeof body !== "string" || typeof createdAt !== "string") {
+    const rawCreatedAt = record.created_at;
+    if (
+      typeof author !== "string" ||
+      typeof body !== "string" ||
+      typeof rawCreatedAt !== "string"
+    ) {
       continue;
+    }
+    const reviewId = numericIdString(record.pull_request_review_id);
+    let createdAt = rawCreatedAt;
+    if (reviews !== undefined && reviewId !== undefined) {
+      const review = reviews.get(reviewId);
+      if (review?.state === "PENDING") {
+        continue;
+      }
+      if (review?.submittedAt !== undefined) {
+        createdAt = laterTimestamp(rawCreatedAt, review.submittedAt);
+      }
     }
     const id = numericIdString(record.id);
     const inReplyToId = numericIdString(record.in_reply_to_id);
@@ -540,7 +604,26 @@ export class GhHost implements GitHost {
       `${this.apiRepoPath()}/pulls/${prNumber}/comments`,
       "--paginate",
     ]);
-    return parseInlineCommentList(result.stdout);
+    const rawRows = parsePaginatedJsonArrays(result.stdout);
+    const hasReviewRefs = rawRows.some(
+      (row) =>
+        row !== null &&
+        typeof row === "object" &&
+        numericIdString((row as Record<string, unknown>).pull_request_review_id) !== undefined,
+    );
+    let reviews: Map<string, ReviewSubmissionInfo> | undefined;
+    if (hasReviewRefs) {
+      try {
+        const reviewsResult = await this.execApi([
+          `${this.apiRepoPath()}/pulls/${prNumber}/reviews`,
+          "--paginate",
+        ]);
+        reviews = parseReviewSubmissionMap(reviewsResult.stdout);
+      } catch {
+        // Best-effort: fall back to comment created_at if /reviews fails.
+      }
+    }
+    return parseInlineCommentList(result.stdout, reviews);
   }
 
   async postComment(prNumber: number, body: string): Promise<void> {

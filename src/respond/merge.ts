@@ -4,6 +4,7 @@ import type { Backend, Workspace } from "../backend/types.js";
 import { stageArtifacts } from "../global/stage.js";
 import type { AgentOutcome, Logger, WorkItem } from "../loop/ports.js";
 import type { OpenPr, PrComment } from "../publish/githost.js";
+import { type PathGuardRules, PathGuardrailError } from "../publish/path-guard.js";
 import { redactSecrets } from "../secrets/redact.js";
 import { emitEvent } from "../store/events.js";
 import { findExistingRunId } from "./run-id.js";
@@ -274,6 +275,25 @@ async function runMerge(
   const merge = await mergeBaseIntoBranch(deps.backend, workspace, deps.baseBranch);
 
   if (merge.status === "conflict") {
+    const hasPathGuard =
+      (config.allowedPaths !== undefined && config.allowedPaths.length > 0) ||
+      (config.forbiddenPaths !== undefined && config.forbiddenPaths.length > 0);
+    let mergeTargetRef: string | undefined;
+    let preAgentHead: string | undefined;
+    if (hasPathGuard) {
+      const mergeHead = await deps.backend.exec(
+        workspace,
+        ["git", ...GIT_NO_HOOKS, "rev-parse", "--verify", "MERGE_HEAD"],
+        { forwardEnv: false },
+      );
+      const mergeHeadSha = mergeHead.stdout.trim();
+      mergeTargetRef =
+        mergeHead.exitCode === 0 && /^[0-9a-f]{7,40}$/i.test(mergeHeadSha)
+          ? mergeHeadSha
+          : `origin/${deps.baseBranch}`;
+      preAgentHead = await headSha(deps.backend, workspace);
+    }
+
     const outcome = await resolveWithAgent(
       deps,
       config,
@@ -292,6 +312,14 @@ async function runMerge(
     if (outcome.status !== "done") {
       return postUnresolved(deps, pr, deps.baseBranch, outcome);
     }
+    const pathGuard: PathGuardRules | undefined = hasPathGuard
+      ? {
+          ...(config.allowedPaths === undefined ? {} : { allowedPaths: config.allowedPaths }),
+          ...(config.forbiddenPaths === undefined ? {} : { forbiddenPaths: config.forbiddenPaths }),
+          ...(mergeTargetRef === undefined ? {} : { mergeTargetRef }),
+          ...(preAgentHead === undefined ? {} : { baseRef: preAgentHead }),
+        }
+      : undefined;
     let committed: boolean;
     try {
       committed = await commitAndPush(
@@ -299,9 +327,14 @@ async function runMerge(
         workspace,
         `merge: resolve conflicts with ${deps.baseBranch}`,
         merge.files,
+        pathGuard,
       );
     } catch (error) {
-      if (error instanceof UnresolvedConflictError || error instanceof GitCommitError) {
+      if (
+        error instanceof UnresolvedConflictError ||
+        error instanceof GitCommitError ||
+        error instanceof PathGuardrailError
+      ) {
         const detail = redact(error.message, deps.secrets);
         const body = `Could not resolve the conflicts with \`${deps.baseBranch}\`: ${detail}`;
         await deps.host.postComment(pr.number, markedComment(body));

@@ -4,6 +4,7 @@ import { type AgentConfig, type Guardrails, parseConfig } from "../../src/config
 import type { AgentContext, Comment, Source } from "../../src/loop/ports.js";
 import {
   GHOSTRAIL_MARKER,
+  GhHost,
   type GitHost,
   type OpenPr,
   type PrComment,
@@ -491,5 +492,90 @@ describe("respondTick inline review comments and ack/resolve", () => {
       expect(reply.body).toContain(GHOSTRAIL_MARKER);
       expect(reply.body).not.toContain("Detailed multi-paragraph summary");
     }
+  });
+
+  it("handles inline comments drafted before an earlier watermark once their parent review is submitted", async () => {
+    const inlineReplyCalls: string[][] = [];
+    const host = new GhHost(async (args) => {
+      if (args[0] === "pr" && args[1] === "list") {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify([{ number: 12, url: PR.url, headRefName: PR.headBranch }]),
+          stderr: "",
+        };
+      }
+      if (args[0] === "pr" && args[1] === "view" && args.includes("comments")) {
+        return { exitCode: 0, stdout: JSON.stringify({ comments: [] }), stderr: "" };
+      }
+      if (args[0] === "pr" && args[1] === "view" && args.includes("statusCheckRollup")) {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({ state: "OPEN", url: PR.url, statusCheckRollup: [] }),
+          stderr: "",
+        };
+      }
+      if (args[0] === "api" && args[1]?.endsWith("/pulls/12/comments")) {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify([
+            {
+              id: 7001,
+              pull_request_review_id: 800,
+              user: { login: "alice" },
+              author_association: "OWNER",
+              path: "docs/report.md",
+              line: 14,
+              body: "Drafted at 10:00 before 10:05 watermark",
+              created_at: "2026-03-01T10:00:00Z",
+            },
+          ]),
+          stderr: "",
+        };
+      }
+      if (args[0] === "api" && args[1]?.endsWith("/pulls/12/reviews")) {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify([
+            { id: 800, state: "CHANGES_REQUESTED", submitted_at: "2026-03-01T10:10:00Z" },
+          ]),
+          stderr: "",
+        };
+      }
+      if (args[0] === "api" && args[1]?.endsWith("/pulls/12/comments/7001/replies")) {
+        inlineReplyCalls.push([...args]);
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }, "acme/docs");
+
+    const { backend } = makeBackend();
+    const watermarks = new MemoryWatermarkStore();
+    // Earlier conversation comment already moved the watermark to 10:05.
+    await watermarks.set(12, "2026-03-01T10:05:00Z");
+
+    const results = await respondTick(
+      {
+        repoPath: "/repo",
+        host,
+        backend,
+        agent: {
+          run: vi.fn(async () => ({ status: "done" as const, summary: "Addressed late review" })),
+        },
+        watermarks,
+        baseBranch: "main",
+      },
+      {
+        label: "ghostrail",
+        selfLogins: [],
+        agent: agentConfig,
+        guardrails,
+      },
+    );
+
+    expect(results).toEqual([
+      { prNumber: 12, state: "responded", summary: "Addressed late review" },
+    ]);
+    expect(inlineReplyCalls).toHaveLength(1);
+    expect(await watermarks.get(12)).toBe("2026-03-01T10:10:00Z");
   });
 });
