@@ -32,12 +32,12 @@ interface FakeOptions {
   /** State/assignee returned by IssueClaimState. Defaults to unassigned Todo. Pass null for missing issue. */
   claimState?: {
     state: { id: string; name: string } | null;
-    assignee: { id: string } | null;
+    assignee: { id: string; email?: string | null } | null;
   } | null;
   /** Optional state/assignee to install after IssueUpdate (simulates a concurrent overwrite). */
   postUpdateClaimState?: {
     state: { id: string; name: string } | null;
-    assignee: { id: string } | null;
+    assignee: { id: string; email?: string | null } | null;
   } | null;
 }
 
@@ -58,7 +58,7 @@ function makeFakeRequester(opts: FakeOptions = {}): {
   const historyNodes = opts.historyNodes ?? [];
   let currentClaimState: {
     state: { id: string; name: string } | null;
-    assignee: { id: string } | null;
+    assignee: { id: string; email?: string | null } | null;
   } | null =
     opts.claimState === undefined
       ? { state: { id: "s-todo", name: "Todo" }, assignee: null }
@@ -345,7 +345,10 @@ describe("LinearSource.claim", () => {
   it("claims a Todo issue assigned to the viewer when eligible.assignee names the bot email, then rejects double-claim", async () => {
     const fake = makeFakeRequester({
       eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
-      claimState: { state: { id: "s-todo", name: "Todo" }, assignee: { id: "bot-1" } },
+      claimState: {
+        state: { id: "s-todo", name: "Todo" },
+        assignee: { id: "bot-1", email: "bot@acme.com" },
+      },
     });
     const source = new LinearSource(fake.requester, {
       team: "TJ",
@@ -356,6 +359,95 @@ describe("LinearSource.claim", () => {
     expect(await source.claim(item)).toBe(true);
     expect(fake.callFor("IssueUpdate")).toBeDefined();
     expect(await source.claim(item)).toBe(false);
+  });
+
+  it("returns false without updating in 'me' mode when reassigned to a human before claim", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      claimState: { state: { id: "s-todo", name: "Todo" }, assignee: { id: "human-1" } },
+    });
+    const source = new LinearSource(fake.requester, {
+      team: "TJ",
+      eligible: { labels: [], assignee: "me" },
+    });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    expect(await source.claim(item)).toBe(false);
+    expect(fake.callFor("IssueUpdate")).toBeUndefined();
+  });
+
+  it("returns false without updating in 'me' mode when unassigned before claim", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      claimState: { state: { id: "s-todo", name: "Todo" }, assignee: null },
+    });
+    const source = new LinearSource(fake.requester, {
+      team: "TJ",
+      eligible: { labels: [], assignee: "me" },
+    });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    expect(await source.claim(item)).toBe(false);
+    expect(fake.callFor("IssueUpdate")).toBeUndefined();
+  });
+
+  it("claims a Todo issue still assigned to the viewer in 'me' mode", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      claimState: { state: { id: "s-todo", name: "Todo" }, assignee: { id: "bot-1" } },
+    });
+    const source = new LinearSource(fake.requester, {
+      team: "TJ",
+      eligible: { labels: [], assignee: "me" },
+    });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    expect(await source.claim(item)).toBe(true);
+    expect(fake.callFor("IssueUpdate")).toBeDefined();
+  });
+
+  it("returns false without updating in explicit-email mode when reassigned away before claim", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      claimState: {
+        state: { id: "s-todo", name: "Todo" },
+        assignee: { id: "human-1", email: "human@acme.com" },
+      },
+    });
+    const source = new LinearSource(fake.requester, {
+      team: "TJ",
+      eligible: { labels: [], assignee: "bot@acme.com" },
+    });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    expect(await source.claim(item)).toBe(false);
+    expect(fake.callFor("IssueUpdate")).toBeUndefined();
+  });
+
+  it("enforces the configured user id in explicit-id mode before claiming", async () => {
+    const matchingFake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      claimState: { state: { id: "s-todo", name: "Todo" }, assignee: { id: "bot-1" } },
+    });
+    const matchingSource = new LinearSource(matchingFake.requester, {
+      team: "TJ",
+      eligible: { labels: [], assignee: "bot-1" },
+    });
+    const matchingItem = (await matchingSource.listEligible())[0] as WorkItem;
+    expect(await matchingSource.claim(matchingItem)).toBe(true);
+    expect(matchingFake.callFor("IssueUpdate")).toBeDefined();
+
+    const reassignedFake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-b", identifier: "TJ-13", title: "t", url: "u" }],
+      claimState: { state: { id: "s-todo", name: "Todo" }, assignee: { id: "human-1" } },
+    });
+    const reassignedSource = new LinearSource(reassignedFake.requester, {
+      team: "TJ",
+      eligible: { labels: [], assignee: "bot-1" },
+    });
+    const reassignedItem = (await reassignedSource.listEligible())[0] as WorkItem;
+    expect(await reassignedSource.claim(reassignedItem)).toBe(false);
+    expect(reassignedFake.callFor("IssueUpdate")).toBeUndefined();
   });
 
   it("claims a Todo issue assigned to the viewer when eligible.assignee is omitted", async () => {

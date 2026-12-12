@@ -183,7 +183,13 @@ function createLinearHarness(scenario: SourceScenario): SourceHarnessInstance {
         issue: {
           id: issue.uuid,
           state: { id: issue.stateId, name: issue.stateName },
-          assignee: issue.assigneeId === null ? null : { id: issue.assigneeId },
+          assignee:
+            issue.assigneeId === null
+              ? null
+              : {
+                  id: issue.assigneeId,
+                  email: issue.assigneeId === LINEAR_BOT_ID ? LINEAR_BOT_EMAIL : null,
+                },
         },
       };
     }

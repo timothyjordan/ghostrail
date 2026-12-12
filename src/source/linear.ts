@@ -369,7 +369,7 @@ query IssueClaimState($id: String!) {
   issue(id: $id) {
     id
     state { id name }
-    assignee { id }
+    assignee { id email }
   }
 }`;
 
@@ -571,19 +571,24 @@ export class LinearSource implements TriageSource {
     exists: boolean;
     stateId: string | undefined;
     assigneeId: string | null;
+    assigneeEmail: string | null;
   }> {
     const data = await this.request(ISSUE_CLAIM_STATE_QUERY, { id });
     const issue = data.issue as
-      | { state?: { id?: unknown; name?: unknown } | null; assignee?: { id?: unknown } | null }
+      | {
+          state?: { id?: unknown; name?: unknown } | null;
+          assignee?: { id?: unknown; email?: unknown } | null;
+        }
       | null
       | undefined;
     if (issue == null) {
-      return { exists: false, stateId: undefined, assigneeId: null };
+      return { exists: false, stateId: undefined, assigneeId: null, assigneeEmail: null };
     }
     return {
       exists: true,
       stateId: typeof issue.state?.id === "string" ? issue.state.id : undefined,
       assigneeId: typeof issue.assignee?.id === "string" ? issue.assignee.id : null,
+      assigneeEmail: typeof issue.assignee?.email === "string" ? issue.assignee.email : null,
     };
   }
 
@@ -602,8 +607,19 @@ export class LinearSource implements TriageSource {
     if (stateId !== undefined && before.stateId === stateId) {
       return false;
     }
-    if (this.opts.eligible.assignee === "unassigned" && before.assigneeId !== null) {
-      return false;
+    const configuredAssignee = this.opts.eligible.assignee;
+    if (configuredAssignee === "unassigned") {
+      if (before.assigneeId !== null) return false;
+    } else if (configuredAssignee === "me") {
+      if (before.assigneeId !== viewerId) return false;
+    } else if (configuredAssignee !== undefined) {
+      if (configuredAssignee.includes("@")) {
+        if (before.assigneeEmail?.toLowerCase() !== configuredAssignee.toLowerCase()) {
+          return false;
+        }
+      } else if (before.assigneeId !== configuredAssignee) {
+        return false;
+      }
     }
 
     await this.request(ISSUE_UPDATE, {
