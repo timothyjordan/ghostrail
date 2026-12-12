@@ -1,3 +1,4 @@
+import { type Key, emitKeypressEvents } from "node:readline";
 import { createInterface } from "node:readline/promises";
 
 /**
@@ -27,6 +28,188 @@ export const askOnTerminal: Asker = async (question, defaultYes) => {
   } finally {
     rl.close();
   }
+};
+
+/** One selectable row in an interactive multiselect checklist. */
+export interface MultiSelectItem<K extends string = string> {
+  id: K;
+  label: string;
+  detail?: string;
+  selected: boolean;
+}
+
+/** Pure state of an interactive multiselect checklist. */
+export interface MultiSelectState<K extends string = string> {
+  items: MultiSelectItem<K>[];
+  cursor: number;
+  status: "active" | "confirmed" | "cancelled";
+}
+
+/** Logical key actions handled by {@link reduceMultiSelect}. */
+export type MultiSelectKey = "up" | "down" | "space" | "toggle_all" | "enter" | "cancel";
+
+/**
+ * Pure state transition for a multiselect checklist. Never mutates `state` or
+ * its items. Once confirmed or cancelled, further keys are ignored.
+ */
+export function reduceMultiSelect<K extends string>(
+  state: MultiSelectState<K>,
+  key: MultiSelectKey,
+): MultiSelectState<K> {
+  if (state.status !== "active") return state;
+
+  if (key === "enter") {
+    return { ...state, items: state.items.map((item) => ({ ...item })), status: "confirmed" };
+  }
+  if (key === "cancel") {
+    return { ...state, items: state.items.map((item) => ({ ...item })), status: "cancelled" };
+  }
+
+  const count = state.items.length;
+  if (count === 0) return state;
+
+  const cursor = ((state.cursor % count) + count) % count;
+
+  if (key === "up") {
+    return {
+      ...state,
+      items: state.items.map((item) => ({ ...item })),
+      cursor: (cursor - 1 + count) % count,
+    };
+  }
+  if (key === "down") {
+    return {
+      ...state,
+      items: state.items.map((item) => ({ ...item })),
+      cursor: (cursor + 1) % count,
+    };
+  }
+  if (key === "space") {
+    return {
+      ...state,
+      cursor,
+      items: state.items.map((item, idx) =>
+        idx === cursor ? { ...item, selected: !item.selected } : { ...item },
+      ),
+    };
+  }
+  // toggle_all: select all if any item is unselected; otherwise unselect all.
+  const selectAll = state.items.some((item) => !item.selected);
+  return {
+    ...state,
+    cursor,
+    items: state.items.map((item) => ({ ...item, selected: selectAll })),
+  };
+}
+
+/** Render a multiselect checklist frame (no trailing newline). Pure. */
+export function renderMultiSelect<K extends string>(
+  title: string,
+  state: MultiSelectState<K>,
+): string {
+  const maxLabel = state.items.reduce((max, item) => Math.max(max, item.label.length), 0);
+  const rows = state.items.map((item, idx) => {
+    const pointer = idx === state.cursor ? ">" : " ";
+    const box = item.selected ? "[x]" : "[ ]";
+    if (item.detail !== undefined && item.detail.length > 0) {
+      return `${pointer} ${box} ${item.label.padEnd(maxLabel)}  ${item.detail}`;
+    }
+    return `${pointer} ${box} ${item.label}`;
+  });
+  return [title, ...rows, "  (up/down move, space toggle, a all, enter confirm, q cancel)"].join(
+    "\n",
+  );
+}
+
+/** Map a Node readline keypress event to a logical {@link MultiSelectKey}. */
+export function mapKeypressToMultiSelectKey(
+  str: string | undefined,
+  key: Key | undefined,
+): MultiSelectKey | undefined {
+  if (key?.ctrl === true && key.name === "c") return "cancel";
+  if (key?.name === "escape" || key?.name === "q" || str === "q") return "cancel";
+  if (key?.name === "return" || key?.name === "enter") return "enter";
+  if (key?.name === "up" || key?.name === "k" || str === "k") return "up";
+  if (key?.name === "down" || key?.name === "j" || str === "j") return "down";
+  if (key?.name === "space" || str === " ") return "space";
+  if (key?.name === "a" || str === "a") return "toggle_all";
+  return undefined;
+}
+
+/**
+ * Interactive multiselect prompt. Returns the confirmed IDs (possibly empty),
+ * or `undefined` if the user cancelled. Injectable so tests never read stdin.
+ */
+export type MultiSelectAsker = <K extends string>(
+  title: string,
+  items: readonly MultiSelectItem<K>[],
+) => Promise<K[] | undefined>;
+
+/**
+ * Render an interactive raw-mode multiselect checklist on stdin/stdout.
+ * Always restores raw mode, listeners, and cursor visibility on exit.
+ */
+export const askMultiSelectOnTerminal: MultiSelectAsker = async <K extends string>(
+  title: string,
+  items: readonly MultiSelectItem<K>[],
+): Promise<K[] | undefined> => {
+  if (items.length === 0) return [];
+  if (!process.stdin.isTTY || typeof process.stdin.setRawMode !== "function") {
+    return items.filter((item) => item.selected).map((item) => item.id);
+  }
+
+  let state: MultiSelectState<K> = {
+    items: items.map((item) => ({ ...item })),
+    cursor: 0,
+    status: "active",
+  };
+
+  emitKeypressEvents(process.stdin);
+  const wasRaw = process.stdin.isRaw;
+  process.stdin.setRawMode(true);
+  process.stdin.resume();
+
+  let renderedLines = 0;
+  const draw = (): void => {
+    const frame = renderMultiSelect(title, state);
+    if (renderedLines > 0) {
+      process.stdout.write(`\x1b[${renderedLines}A\r\x1b[J`);
+    }
+    process.stdout.write(`${frame}\n`);
+    renderedLines = frame.split("\n").length;
+  };
+
+  process.stdout.write("\x1b[?25l");
+  draw();
+
+  return new Promise<K[] | undefined>((resolve) => {
+    const cleanup = (): void => {
+      process.stdin.off("keypress", onKeypress);
+      try {
+        process.stdin.setRawMode(wasRaw ?? false);
+      } catch {
+        // Ignore if stdin closed before cleanup.
+      }
+      process.stdin.pause();
+      process.stdout.write("\x1b[?25h");
+    };
+
+    const onKeypress = (str: string | undefined, key: Key | undefined): void => {
+      const action = mapKeypressToMultiSelectKey(str, key);
+      if (action === undefined) return;
+      state = reduceMultiSelect(state, action);
+      draw();
+      if (state.status === "confirmed") {
+        cleanup();
+        resolve(state.items.filter((item) => item.selected).map((item) => item.id));
+      } else if (state.status === "cancelled") {
+        cleanup();
+        resolve(undefined);
+      }
+    };
+
+    process.stdin.on("keypress", onKeypress);
+  });
 };
 
 /** The optional setup steps `install` can offer. `undefined` means "ask if we can". */
