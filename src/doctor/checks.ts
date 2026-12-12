@@ -338,6 +338,7 @@ export function checkLinearCredential(linearApiKey: string | undefined): DoctorC
 export function checkGithubCredential(
   ghToken: string | undefined,
   githubToken: string | undefined,
+  options?: { required?: boolean },
 ): DoctorCheck {
   const id = "credential:github";
   const label = "credential (github)";
@@ -362,6 +363,15 @@ export function checkGithubCredential(
     };
   }
   if (gh === "unset" && github === "unset") {
+    if (options?.required === true) {
+      return {
+        id,
+        label,
+        status: "fail",
+        detail: "neither GH_TOKEN nor GITHUB_TOKEN is set; required for github-issues source",
+        fix: "ghostrail secrets-setup --write",
+      };
+    }
     return {
       id,
       label,
@@ -459,6 +469,41 @@ export function checkLinearProbe(result: LinearProbeResult): DoctorCheck {
         label,
         status: "fail",
         detail: `LINEAR_API_KEY probe failed: ${result.message}`,
+      };
+  }
+}
+
+export type GitHubProbeResult =
+  | { kind: "skipped" }
+  | { kind: "ok" }
+  | { kind: "unauthorized" }
+  | { kind: "error"; message: string }
+  | { kind: "not-run"; reason: string };
+
+export function checkGithubProbe(result: GitHubProbeResult): DoctorCheck {
+  const id = "probe:github-auth";
+  const label = "probe (github auth)";
+  switch (result.kind) {
+    case "not-run":
+      return { id, label, status: "warn", detail: `not run: ${result.reason}` };
+    case "skipped":
+      return { id, label, status: "warn", detail: "skipped (--quick)" };
+    case "ok":
+      return { id, label, status: "pass", detail: "GitHub Issues API authenticated" };
+    case "unauthorized":
+      return {
+        id,
+        label,
+        status: "fail",
+        detail: "GitHub token was rejected (unauthorized)",
+        fix: "refresh GH_TOKEN (or GITHUB_TOKEN) with repo / Issues read-write access",
+      };
+    case "error":
+      return {
+        id,
+        label,
+        status: "fail",
+        detail: `GitHub Issues probe failed: ${result.message}`,
       };
   }
 }

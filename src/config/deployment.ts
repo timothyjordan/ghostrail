@@ -391,6 +391,12 @@ export function formatEffectiveConfig(effective: EffectiveConfig): string {
   if (c.source.resetState !== undefined) {
     lines.push(fmt("source.reset_state", c.source.resetState));
   }
+  if (c.source.inProgressLabel !== undefined) {
+    lines.push(fmt("source.in_progress_label", c.source.inProgressLabel));
+  }
+  if (c.source.humanAssignee !== undefined) {
+    lines.push(fmt("source.human_assignee", c.source.humanAssignee));
+  }
   lines.push(fmt("source.eligible", c.source.eligible));
 
   lines.push("", "[agent]");

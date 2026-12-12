@@ -49,6 +49,8 @@ Place top-level keys before the first `[table]` header in `ghostrail.toml`. In T
 | `repo` | string | `owner/repo` slug for `github-issues` when issues live in another repo | origin remote slug | no |
 | `in_progress_state` | string | Linear workflow state name set when claiming an item (`kind = "linear"` only; ignored by `github-issues`; shared with triage) | `"In Progress"` | no |
 | `reset_state` | string | Linear workflow state name set when resetting a failed fix-loop item (`kind = "linear"` only; ignored by `github-issues`; triage always resets to `triage.eligible.state`) | `eligible.state`, else `"Todo"` | no |
+| `in_progress_label` | string | GitHub label added on claim and removed on reset, handback, or triage decompose (`kind = "github-issues"` only; ignored by `linear`) | none | no |
+| `human_assignee` | string | GitHub login assigned when handing a blocked or out-of-scope item back to a human (`kind = "github-issues"` only; falls back to `[review].notify_assignee`, prior assignee, or issue author) | none | no |
 
 \* A missing or invalid `kind` records a validation error and falls back to `"linear"` while the rest of the file continues validating.
 

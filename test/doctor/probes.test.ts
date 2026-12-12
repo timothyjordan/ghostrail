@@ -6,6 +6,7 @@ import {
   claudeProbeInvocation,
   interpretClaudeProbe,
   probeClaudeAuth,
+  probeGitHubAuth,
   probeLinearAuth,
 } from "../../src/doctor/probes.js";
 
@@ -384,5 +385,109 @@ describe("probeLinearAuth", () => {
     }) as typeof fetch;
     const result = await probeLinearAuth(OPTIONS, fetchImpl);
     expect(result).toEqual({ kind: "error", message: "network unreachable" });
+  });
+});
+
+describe("probeGitHubAuth", () => {
+  it("queries the configured repo issues endpoint with per_page=1", async () => {
+    const calls: string[][] = [];
+    const result = await probeGitHubAuth(
+      {
+        repoPath: "/repo",
+        repoSlug: "acme/widgets",
+        eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+        env: { GH_TOKEN: "ghp_secret_123" },
+      },
+      async (args) => {
+        calls.push([...args]);
+        return { exitCode: 0, stdout: "[]", stderr: "" };
+      },
+    );
+    expect(result).toEqual({ kind: "ok" });
+    expect(calls).toEqual([
+      [
+        "api",
+        "repos/acme/widgets/issues?state=open&per_page=1&page=1&labels=factory&assignee=none",
+      ],
+    ]);
+  });
+
+  it("resolves viewer login before querying when eligible.assignee is me", async () => {
+    const calls: string[][] = [];
+    const result = await probeGitHubAuth(
+      {
+        repoPath: "/repo",
+        repoSlug: "acme/widgets",
+        eligible: { state: "open", labels: ["factory"], assignee: "me" },
+        env: { GH_TOKEN: "ghp_secret_123" },
+      },
+      async (args) => {
+        calls.push([...args]);
+        if (args[1] === "user") return { exitCode: 0, stdout: "factory-bot\n", stderr: "" };
+        return { exitCode: 0, stdout: "[]", stderr: "" };
+      },
+    );
+    expect(result).toEqual({ kind: "ok" });
+    expect(calls).toEqual([
+      ["api", "user", "--jq", ".login"],
+      [
+        "api",
+        "repos/acme/widgets/issues?state=open&per_page=1&page=1&labels=factory&assignee=factory-bot",
+      ],
+    ]);
+  });
+
+  it("classifies HTTP 401 / Bad credentials as unauthorized", async () => {
+    const result = await probeGitHubAuth(
+      {
+        repoPath: "/repo",
+        repoSlug: "acme/widgets",
+        eligible: { labels: [] },
+        env: { GH_TOKEN: "ghp_expired_token" },
+      },
+      async () => ({
+        exitCode: 1,
+        stdout: "",
+        stderr: "gh: Bad credentials (HTTP 401)",
+      }),
+    );
+    expect(result).toEqual({ kind: "unauthorized" });
+  });
+
+  it("returns redacted error text on non-401 failures", async () => {
+    const result = await probeGitHubAuth(
+      {
+        repoPath: "/repo",
+        repoSlug: "acme/widgets",
+        eligible: { labels: [] },
+        env: { GH_TOKEN: "ghp_super_secret_token" },
+      },
+      async () => ({
+        exitCode: 1,
+        stdout: "",
+        stderr: "gh: Not Found (HTTP 404) using ghp_super_secret_token",
+      }),
+    );
+    expect(result.kind).toBe("error");
+    if (result.kind === "error") {
+      expect(result.message).toContain("HTTP 404");
+      expect(result.message).not.toContain("ghp_super_secret_token");
+    }
+  });
+
+  it("returns an error when viewer login cannot be resolved for assignee = me", async () => {
+    const result = await probeGitHubAuth(
+      {
+        repoPath: "/repo",
+        repoSlug: "acme/widgets",
+        eligible: { labels: [], assignee: "me" },
+        env: { GH_TOKEN: "ghp_valid" },
+      },
+      async () => ({ exitCode: 0, stdout: "   \n", stderr: "" }),
+    );
+    expect(result).toEqual({
+      kind: "error",
+      message: "could not resolve authenticated GitHub viewer login",
+    });
   });
 });

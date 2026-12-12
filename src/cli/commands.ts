@@ -922,13 +922,14 @@ export async function cmdTriage(
     return 1;
   }
 
-  const linearApiKey = env.LINEAR_API_KEY;
-  if (linearApiKey === undefined || linearApiKey.length === 0) {
+  const linearApiKey = env.LINEAR_API_KEY ?? "";
+  if (config.source.kind === "linear" && linearApiKey.length === 0) {
     streams.err("LINEAR_API_KEY is not set\n");
     return 1;
   }
 
   const claudeProfileDir = await resolveClaudeProfile(env);
+  const repoSlug = await resolveRepoSlug(config, flags.repo);
   const triageState = await prepareState(flags.repo, config, env, streams);
   const triageWork = await resolveWorkRepo({
     repoPath: flags.repo,
@@ -947,6 +948,7 @@ export async function cmdTriage(
     globalStore,
     ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
     ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
+    ...(repoSlug === undefined ? {} : { repoSlug }),
     logger: makeLogger(streams, secrets),
     secrets,
   });

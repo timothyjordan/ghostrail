@@ -29,7 +29,8 @@ const DESCRIPTIONS: Record<CredentialKey, string> = {
   GH_TOKEN:
     "GitHub token with repo + pull-request write. Used to push factory branches and open PRs.",
   GITHUB_TOKEN: "Alternative name for the GitHub token, read when GH_TOKEN is unset.",
-  LINEAR_API_KEY: "Linear personal API key (Settings > Security & Access). Required for every run.",
+  LINEAR_API_KEY:
+    "Linear personal API key (Settings > Security & Access). Required when [source].kind is linear.",
 };
 
 /** Every credential ghostrail reads, in forwarding order. */

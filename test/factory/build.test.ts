@@ -178,6 +178,81 @@ describe("buildSource", () => {
     expect(source).toBeInstanceOf(GitHubIssuesSource);
   });
 
+  it("forwards inProgressLabel and humanAssignee (with review.notifyAssignee fallback) to GitHubIssuesSource", async () => {
+    const calls: string[][] = [];
+    const ghRunner = async (args: readonly string[]) => {
+      calls.push([...args]);
+      if (args[0] === "api" && args[1] === "user") {
+        return { exitCode: 0, stdout: "factory-bot\n", stderr: "" };
+      }
+      if (args[0] === "issue" && args[1] === "view") {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({ author: { login: "author" }, assignees: [], labels: [] }),
+          stderr: "",
+        };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const explicitSource = buildSource(
+      makeConfig({
+        source: {
+          kind: "github-issues",
+          team: "",
+          repo: "owner/repo",
+          inProgressLabel: "in-progress",
+          humanAssignee: "lead-dev",
+          eligible: { labels: ["factory"] },
+        },
+        review: {
+          waitForCi: true,
+          reviewers: [],
+          maxFixAttempts: 2,
+          openAsDraftUntilGreen: false,
+          settleWindowMs: 0,
+          notifyAssignee: "fallback-dev",
+        },
+      }),
+      { ...ctx, ghRunner },
+    );
+    expect(await explicitSource.claim({ id: "GH-7", title: "Fix" })).toBe(true);
+    await explicitSource.reassignToHuman({ id: "GH-7", title: "Fix" });
+
+    const editCalls = calls.filter((c) => c[0] === "issue" && c[1] === "edit");
+    expect(editCalls[0]).toContain("--add-label");
+    expect(editCalls[0]).toContain("in-progress");
+    expect(editCalls[1]).toContain("--add-assignee");
+    expect(editCalls[1]).toContain("lead-dev");
+    expect(editCalls[1]).toContain("--remove-label");
+    expect(editCalls[1]).toContain("in-progress");
+
+    calls.length = 0;
+    const fallbackSource = buildSource(
+      makeConfig({
+        source: {
+          kind: "github-issues",
+          team: "",
+          repo: "owner/repo",
+          eligible: { labels: ["factory"] },
+        },
+        review: {
+          waitForCi: true,
+          reviewers: [],
+          maxFixAttempts: 2,
+          openAsDraftUntilGreen: false,
+          settleWindowMs: 0,
+          notifyAssignee: "fallback-dev",
+        },
+      }),
+      { ...ctx, ghRunner },
+    );
+    await fallbackSource.reassignToHuman({ id: "GH-8", title: "Blocked" });
+    const fallbackEdit = calls.find((c) => c[0] === "issue" && c[1] === "edit");
+    expect(fallbackEdit).toContain("--add-assignee");
+    expect(fallbackEdit).toContain("fallback-dev");
+  });
+
   it("throws for an unsupported source kind", () => {
     expect(() =>
       buildSource(
@@ -249,6 +324,87 @@ describe("buildTriageDeps", () => {
     expect(updates).toHaveLength(2);
     expect(updates[0]?.variables.input).toEqual({ stateId: "s-triaging", assigneeId: "bot-1" });
     expect(updates[1]?.variables.input).toEqual({ stateId: "s-backlog", assigneeId: null });
+  });
+
+  it("builds a GitHubIssuesSource triage source for kind = github-issues and wires decompose labels", async () => {
+    const calls: string[][] = [];
+    const ghRunner = async (args: readonly string[]) => {
+      calls.push([...args]);
+      if (args[0] === "api" && args[1] === "user") {
+        return { exitCode: 0, stdout: "factory-bot\n", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const deps = buildTriageDeps(
+      makeConfig({
+        source: {
+          kind: "github-issues",
+          team: "",
+          repo: "owner/repo",
+          inProgressLabel: "in-progress",
+          eligible: { state: "open", labels: ["factory"] },
+        },
+        triage: {
+          prompt: "prompts/triage.md",
+          eligible: { state: "open", labels: ["triage"], assignee: "unassigned" },
+        },
+        review: {
+          waitForCi: true,
+          reviewers: [],
+          maxFixAttempts: 2,
+          openAsDraftUntilGreen: false,
+          settleWindowMs: 0,
+          notifyAssignee: "maintainer",
+        },
+      }),
+      { ...ctx, ghRunner },
+    );
+
+    expect(deps.source).toBeInstanceOf(GitHubIssuesSource);
+    await deps.source.markDecomposed({ id: "GH-10", title: "Parent" });
+    const edit = calls.find((c) => c[0] === "issue" && c[1] === "edit");
+    expect(edit).toContain("--remove-label");
+    expect(edit).toContain("triage");
+    expect(edit).toContain("in-progress");
+    expect(edit).toContain("--repo");
+    expect(edit).toContain("owner/repo");
+
+    // When triage queue is assigned to "me", markDecomposed unassigns without stripping labels.
+    calls.length = 0;
+    const assignedDeps = buildTriageDeps(
+      makeConfig({
+        source: {
+          kind: "github-issues",
+          team: "",
+          repo: "owner/repo",
+          eligible: { state: "open", labels: ["factory"] },
+        },
+        triage: {
+          prompt: "prompts/triage.md",
+          eligible: { state: "open", labels: ["triage"], assignee: "me" },
+        },
+      }),
+      { ...ctx, ghRunner },
+    );
+    await assignedDeps.source.markDecomposed({ id: "GH-11", title: "Parent 2" });
+    const assignedEdit = calls.find((c) => c[0] === "issue" && c[1] === "edit");
+    expect(assignedEdit).not.toContain("--remove-label");
+  });
+
+  it("throws for an unsupported triage source kind", () => {
+    expect(() =>
+      buildTriageDeps(
+        makeConfig({
+          source: { kind: "beads", team: "", eligible: { labels: [] } },
+          triage: {
+            prompt: "prompts/triage.md",
+            eligible: { labels: ["triage"] },
+          },
+        }),
+        ctx,
+      ),
+    ).toThrow(/beads/);
   });
 });
 

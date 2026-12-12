@@ -17,6 +17,7 @@ import type { RunRow } from "../store/events.js";
 import {
   type AgentProbeOutcome,
   type ClaudeProbeResult,
+  type GitHubProbeResult,
   type LinearProbeResult,
   type PromptField,
   checkAgentAuthCredential,
@@ -30,6 +31,7 @@ import {
   checkConfig,
   checkGate,
   checkGithubCredential,
+  checkGithubProbe,
   checkHistory,
   checkIsolationAdvisory,
   checkLinearCredential,
@@ -48,6 +50,7 @@ import {
   probeAgentsMd,
   probeCiWorkflows,
   probeClaudeAuth,
+  probeGitHubAuth,
   probeLinearAuth,
   probePrCommentAuthors,
   probePrReviewers,
@@ -92,6 +95,7 @@ export interface DoctorDeps {
   isImagePresent?: typeof isImagePresent;
   probeAgentAuth?: typeof probeAgentAuth;
   probeClaudeAuth?: typeof probeClaudeAuth;
+  probeGitHubAuth?: typeof probeGitHubAuth;
   probeLinearAuth?: typeof probeLinearAuth;
   probePrCommentAuthors?: typeof probePrCommentAuthors;
   probeVcs?: typeof probeVcs;
@@ -125,6 +129,7 @@ export async function runDoctor(
   const imagePresentFn = deps.isImagePresent ?? isImagePresent;
   const agentProbeFn = deps.probeAgentAuth ?? probeAgentAuth;
   const claudeProbeFn = deps.probeClaudeAuth ?? probeClaudeAuth;
+  const githubProbeFn = deps.probeGitHubAuth ?? probeGitHubAuth;
   const linearProbeFn = deps.probeLinearAuth ?? probeLinearAuth;
   const prAuthorsFn = deps.probePrCommentAuthors ?? probePrCommentAuthors;
   const vcsProbeFn = deps.probeVcs ?? probeVcs;
@@ -246,6 +251,7 @@ export async function runDoctor(
     );
   }
 
+  const isGitHubIssues = options.config.ok && options.config.value.source.kind === "github-issues";
   const anthropicApiKey = options.env.ANTHROPIC_API_KEY;
   const oauthToken = options.env.CLAUDE_CODE_OAUTH_TOKEN;
   if (activeConnector === undefined || activeConnector.kind === "claude-code") {
@@ -253,8 +259,16 @@ export async function runDoctor(
   } else {
     checks.push(checkAgentAuthCredential(activeConnector, options.env));
   }
-  checks.push(checkLinearCredential(options.env.LINEAR_API_KEY));
-  checks.push(checkGithubCredential(options.env.GH_TOKEN, options.env.GITHUB_TOKEN));
+  if (!isGitHubIssues) {
+    checks.push(checkLinearCredential(options.env.LINEAR_API_KEY));
+  }
+  checks.push(
+    checkGithubCredential(
+      options.env.GH_TOKEN,
+      options.env.GITHUB_TOKEN,
+      isGitHubIssues ? { required: true } : undefined,
+    ),
+  );
 
   if (activeConnector === undefined || activeConnector.kind === "claude-code") {
     const claudeAuthUsable =
@@ -292,30 +306,55 @@ export async function runDoctor(
     checks.push(checkAgentProbe(activeConnector, agentProbeOutcome, backendKind));
   }
 
-  const linearKeyUsable = classifyCredential(options.env.LINEAR_API_KEY) === "set";
-  let linearProbeResult: LinearProbeResult;
-  if (!linearKeyUsable) {
-    linearProbeResult = { kind: "not-run", reason: "LINEAR_API_KEY is not usable" };
-  } else if (!options.config.ok) {
-    // The real query needs the configured team/project/filter (TJ-1662), which
-    // only exist once ghostrail.toml has parsed.
-    linearProbeResult = {
-      kind: "not-run",
-      reason: "ghostrail.toml failed to parse; no team/project/filter to query",
-    };
-  } else if (options.quick) {
-    linearProbeResult = { kind: "skipped" };
+  if (isGitHubIssues && options.config.ok) {
+    const githubTokenUsable =
+      classifyCredential(options.env.GH_TOKEN) === "set" ||
+      classifyCredential(options.env.GITHUB_TOKEN) === "set";
+    let githubProbeResult: GitHubProbeResult;
+    if (!githubTokenUsable) {
+      githubProbeResult = {
+        kind: "not-run",
+        reason: "neither GH_TOKEN nor GITHUB_TOKEN is usable",
+      };
+    } else if (options.quick) {
+      githubProbeResult = { kind: "skipped" };
+    } else {
+      const source = options.config.value.source;
+      const repoSlug = source.repo ?? options.repoSlug;
+      githubProbeResult = await githubProbeFn({
+        repoPath: options.repoPath,
+        ...(repoSlug === undefined ? {} : { repoSlug }),
+        eligible: source.eligible,
+        env: options.env,
+      });
+    }
+    checks.push(checkGithubProbe(githubProbeResult));
   } else {
-    const source = options.config.value.source;
-    linearProbeResult = await linearProbeFn({
-      // Safe: linearKeyUsable is only true when the key is set to a non-empty value.
-      apiKey: options.env.LINEAR_API_KEY as string,
-      team: source.team,
-      ...(source.project === undefined ? {} : { project: source.project }),
-      eligible: source.eligible,
-    });
+    const linearKeyUsable = classifyCredential(options.env.LINEAR_API_KEY) === "set";
+    let linearProbeResult: LinearProbeResult;
+    if (!linearKeyUsable) {
+      linearProbeResult = { kind: "not-run", reason: "LINEAR_API_KEY is not usable" };
+    } else if (!options.config.ok) {
+      // The real query needs the configured team/project/filter (TJ-1662), which
+      // only exist once ghostrail.toml has parsed.
+      linearProbeResult = {
+        kind: "not-run",
+        reason: "ghostrail.toml failed to parse; no team/project/filter to query",
+      };
+    } else if (options.quick) {
+      linearProbeResult = { kind: "skipped" };
+    } else {
+      const source = options.config.value.source;
+      linearProbeResult = await linearProbeFn({
+        // Safe: linearKeyUsable is only true when the key is set to a non-empty value.
+        apiKey: options.env.LINEAR_API_KEY as string,
+        team: source.team,
+        ...(source.project === undefined ? {} : { project: source.project }),
+        eligible: source.eligible,
+      });
+    }
+    checks.push(checkLinearProbe(linearProbeResult));
   }
-  checks.push(checkLinearProbe(linearProbeResult));
 
   const openPr = options.config.ok ? options.config.value.output.openPr : true;
   const baseBranch = options.config.ok ? options.config.value.factory.baseBranch : "main";

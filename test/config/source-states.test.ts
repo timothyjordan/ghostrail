@@ -89,3 +89,63 @@ describe("[source] in_progress_state and reset_state", () => {
     expect(formatted).not.toContain("source.reset_state");
   });
 });
+
+describe("[source] in_progress_label and human_assignee", () => {
+  it("leaves inProgressLabel and humanAssignee undefined when omitted", () => {
+    const result = parseConfig(buildToml());
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.source.inProgressLabel).toBeUndefined();
+    expect(result.value.source.humanAssignee).toBeUndefined();
+  });
+
+  it("parses in_progress_label and human_assignee into camelCase fields", () => {
+    const result = parseConfig(
+      buildToml(['in_progress_label = "in-progress"', 'human_assignee = "octocat"']),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.source.inProgressLabel).toBe("in-progress");
+    expect(result.value.source.humanAssignee).toBe("octocat");
+  });
+
+  it("rejects empty strings and non-strings for in_progress_label and human_assignee", () => {
+    const empty = parseConfig(buildToml(['in_progress_label = ""', 'human_assignee = ""']));
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) {
+      expect(empty.errors.some((e) => e.path === "source.in_progress_label")).toBe(true);
+      expect(empty.errors.some((e) => e.path === "source.human_assignee")).toBe(true);
+    }
+
+    const wrongTypes = parseConfig(buildToml(["in_progress_label = 123", "human_assignee = true"]));
+    expect(wrongTypes.ok).toBe(false);
+    if (!wrongTypes.ok) {
+      expect(wrongTypes.errors.some((e) => e.path === "source.in_progress_label")).toBe(true);
+      expect(wrongTypes.errors.some((e) => e.path === "source.human_assignee")).toBe(true);
+    }
+  });
+
+  it("emits source.in_progress_label and source.human_assignee in formatEffectiveConfig when set", () => {
+    const resolved = resolveEffectiveConfig({
+      repoToml: buildToml(['in_progress_label = "in-progress"', 'human_assignee = "octocat"']),
+      repoPath: "/repo/ghostrail.toml",
+    });
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    const formatted = formatEffectiveConfig(resolved.value);
+    expect(formatted).toContain('source.in_progress_label = "in-progress"  # repo');
+    expect(formatted).toContain('source.human_assignee = "octocat"  # repo');
+  });
+
+  it("omits source.in_progress_label and source.human_assignee from formatEffectiveConfig when unset", () => {
+    const resolved = resolveEffectiveConfig({
+      repoToml: buildToml(),
+      repoPath: "/repo/ghostrail.toml",
+    });
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    const formatted = formatEffectiveConfig(resolved.value);
+    expect(formatted).not.toContain("source.in_progress_label");
+    expect(formatted).not.toContain("source.human_assignee");
+  });
+});

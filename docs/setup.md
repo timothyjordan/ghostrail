@@ -69,21 +69,11 @@ assignee all AND together). Two ways to mark work for the factory:
 
 ### Epics and dependencies
 
-An issue does not have to carry the label itself: if its *parent* issue does
-(an epic tagged for the factory), each of the epic's sub-issues becomes
-eligible on its own, in the order their `blocks` relations allow (matching the
-sub-issues and dependency links `ghostrail triage` creates when it splits a
-large issue). The epic itself is never run directly once it has children.
+Both Linear and GitHub Issues support epics and dependency ordering (using native sub-issues and `blocks` / `blocked_by` links). An issue does not have to carry the label itself: if its *parent* issue does (an epic tagged for the factory), each of the epic's sub-issues becomes eligible on its own, in the order their blocking relations allow (matching the sub-issues and dependency links `ghostrail triage` creates when it splits a large issue). The epic itself is never run directly once it has children.
 
-A sub-issue blocked by another sub-issue of the same epic just waits for its
-turn. A sub-issue blocked by something outside the factory's scope (not
-tagged, and not under a tagged epic) is not run blind: the factory claims it,
-comments naming the blocker, and reassigns it to a human, the same way a
-`blocked` agent outcome is routed.
+A sub-issue blocked by another sub-issue of the same epic just waits for its turn. A sub-issue blocked by something outside the factory's scope (not tagged, and not under a tagged epic) is not run blind: the factory claims it, comments naming the blocker, and reassigns it to a human, the same way a `blocked` agent outcome is routed.
 
-On a blocked outcome the factory hands the issue back to whoever held it just
-before the bot (from Linear's issue history) and leaves it there; it does not
-re-queue it.
+On a blocked outcome, Linear hands the issue back to whoever held it just before the bot (from issue history), while GitHub Issues hands it to `source.human_assignee` (or `review.notify_assignee`), a prior human assignee, or the issue author, and leaves it there rather than re-queuing it.
 
 ## Running fully ephemeral (no local checkout)
 

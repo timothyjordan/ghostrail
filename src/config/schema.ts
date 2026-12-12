@@ -63,6 +63,10 @@ export interface SourceConfig {
   inProgressState?: string;
   /** Optional tracker state to move an item into on reset (Linear default: eligible.state, else "Todo"). */
   resetState?: string;
+  /** Optional GitHub label added on claim and removed on reset/handback/decompose (`github-issues` only). */
+  inProgressLabel?: string;
+  /** Optional GitHub login assigned when handing a blocked item back to a human (`github-issues` only). */
+  humanAssignee?: string;
   eligible: EligibleFilter;
 }
 
