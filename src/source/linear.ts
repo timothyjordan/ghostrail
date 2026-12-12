@@ -210,7 +210,8 @@ export function assigneeClause(
 /**
  * Build the Linear `IssueFilter` for an eligibility spec. Every provided
  * constraint is combined (implicit AND): team key, project name, state name,
- * assignee, and each label (via `and`). Only the provided fields are included.
+ * assignee, required labels, and excluded labels (via `and`). Only the
+ * provided fields are included.
  */
 export function buildIssueFilter(
   eligible: EligibleFilter,
@@ -222,8 +223,15 @@ export function buildIssueFilter(
   if (eligible.state !== undefined) filter.state = { name: { eq: eligible.state } };
   const assignee = assigneeClause(eligible.assignee, scope.viewerId);
   if (assignee !== undefined) filter.assignee = assignee;
-  if (eligible.labels.length > 0) {
-    filter.and = eligible.labels.map((name) => ({ labels: { some: { name: { eq: name } } } }));
+  const andClauses: Record<string, unknown>[] = [];
+  for (const name of eligible.labels) {
+    andClauses.push({ labels: { some: { name: { eq: name } } } });
+  }
+  for (const name of eligible.excludeLabels ?? []) {
+    andClauses.push({ labels: { every: { name: { neqIgnoreCase: name } } } });
+  }
+  if (andClauses.length > 0) {
+    filter.and = andClauses;
   }
   return filter;
 }

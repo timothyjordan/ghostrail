@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseConfig } from "../../src/config/index.js";
 import { GitHubIssuesSource } from "../../src/source/github.js";
-import { LinearSource } from "../../src/source/linear.js";
+import { LinearSource, buildIssueFilter } from "../../src/source/linear.js";
 
 const BASE = `
 [factory]
@@ -50,6 +50,37 @@ exclude_labels = 42
 });
 
 describe("LinearSource exclude_labels filtering", () => {
+  it("pushes exclude_labels into buildIssueFilter via labels.every.name.neqIgnoreCase and omits and when unset", () => {
+    const withoutExclude = buildIssueFilter({ state: "Todo", labels: [] }, { teamKey: "TJ" });
+    expect(withoutExclude).toEqual({
+      team: { key: { eq: "TJ" } },
+      state: { name: { eq: "Todo" } },
+    });
+    expect("and" in withoutExclude).toBe(false);
+
+    const withExcludeOnly = buildIssueFilter(
+      { state: "Todo", labels: [], excludeLabels: ["needs-design", "tripwire"] },
+      { teamKey: "TJ" },
+    );
+    expect(withExcludeOnly).toEqual({
+      team: { key: { eq: "TJ" } },
+      state: { name: { eq: "Todo" } },
+      and: [
+        { labels: { every: { name: { neqIgnoreCase: "needs-design" } } } },
+        { labels: { every: { name: { neqIgnoreCase: "tripwire" } } } },
+      ],
+    });
+
+    const withBoth = buildIssueFilter(
+      { state: "Todo", labels: ["content"], excludeLabels: ["alert"] },
+      { teamKey: "TJ" },
+    );
+    expect(withBoth.and).toEqual([
+      { labels: { some: { name: { eq: "content" } } } },
+      { labels: { every: { name: { neqIgnoreCase: "alert" } } } },
+    ]);
+  });
+
   it("filters out root and child issues carrying any excluded label (case-insensitive) while keeping unlabeled issues", async () => {
     const requester = async () => ({
       issues: {
