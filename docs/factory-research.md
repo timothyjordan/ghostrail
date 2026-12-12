@@ -25,7 +25,7 @@ Ghostrail natively supports recurring issues via `#weekly` in an issue's title o
 
 1. Create a tracker issue (Linear or GitHub Issues) that matches your factory's `[source].eligible` filter, with `#weekly` in the title or description (for example: `Weekly software factory research refresh #weekly`).
 2. Wire the prompt in one of two ways: set `[agent].prompt = "prompts/weekly-research.md"` in a dedicated factory config so Ghostrail renders the `{{id}}`, `{{title}}`, `{{url}}`, and `{{description}}` placeholders automatically, or if your repo's default `[agent].prompt` is `prompts/resolve-issue.md`, reference `prompts/weekly-research.md` in the issue description and instruct the agent to follow its research workflow, prepend a dated entry to `docs/factory-research.md`, and emit `.ghostrail/result.json` with `"type": "docs"`.
-3. Run `ghostrail watch` or `ghostrail run` on your normal schedule. On each `done` outcome (including quiet weeks that record a brief verification entry), Ghostrail opens a pull request on a cycle-tagged branch (`YYYYMMDD-HHMM`), comments when the issue is next eligible (7 days later), and returns the issue to the queue automatically.
+3. Run `ghostrail watch` or `ghostrail run` on your normal schedule. On each `done` outcome (including quiet weeks that record a brief verification entry), Ghostrail opens a pull request on a cycle-tagged branch (`YYYYMMDD-HHMM`), comments when the issue is next eligible (7 days later), and returns the issue to the queue automatically. Merge or close the previous week's research pull request before the next `#weekly` cycle runs so consecutive runs do not open duplicate PRs or collide on the top of `docs/factory-research.md`.
 
 ### Option B: Antigravity `/schedule` trigger
 

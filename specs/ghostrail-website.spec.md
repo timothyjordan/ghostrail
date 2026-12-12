@@ -26,6 +26,7 @@ Ship the public `ghostrail.dev` website and visual brand identity as a static As
   - `/docs/ticks` (from `docs/ticks.md`)
   - `/docs/cutover` (from `docs/cutover.md`)
   - `/docs/cutover-echotime` (from `docs/cutover-echotime.md`)
+  - `/docs/factory-research` (from `docs/factory-research.md`)
 - Consistent docs sidebar navigation, on-page table of contents, canonical URLs, `last_updated` metadata, and direct link to raw `.md` source for every doc page.
 
 ### 4. Legal & Agent-Readable Endpoints (Unblocks `TJ-1483`)
@@ -33,7 +34,7 @@ Ship the public `ghostrail.dev` website and visual brand identity as a static As
 - Agent-readable static endpoints in the built output (`website/dist/`):
   - `/llms.txt` (sourced directly from `docs/llms.txt`)
   - `/sitemap.md` (auto-generated markdown index of all pages and `.md` endpoints)
-  - `/index.md`, `/setup.md`, `/config.md`, `/ticks.md`, `/backends.md`, `/board.md`, `/privacy.md` (raw markdown served directly alongside HTML)
+  - `/index.md`, `/setup.md`, `/config.md`, `/ticks.md`, `/backends.md`, `/board.md`, `/factory-research.md`, `/privacy.md` (raw markdown served directly alongside HTML)
   - `<link rel="canonical">`, `<meta name="last-updated">`, and `<link rel="alternate" type="text/markdown">` on every content page (the 404 page is `noindex` and omits canonical and markdown alternate links).
 
 ### 5. Cloudflare Workers Static Assets Readiness

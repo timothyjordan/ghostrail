@@ -21,7 +21,7 @@ Keep your coding agent but put it on rails. One config file turns any repo into 
 
 The `ghostrail.dev` website provides:
 1. A public landing page leading with the 5-minute quickstart (`npx ghostrail install`), the three core flows (`run`, `respond`, `board` / `watch`), architecture and isolation backend depth, and the local setup guide.
-2. Rendered documentation straight from `docs/` (`index.md`, `setup.md`, `config.md`, `ticks.md`, `backends.md`, `board.md`, `privacy.md`).
+2. Rendered documentation straight from `docs/` (`index.md`, `setup.md`, `config.md`, `ticks.md`, `backends.md`, `board.md`, `factory-research.md`, `privacy.md`).
 3. Public `/privacy` and `/terms` pages (unblocking `TJ-1483`, the Linear agent app listing).
 4. First-class agent readability (`llms.txt`, `.md` endpoints, `sitemap.md`, canonical and `last_updated` metadata).
 
@@ -57,7 +57,7 @@ A single CLI and one config file (`ghostrail.toml`) over three clean adapter sea
 ## Evidence on Hand
 
 - `README.md` and `SPEC.md` (architecture, config reference, quickstart commands)
-- `docs/index.md`, `docs/setup.md`, `docs/config.md`, `docs/ticks.md`, `docs/backends.md`, `docs/board.md`, `docs/privacy.md`, `docs/llms.txt`
+- `docs/index.md`, `docs/setup.md`, `docs/config.md`, `docs/ticks.md`, `docs/backends.md`, `docs/board.md`, `docs/factory-research.md`, `docs/privacy.md`, `docs/llms.txt`
 - `ghostrail.example.toml` and `ghostrail.toml` (real dogfooded factory config)
 - `package.json` (Apache-2.0 license, Node >= 22)
 - **Absences (must not fabricate):** No customer testimonials, no third-party logos, no benchmark numbers, no pricing tiers.
