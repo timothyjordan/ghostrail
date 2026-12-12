@@ -77,4 +77,18 @@ describe("systemd unit file permissions", () => {
     expect(result.outcome).toBe("written");
     expect((await stat(result.file)).mode & 0o777).toBe(0o600);
   });
+
+  it("readUnit returns file path and content for installed units, and undefined when absent", async () => {
+    const env = { XDG_CONFIG_HOME: xdgRoot };
+    const mgr = systemdManager(env);
+
+    expect(await mgr.readUnit?.("ghostrail-missing.service")).toBeUndefined();
+
+    const body = "[Unit]\nDescription=Ghostrail Dashboard\n";
+    await mgr.installRaw("ghostrail-dashboard.service", body);
+    const read = await mgr.readUnit?.("ghostrail-dashboard.service");
+    expect(read?.file).toBe(join(systemdUnitDir(env), "ghostrail-dashboard.service"));
+    expect(read?.content).toContain("Description=Ghostrail Dashboard");
+    expect(read?.content).toContain("# ghostrail:generated ");
+  });
 });
