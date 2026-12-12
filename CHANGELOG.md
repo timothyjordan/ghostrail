@@ -4,6 +4,57 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.26.0] - 2026-12-12
+
+### Added
+
+- **Unified `ghostrail dashboard` CLI and Lantern Signal Station theme.** Styled
+  the local board, cross-ghostrail dashboard, and review pages with the
+  `ghostrail.dev` Lantern Signal Station palette and bundled offline fonts
+  (`assets/fonts/`), unified CLI docs and help under `ghostrail dashboard`
+  while keeping `ghostrail board` as a compatibility alias (TJ-2301, #182).
+- **Configurable Linear workflow states and triage retry backoff.** Wired
+  optional `[source]` `reset_state` and `in_progress_state` keys through config
+  loading, `buildSource`, and `buildTriageDeps`, validated explicit Linear state
+  names on bootstrap, and applied failure backoff to triage runs so failing
+  items do not retry indefinitely (TJ-1484, #177).
+- **Shared source-adapter conformance suite.** Added a shared conformance test
+  suite covering `LinearSource` and `GitHubIssuesSource`, and hardened Linear
+  claim verification and out-of-scope dependency handback (TJ-1396, #180).
+- **Factory image refresh and toolchain version reporting.** Updated
+  `ghostrail image build` (with new alias `ghostrail image update`) and
+  `scripts/build-factory-image.sh` to pass `--pull --no-cache` by default so
+  rebuilds pick up newer `node:22-slim`, `gh`, and `@anthropic-ai/claude-code`
+  versions, added `--cached` opt-in for Dockerfile iteration, and printed
+  installed toolchain versions after builds (TJ-1702, #178).
+- **Open-source community files, website refresh, and research cadence.** Added
+  `CODE_OF_CONDUCT.md`, GitHub issue/PR templates, `.agents/THIRD-PARTY-NOTICES.md`
+  (removing CC-BY-SA vendored skills), refreshed the `ghostrail.dev` landing
+  page with accessible hero quickstart tabs and the `ghostrail.dev` custom
+  domain route in `website/wrangler.jsonc`, and added the weekly software
+  factory research cadence doc and prompt (TJ-2118, #171, #172, #174, #175,
+  #181).
+
+### Security
+
+- **Hardened board and dashboard auth for mutating routes.** Refused all
+  mutating `POST` routes with `403` when serving off loopback with `--no-token`
+  while keeping read views available, auto-generated and persisted a `0600`
+  dashboard service token during `ghostrail start`, and aligned
+  `GHOSTRAIL_BOARD_TOKEN` resolution precedence across `start`, `status`,
+  `dashboard`, and `board` (TJ-1554, #179).
+
+### Fixed
+
+- **Custom prompt paths in `init` and `init --diff`.** Mapped prompt targets
+  through configured paths in `ghostrail.toml` (including optional and greenroom
+  configs), fixed false missing-prompt reports in `init --diff`, and warned when
+  plain `init` writes a prompt unreferenced by an existing config (TJ-1634,
+  TJ-1635, TJ-1636, #176).
+- **Board median run duration accuracy.** Excluded in-flight runs and unsettled
+  continued `respond` passes from `medianDurationMs`, and emitted trailing
+  outcome events on every `runGreenGateForPr` path (TJ-1569, #173).
+
 ## [0.25.0] - 2026-12-11
 
 ### Added
