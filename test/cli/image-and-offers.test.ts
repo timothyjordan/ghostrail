@@ -377,8 +377,9 @@ describe("runInstallOffers", () => {
     expect(await exists(home)).toBe(false);
   });
 
-  it("asks both offers on a TTY, image defaulting to no and secrets defaulting to yes", async () => {
+  it("asks only the secrets offer on a TTY (defaulting to yes) and never prompts for the container image", async () => {
     const c = capture();
+    const runDocker = dockerSpy(0);
     const ask = askSpy(false);
 
     await runInstallOffers(
@@ -386,29 +387,25 @@ describe("runInstallOffers", () => {
       c.streams,
       { GHOSTRAIL_HOME: home },
       {
-        runDocker: dockerSpy(0),
+        runDocker,
         ask,
         launchEditor: editorSpy(),
         isTty: true,
       },
     );
 
-    expect(ask).toHaveBeenCalledTimes(2);
+    expect(ask).toHaveBeenCalledTimes(1);
     const calls = ask.mock.calls.map(([question, defaultYes]) => ({ question, defaultYes }));
 
-    const imageCall = calls.find((call) => /image/i.test(call.question));
+    const imageCall = calls.find((call) => /image|container/i.test(call.question));
     const secretsCall = calls.find((call) => /secret/i.test(call.question));
-    expect(imageCall).toBeDefined();
+    expect(imageCall).toBeUndefined();
     expect(secretsCall).toBeDefined();
-    expect(imageCall?.defaultYes).toBe(false);
     expect(secretsCall?.defaultYes).toBe(true);
-
-    // Independently of the wording: exactly one offer defaults yes.
-    expect(calls.filter((call) => call.defaultYes === true)).toHaveLength(1);
-    expect(calls.filter((call) => call.defaultYes === false)).toHaveLength(1);
+    expect(runDocker).not.toHaveBeenCalled();
   });
 
-  it("does nothing when the user declines both offers", async () => {
+  it("does nothing when the user declines the secrets offer", async () => {
     const c = capture();
     const runDocker = dockerSpy(0);
 
@@ -428,7 +425,7 @@ describe("runInstallOffers", () => {
     expect(await exists(secretsPath)).toBe(false);
   });
 
-  it("builds the image when the user accepts the image offer", async () => {
+  it("does not build the container image even when the user accepts prompts on a TTY", async () => {
     const c = capture();
     const runDocker = dockerSpy(0);
 
@@ -444,9 +441,8 @@ describe("runInstallOffers", () => {
       },
     );
 
-    expect(runDocker).toHaveBeenCalledTimes(1);
-    const [args] = at(runDocker.mock.calls, 0);
-    expect([...args]).toContain("build");
+    expect(runDocker).not.toHaveBeenCalled();
+    expect(await exists(secretsPath)).toBe(true);
   });
 
   it("builds without asking when --image is explicit, even on a TTY", async () => {
@@ -473,13 +469,34 @@ describe("runInstallOffers", () => {
     expect(await exists(secretsPath)).toBe(false);
   });
 
+  it("skips building when both --image and --no-image are passed", async () => {
+    const c = capture();
+    const runDocker = dockerSpy(0);
+    const ask = askSpy(true);
+
+    await runInstallOffers(
+      ["--image", "--no-image", "--no-secrets"],
+      c.streams,
+      { GHOSTRAIL_HOME: home },
+      {
+        runDocker,
+        ask,
+        launchEditor: editorSpy(),
+        isTty: true,
+      },
+    );
+
+    expect(ask).not.toHaveBeenCalled();
+    expect(runDocker).not.toHaveBeenCalled();
+  });
+
   it("creates the secrets file without asking when --secrets is explicit, even on a TTY", async () => {
     const c = capture();
     const runDocker = dockerSpy(0);
     const ask = askSpy(true);
 
     await runInstallOffers(
-      ["--secrets", "--no-image"],
+      ["--secrets"],
       c.streams,
       { GHOSTRAIL_HOME: home },
       {
