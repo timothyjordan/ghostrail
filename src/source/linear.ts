@@ -455,7 +455,9 @@ interface ResolvedOptions {
   project?: string;
   eligible: EligibleFilter;
   inProgressState: string;
+  explicitInProgressState: boolean;
   resetState: string;
+  explicitResetState: boolean;
   maxItems: number;
 }
 
@@ -478,7 +480,9 @@ export class LinearSource implements TriageSource {
       ...(opts.project === undefined ? {} : { project: opts.project }),
       eligible: opts.eligible,
       inProgressState: opts.inProgressState ?? "In Progress",
+      explicitInProgressState: opts.inProgressState !== undefined,
       resetState: opts.resetState ?? opts.eligible.state ?? "Todo",
+      explicitResetState: opts.resetState !== undefined,
       maxItems: opts.maxItems ?? 50,
     };
   }
@@ -680,6 +684,7 @@ export class LinearSource implements TriageSource {
       }
     }
     if (typeof viewer?.id !== "string") throw new Error("Linear bootstrap: no viewer id");
+    this.validateExplicitStates(stateIdByName);
     const viewerEmail =
       typeof viewer.email === "string" && viewer.email.trim().length > 0
         ? viewer.email.trim()
@@ -694,6 +699,20 @@ export class LinearSource implements TriageSource {
       stateIdByName,
     };
     return this.bootstrap;
+  }
+
+  private validateExplicitStates(stateIdByName: ReadonlyMap<string, string>): void {
+    const checks: ReadonlyArray<readonly [string, string, boolean]> = [
+      ["source.in_progress_state", this.opts.inProgressState, this.opts.explicitInProgressState],
+      ["source.reset_state", this.opts.resetState, this.opts.explicitResetState],
+    ];
+    for (const [field, stateName, explicit] of checks) {
+      if (!explicit || stateIdByName.has(stateName)) continue;
+      const available = stateIdByName.size > 0 ? [...stateIdByName.keys()].join(", ") : "(none)";
+      throw new Error(
+        `Linear bootstrap: configured ${field} "${stateName}" does not exist in team "${this.opts.team}" workflow states. Available states: ${available}`,
+      );
+    }
   }
 
   private async uuidFor(item: WorkItem): Promise<string> {
