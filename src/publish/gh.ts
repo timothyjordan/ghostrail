@@ -170,6 +170,27 @@ export function parseBranchPrList(stdout: string): BranchPrSummary[] {
   return prs;
 }
 
+function extractConversationCommentId(record: Record<string, unknown>): string | undefined {
+  if (
+    typeof record.databaseId === "number" &&
+    Number.isInteger(record.databaseId) &&
+    record.databaseId > 0
+  ) {
+    return String(record.databaseId);
+  }
+  if (typeof record.id === "number" && Number.isInteger(record.id) && record.id > 0) {
+    return String(record.id);
+  }
+  if (typeof record.id === "string" && /^\d+$/.test(record.id)) {
+    return record.id;
+  }
+  if (typeof record.url === "string") {
+    const match = record.url.match(/#issuecomment-(\d+)(?:$|[?#])/);
+    if (match?.[1] !== undefined) return match[1];
+  }
+  return undefined;
+}
+
 /** Parse `gh pr view --json comments` output into comments. */
 export function parseCommentList(stdout: string): PrComment[] {
   let parsed: unknown;
@@ -188,13 +209,133 @@ export function parseCommentList(stdout: string): PrComment[] {
     const author = (record.author as { login?: unknown } | undefined)?.login;
     const { body, createdAt, authorAssociation } = record;
     if (typeof author === "string" && typeof body === "string" && typeof createdAt === "string") {
+      const id = extractConversationCommentId(record);
       result.push({
+        ...(id === undefined ? {} : { id }),
         author,
         body,
         createdAt,
         ...(typeof authorAssociation === "string" ? { authorAssociation } : {}),
       });
     }
+  }
+  return result;
+}
+
+/**
+ * Parse JSON arrays from `gh api --paginate`, supporting a single JSON array,
+ * a slurped array-of-arrays, or adjacent/newline-separated JSON arrays.
+ */
+function parsePaginatedJsonArrays(text: string): unknown[] {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return [];
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!Array.isArray(parsed)) return [];
+    const out: unknown[] = [];
+    for (const entry of parsed) {
+      if (Array.isArray(entry)) {
+        out.push(...entry);
+      } else {
+        out.push(entry);
+      }
+    }
+    return out;
+  } catch {
+    // Fall through to split concatenated JSON arrays emitted by `gh api --paginate`.
+  }
+  const out: unknown[] = [];
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let start = -1;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "[") {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === "]") {
+      depth -= 1;
+      if (depth === 0 && start !== -1) {
+        try {
+          const parsed: unknown = JSON.parse(trimmed.slice(start, i + 1));
+          if (Array.isArray(parsed)) out.push(...parsed);
+        } catch {
+          // ignore malformed page
+        }
+        start = -1;
+      }
+    }
+  }
+  return out;
+}
+
+function numericIdString(value: unknown): string | undefined {
+  if (typeof value === "number" && Number.isInteger(value) && value > 0) return String(value);
+  if (typeof value === "string" && /^\d+$/.test(value)) return value;
+  return undefined;
+}
+
+/** Parse `gh api repos/{owner}/{repo}/pulls/{pr}/comments --paginate` output into inline PR comments. */
+export function parseInlineCommentList(stdout: string): PrComment[] {
+  const rows = parsePaginatedJsonArrays(stdout);
+  const result: PrComment[] = [];
+  for (const row of rows) {
+    if (row === null || typeof row !== "object") continue;
+    const record = row as Record<string, unknown>;
+    const author = (record.user as { login?: unknown } | null | undefined)?.login;
+    const body = record.body;
+    const createdAt = record.created_at;
+    if (typeof author !== "string" || typeof body !== "string" || typeof createdAt !== "string") {
+      continue;
+    }
+    const id = numericIdString(record.id);
+    const inReplyToId = numericIdString(record.in_reply_to_id);
+    const authorAssociation =
+      typeof record.author_association === "string" ? record.author_association : undefined;
+    const path =
+      typeof record.path === "string" && record.path.length > 0 ? record.path : undefined;
+    const line =
+      typeof record.line === "number" && Number.isInteger(record.line) && record.line > 0
+        ? record.line
+        : undefined;
+    const originalLine =
+      typeof record.original_line === "number" &&
+      Number.isInteger(record.original_line) &&
+      record.original_line > 0
+        ? record.original_line
+        : undefined;
+    const diffHunk =
+      typeof record.diff_hunk === "string" && record.diff_hunk.length > 0
+        ? record.diff_hunk
+        : undefined;
+    result.push({
+      ...(id === undefined ? {} : { id }),
+      kind: "inline",
+      ...(inReplyToId === undefined ? {} : { inReplyToId }),
+      author,
+      body,
+      createdAt,
+      ...(authorAssociation === undefined ? {} : { authorAssociation }),
+      ...(path === undefined ? {} : { path }),
+      ...(line === undefined ? {} : { line }),
+      ...(originalLine === undefined ? {} : { originalLine }),
+      ...(diffHunk === undefined ? {} : { diffHunk }),
+    });
   }
   return result;
 }
@@ -394,8 +535,50 @@ export class GhHost implements GitHost {
     return parseCommentList(result.stdout);
   }
 
+  async listReviewComments(prNumber: number): Promise<PrComment[]> {
+    const result = await this.execApi([
+      `${this.apiRepoPath()}/pulls/${prNumber}/comments`,
+      "--paginate",
+    ]);
+    return parseInlineCommentList(result.stdout);
+  }
+
   async postComment(prNumber: number, body: string): Promise<void> {
     await this.exec(["pr", "comment", String(prNumber), "--body", body]);
+  }
+
+  async replyToReviewComment(prNumber: number, commentId: string, body: string): Promise<void> {
+    if (!/^\d+$/.test(commentId)) {
+      throw new Error(`invalid GitHub review comment id: ${JSON.stringify(commentId)}`);
+    }
+    await this.execApi([
+      `${this.apiRepoPath()}/pulls/${prNumber}/comments/${commentId}/replies`,
+      "-X",
+      "POST",
+      "-f",
+      `body=${body}`,
+    ]);
+  }
+
+  async addCommentReaction(
+    commentId: string,
+    kind: "conversation" | "inline",
+    reaction: string,
+  ): Promise<void> {
+    if (!/^\d+$/.test(commentId)) {
+      throw new Error(`invalid GitHub comment id: ${JSON.stringify(commentId)}`);
+    }
+    if (!/^[a-z0-9_+-]+$/i.test(reaction)) {
+      throw new Error(`invalid GitHub reaction: ${JSON.stringify(reaction)}`);
+    }
+    const segment = kind === "inline" ? "pulls" : "issues";
+    await this.execApi([
+      `${this.apiRepoPath()}/${segment}/comments/${commentId}/reactions`,
+      "-X",
+      "POST",
+      "-f",
+      `content=${reaction}`,
+    ]);
   }
 
   async getPrStatus(prNumber: number): Promise<PrStatus> {
@@ -493,6 +676,21 @@ export class GhHost implements GitHost {
       if (this.now() >= deadline) return;
       await this.sleep(MERGE_HEAD_POLL_MS);
     }
+  }
+
+  private apiRepoPath(): string {
+    return this.repoSlug === undefined ? "repos/{owner}/{repo}" : `repos/${this.repoSlug}`;
+  }
+
+  private async execApi(args: readonly string[]): Promise<{ stdout: string; stderr: string }> {
+    const full = ["api", ...args];
+    const result = await this.run(full);
+    if (result.exitCode !== 0) {
+      throw new Error(
+        `gh ${full.join(" ")} failed: ${result.stderr.trim() || result.stdout.trim()}`,
+      );
+    }
+    return result;
   }
 
   private async exec(args: readonly string[]): Promise<{ stdout: string; stderr: string }> {

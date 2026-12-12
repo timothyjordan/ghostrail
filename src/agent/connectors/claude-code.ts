@@ -18,6 +18,8 @@ export interface ClaudeArgsOptions {
   prompt: string;
   /** Tools the agent may use; joined comma-separated for `--allowedTools`. */
   allowedTools: readonly string[];
+  /** Tools the agent must not use; joined comma-separated for `--disallowedTools`. */
+  disallowedTools?: readonly string[];
   /** Directory to grant access to via `--add-dir` (the workspace root, "."). */
   addDir: string;
   /** `--output-format`; defaults to `json`. */
@@ -37,8 +39,8 @@ export interface ClaudeArgsOptions {
 /**
  * Build the `claude` CLI arguments (everything after the binary) for a headless
  * run. Flags confirmed against Claude Code: `-p` takes the prompt positionally,
- * `--allowedTools` is a single comma-separated value, and `--max-budget-usd`
- * caps spend. The argument order is fixed and deterministic.
+ * `--allowedTools` and `--disallowedTools` are single comma-separated values,
+ * and `--max-budget-usd` caps spend. The argument order is fixed and deterministic.
  */
 export function buildClaudeArgs(options: ClaudeArgsOptions): string[] {
   const args = [
@@ -57,6 +59,9 @@ export function buildClaudeArgs(options: ClaudeArgsOptions): string[] {
   if (options.allowedTools.length > 0) {
     args.push("--allowedTools", options.allowedTools.join(","));
   }
+  if (options.disallowedTools !== undefined && options.disallowedTools.length > 0) {
+    args.push("--disallowedTools", options.disallowedTools.join(","));
+  }
   if (options.maxBudgetUsd !== undefined) {
     args.push("--max-budget-usd", String(options.maxBudgetUsd));
   }
@@ -73,6 +78,7 @@ const CAPABILITIES: AgentCapabilities = {
   selfSandboxed: true,
   supportsBudgetUsd: true,
   supportsAllowedTools: true,
+  supportsDisallowedTools: true,
   supportsModel: true,
   defaultBinary: "claude",
   authEnvVars: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
@@ -87,6 +93,9 @@ export const claudeCodeConnector: AgentConnector = {
     const args = buildClaudeArgs({
       prompt: options.prompt,
       allowedTools: options.agent.allowedTools,
+      ...(options.agent.disallowedTools === undefined
+        ? {}
+        : { disallowedTools: options.agent.disallowedTools }),
       addDir: options.workspaceDir,
       ...(options.guardrails.budgetUsdPerItem === "unlimited"
         ? {}

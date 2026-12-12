@@ -41,13 +41,25 @@ immediately, having claimed nothing and spent nothing. This is what keeps a
 60-second `watch` interval from stacking up overlapping runs when a tick takes
 longer than the interval: the next tick finds the lock held and skips.
 
-## Store retention
+## Store retention and maintenance
 
-During periodic `watch` maintenance, ghostrail prunes old run rows, event log
-entries, and artifacts from the repo's state directory. By default, runs,
-events, and artifacts older than `30d` are pruned and total artifacts are capped
-at 256 MiB (`268435456` bytes). Configure or disable pruning in `ghostrail.toml`
-with `[retention]`:
+Ghostrail prunes old run rows, event log entries, and artifacts from the repo's
+state directory in three places:
+
+- **During `ghostrail watch`**: periodic maintenance prunes merged branches and
+  runs store retention after non-idle ticks or every 15 minutes.
+- **At the end of `ghostrail run`**: after merged-branch pruning, `ghostrail run`
+  opportunistically runs `[retention]` pruning (gated by `[retention].enabled`
+  and a lightweight throttle marker in the repo's state directory so frequent
+  runs stay fast).
+- **Via `ghostrail maintain`**: runs both merged-branch pruning and `[retention]`
+  pruning under the repo's global lock. Supports `--dry-run` and `--json`. Use
+  this in cron, launchd, or container-based schedules (`docker exec`) that do
+  not run `ghostrail watch`.
+
+By default, runs, events, and artifacts older than `30d` are pruned and total
+artifacts are capped at 256 MiB (`268435456` bytes). Configure or disable
+pruning in `ghostrail.toml` with `[retention]`:
 
 ```toml
 [retention]

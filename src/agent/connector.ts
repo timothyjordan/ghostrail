@@ -8,6 +8,8 @@ export interface AgentCapabilities {
   readonly supportsBudgetUsd: boolean;
   /** True when the CLI accepts an explicit tool allowlist flag. */
   readonly supportsAllowedTools: boolean;
+  /** True when the CLI accepts an explicit tool denylist flag. */
+  readonly supportsDisallowedTools: boolean;
   /** True when the CLI accepts a model override flag. */
   readonly supportsModel: boolean;
   /** Default executable name resolved on PATH when `agent.binary` is unset. */

@@ -26,6 +26,12 @@ export interface WorkItem {
 
 /** A comment on a tracker item (shape shared with PR comments). */
 export interface Comment {
+  /** Optional tracker comment identifier (e.g. Linear comment UUID). */
+  id?: string;
+  /** Optional parent comment identifier when this comment is a thread reply. */
+  parentId?: string;
+  /** True when the tracker thread is already resolved, if known. */
+  resolved?: boolean;
   /** Author handle/name for display. */
   author: string;
   /** Immutable author identifier (e.g. email or user id) used for trust checks. */
@@ -47,6 +53,8 @@ export interface Source {
   comment(item: WorkItem, body: string): Promise<void>;
   /** Comments on the item, oldest-first, for the respond pass to fold in. */
   listComments(item: WorkItem): Promise<Comment[]>;
+  /** Resolve a top-level comment thread on the tracker, when supported (e.g. Linear). */
+  resolveComment?(commentId: string): Promise<void>;
   /** Hand the item back to a human (reassign) when a decision is needed. */
   reassignToHuman(item: WorkItem): Promise<void>;
   /**

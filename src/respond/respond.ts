@@ -15,6 +15,7 @@ import {
   type PrStatus,
   hasFailingCheck,
 } from "../publish/githost.js";
+import { type PathGuardRules, PathGuardrailError } from "../publish/path-guard.js";
 import { redactSecrets } from "../secrets/redact.js";
 import { emitEvent } from "../store/events.js";
 import type { CiFixQueueStore } from "./ci-fix-queue.js";
@@ -86,7 +87,21 @@ const NOT_ACTIONABLE: CiFixRequest = { actionable: false };
 
 /** Render fresh human comments into the feedback document the agent reads. */
 export function renderFeedback(comments: readonly PrComment[]): string {
-  const blocks = comments.map((c) => `> from @${c.author} at ${c.createdAt}\n\n${c.body.trim()}`);
+  const blocks = comments.map((c) => {
+    const lineNum = c.line ?? c.originalLine;
+    const location =
+      c.path === undefined
+        ? ""
+        : lineNum === undefined
+          ? ` on \`${c.path}\``
+          : ` on \`${c.path}:${lineNum}\``;
+    const header = `> from @${c.author} at ${c.createdAt}${location}`;
+    const hunk =
+      c.diffHunk !== undefined && c.diffHunk.trim().length > 0
+        ? `\n\n\`\`\`diff\n${c.diffHunk.trim()}\n\`\`\``
+        : "";
+    return `${header}${hunk}\n\n${c.body.trim()}`;
+  });
   return `# New feedback to address\n\n${blocks.join("\n\n---\n\n")}\n`;
 }
 
@@ -332,9 +347,21 @@ async function freshCommentsFor(
   pr: OpenPr,
   logger: Logger,
 ): Promise<PrComment[]> {
-  const prComments = await deps.host.listComments(pr.number);
-  const trackerComments = await listTrackerComments(deps, pr, logger);
-  const comments = [...prComments, ...trackerComments];
+  const prComments = (await deps.host.listComments(pr.number)).map((c) =>
+    c.kind !== undefined
+      ? c
+      : c.path !== undefined
+        ? { ...c, kind: "inline" as const }
+        : { ...c, kind: "conversation" as const },
+  );
+  const inlineComments = ((await deps.host.listReviewComments?.(pr.number)) ?? []).map((c) =>
+    c.kind === "inline" ? c : { ...c, kind: "inline" as const },
+  );
+  const trackerComments: PrComment[] = (await listTrackerComments(deps, pr, logger)).map((c) => ({
+    ...c,
+    kind: "tracker" as const,
+  }));
+  const comments = [...prComments, ...inlineComments, ...trackerComments];
   const since = await deps.watermarks.get(pr.number);
   return selectNewComments(comments, {
     selfLogins: config.selfLogins,
@@ -601,7 +628,16 @@ async function respondToPr(
       status: outcome.status,
       ...(outcome.costUsd === undefined ? {} : { costUsd: outcome.costUsd }),
     });
-    const result = await routeRespond(deps, config, pr, workspace, outcome, logger);
+    const result = await routeRespond(
+      deps,
+      config,
+      pr,
+      workspace,
+      outcome,
+      logger,
+      fresh,
+      ci.actionable,
+    );
     const summary = result.summary === undefined ? undefined : redact(result.summary, deps.secrets);
     await emitEvent(deps.events, {
       type: "outcome",
@@ -611,6 +647,10 @@ async function respondToPr(
       ...(result.state === "failed" && summary !== undefined ? { error: summary } : {}),
       ...(result.state !== "failed" && summary !== undefined ? { summary } : {}),
     });
+
+    if (result.state === "responded" && config.ack === true && fresh.length > 0) {
+      await acknowledgeHandledComments(deps, pr, fresh, logger);
+    }
 
     if (result.state === "responded" && deps.greenGateStore !== undefined) {
       const now = (deps.now ?? (() => new Date().toISOString()))();
@@ -675,6 +715,7 @@ async function runGreenGateForPr(
   const now = (deps.now ?? (() => new Date().toISOString()))();
   const status = await deps.host.getPrStatus(pr.number);
   const prComments = await deps.host.listComments(pr.number);
+  const inlineComments = (await deps.host.listReviewComments?.(pr.number)) ?? [];
   const formalReviews = (await deps.host.listPrReviews?.(pr.number)) ?? [];
 
   const selfLogins = new Set(config.selfLogins.map((login) => login.toLowerCase()));
@@ -701,7 +742,7 @@ async function runGreenGateForPr(
   const alreadyNotifiedGreen = currentState.notifiedGreen || hasReadyMarker;
   const alreadyEscalated = currentState.notifiedEscalated || hasEscalatedMarker;
 
-  const reviewerComments: PrReviewFinding[] = prComments
+  const reviewerComments: PrReviewFinding[] = [...prComments, ...inlineComments]
     .filter(
       (c) =>
         !c.body.includes(GHOSTRAIL_MARKER) &&
@@ -896,14 +937,29 @@ async function runGreenGateForPr(
       if (result === undefined) {
         let committed = false;
         let commitError: string | undefined;
+        const pathGuard: PathGuardRules | undefined =
+          config.allowedPaths !== undefined || config.forbiddenPaths !== undefined
+            ? {
+                ...(config.allowedPaths === undefined ? {} : { allowedPaths: config.allowedPaths }),
+                ...(config.forbiddenPaths === undefined
+                  ? {}
+                  : { forbiddenPaths: config.forbiddenPaths }),
+              }
+            : undefined;
         try {
           committed = await commitAndPush(
             deps.backend,
             workspace,
             "respond: fix CI and automated review findings",
+            [],
+            pathGuard,
           );
         } catch (error) {
-          if (error instanceof GitCommitError || error instanceof UnresolvedConflictError) {
+          if (
+            error instanceof GitCommitError ||
+            error instanceof UnresolvedConflictError ||
+            error instanceof PathGuardrailError
+          ) {
             commitError = redact(error.message, deps.secrets);
             await deps.greenGateStore?.set(pr.number, {
               ...currentState,
@@ -973,6 +1029,117 @@ async function runGreenGateForPr(
   }
 }
 
+/**
+ * Post a marked response back to the PR. When inline review comments are among
+ * the handled feedback and the host supports in-thread replies, reply in-thread
+ * to each unique review thread root (`inReplyToId ?? id`). Also post a top-level
+ * PR comment whenever non-inline feedback or CI failures were part of the pass,
+ * or if an inline reply was unsupported or failed.
+ */
+async function postRespondReply(
+  deps: RespondDeps,
+  pr: OpenPr,
+  fresh: readonly PrComment[],
+  ciActionable: boolean,
+  body: string,
+  logger: Logger,
+): Promise<void> {
+  const marked = markedComment(body);
+  const threadRootIds: string[] = [];
+  const seenThreads = new Set<string>();
+  let hasNonInline = ciActionable;
+  for (const comment of fresh) {
+    const isInline = comment.kind === "inline" || comment.path !== undefined;
+    if (isInline) {
+      const rootId = comment.inReplyToId ?? comment.id;
+      if (rootId !== undefined && !seenThreads.has(rootId)) {
+        seenThreads.add(rootId);
+        threadRootIds.push(rootId);
+      } else if (rootId === undefined) {
+        hasNonInline = true;
+      }
+    } else {
+      hasNonInline = true;
+    }
+  }
+
+  let inlineFallbackNeeded = false;
+  if (threadRootIds.length > 0) {
+    if (deps.host.replyToReviewComment === undefined) {
+      inlineFallbackNeeded = true;
+    } else {
+      for (const rootId of threadRootIds) {
+        try {
+          await deps.host.replyToReviewComment(pr.number, rootId, marked);
+        } catch (error) {
+          const rawMessage = error instanceof Error ? error.message : String(error);
+          logger.warn(
+            `respond #${pr.number}: could not reply inline to review comment ${rootId}: ${redact(rawMessage, deps.secrets)}`,
+          );
+          inlineFallbackNeeded = true;
+        }
+      }
+    }
+  }
+
+  if (threadRootIds.length === 0 || hasNonInline || inlineFallbackNeeded) {
+    await deps.host.postComment(pr.number, marked);
+  }
+}
+
+/**
+ * Best-effort acknowledgment after a successful revision push when
+ * `[respond].ack = true`: add `:rocket:` reactions to handled GitHub comments
+ * (conversation and inline) and resolve handled top-level Linear comment threads.
+ */
+async function acknowledgeHandledComments(
+  deps: RespondDeps,
+  pr: OpenPr,
+  fresh: readonly PrComment[],
+  logger: Logger,
+): Promise<void> {
+  const reacted = new Set<string>();
+  const resolved = new Set<string>();
+
+  for (const comment of fresh) {
+    if (comment.kind === "tracker") {
+      if (
+        comment.id !== undefined &&
+        comment.parentId === undefined &&
+        comment.resolved !== true &&
+        deps.source?.resolveComment !== undefined &&
+        !resolved.has(comment.id)
+      ) {
+        resolved.add(comment.id);
+        try {
+          await deps.source.resolveComment(comment.id);
+        } catch (error) {
+          const rawMessage = error instanceof Error ? error.message : String(error);
+          logger.warn(
+            `respond #${pr.number}: could not resolve tracker comment ${comment.id}: ${redact(rawMessage, deps.secrets)}`,
+          );
+        }
+      }
+      continue;
+    }
+
+    if (comment.id === undefined || deps.host.addCommentReaction === undefined) continue;
+    const ghKind: "conversation" | "inline" =
+      comment.kind === "inline" || comment.path !== undefined ? "inline" : "conversation";
+    const key = `${ghKind}:${comment.id}`;
+    if (reacted.has(key)) continue;
+    reacted.add(key);
+    try {
+      await deps.host.addCommentReaction(comment.id, ghKind, "rocket");
+    } catch (error) {
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      logger.warn(
+        `respond #${pr.number}: could not react to ${ghKind} comment ${comment.id}: ${redact(rawMessage, deps.secrets)}`,
+      );
+    }
+  }
+}
+
 async function routeRespond(
   deps: RespondDeps,
   config: RespondConfig,
@@ -980,19 +1147,25 @@ async function routeRespond(
   workspace: Workspace,
   outcome: AgentOutcome,
   logger: Logger,
+  fresh: readonly PrComment[] = [],
+  ciActionable = false,
 ): Promise<RespondResult> {
   switch (outcome.status) {
     case "blocked": {
       const questions = redact(outcome.questions, deps.secrets);
-      await deps.host.postComment(pr.number, markedComment(questions));
+      await postRespondReply(deps, pr, fresh, ciActionable, questions, logger);
       return { prNumber: pr.number, state: "blocked", summary: questions };
     }
 
     case "failed": {
       const error = redact(outcome.error, deps.secrets);
-      await deps.host.postComment(
-        pr.number,
-        markedComment(`The factory hit an error addressing the latest feedback: ${error}`),
+      await postRespondReply(
+        deps,
+        pr,
+        fresh,
+        ciActionable,
+        `The factory hit an error addressing the latest feedback: ${error}`,
+        logger,
       );
       return { prNumber: pr.number, state: "failed", summary: error };
     }
@@ -1000,7 +1173,7 @@ async function routeRespond(
     case "noop": {
       const reason =
         outcome.reason === undefined ? undefined : redact(outcome.reason, deps.secrets);
-      await deps.host.postComment(pr.number, markedComment(noopComment(reason)));
+      await postRespondReply(deps, pr, fresh, ciActionable, noopComment(reason), logger);
       return { prNumber: pr.number, state: "noop" };
     }
 
@@ -1024,32 +1197,53 @@ async function routeRespond(
             .join(", ");
           const detail = failedSteps.length > 0 ? `: ${failedSteps}` : "";
           const summary = redact(`gate failed${detail}`, deps.secrets);
-          await deps.host.postComment(
-            pr.number,
-            markedComment(
-              redact(
-                `The factory could not push changes for the latest feedback because the local gate failed${detail}.`,
-                deps.secrets,
-              ),
+          await postRespondReply(
+            deps,
+            pr,
+            fresh,
+            ciActionable,
+            redact(
+              `The factory could not push changes for the latest feedback because the local gate failed${detail}.`,
+              deps.secrets,
             ),
+            logger,
           );
           logger.warn(`respond #${pr.number}: ${summary}`);
           return { prNumber: pr.number, state: "failed", summary };
         }
       }
       let committed: boolean;
+      const pathGuard: PathGuardRules | undefined =
+        config.allowedPaths !== undefined || config.forbiddenPaths !== undefined
+          ? {
+              ...(config.allowedPaths === undefined ? {} : { allowedPaths: config.allowedPaths }),
+              ...(config.forbiddenPaths === undefined
+                ? {}
+                : { forbiddenPaths: config.forbiddenPaths }),
+            }
+          : undefined;
       try {
         committed = await commitAndPush(
           deps.backend,
           workspace,
           "respond: address review feedback",
+          [],
+          pathGuard,
         );
       } catch (error) {
-        if (error instanceof GitCommitError || error instanceof UnresolvedConflictError) {
+        if (
+          error instanceof GitCommitError ||
+          error instanceof UnresolvedConflictError ||
+          error instanceof PathGuardrailError
+        ) {
           const message = redact(error.message, deps.secrets);
-          await deps.host.postComment(
-            pr.number,
-            markedComment(`The factory hit an error addressing the latest feedback: ${message}`),
+          await postRespondReply(
+            deps,
+            pr,
+            fresh,
+            ciActionable,
+            `The factory hit an error addressing the latest feedback: ${message}`,
+            logger,
           );
           logger.warn(`respond #${pr.number}: ${message}`);
           return { prNumber: pr.number, state: "failed", summary: message };
@@ -1057,14 +1251,18 @@ async function routeRespond(
         throw error;
       }
       if (!committed) {
-        await deps.host.postComment(
-          pr.number,
-          markedComment("No changes were needed for the latest feedback."),
+        await postRespondReply(
+          deps,
+          pr,
+          fresh,
+          ciActionable,
+          "No changes were needed for the latest feedback.",
+          logger,
         );
         return { prNumber: pr.number, state: "noop" };
       }
       const summary = redact(outcome.summary, deps.secrets);
-      await deps.host.postComment(pr.number, markedComment(summary));
+      await postRespondReply(deps, pr, fresh, ciActionable, summary, logger);
       logger.info(`respond #${pr.number}: pushed an update`);
       return { prNumber: pr.number, state: "responded", summary };
     }

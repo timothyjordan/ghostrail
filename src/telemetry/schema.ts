@@ -39,6 +39,7 @@ export const ALLOWED_COMMANDS = [
   "claude-setup",
   "config",
   "prune",
+  "maintain",
   "telemetry",
   "help",
   "version",

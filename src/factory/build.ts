@@ -88,12 +88,16 @@ export const CONTAINER_DEFAULT_FORWARD_ENV: readonly string[] = DEFAULT_FORWARD_
   (key) => key !== "LINEAR_API_KEY",
 );
 
-/** Resolve the host env var names forwarded into a container for `agentKind`. */
-export function containerForwardEnv(agentKind: GhostrailConfig["agent"]["kind"]): string[] {
+/** Resolve the host env var names forwarded into a container for `agentKind` plus any operator-configured `[backend].forward_env`. */
+export function containerForwardEnv(
+  agentKind: GhostrailConfig["agent"]["kind"],
+  operatorForwardEnv: readonly string[] = [],
+): string[] {
   const connector = getAgentConnector(agentKind);
-  return Array.from(
+  const defaults = Array.from(
     new Set([...CONTAINER_DEFAULT_FORWARD_ENV, ...(connector?.capabilities.authEnvVars ?? [])]),
   ).filter((key) => key !== "LINEAR_API_KEY");
+  return Array.from(new Set([...defaults, ...operatorForwardEnv]));
 }
 
 /** Construct the isolation backend named by the config. */
@@ -103,9 +107,10 @@ export function buildBackend(config: GhostrailConfig, logger?: Logger): Backend 
     case "local-worktree":
       return new LocalWorktreeBackend(onWarn === undefined ? {} : { onWarn });
     case "container": {
-      const forwardEnv = containerForwardEnv(config.agent.kind);
+      const forwardEnv = containerForwardEnv(config.agent.kind, config.backend.forwardEnv);
       return new ContainerBackend({
         forwardEnv,
+        ...(config.backend.mounts === undefined ? {} : { mounts: config.backend.mounts }),
         ...(onWarn === undefined ? {} : { onWarn }),
       });
     }
@@ -120,6 +125,9 @@ function buildAgent(config: GhostrailConfig, ctx: BuildContext) {
   return createAgent(config.agent, {
     ...(ctx.claudeProfileDir === undefined ? {} : { profileDir: ctx.claudeProfileDir }),
     ...(ctx.promptSourceDir === undefined ? {} : { promptSourceDir: ctx.promptSourceDir }),
+    ...(config.backend.forwardEnv === undefined
+      ? {}
+      : { extraForwardEnv: config.backend.forwardEnv }),
     ...(ctx.logger === undefined ? {} : { onWarning: (message) => ctx.logger?.warn(message) }),
   });
 }
@@ -198,7 +206,16 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
   const publisher = new GitHubPublisher(backend, host, {
     baseBranch: config.factory.baseBranch,
     draft: config.output.draft || (config.review?.openAsDraftUntilGreen ?? false),
+    ...(config.output.openAsDraftThenReady === undefined
+      ? {}
+      : { openAsDraftThenReady: config.output.openAsDraftThenReady }),
     commitType: config.output.commitType,
+    ...(config.output.allowedPaths === undefined
+      ? {}
+      : { allowedPaths: config.output.allowedPaths }),
+    ...(config.output.forbiddenPaths === undefined
+      ? {}
+      : { forbiddenPaths: config.output.forbiddenPaths }),
   });
   // One store instance for both the write side (events) and the read side
   // (history) the retry decision needs, so a run's own failure is visible to
@@ -209,7 +226,10 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
     source: buildSource(config, ctx),
     backend,
     agent: buildAgent(config, ctx),
-    gate: new CommandGate(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),
+    gate: new CommandGate({
+      ...(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),
+      ...(config.backend.forwardEnv === undefined ? {} : { forwardEnv: config.backend.forwardEnv }),
+    }),
     publisher,
     lock: ctx.lock,
     events: store,
@@ -302,7 +322,10 @@ export function buildRespondDeps(
     watermarks: new FileWatermarkStore(join(ctx.stateDir, "watermarks.json")),
     ciFixQueue: new FileCiFixQueueStore(join(ctx.stateDir, "ci-fix-queue.json")),
     greenGateStore: new FileGreenGateStore(join(ctx.stateDir, "green-gate.json")),
-    gate: new CommandGate(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),
+    gate: new CommandGate({
+      ...(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),
+      ...(config.backend.forwardEnv === undefined ? {} : { forwardEnv: config.backend.forwardEnv }),
+    }),
     lock: ctx.lock,
     baseBranch: config.factory.baseBranch,
     // The same image the fix loop runs in. Omitted, the container backend uses
@@ -338,6 +361,13 @@ export function buildRespondDeps(
     ...(config.respond?.allowedAssociations === undefined
       ? {}
       : { allowedAssociations: config.respond.allowedAssociations }),
+    ...(config.respond?.ack === undefined ? {} : { ack: config.respond.ack }),
+    ...(config.output.allowedPaths === undefined
+      ? {}
+      : { allowedPaths: config.output.allowedPaths }),
+    ...(config.output.forbiddenPaths === undefined
+      ? {}
+      : { forbiddenPaths: config.output.forbiddenPaths }),
   };
   return { deps, config: respondConfig };
 }

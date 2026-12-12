@@ -34,6 +34,7 @@ describe("museConnector", () => {
       selfSandboxed: true,
       supportsBudgetUsd: false,
       supportsAllowedTools: false,
+      supportsDisallowedTools: false,
       supportsModel: true,
       defaultBinary: "muse",
       authEnvVars: ["MUSE_API_KEY"],

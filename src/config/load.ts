@@ -1,4 +1,4 @@
-import { isAbsolute } from "node:path";
+import { isAbsolute, posix } from "node:path";
 import { TomlError, parse as parseToml } from "smol-toml";
 import { isSafeArtifactName } from "../global/store.js";
 import { parseDuration } from "./duration.js";
@@ -10,6 +10,7 @@ import {
   BACKEND_KINDS,
   type BackendConfig,
   type BackendKind,
+  type BackendMount,
   type BudgetUsd,
   DEFAULT_ALLOWED_TOOLS,
   DEFAULT_BACKEND_KIND,
@@ -218,16 +219,21 @@ function validateFactory(ctx: Ctx, root: Record<string, unknown>): FactoryConfig
   return source === undefined ? { name, baseBranch } : { name, baseBranch, source };
 }
 
-function validateEligible(ctx: Ctx, source: Record<string, unknown>): EligibleFilter {
+function validateEligible(
+  ctx: Ctx,
+  source: Record<string, unknown>,
+  sectionPath = "source",
+): EligibleFilter {
   const raw = source.eligible;
+  const eligiblePath = `${sectionPath}.eligible`;
   if (raw === undefined) return { labels: [] };
   if (!isTable(raw)) {
-    ctx.add("source.eligible", "must be a table");
+    ctx.add(eligiblePath, "must be a table");
     return { labels: [] };
   }
-  const state = ctx.optionalString(raw, "state", "source.eligible");
+  const state = ctx.optionalString(raw, "state", eligiblePath);
   // "unassigned" | "me" | a user email/id; omitted means assignee is not filtered.
-  const assignee = ctx.optionalString(raw, "assignee", "source.eligible");
+  const assignee = ctx.optionalString(raw, "assignee", eligiblePath);
 
   let labels: string[] = [];
   const label = raw.label;
@@ -236,11 +242,28 @@ function validateEligible(ctx: Ctx, source: Record<string, unknown>): EligibleFi
   } else if (Array.isArray(label) && label.every((l) => typeof l === "string" && l.length > 0)) {
     labels = label as string[];
   } else if (label !== undefined) {
-    ctx.add("source.eligible.label", "must be a non-empty string or an array of non-empty strings");
+    ctx.add(`${eligiblePath}.label`, "must be a non-empty string or an array of non-empty strings");
+  }
+
+  let excludeLabels: string[] | undefined;
+  const excludeRaw = raw.exclude_labels;
+  if (typeof excludeRaw === "string" && excludeRaw.length > 0) {
+    excludeLabels = [excludeRaw];
+  } else if (
+    Array.isArray(excludeRaw) &&
+    excludeRaw.every((l) => typeof l === "string" && l.length > 0)
+  ) {
+    excludeLabels = excludeRaw as string[];
+  } else if (excludeRaw !== undefined) {
+    ctx.add(
+      `${eligiblePath}.exclude_labels`,
+      "must be a non-empty string or an array of non-empty strings",
+    );
   }
 
   return {
     labels,
+    ...(excludeLabels === undefined ? {} : { excludeLabels }),
     ...(state === undefined ? {} : { state }),
     ...(assignee === undefined ? {} : { assignee }),
   };
@@ -315,6 +338,7 @@ function validateAgent(ctx: Ctx, root: Record<string, unknown>): AgentConfig {
   const allowedTools = ctx.stringArray(table, "allowed_tools", "agent") ?? [
     ...DEFAULT_ALLOWED_TOOLS,
   ];
+  const disallowedTools = ctx.stringArray(table, "disallowed_tools", "agent");
   const model = ctx.optionalString(table, "model", "agent");
   let binary = ctx.optionalString(table, "binary", "agent");
   if (binary?.includes("\0")) {
@@ -335,10 +359,115 @@ function validateAgent(ctx: Ctx, root: Record<string, unknown>): AgentConfig {
     prompt,
     ...(retryPrompt === undefined ? {} : { retryPrompt }),
     allowedTools,
+    ...(disallowedTools === undefined ? {} : { disallowedTools }),
     ...(model === undefined ? {} : { model }),
     ...(binary === undefined ? {} : { binary }),
     ...(extraArgs === undefined ? {} : { extraArgs }),
   };
+}
+
+const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** Reserved or unsafe container mount target prefixes. */
+const UNSAFE_CONTAINER_MOUNT_PREFIXES: readonly string[] = [
+  "/work",
+  "/workspace",
+  "/ghostrail-profile",
+  "/proc",
+  "/sys",
+  "/dev",
+];
+
+/** True when `name` is a valid POSIX environment variable name (never `KEY=VALUE`). */
+export function isValidEnvVarName(name: string): boolean {
+  return ENV_VAR_NAME_RE.test(name);
+}
+
+/** True when `host` is a safe absolute (or `~/...`) host mount path with no traversal or docker-flag separators. */
+export function isSafeMountHostPath(host: string): boolean {
+  if (host.length === 0) return false;
+  if (/[\0:\r\n]/.test(host)) return false;
+  if (!host.startsWith("/") && !host.startsWith("~/")) return false;
+  if (host.split(/[\\/]/).includes("..")) return false;
+  return true;
+}
+
+/** True when `container` is a safe absolute POSIX container target path outside reserved work/system trees. */
+export function isSafeMountContainerPath(container: string): boolean {
+  if (container.length === 0) return false;
+  if (/[\0:\r\n\\]/.test(container)) return false;
+  if (!container.startsWith("/")) return false;
+  if (container.split("/").includes("..")) return false;
+  const normalized = posix.normalize(container).replace(/\/+$/, "") || "/";
+  if (normalized === "/") return false;
+  for (const prefix of UNSAFE_CONTAINER_MOUNT_PREFIXES) {
+    if (normalized === prefix || normalized.startsWith(`${prefix}/`)) return false;
+  }
+  return true;
+}
+
+function validateMountEntry(ctx: Ctx, entry: unknown, path: string): BackendMount | undefined {
+  if (typeof entry === "string") {
+    if (/[\0\r\n]/.test(entry)) {
+      ctx.add(path, "must not contain NUL bytes or newlines");
+      return undefined;
+    }
+    const parts = entry.split(":");
+    if (parts.length !== 2 && parts.length !== 3) {
+      ctx.add(path, 'must be "<host>:<container>[:ro|:rw]"');
+      return undefined;
+    }
+    const [host, container, mode] = parts as [string, string, string | undefined];
+    let readonly = true;
+    if (mode !== undefined) {
+      if (mode === "ro") readonly = true;
+      else if (mode === "rw") readonly = false;
+      else {
+        ctx.add(path, `mount mode must be "ro" or "rw", got ${JSON.stringify(mode)}`);
+        return undefined;
+      }
+    }
+    let valid = true;
+    if (!isSafeMountHostPath(host)) {
+      ctx.add(path, 'host path must be an absolute (or "~/...") path without ".." or ":"');
+      valid = false;
+    }
+    if (!isSafeMountContainerPath(container)) {
+      ctx.add(
+        path,
+        'container path must be an absolute path without ".." and outside reserved targets (/work, /workspace, /ghostrail-profile, /proc, /sys, /dev)',
+      );
+      valid = false;
+    }
+    return valid ? { host, container, readonly } : undefined;
+  }
+
+  if (isTable(entry)) {
+    const host = ctx.requiredString(entry, "host", path);
+    const container = ctx.requiredString(entry, "container", path);
+    const readonly = ctx.optionalBool(entry, "readonly", path, true);
+    let valid = host !== undefined && container !== undefined;
+    if (host !== undefined && !isSafeMountHostPath(host)) {
+      ctx.add(join(path, "host"), 'must be an absolute (or "~/...") path without ".." or ":"');
+      valid = false;
+    }
+    if (container !== undefined && !isSafeMountContainerPath(container)) {
+      ctx.add(
+        join(path, "container"),
+        'must be an absolute path without ".." and outside reserved targets (/work, /workspace, /ghostrail-profile, /proc, /sys, /dev)',
+      );
+      valid = false;
+    }
+    return valid && host !== undefined && container !== undefined
+      ? { host, container, readonly }
+      : undefined;
+  }
+
+  ctx.add(
+    path,
+    'must be a mount spec string "<host>:<container>[:ro]" or table { host, container, readonly }',
+  );
+  return undefined;
 }
 
 function validateBackend(ctx: Ctx, root: Record<string, unknown>): BackendConfig {
@@ -366,7 +495,51 @@ function validateBackend(ctx: Ctx, root: Record<string, unknown>): BackendConfig
     DEFAULT_MANAGED_CHECKOUT,
   );
   const image = ctx.optionalString(table, "image", "backend");
-  return image === undefined ? { kind, managedCheckout } : { kind, image, managedCheckout };
+
+  let forwardEnv: string[] | undefined;
+  const rawForwardEnv = table.forward_env;
+  if (rawForwardEnv !== undefined) {
+    if (!Array.isArray(rawForwardEnv)) {
+      ctx.add("backend.forward_env", "must be an array of environment variable names");
+    } else {
+      const valid: string[] = [];
+      for (let i = 0; i < rawForwardEnv.length; i++) {
+        const entry = rawForwardEnv[i];
+        if (typeof entry !== "string" || !isValidEnvVarName(entry)) {
+          ctx.add(
+            `backend.forward_env[${i}]`,
+            "must be a valid environment variable name (names only, never KEY=VALUE)",
+          );
+        } else if (!valid.includes(entry)) {
+          valid.push(entry);
+        }
+      }
+      forwardEnv = valid;
+    }
+  }
+
+  let mounts: BackendMount[] | undefined;
+  const rawMounts = table.mounts;
+  if (rawMounts !== undefined) {
+    if (!Array.isArray(rawMounts)) {
+      ctx.add("backend.mounts", "must be an array of mount specifications");
+    } else {
+      const valid: BackendMount[] = [];
+      for (let i = 0; i < rawMounts.length; i++) {
+        const parsed = validateMountEntry(ctx, rawMounts[i], `backend.mounts[${i}]`);
+        if (parsed !== undefined) valid.push(parsed);
+      }
+      mounts = valid;
+    }
+  }
+
+  return {
+    kind,
+    managedCheckout,
+    ...(image === undefined ? {} : { image }),
+    ...(forwardEnv === undefined ? {} : { forwardEnv }),
+    ...(mounts === undefined ? {} : { mounts }),
+  };
 }
 
 function validateGate(ctx: Ctx, root: Record<string, unknown>): GateConfig {
@@ -468,13 +641,32 @@ function validateOutput(ctx: Ctx, root: Record<string, unknown>): OutputConfig {
       retainMergedBranchesMs = parsed;
     }
   }
+  const allowedPaths = ctx.stringArray(table, "allowed_paths", "output");
+  if (allowedPaths?.some((p) => p.includes("\0"))) {
+    ctx.add("output.allowed_paths", "must not contain NUL bytes");
+  }
+  const forbiddenPaths = ctx.stringArray(table, "forbidden_paths", "output");
+  if (forbiddenPaths?.some((p) => p.includes("\0"))) {
+    ctx.add("output.forbidden_paths", "must not contain NUL bytes");
+  }
+  const draft = ctx.optionalBool(table, "draft", "output", false);
+  const openAsDraftThenReady =
+    table.open_as_draft_then_ready === undefined
+      ? undefined
+      : ctx.optionalBool(table, "open_as_draft_then_ready", "output", false);
+  if (draft && openAsDraftThenReady === true) {
+    ctx.add("output.open_as_draft_then_ready", "cannot be true when output.draft is also true");
+  }
   return {
     openPr: ctx.optionalBool(table, "open_pr", "output", true),
-    draft: ctx.optionalBool(table, "draft", "output", false),
+    draft,
+    ...(openAsDraftThenReady === undefined ? {} : { openAsDraftThenReady }),
     autoMerge: ctx.optionalBool(table, "auto_merge", "output", false),
     branchPrefix: ctx.optionalString(table, "branch_prefix", "output") ?? DEFAULT_BRANCH_PREFIX,
     commitType: ctx.optionalString(table, "commit_type", "output") ?? DEFAULT_COMMIT_TYPE,
     ...(retainMergedBranchesMs === undefined ? {} : { retainMergedBranchesMs }),
+    ...(allowedPaths === undefined ? {} : { allowedPaths }),
+    ...(forbiddenPaths === undefined ? {} : { forbiddenPaths }),
   };
 }
 
@@ -581,12 +773,15 @@ function validateRespond(
   const allowedAuthors = ctx.stringArray(table, "allowed_authors", "respond");
   const allowedAssociations = ctx.stringArray(table, "allowed_associations", "respond");
   const everyMs = validateEvery(ctx, table, "respond", DEFAULT_RESPOND_EVERY_MS);
+  const ack =
+    table.ack === undefined ? undefined : ctx.optionalBool(table, "ack", "respond", false);
   return {
     prompt,
     ignoreAuthors,
     ...(allowedAuthors === undefined ? {} : { allowedAuthors }),
     ...(allowedAssociations === undefined ? {} : { allowedAssociations }),
     ...(everyMs === undefined ? {} : { everyMs }),
+    ...(ack === undefined ? {} : { ack }),
   };
 }
 
@@ -603,7 +798,7 @@ function validateTriage(ctx: Ctx, root: Record<string, unknown>): TriageConfig |
     ctx.add("triage.prompt", 'must be a relative path without ".." segments or NUL bytes');
     prompt = "";
   }
-  const eligible = validateEligible(ctx, table);
+  const eligible = validateEligible(ctx, table, "triage");
   const everyMs = validateEvery(ctx, table, "triage", DEFAULT_TRIAGE_EVERY_MS);
   return everyMs === undefined ? { prompt, eligible } : { prompt, eligible, everyMs };
 }
@@ -780,24 +975,50 @@ export interface StripUntrustedResult {
 }
 
 /**
- * Strip host-execution keys (`agent.binary`, `agent.extra_args`) from a
- * repository-committed config table so untrusted repos cannot override host
- * executable paths or inject arbitrary CLI flags. Operator-owned `global` and
- * `deployment` layers (and external operator-owned `--config` / greenroom files)
- * may still set them.
+ * Strip host-execution and host-access keys (`agent.binary`, `agent.extra_args`,
+ * `backend.forward_env`, `backend.mounts`) from a repository-committed config
+ * table so untrusted repos cannot override host executable paths, inject
+ * arbitrary CLI flags, forward host environment variables, or bind-mount host
+ * paths into containers. Operator-owned `global` and `deployment` layers (and
+ * external operator-owned `--config` / greenroom files) may still set them.
  */
 export function stripUntrustedRepoKeys(table: Record<string, unknown>): StripUntrustedResult {
-  if (!isTable(table.agent)) return { table, strippedKeys: [] };
   const strippedKeys: string[] = [];
-  if ("binary" in table.agent) strippedKeys.push("agent.binary");
-  if ("extra_args" in table.agent) strippedKeys.push("agent.extra_args");
-  if (strippedKeys.length === 0) return { table, strippedKeys };
-  const { binary: _binary, extra_args: _extraArgs, ...safeAgent } = table.agent;
-  if (Object.keys(safeAgent).length === 0) {
-    const { agent: _agent, ...rest } = table;
-    return { table: rest, strippedKeys };
+  let nextTable: Record<string, unknown> = table;
+
+  if (isTable(table.agent)) {
+    const agentStripped: string[] = [];
+    if ("binary" in table.agent) agentStripped.push("agent.binary");
+    if ("extra_args" in table.agent) agentStripped.push("agent.extra_args");
+    if (agentStripped.length > 0) {
+      strippedKeys.push(...agentStripped);
+      const { binary: _binary, extra_args: _extraArgs, ...safeAgent } = table.agent;
+      if (Object.keys(safeAgent).length === 0) {
+        const { agent: _agent, ...rest } = nextTable;
+        nextTable = rest;
+      } else {
+        nextTable = { ...nextTable, agent: safeAgent };
+      }
+    }
   }
-  return { table: { ...table, agent: safeAgent }, strippedKeys };
+
+  if (isTable(table.backend)) {
+    const backendStripped: string[] = [];
+    if ("forward_env" in table.backend) backendStripped.push("backend.forward_env");
+    if ("mounts" in table.backend) backendStripped.push("backend.mounts");
+    if (backendStripped.length > 0) {
+      strippedKeys.push(...backendStripped);
+      const { forward_env: _forwardEnv, mounts: _mounts, ...safeBackend } = table.backend;
+      if (Object.keys(safeBackend).length === 0) {
+        const { backend: _backend, ...rest } = nextTable;
+        nextTable = rest;
+      } else {
+        nextTable = { ...nextTable, backend: safeBackend };
+      }
+    }
+  }
+
+  return { table: nextTable, strippedKeys };
 }
 
 export interface ParseMergedConfigOptions {

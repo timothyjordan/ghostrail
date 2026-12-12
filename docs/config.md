@@ -62,13 +62,14 @@ Place top-level keys before the first `[table]` header in `ghostrail.toml`. In T
 | --- | --- | --- | --- | --- |
 | `state` | string | tracker workflow state name | none (not filtered) | no |
 | `label` | string or array of strings | one or more label names (AND'd) | `[]` (not filtered) | no |
+| `exclude_labels` | string or array of strings | one or more label names to exclude (case-insensitive) | `[]` (not filtered) | no |
 | `assignee` | string | `"unassigned"` \| `"me"` \| user email or ID | none (not filtered) | no |
 
 Note: when an item exhausts its failure allowance and gives up, Ghostrail claims it (moving it to `in_progress_state`) and reassigns it to a human without removing labels. Pure label-only filters without `state` or `assignee` will therefore still match the item on later ticks; include `state` or `assignee` in `eligible` if you want give-up to take an item out of the eligible pool automatically.
 
 ## `[agent]`
 
-`[agent]` selects the headless coding agent connector, prompt file, tool allowlist, and optional binary or model overrides.
+`[agent]` selects the headless coding agent connector, prompt file, tool allowlist/denylist, and optional binary or model overrides.
 
 | Key | Type | Values | Default | Required |
 | --- | --- | --- | --- | --- |
@@ -76,36 +77,39 @@ Note: when an item exhausts its failure allowance and gives up, Ghostrail claims
 | `prompt` | string | relative path to prompt file (no `..` segments) | none | yes |
 | `retry_prompt` | string | relative path to prompt file used on retries after a prior failure | none | no |
 | `allowed_tools` | array of strings | tool names forwarded to connectors that support allowlists | `["Read", "Edit", "Write", "Bash", "Grep", "Glob"]` | no |
+| `disallowed_tools` | array of strings | tool names forwarded to connectors that support denylists (allowed in repo-committed configs) | `[]` | no |
 | `model` | string | model identifier forwarded to the connector | connector default | no |
 | `binary` | string | CLI binary name or absolute path (operator layers only) | connector default | no |
 | `extra_args` | array of strings | extra CLI flags appended verbatim (operator layers only) | none | no |
 
 \* A missing or invalid `kind` records a validation error and falls back to `"claude-code"` while validation finishes.
 
-For security, Ghostrail strips `agent.binary` and `agent.extra_args` from repository-committed `ghostrail.toml` files so untrusted repositories cannot override host executables or inject flags. Set those two keys in `~/.config/ghostrail/settings.toml`, a per-repo deployment override (`~/.config/ghostrail/repos/<repo-key>/config.toml`), or an external greenroom config.
+For security, Ghostrail strips `agent.binary`, `agent.extra_args`, `backend.forward_env`, and `backend.mounts` from repository-committed `ghostrail.toml` files so untrusted repositories cannot override host executables, inject flags, forward host environment variables, or mount host files. Set those keys in `~/.config/ghostrail/settings.toml`, a per-repo deployment override (`~/.config/ghostrail/repos/<repo-key>/config.toml`), or an external greenroom config. `agent.disallowed_tools` is allowed in repository-committed configs because a denylist only restricts capability; when configured on a connector that does not support it, Ghostrail logs a one-time warning.
 
 ### Shipped agent connectors
 
 Each connector runs headless inside the isolated workspace and forwards its own authentication environment variables into container runs:
 
-| `kind` | Default binary | Auth env vars | Per-item USD cap | `allowed_tools` | `model` |
-| --- | --- | --- | --- | --- | --- |
-| `claude-code` | `claude` | `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` | yes | yes | yes |
-| `codex` | `codex` | `OPENAI_API_KEY` | no | no | yes |
-| `antigravity` | `agy` | `ANTIGRAVITY_API_KEY` | no | no | yes |
-| `muse` | `muse` | `MUSE_API_KEY` | no | no | yes |
+| `kind` | Default binary | Auth env vars | Per-item USD cap | `allowed_tools` | `disallowed_tools` | `model` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `claude-code` | `claude` | `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` | yes | yes | yes | yes |
+| `codex` | `codex` | `OPENAI_API_KEY` | no | no | no | yes |
+| `antigravity` | `agy` | `ANTIGRAVITY_API_KEY` | no | no | no | yes |
+| `muse` | `muse` | `MUSE_API_KEY` | no | no | no | yes |
 
 ## `[backend]`
 
-`[backend]` controls where each run executes. See [choosing a backend](backends.md) for isolation trade-offs and container env forwarding rules.
+`[backend]` controls where each run executes. See [choosing a backend](backends.md) for isolation trade-offs, container env forwarding rules, and read-only host mounts.
 
 | Key | Type | Values | Default | Required |
 | --- | --- | --- | --- | --- |
 | `kind` | string | `"local-worktree"` \| `"container"` \| `"firecracker"` \| `"e2b"` \| `"remote"` | `"local-worktree"` | no |
 | `image` | string | container image reference (for example `"ghostrail-factory:local"`) | none | needed for `container` |
 | `managed_checkout` | boolean | `true` \| `false` | `true` | no |
+| `forward_env` | array of strings | host env var names (never values) to forward into container agent and gate runs (operator layers only) | `[]` | no |
+| `mounts` | array of strings or tables | `"<host>:<container>[:ro\|:rw]"` or `{ host, container, readonly = true }` bind mounts for container runs (operator layers only) | `[]` | no |
 
-`managed_checkout` applies only to `local-worktree`: `true` creates worktrees from a bare clone under Ghostrail's state directory, while `false` borrows your working checkout directly. `firecracker`, `e2b`, and `remote` are reserved in the schema and fail with a clear error until implemented.
+`managed_checkout` applies only to `local-worktree`: `true` creates worktrees from a bare clone under Ghostrail's state directory, while `false` borrows your working checkout directly. `forward_env` and `mounts` apply to `container` runs and are stripped from repo-committed `ghostrail.toml` files (with a warning in `ghostrail config --effective`). Mounts default to `readonly = true` and reject unsafe container targets such as `/`, `/work`, `/workspace`, `/ghostrail-profile`, `/proc`, `/sys`, `/dev`, or any path containing `..`. Forwarded env var values are passed to `docker exec` by name (`-e KEY`) via the child process environment (never inline in `docker` argv) and are automatically added to secret redaction. `firecracker`, `e2b`, and `remote` are reserved in the schema and fail with a clear error until implemented.
 
 ## `[gate]`
 
@@ -136,18 +140,21 @@ Each connector runs headless inside the isolated workspace and forwards its own 
 
 ## `[output]`
 
-`[output]` controls pull request creation, branch naming, conventional commit types, and post-merge branch cleanup.
+`[output]` controls pull request creation, branch naming, conventional commit types, staged path guardrails, and post-merge branch cleanup.
 
 | Key | Type | Values | Default | Required |
 | --- | --- | --- | --- | --- |
 | `open_pr` | boolean | `true` \| `false` | `true` | no |
 | `draft` | boolean | `true` \| `false` | `false` | no |
+| `open_as_draft_then_ready` | boolean | `true` \| `false` (cannot be combined with `draft = true`) | `false` | no |
 | `auto_merge` | boolean | `true` \| `false` | `false` | no |
 | `branch_prefix` | string | any non-empty string | `"ghostrail"` | no |
 | `commit_type` | string | conventional-commit type (e.g. `"feat"`, `"fix"`, `"chore"`) | `"chore"` | no |
 | `retain_merged_branches` | duration string | non-negative duration (`s`, `m`, `h`, `d`; e.g. `"0h"`, `"24h"`, `"7d"`) | none (prune immediately) | no |
+| `allowed_paths` | array of strings | POSIX glob patterns; when non-empty, every staged path must match at least one pattern | `[]` (no allowlist) | no |
+| `forbidden_paths` | array of strings | POSIX glob patterns; no staged path may match any pattern | `[]` (no denylist) | no |
 
-`auto_merge` hard-defaults to `false` because a human owns every merge. Local branches under `branch_prefix` are pruned automatically once their PR merges (after each `ghostrail run` tick, and after non-idle ticks or every 15 minutes during `ghostrail watch`). Run `ghostrail prune` (with `--dry-run`, `--include-closed`, or `--json`) to preview or clean up branches manually.
+`auto_merge` hard-defaults to `false` because a human owns every merge. Setting `open_as_draft_then_ready = true` opens the PR as a draft and immediately calls `gh pr ready` so automations listening for the draft-to-ready event (such as Linear status transitions) fire without leaving the PR in draft state. `allowed_paths` and `forbidden_paths` are checked against `git diff --cached --name-only` after staging and before committing in both `ghostrail run` and `ghostrail respond`; offending paths fail cleanly without committing. Local branches under `branch_prefix` are pruned automatically once their PR merges (after each `ghostrail run` tick, after non-idle ticks or every 15 minutes during `ghostrail watch`, or via `ghostrail maintain`). Run `ghostrail prune` (with `--dry-run`, `--include-closed`, or `--json`) or `ghostrail maintain` to preview or run cleanup manually.
 
 ## `[review]` (optional)
 
@@ -164,7 +171,7 @@ Each connector runs headless inside the isolated workspace and forwards its own 
 
 ## `[respond]` (optional)
 
-`[respond]` enables `ghostrail respond`, folding new human PR and tracker comments back into existing factory branches. Omit the section to leave it disabled.
+`[respond]` enables `ghostrail respond`, folding new human PR comments (both top-level conversation comments and line-level inline diff review comments) and tracker comments back into existing factory branches. Omit the section to leave it disabled.
 
 | Key | Type | Values | Default | Required |
 | --- | --- | --- | --- | --- |
@@ -173,8 +180,9 @@ Each connector runs headless inside the isolated workspace and forwards its own 
 | `allowed_authors` | array of strings | GitHub logins always trusted to trigger respond and merge commands | `[]` | no |
 | `allowed_associations` | array of strings | GitHub `authorAssociation` values trusted to trigger respond and merge commands | `["OWNER", "MEMBER", "COLLABORATOR"]` | no |
 | `every` | string | duration, or `"off"` | `"5m"` | no |
+| `ack` | boolean | `true` \| `false` | `false` | no |
 
-Respond skips comments carrying Ghostrail's hidden marker, comments from ignored authors, and GitHub comments whose author is neither in `allowed_authors` nor holds an association in `allowed_associations`. The effective ignore list is the case-insensitive union of built-in source defaults (`linear` for a Linear source), `ignore_authors`, and the comma-separated `GHOSTRAIL_SELF_LOGINS` environment variable.
+Respond skips comments carrying Ghostrail's hidden marker, comments from ignored authors, and GitHub comments whose author is neither in `allowed_authors` nor holds an association in `allowed_associations`. Inline review comments include their file path, line number, and diff hunk in `.ghostrail/feedback.md`, and replies to inline review comments are posted in-thread with `<!-- ghostrail -->`. When `ack = true`, after a successful revision push, Ghostrail adds a `:rocket:` reaction to handled GitHub comments (conversation and inline) and resolves handled top-level Linear comment threads while keeping the local watermark store intact. The effective ignore list is the case-insensitive union of built-in source defaults (`linear` for a Linear source), `ignore_authors`, and the comma-separated `GHOSTRAIL_SELF_LOGINS` environment variable.
 
 ## `[triage]` (optional)
 
@@ -198,7 +206,7 @@ Respond skips comments carrying Ghostrail's hidden marker, comments from ignored
 
 ## `[retention]` (optional)
 
-`[retention]` controls automatic pruning of the local run store during `ghostrail watch` maintenance.
+`[retention]` controls automatic pruning of the local run store during `ghostrail watch`, `ghostrail maintain`, and opportunistically (throttled) at the end of `ghostrail run`.
 
 | Key | Type | Values | Default | Required |
 | --- | --- | --- | --- | --- |

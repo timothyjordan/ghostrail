@@ -63,14 +63,24 @@ export function isSecretKey(key: string): boolean {
 
 /**
  * The distinct secret values in an environment map: the values of keys that
- * denote secrets and are at least 6 characters (shorter values are ignored, to
- * match the redactor). Order follows first appearance.
+ * denote secrets (or are listed in `extraKeys`) and are at least 6 characters
+ * (shorter values are ignored, to match the redactor). Order follows first
+ * appearance.
  */
-export function secretValuesOf(env: Record<string, string | undefined>): string[] {
+export function secretValuesOf(
+  env: Record<string, string | undefined>,
+  extraKeys?: readonly string[],
+): string[] {
+  const extra = extraKeys === undefined ? undefined : new Set(extraKeys);
   const seen = new Set<string>();
   const values: string[] = [];
   for (const [key, value] of Object.entries(env)) {
-    if (value !== undefined && value.length >= 6 && isSecretKey(key) && !seen.has(value)) {
+    if (
+      value !== undefined &&
+      value.length >= 6 &&
+      (isSecretKey(key) || extra?.has(key) === true) &&
+      !seen.has(value)
+    ) {
       seen.add(value);
       values.push(value);
     }

@@ -146,6 +146,7 @@ query EligibleIssues($filter: IssueFilter!, $first: Int!) {
   issues(filter: $filter, first: $first, orderBy: updatedAt) {
     nodes {
       id identifier title url description
+      labels { nodes { name } }
       inverseRelations(first: 50) {
         nodes {
           type
@@ -160,6 +161,7 @@ query EligibleIssues($filter: IssueFilter!, $first: Int!) {
       children(first: 100) {
         nodes {
           id identifier title url description
+          labels { nodes { name } }
           state { name type }
           assignee { id email }
           inverseRelations(first: 50) {
@@ -304,12 +306,17 @@ mutation CommentCreate($input: CommentCreateInput!) {
   commentCreate(input: $input) { success }
 }`;
 
+const COMMENT_RESOLVE = `
+mutation CommentResolve($id: String!) {
+  commentResolve(id: $id) { success }
+}`;
+
 const ISSUE_COMMENTS_QUERY = `
 query IssueComments($id: String!) {
   issue(id: $id) {
     id
     comments(first: 100) {
-      nodes { body createdAt user { id email displayName } }
+      nodes { id body createdAt resolvedAt parent { id } user { id email displayName } }
     }
   }
 }`;
@@ -345,7 +352,15 @@ export function parseComments(data: Record<string, unknown>): Comment[] {
         : typeof user?.id === "string" && user.id.trim().length > 0
           ? user.id.trim()
           : undefined;
+    const id = typeof record.id === "string" && record.id.length > 0 ? record.id : undefined;
+    const parent = record.parent as { id?: unknown } | null | undefined;
+    const parentId = typeof parent?.id === "string" && parent.id.length > 0 ? parent.id : undefined;
+    const resolved =
+      typeof record.resolvedAt === "string" && record.resolvedAt.length > 0 ? true : undefined;
     out.push({
+      ...(id === undefined ? {} : { id }),
+      ...(parentId === undefined ? {} : { parentId }),
+      ...(resolved === undefined ? {} : { resolved }),
       author,
       ...(authorId === undefined ? {} : { authorId }),
       body,
@@ -392,6 +407,7 @@ export const LINEAR_DOCUMENTS: Readonly<Record<string, string>> = {
   IssueRelationCreate: ISSUE_RELATION_CREATE,
   IssueUpdate: ISSUE_UPDATE,
   CommentCreate: COMMENT_CREATE,
+  CommentResolve: COMMENT_RESOLVE,
   IssueComments: ISSUE_COMMENTS_QUERY,
   IssueId: ISSUE_ID_QUERY,
   IssueHistory: ISSUE_HISTORY_QUERY,
@@ -654,6 +670,10 @@ export class LinearSource implements TriageSource {
       this.uuidByIdentifier.set(item.id, issueId);
     }
     return parseComments(data);
+  }
+
+  async resolveComment(commentId: string): Promise<void> {
+    await this.request(COMMENT_RESOLVE, { id: commentId });
   }
 
   async reassignToHuman(item: WorkItem): Promise<void> {

@@ -2,6 +2,7 @@ import type { Backend, ExecResult, Workspace } from "../backend/types.js";
 import type { Publisher, PullRequest, PullRequestContent, WorkItem } from "../loop/ports.js";
 import type { GitHost } from "./githost.js";
 import { commitMessage, gitStageAllArgs, isNonFastForward, prBody } from "./githost.js";
+import { type PathGuardRules, assertStagedPathsAllowed } from "./path-guard.js";
 
 export interface PublisherOptions {
   baseBranch: string;
@@ -11,6 +12,12 @@ export interface PublisherOptions {
   commitType?: string;
   /** Open PRs as drafts (the content-factory default). */
   draft?: boolean;
+  /** Open PR as draft then immediately mark ready for review (`gh pr ready`). */
+  openAsDraftThenReady?: boolean;
+  /** Optional glob allowlist enforced against staged files before committing. */
+  allowedPaths?: readonly string[];
+  /** Optional glob denylist enforced against staged files before committing. */
+  forbiddenPaths?: readonly string[];
 }
 
 const GIT_NO_HOOKS = ["-c", "core.hooksPath=/dev/null"] as const;
@@ -29,6 +36,8 @@ export class GitHubPublisher implements Publisher {
   private readonly labels: readonly string[];
   private readonly commitType: string;
   private readonly draft: boolean;
+  private readonly openAsDraftThenReady: boolean;
+  private readonly pathGuard?: PathGuardRules;
 
   constructor(backend: Backend, host: GitHost, options: PublisherOptions) {
     this.backend = backend;
@@ -37,6 +46,13 @@ export class GitHubPublisher implements Publisher {
     this.labels = options.labels ?? ["ghostrail"];
     this.commitType = options.commitType ?? "fix";
     this.draft = options.draft ?? false;
+    this.openAsDraftThenReady = options.openAsDraftThenReady ?? false;
+    if (options.allowedPaths !== undefined || options.forbiddenPaths !== undefined) {
+      this.pathGuard = {
+        ...(options.allowedPaths === undefined ? {} : { allowedPaths: options.allowedPaths }),
+        ...(options.forbiddenPaths === undefined ? {} : { forbiddenPaths: options.forbiddenPaths }),
+      };
+    }
   }
 
   async openPullRequest(
@@ -47,6 +63,7 @@ export class GitHubPublisher implements Publisher {
   ): Promise<PullRequest> {
     const type = content.commitType ?? this.commitType;
     for (const args of gitStageAllArgs()) await this.git(workspace, args);
+    await assertStagedPathsAllowed(this.backend, workspace, this.pathGuard);
     const commit = await this.backend.exec(
       workspace,
       ["git", ...GIT_NO_HOOKS, "commit", "-m", commitMessage(item.id, item.title, type)],
@@ -60,14 +77,18 @@ export class GitHubPublisher implements Publisher {
 
     await this.push(workspace);
 
-    return this.host.openPr({
+    const pr = await this.host.openPr({
       baseBranch: this.baseBranch,
       headBranch: workspace.branch,
       title: commitMessage(item.id, item.title, type),
       body: prBody(item, summary, content.testPlan),
       labels: this.labels,
-      draft: this.draft,
+      draft: this.draft || this.openAsDraftThenReady,
     });
+    if (this.openAsDraftThenReady && !this.draft) {
+      await this.host.markPrReady?.(pr.number);
+    }
+    return pr;
   }
 
   /**

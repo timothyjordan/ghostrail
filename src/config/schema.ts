@@ -41,6 +41,8 @@ export interface EligibleFilter {
   state?: string;
   /** One or more labels an item must carry to be eligible (cumulative AND). */
   labels: string[];
+  /** Optional labels that disqualify an item if it carries any of them (case-insensitive). */
+  excludeLabels?: string[];
   /** Optional assignee constraint: `"unassigned"` | `"me"` | a user email or id. */
   assignee?: AssigneeFilter;
 }
@@ -82,12 +84,24 @@ export interface AgentConfig {
   retryPrompt?: string;
   /** Tool allowlist forwarded to connectors that support it. */
   allowedTools: string[];
+  /** Optional tool denylist forwarded to connectors that support it (allowed in repo-committed configs). */
+  disallowedTools?: string[];
   /** Optional model identifier forwarded to connectors that support it. */
   model?: string;
   /** Optional override for the agent CLI binary name or absolute path. */
   binary?: string;
   /** Optional extra CLI flags appended verbatim after connector-managed flags. */
   extraArgs?: string[];
+}
+
+/** A host-to-container bind mount configured in operator layers (`[backend].mounts`). */
+export interface BackendMount {
+  /** Absolute host path (or `~/...`) to bind-mount into the container. */
+  host: string;
+  /** Absolute target path inside the container (never `/work`, `/workspace`, or containing `..`). */
+  container: string;
+  /** Mount read-only. Defaults to true. */
+  readonly: boolean;
 }
 
 export interface BackendConfig {
@@ -104,6 +118,16 @@ export interface BackendConfig {
    * behavior, which costs no extra disk. Ignored by backends that already clone.
    */
   managedCheckout: boolean;
+  /**
+   * Operator-only host env var names to forward into container agent and gate
+   * runs (names only, never values). Stripped from repo-committed configs.
+   */
+  forwardEnv?: string[];
+  /**
+   * Operator-only host bind mounts for container runs (read-only by default).
+   * Stripped from repo-committed configs.
+   */
+  mounts?: BackendMount[];
 }
 
 export interface GateConfig {
@@ -137,6 +161,12 @@ export interface RespondConfigSection {
    * leaving it out of the watch loop.
    */
   everyMs?: number;
+  /**
+   * When true, after a successful revision push, add a `:rocket:` reaction to
+   * handled GitHub comments (conversation and inline) and resolve handled
+   * top-level Linear comment threads. Defaults to false.
+   */
+  ack?: boolean;
 }
 
 /**
@@ -216,6 +246,11 @@ export interface OutputConfig {
   openPr: boolean;
   /** Open the PR as a draft (the content-factory default). */
   draft: boolean;
+  /**
+   * When true, open the PR as a draft and immediately mark it ready for review
+   * (`gh pr ready`) so draft -> ready automations fire. Cannot be combined with `draft = true`.
+   */
+  openAsDraftThenReady?: boolean;
   /** Hard-defaults to false. A human owns every merge. */
   autoMerge: boolean;
   /** Prefix for work branches, e.g. `ghostrail/<id>-<slug>`. Neutral, not "fix". */
@@ -224,6 +259,10 @@ export interface OutputConfig {
   commitType: string;
   /** Optional grace period (ms) after merge before a factory branch is pruned. */
   retainMergedBranchesMs?: number;
+  /** Optional glob allowlist: when non-empty, every staged path must match at least one pattern. */
+  allowedPaths?: string[];
+  /** Optional glob denylist: no staged path may match any pattern in this list. */
+  forbiddenPaths?: string[];
 }
 
 /** Defaults for the output block (neutral, work-type-agnostic). */

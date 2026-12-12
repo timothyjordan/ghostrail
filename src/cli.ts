@@ -11,6 +11,7 @@ import {
   cmdInit,
   cmdInstall,
   cmdLs,
+  cmdMaintain,
   cmdPrune,
   cmdRelease,
   cmdRespond,
@@ -123,6 +124,7 @@ async function dispatch(
   if (first === "doctor") return cmdDoctor(rest, streams, env, {}, telemetry);
   if (first === "config") return cmdConfig(rest, streams, env, cwd);
   if (first === "prune") return cmdPrune(rest, streams, env, cwd);
+  if (first === "maintain") return cmdMaintain(rest, streams, env, cwd);
   if (first === "telemetry") return cmdTelemetry(rest, streams, env, cwd);
 
   const parsed = parseArgs(argv);

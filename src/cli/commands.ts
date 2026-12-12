@@ -109,7 +109,7 @@ import { fileControl } from "../loop/control.js";
 import { readControl } from "../loop/control.js";
 import { type LoopDeps, runTick } from "../loop/engine.js";
 import { clearTickStarted, markTickStarted, writeNextTickAt } from "../loop/next-tick.js";
-import type { Logger } from "../loop/ports.js";
+import type { Lock, Logger } from "../loop/ports.js";
 import {
   type PassIntervals,
   type PassLastRun,
@@ -165,7 +165,8 @@ import {
   planSkillInstall,
   uninstallSkill,
 } from "../skill/install.js";
-import { FileStore, type RetentionPolicy } from "../store/file-store.js";
+import { atomicWriteFile } from "../store/atomic-write.js";
+import { FileStore, type RetentionPolicy, type StorePruneReport } from "../store/file-store.js";
 import {
   type RespondOutcome,
   type RunOutcome,
@@ -359,6 +360,24 @@ async function applySecrets(flags: CommandFlags, env: CommandEnv): Promise<strin
 }
 
 /**
+ * Extend a redaction secret list with the resolved values of any
+ * operator-configured `[backend].forward_env` variables so forwarded values are
+ * always masked by `redactSecrets` even when their names lack a secret suffix.
+ */
+function mergeForwardedSecrets(
+  baseSecrets: readonly string[],
+  env: CommandEnv,
+  forwardEnv: readonly string[] | undefined,
+): string[] {
+  if (forwardEnv === undefined || forwardEnv.length === 0) return [...baseSecrets];
+  const merged = new Set(baseSecrets);
+  for (const value of secretValuesOf(env, forwardEnv)) {
+    merged.add(value);
+  }
+  return [...merged];
+}
+
+/**
  * Load only the global secrets file (`secrets.env`) and apply it over `env` in
  * place, for multi-repo commands like `dashboard` that have no single repo root.
  */
@@ -447,11 +466,12 @@ export async function prepareLoop(
   env: CommandEnv,
   loggerFor: LoggerFactory = (_dir, secrets) => makeLogger(streams, secrets),
 ): Promise<LoopSetup | undefined> {
-  const secrets = await applySecrets(flags, env);
+  const baseSecrets = await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return undefined;
   if (!assertForkSafe(loaded, streams)) return undefined;
   const { config, globalStore, promptSourceDir } = loaded;
+  const secrets = mergeForwardedSecrets(baseSecrets, env, config.backend.forwardEnv);
 
   const linearApiKey = env.LINEAR_API_KEY ?? "";
   if (config.source.kind === "linear" && linearApiKey.length === 0) {
@@ -545,6 +565,7 @@ export async function cmdRun(
   });
   streams.out(`${redactSecrets(JSON.stringify(result, null, 2), setup.secrets)}\n`);
   await pruneMergedBranchesAfterTick(setup);
+  await pruneStoreAfterRun(setup);
   return result.results.some((r) => r.state === "failed") ? 1 : 0;
 }
 
@@ -911,11 +932,12 @@ export async function cmdTriage(
   telemetry?: TelemetryClient,
 ): Promise<number> {
   const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
-  const secrets = await applySecrets(flags, env);
+  const baseSecrets = await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return 1;
   if (!assertForkSafe(loaded, streams)) return 1;
   const { config, globalStore, promptSourceDir } = loaded;
+  const secrets = mergeForwardedSecrets(baseSecrets, env, config.backend.forwardEnv);
   if (config.triage === undefined) {
     streams.err("no [triage] section in the config; add one to use `ghostrail triage`\n");
     return 1;
@@ -979,11 +1001,12 @@ export async function cmdRespond(
   telemetry?: TelemetryClient,
 ): Promise<number> {
   const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
-  const secrets = await applySecrets(flags, env);
+  const baseSecrets = await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return 1;
   if (!assertForkSafe(loaded, streams)) return 1;
   const { config, globalStore, promptSourceDir } = loaded;
+  const secrets = mergeForwardedSecrets(baseSecrets, env, config.backend.forwardEnv);
   if (config.respond === undefined) {
     streams.err("no [respond] section in the config; add one to use `ghostrail respond`\n");
     return 1;
@@ -1056,11 +1079,12 @@ export async function cmdRelease(
   cwd = process.cwd(),
 ): Promise<number> {
   const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
-  const secrets = await applySecrets(flags, env);
+  const baseSecrets = await applySecrets(flags, env);
   const loaded = await loadConfig(flags, streams, env);
   if (loaded === undefined) return 1;
   if (!assertForkSafe(loaded, streams)) return 1;
   const { config, globalStore, promptSourceDir } = loaded;
+  const secrets = mergeForwardedSecrets(baseSecrets, env, config.backend.forwardEnv);
   if (config.release === undefined) {
     streams.err("no [release] section in the config; add one to use `ghostrail release`\n");
     return 1;
@@ -4106,6 +4130,32 @@ export const DEFAULT_STORE_RETENTION: RetentionPolicy = {
     : { maxArtifactBytes: DEFAULT_RETENTION.maxArtifactBytes }),
 };
 
+const RETENTION_MARKER_FILE = "last-retention-prune";
+
+/** Default throttle interval for opportunistic retention pruning at the end of `ghostrail run`. */
+export const RUN_RETENTION_THROTTLE_MS = PRUNE_WATCH_INTERVAL_MS;
+
+function resolveRetentionPolicy(
+  configured: GhostrailConfig["retention"],
+  override?: RetentionPolicy,
+): RetentionPolicy | undefined {
+  if (override !== undefined) return override;
+  if (configured !== undefined && !configured.enabled) return undefined;
+  if (configured === undefined) return DEFAULT_STORE_RETENTION;
+  return {
+    ...(configured.retainRunsMs === undefined ? {} : { retainRunsMs: configured.retainRunsMs }),
+    ...(configured.retainEventsMs === undefined
+      ? {}
+      : { retainEventsMs: configured.retainEventsMs }),
+    ...(configured.retainArtifactsMs === undefined
+      ? {}
+      : { retainArtifactsMs: configured.retainArtifactsMs }),
+    ...(configured.maxArtifactBytes === undefined
+      ? {}
+      : { maxArtifactBytes: configured.maxArtifactBytes }),
+  };
+}
+
 /**
  * Best-effort pruning of old run rows, events, and artifacts at the end of a
  * watch maintenance cycle. Honors `[retention]` in `ghostrail.toml` (including
@@ -4115,35 +4165,67 @@ export async function pruneStoreAfterTick(
   setup: Pick<LoopSetup, "stateDir" | "logger"> & { config?: Pick<GhostrailConfig, "retention"> },
   options: { now?: number; policy?: RetentionPolicy } = {},
 ): Promise<void> {
-  const configured = setup.config?.retention;
-  if (options.policy === undefined && configured !== undefined && !configured.enabled) {
-    return;
-  }
-  const policy: RetentionPolicy =
-    options.policy ??
-    (configured === undefined
-      ? DEFAULT_STORE_RETENTION
-      : {
-          ...(configured.retainRunsMs === undefined
-            ? {}
-            : { retainRunsMs: configured.retainRunsMs }),
-          ...(configured.retainEventsMs === undefined
-            ? {}
-            : { retainEventsMs: configured.retainEventsMs }),
-          ...(configured.retainArtifactsMs === undefined
-            ? {}
-            : { retainArtifactsMs: configured.retainArtifactsMs }),
-          ...(configured.maxArtifactBytes === undefined
-            ? {}
-            : { maxArtifactBytes: configured.maxArtifactBytes }),
-        });
+  const policy = resolveRetentionPolicy(setup.config?.retention, options.policy);
+  if (policy === undefined) return;
   try {
     const store = new FileStore(setup.stateDir);
-    await store.prune(policy, options.now ?? Date.now());
+    const now = options.now ?? Date.now();
+    await store.prune(policy, now);
+    await atomicWriteFile(join(setup.stateDir, RETENTION_MARKER_FILE), `${now}\n`).catch(() => {});
   } catch (error) {
     setup.logger.warn(
       `store prune skipped: ${error instanceof Error ? error.message : String(error)}`,
     );
+  }
+}
+
+/**
+ * Opportunistic, throttled `[retention]` pruning at the end of `ghostrail run`
+ * so cron / non-systemd runs get run-store retention parity with `watch`
+ * without slowing down frequent invocations.
+ */
+export async function pruneStoreAfterRun(
+  setup: Pick<LoopSetup, "stateDir" | "logger"> & {
+    config?: Pick<GhostrailConfig, "retention">;
+    ctx?: Pick<BuildContext, "lock">;
+  },
+  options: { now?: number; throttleMs?: number; policy?: RetentionPolicy } = {},
+): Promise<boolean> {
+  const policy = resolveRetentionPolicy(setup.config?.retention, options.policy);
+  if (policy === undefined) return false;
+
+  const now = options.now ?? Date.now();
+  const throttleMs = options.throttleMs ?? RUN_RETENTION_THROTTLE_MS;
+  const markerPath = join(setup.stateDir, RETENTION_MARKER_FILE);
+  try {
+    const raw = (await readFile(markerPath, "utf8")).trim();
+    const lastMs = Number(raw);
+    if (Number.isFinite(lastMs) && now - lastMs < throttleMs) {
+      return false;
+    }
+  } catch {
+    // Missing or unreadable marker -> eligible to prune now.
+  }
+
+  const lock = setup.ctx?.lock;
+  if (lock !== undefined) {
+    const acquired = await lock.acquire().catch(() => false);
+    if (!acquired) return false;
+  }
+  try {
+    const store = new FileStore(setup.stateDir);
+    await store.prune(policy, now);
+    await atomicWriteFile(markerPath, `${now}\n`).catch(() => {});
+    return true;
+  } catch (error) {
+    setup.logger.warn(
+      `store prune skipped: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return false;
+  } finally {
+    if (lock !== undefined) {
+      await lock.release().catch(() => {});
+    }
   }
 }
 
@@ -4194,6 +4276,30 @@ function mergePruneReports(dryRun: boolean, reports: readonly PruneReport[]): Pr
   return merged;
 }
 
+async function resolvePruneTargets(
+  repoPath: string,
+  config: GhostrailConfig,
+  env: CommandEnv,
+): Promise<string[]> {
+  const targets: string[] = [];
+  if (config.backend.managedCheckout && config.backend.kind === "local-worktree") {
+    try {
+      const state = await stateDirFor(repoPath, config, env);
+      const managed = managedCheckoutPath(state.dir);
+      if (await isExistingDir(managed)) {
+        targets.push(managed);
+      }
+    } catch {
+      // Fall back to pruning the local checkout directly.
+    }
+  }
+  const resolvedRepo = resolve(repoPath);
+  if (!isRemoteRepoTarget(repoPath) && !targets.some((t) => resolve(t) === resolvedRepo)) {
+    targets.push(repoPath);
+  }
+  return targets;
+}
+
 /**
  * `ghostrail prune`: delete local factory branches under `[output].branch_prefix`
  * whose pull request has merged (or closed with `--include-closed`).
@@ -4218,23 +4324,7 @@ export async function cmdPrune(
   const { config } = loaded;
   const repoSlug = await resolveRepoSlug(config, flags.repo);
   const host = deps.host ?? new GhHost(repoGhRunner(flags.repo), repoSlug);
-
-  const targets: string[] = [];
-  if (config.backend.managedCheckout && config.backend.kind === "local-worktree") {
-    try {
-      const state = await stateDirFor(flags.repo, config, env);
-      const managed = managedCheckoutPath(state.dir);
-      if (await isExistingDir(managed)) {
-        targets.push(managed);
-      }
-    } catch {
-      // Fall back to pruning the local checkout directly.
-    }
-  }
-  const resolvedRepo = resolve(flags.repo);
-  if (!isRemoteRepoTarget(flags.repo) && !targets.some((t) => resolve(t) === resolvedRepo)) {
-    targets.push(flags.repo);
-  }
+  const targets = await resolvePruneTargets(flags.repo, config, env);
 
   let report: PruneReport;
   try {
@@ -4268,6 +4358,185 @@ export async function cmdPrune(
     streams.out(`${formatPruneReport(report)}\n`);
   }
   return report.errors.length > 0 ? 1 : 0;
+}
+
+export interface MaintainFlags {
+  dryRun: boolean;
+  json: boolean;
+}
+
+/** Parse `ghostrail maintain` flags (`--dry-run`, `--json`). */
+export function parseMaintainFlags(argv: readonly string[]): MaintainFlags {
+  return {
+    dryRun: argv.includes("--dry-run"),
+    json: argv.includes("--json"),
+  };
+}
+
+export interface MaintainRetentionReport extends StorePruneReport {
+  enabled: boolean;
+  error?: string;
+}
+
+export interface MaintainReport {
+  lockAcquired: boolean;
+  dryRun: boolean;
+  branches: PruneReport;
+  retention: MaintainRetentionReport;
+}
+
+export interface MaintainCommandDeps extends PruneCommandDeps {
+  lock?: Lock;
+}
+
+/** Format a human-readable summary for `ghostrail maintain`. */
+export function formatMaintainReport(report: MaintainReport): string {
+  if (!report.lockAcquired) {
+    return "another tick holds the lock; skipping maintenance";
+  }
+  const lines: string[] = [formatPruneReport(report.branches)];
+  const ret = report.retention;
+  if (!ret.enabled) {
+    lines.push("retention: disabled ([retention].enabled = false)");
+  } else if (ret.error !== undefined) {
+    lines.push(`retention error: ${ret.error}`);
+  } else {
+    const verb = ret.dryRun ? "would prune" : "pruned";
+    lines.push(
+      `retention: ${verb} ${ret.runsPruned} run(s), ${ret.eventsPruned} event(s), ${ret.artifactsPruned} artifact(s) (${ret.artifactBytesFreed} bytes)`,
+    );
+  }
+  return lines.join("\n");
+}
+
+/**
+ * `ghostrail maintain`: run merged-branch pruning and `[retention]` store,
+ * event, and artifact pruning under the repo's global lock. Designed for cron
+ * and container-based schedules that do not run `ghostrail watch`.
+ */
+export async function cmdMaintain(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  cwd = process.cwd(),
+  deps: MaintainCommandDeps = {},
+): Promise<number> {
+  const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
+  const maintainFlags = parseMaintainFlags(argv);
+  const baseSecrets = await applySecrets(flags, env);
+  const loaded = await loadConfig(flags, streams, env);
+  if (loaded === undefined) return 1;
+  const { config } = loaded;
+  const secrets = mergeForwardedSecrets(baseSecrets, env, config.backend.forwardEnv);
+
+  const state = await stateDirFor(flags.repo, config, env);
+  const lock = deps.lock ?? new FileLock(join(state.dir, "lock"), config.guardrails.claimTtlMs);
+  const acquired = await lock.acquire();
+  const emptyBranches: PruneReport = {
+    dryRun: maintainFlags.dryRun,
+    deleted: [],
+    wouldDelete: [],
+    skipped: [],
+    errors: [],
+  };
+  const emptyRetention: MaintainRetentionReport = {
+    enabled: config.retention?.enabled ?? true,
+    dryRun: maintainFlags.dryRun,
+    runsPruned: 0,
+    eventsPruned: 0,
+    artifactsPruned: 0,
+    artifactBytesFreed: 0,
+  };
+  if (!acquired) {
+    const skipped: MaintainReport = {
+      lockAcquired: false,
+      dryRun: maintainFlags.dryRun,
+      branches: emptyBranches,
+      retention: emptyRetention,
+    };
+    if (maintainFlags.json) {
+      streams.out(`${JSON.stringify(skipped, null, 2)}\n`);
+    } else {
+      streams.out(`${formatMaintainReport(skipped)}\n`);
+    }
+    return 0;
+  }
+
+  try {
+    const now = deps.now ?? Date.now();
+    const repoSlug = await resolveRepoSlug(config, flags.repo);
+    const host = deps.host ?? new GhHost(repoGhRunner(flags.repo), repoSlug);
+    const targets = await resolvePruneTargets(flags.repo, config, env);
+
+    let branches: PruneReport;
+    try {
+      const reports: PruneReport[] = [];
+      for (const targetRepo of targets) {
+        reports.push(
+          await pruneFactoryBranches({
+            repoPath: targetRepo,
+            baseBranch: config.factory.baseBranch,
+            branchPrefix: config.output.branchPrefix,
+            host,
+            dryRun: maintainFlags.dryRun,
+            ...(config.output.retainMergedBranchesMs === undefined
+              ? {}
+              : { retainMergedMs: config.output.retainMergedBranchesMs }),
+            ...(deps.git === undefined ? {} : { git: deps.git }),
+            now,
+          }),
+        );
+      }
+      branches = mergePruneReports(maintainFlags.dryRun, reports);
+    } catch (error) {
+      const message = redactSecrets(
+        error instanceof Error ? error.message : String(error),
+        secrets,
+      );
+      branches = {
+        ...emptyBranches,
+        errors: [{ branch: "(all)", error: message }],
+      };
+    }
+
+    const policy = resolveRetentionPolicy(config.retention);
+    let retention: MaintainRetentionReport;
+    if (policy === undefined) {
+      retention = { ...emptyRetention, enabled: false };
+    } else {
+      try {
+        const store = new FileStore(state.dir);
+        const storeReport = await store.pruneWithReport(policy, now, {
+          dryRun: maintainFlags.dryRun,
+        });
+        if (!maintainFlags.dryRun) {
+          await atomicWriteFile(join(state.dir, RETENTION_MARKER_FILE), `${now}\n`).catch(() => {});
+        }
+        retention = { enabled: true, ...storeReport };
+      } catch (error) {
+        const message = redactSecrets(
+          error instanceof Error ? error.message : String(error),
+          secrets,
+        );
+        retention = { ...emptyRetention, enabled: true, error: message };
+      }
+    }
+
+    const report: MaintainReport = {
+      lockAcquired: true,
+      dryRun: maintainFlags.dryRun,
+      branches,
+      retention,
+    };
+    if (maintainFlags.json) {
+      streams.out(`${redactSecrets(JSON.stringify(report, null, 2), secrets)}\n`);
+    } else {
+      streams.out(`${redactSecrets(formatMaintainReport(report), secrets)}\n`);
+    }
+    return branches.errors.length > 0 || retention.error !== undefined ? 1 : 0;
+  } finally {
+    await lock.release().catch(() => {});
+  }
 }
 
 /**

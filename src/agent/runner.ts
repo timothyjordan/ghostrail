@@ -31,6 +31,8 @@ export interface CreateAgentOptions {
   promptSourceDir?: string;
   /** Optional preamble prepended to every rendered prompt (hook for unattended precedence). */
   promptPreamble?: string;
+  /** Operator-approved host env var names (`[backend].forward_env`) to forward to the agent. */
+  extraForwardEnv?: readonly string[];
   /** Optional warning sink for runtime advisories such as unsupported budget caps. */
   onWarning?: (message: string) => void;
 }
@@ -78,6 +80,7 @@ function withSpend(costUsd: number | undefined): AgentSpend {
  */
 export class HeadlessAgentRunner implements Agent {
   private warnedBudget = false;
+  private warnedDisallowedTools = false;
 
   constructor(
     readonly connector: AgentConnector,
@@ -129,6 +132,18 @@ export class HeadlessAgentRunner implements Agent {
       );
     }
 
+    if (
+      !this.warnedDisallowedTools &&
+      !this.connector.capabilities.supportsDisallowedTools &&
+      agent.disallowedTools !== undefined &&
+      agent.disallowedTools.length > 0
+    ) {
+      this.warnedDisallowedTools = true;
+      this.options.onWarning?.(
+        `agent "${this.connector.kind}" does not support [agent].disallowed_tools; configured tool deny-list will not be enforced`,
+      );
+    }
+
     const invocation = this.connector.buildInvocation({
       prompt,
       promptFilePath: PROMPT_PATH,
@@ -138,12 +153,15 @@ export class HeadlessAgentRunner implements Agent {
       ...(profileDir === undefined ? {} : { profileDir }),
     });
 
-    const agentForwardEnv =
+    const extraForward = this.options.extraForwardEnv ?? [];
+    const baseForward =
       context.passKind === "release"
-        ? Array.from(
-            new Set([...this.connector.capabilities.authEnvVars, "GH_TOKEN", "GITHUB_TOKEN"]),
-          )
+        ? [...this.connector.capabilities.authEnvVars, "GH_TOKEN", "GITHUB_TOKEN"]
         : this.connector.capabilities.authEnvVars;
+    const agentForwardEnv =
+      extraForward.length === 0 && context.passKind !== "release"
+        ? baseForward
+        : Array.from(new Set([...baseForward, ...extraForward]));
 
     const run = await backend.exec(workspace, invocation.command, {
       timeoutMs: guardrails.timeoutMs,

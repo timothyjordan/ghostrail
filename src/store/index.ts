@@ -16,5 +16,5 @@ export {
   type RunRow,
   TRIAGE_RUN_KIND,
 } from "./events.js";
-export { FileStore } from "./file-store.js";
+export { FileStore, type StorePruneReport } from "./file-store.js";
 export type { RetentionPolicy, RunFilter, RunStore } from "./port.js";
