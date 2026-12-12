@@ -1020,4 +1020,92 @@ describe("GitHubIssuesSource epic and dependency resolution", () => {
       "state_reason=not_planned",
     ]);
   });
+
+  it("does not starve older unblocked issues when newer issues are blocked or escalated under maxItems = 1", async () => {
+    const { runner } = makeFakeGh({
+      issues: [
+        {
+          id: 600,
+          number: 60,
+          title: "Newer issue blocked by open in-scope sibling",
+          state: "open",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          repository_url: "https://api.github.com/repos/owner/repo",
+          author_association: "OWNER",
+          sub_issues_summary: { total: 0 },
+          issue_dependencies_summary: { blocked_by: 1 },
+        },
+        {
+          id: 590,
+          number: 59,
+          title: "Newer issue blocked by out-of-scope issue",
+          state: "open",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          repository_url: "https://api.github.com/repos/owner/repo",
+          author_association: "OWNER",
+          sub_issues_summary: { total: 0 },
+          issue_dependencies_summary: { blocked_by: 1 },
+        },
+        {
+          id: 500,
+          number: 50,
+          title: "Older ready issue",
+          state: "open",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          repository_url: "https://api.github.com/repos/owner/repo",
+          author_association: "OWNER",
+          sub_issues_summary: { total: 0 },
+          issue_dependencies_summary: { blocked_by: 0 },
+        },
+        {
+          id: 490,
+          number: 49,
+          title: "Second older ready issue (beyond maxItems)",
+          state: "open",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          repository_url: "https://api.github.com/repos/owner/repo",
+          author_association: "OWNER",
+          sub_issues_summary: { total: 0 },
+          issue_dependencies_summary: { blocked_by: 0 },
+        },
+      ],
+      blockersByNumber: {
+        60: [
+          {
+            id: 500,
+            number: 50,
+            title: "Older ready issue",
+            state: "open",
+            labels: [{ name: "factory" }],
+            repository_url: "https://api.github.com/repos/owner/repo",
+            author_association: "OWNER",
+          },
+        ],
+        59: [
+          {
+            id: 999,
+            number: 99,
+            title: "Out-of-scope blocker",
+            state: "open",
+            labels: [],
+            repository_url: "https://api.github.com/repos/owner/repo",
+            author_association: "OWNER",
+          },
+        ],
+      },
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"] },
+      maxItems: 1,
+    });
+
+    const items = await source.listEligible();
+    expect(items.map((i) => i.id)).toEqual(["GH-50"]);
+  });
 });

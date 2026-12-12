@@ -490,7 +490,19 @@ export class GitHubIssuesSource implements Source, TriageSource {
     const requireUnassigned =
       this.opts.eligible.assignee === "unassigned" || this.opts.eligible.assignee === "none";
 
-    const trusted: GitHubIssueNode[] = [];
+    const normalizedEligible: EligibleFilter = {
+      labels: this.opts.eligible.labels,
+      ...(normalizeIssueState(this.opts.eligible.state) === "closed" ? { state: "closed" } : {}),
+      ...(this.opts.eligible.assignee === undefined
+        ? {}
+        : {
+            assignee:
+              this.opts.eligible.assignee === "none" ? "unassigned" : this.opts.eligible.assignee,
+          }),
+    };
+
+    const parentLabelsCache = new Map<string, string[]>();
+    const workable: WorkItem[] = [];
     let skippedUntrusted = 0;
 
     for (let page = 1; page <= MAX_ISSUE_PAGES; page += 1) {
@@ -516,13 +528,40 @@ export class GitHubIssuesSource implements Source, TriageSource {
           continue;
         }
         this.rememberDatabaseId(issue);
-        trusted.push(issue);
-        if (trusted.length >= this.opts.maxItems) {
-          break;
+
+        const hasSubIssues = issue.subIssuesTotal !== undefined && issue.subIssuesTotal > 0;
+        const hasBlockers = issue.blockedByCount !== undefined && issue.blockedByCount > 0;
+        if (!hasSubIssues && !hasBlockers) {
+          workable.push(this.toWorkItem(issue));
+          if (workable.length >= this.opts.maxItems) break;
+          continue;
         }
+
+        const root = await this.buildDependencyRoot(
+          issue,
+          normalizedEligible,
+          resolvedAssignee,
+          parentLabelsCache,
+        );
+        if (root === undefined) continue;
+
+        const discovery = resolveEpicDependencies([root], normalizedEligible, resolvedAssignee);
+        for (const blocked of discovery.blockedOutOfScope) {
+          await this.flagOutOfScopeDependency(blocked.item, blocked.blockerIdentifier);
+        }
+        for (const item of discovery.workable) {
+          workable.push({
+            id: item.identifier,
+            title: item.title,
+            ...(item.url === undefined ? {} : { url: item.url }),
+            ...(item.description === undefined ? {} : { description: item.description }),
+          });
+          if (workable.length >= this.opts.maxItems) break;
+        }
+        if (workable.length >= this.opts.maxItems) break;
       }
 
-      if (trusted.length >= this.opts.maxItems || rawCount < ISSUES_PER_PAGE) {
+      if (workable.length >= this.opts.maxItems || rawCount < ISSUES_PER_PAGE) {
         break;
       }
     }
@@ -534,100 +573,71 @@ export class GitHubIssuesSource implements Source, TriageSource {
       );
     }
 
-    const needsGraphCheck = trusted.some(
-      (issue) =>
-        (issue.subIssuesTotal !== undefined && issue.subIssuesTotal > 0) ||
-        (issue.blockedByCount !== undefined && issue.blockedByCount > 0),
-    );
-    if (!needsGraphCheck) {
-      return trusted.map((issue) => this.toWorkItem(issue));
-    }
+    return workable.slice(0, this.opts.maxItems);
+  }
 
-    const normalizedEligible: EligibleFilter = {
-      labels: this.opts.eligible.labels,
-      ...(normalizeIssueState(this.opts.eligible.state) === "closed" ? { state: "closed" } : {}),
-      ...(this.opts.eligible.assignee === undefined
-        ? {}
-        : {
-            assignee:
-              this.opts.eligible.assignee === "none" ? "unassigned" : this.opts.eligible.assignee,
-          }),
-    };
+  private async buildDependencyRoot(
+    root: GitHubIssueNode,
+    normalizedEligible: EligibleFilter,
+    resolvedAssignee: string | undefined,
+    parentLabelsCache: Map<string, string[]>,
+  ): Promise<DependencyRoot | undefined> {
+    const hasSubIssues = root.subIssuesTotal !== undefined && root.subIssuesTotal > 0;
+    if (hasSubIssues) {
+      const subNodes = await this.fetchSubIssues(root.number, root.repoSlug ?? this.opts.repo);
+      // An issue with sub-issues is an epic and must never be worked directly,
+      // even if every sub-issue was filtered out as untrusted or cross-repo.
+      if (subNodes.length === 0) return undefined;
 
-    const parentLabelsCache = new Map<string, string[]>();
-    const roots: DependencyRoot[] = [];
-
-    for (const root of trusted) {
-      const hasSubIssues = root.subIssuesTotal !== undefined && root.subIssuesTotal > 0;
-      if (hasSubIssues) {
-        const subNodes = await this.fetchSubIssues(root.number, root.repoSlug ?? this.opts.repo);
-        // An issue with sub-issues is an epic and must never be worked directly,
-        // even if every sub-issue was filtered out as untrusted or cross-repo.
-        if (subNodes.length === 0) continue;
-
-        const children: DependencyChild[] = [];
-        for (const child of subNodes) {
-          const isOpen = child.state !== "closed";
-          const childRepoSlug = child.repoSlug ?? root.repoSlug ?? this.opts.repo;
-          const childBlockers =
-            isOpen && child.blockedByCount !== undefined && child.blockedByCount > 0
-              ? await this.fetchBlockers(child.number, parentLabelsCache, childRepoSlug)
-              : [];
-          children.push({
-            id: String(child.databaseId ?? child.number),
-            identifier: formatIssueId(child.number),
-            title: child.title,
-            ...(child.url === undefined ? {} : { url: child.url }),
-            ...(child.body === undefined ? {} : { description: child.body }),
-            stateName: child.state ?? "open",
-            stateType: child.state === "closed" ? "completed" : "unstarted",
-            assigneeId: resolveGitHubAssigneeForFilter(
-              child.assignees,
-              normalizedEligible.assignee,
-              resolvedAssignee,
-            ),
-            blockers: childBlockers,
-          });
-        }
-        roots.push({
-          id: String(root.databaseId ?? root.number),
-          identifier: formatIssueId(root.number),
-          title: root.title,
-          ...(root.url === undefined ? {} : { url: root.url }),
-          ...(root.body === undefined ? {} : { description: root.body }),
-          blockers: [],
-          children,
+      const children: DependencyChild[] = [];
+      for (const child of subNodes) {
+        const isOpen = child.state !== "closed";
+        const childRepoSlug = child.repoSlug ?? root.repoSlug ?? this.opts.repo;
+        const childBlockers =
+          isOpen && child.blockedByCount !== undefined && child.blockedByCount > 0
+            ? await this.fetchBlockers(child.number, parentLabelsCache, childRepoSlug)
+            : [];
+        children.push({
+          id: String(child.databaseId ?? child.number),
+          identifier: formatIssueId(child.number),
+          title: child.title,
+          ...(child.url === undefined ? {} : { url: child.url }),
+          ...(child.body === undefined ? {} : { description: child.body }),
+          stateName: child.state ?? "open",
+          stateType: child.state === "closed" ? "completed" : "unstarted",
+          assigneeId: resolveGitHubAssigneeForFilter(
+            child.assignees,
+            normalizedEligible.assignee,
+            resolvedAssignee,
+          ),
+          blockers: childBlockers,
         });
-        continue;
       }
-
-      const rootRepoSlug = root.repoSlug ?? this.opts.repo;
-      const rootBlockers =
-        root.blockedByCount !== undefined && root.blockedByCount > 0
-          ? await this.fetchBlockers(root.number, parentLabelsCache, rootRepoSlug)
-          : [];
-      roots.push({
+      return {
         id: String(root.databaseId ?? root.number),
         identifier: formatIssueId(root.number),
         title: root.title,
         ...(root.url === undefined ? {} : { url: root.url }),
         ...(root.body === undefined ? {} : { description: root.body }),
-        blockers: rootBlockers,
-        children: [],
-      });
+        blockers: [],
+        children,
+      };
     }
 
-    const discovery = resolveEpicDependencies(roots, normalizedEligible, resolvedAssignee);
-    for (const blocked of discovery.blockedOutOfScope) {
-      await this.flagOutOfScopeDependency(blocked.item, blocked.blockerIdentifier);
-    }
-
-    return discovery.workable.slice(0, this.opts.maxItems).map((item) => ({
-      id: item.identifier,
-      title: item.title,
-      ...(item.url === undefined ? {} : { url: item.url }),
-      ...(item.description === undefined ? {} : { description: item.description }),
-    }));
+    const rootRepoSlug = root.repoSlug ?? this.opts.repo;
+    const rootBlockers =
+      root.blockedByCount !== undefined && root.blockedByCount > 0
+        ? await this.fetchBlockers(root.number, parentLabelsCache, rootRepoSlug)
+        : [];
+    return {
+      id: String(root.databaseId ?? root.number),
+      identifier: formatIssueId(root.number),
+      title: root.title,
+      ...(root.url === undefined ? {} : { url: root.url }),
+      ...(root.body === undefined ? {} : { description: root.body }),
+      blockers: rootBlockers,
+      children: [],
+    };
   }
 
   private async flagOutOfScopeDependency(
