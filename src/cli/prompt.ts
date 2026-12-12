@@ -240,7 +240,11 @@ export const askMultiSelectOnTerminal: MultiSelectAsker = async <K extends strin
   });
 };
 
-/** The optional setup steps `install` can offer. `undefined` means "ask if we can". */
+/**
+ * The optional setup steps `install` can run.
+ * For `secrets` and `start`, `undefined` means "ask on a TTY".
+ * For `image`, only an explicit `--image` builds; `undefined` skips without prompting.
+ */
 export interface InstallOffers {
   image: boolean | undefined;
   secrets: boolean | undefined;

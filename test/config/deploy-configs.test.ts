@@ -8,15 +8,6 @@ function repoFile(path: string): Promise<string> {
 }
 
 describe("shipped deployment configs parse", () => {
-  it("the self-host ghostrail.toml is a valid code factory", async () => {
-    const result = parseConfig(await repoFile("ghostrail.toml"));
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.value.factory.name).toBe("ghostrail");
-    expect(result.value.gate.commands).toContain("pnpm test:unit");
-    expect(result.value.output.autoMerge).toBe(false);
-  });
-
   it.each([
     ["ghostrail.example.toml", false],
     ["templates/code/ghostrail.toml", false],

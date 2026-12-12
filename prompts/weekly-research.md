@@ -29,9 +29,10 @@ settled and act on the answer; do not ask it again.
 ## What to do
 
 1. **Read current state first.** Inspect `docs/factory-research.md`,
-   `SPEC.md`, `ghostrail.toml`, `docs/config.md`, `docs/backends.md`,
-   `docs/setup.md`, and `docker/factory.Dockerfile` so your findings reflect
-   what Ghostrail actually ships today.
+   `SPEC.md`, `ghostrail.example.toml`, `templates/code/ghostrail.toml`,
+   `docs/config.md`, `docs/backends.md`, `docs/setup.md`, and
+   `docker/factory.Dockerfile` so your findings reflect what Ghostrail actually
+   ships today.
 2. **Audit all six research areas** against current Ghostrail code and recent
    upstream or ecosystem changes:
    1. Coding agent headless modes (`src/agent/connectors/`: `claude-code`,
@@ -81,7 +82,8 @@ settled and act on the answer; do not ask it again.
 - `.github/workflows/*.yml` and deployment configurations (modifying CI/CD
   requires explicit human approval).
 - `package.json` dependencies, `pnpm-lock.yaml`, and `CHANGELOG.md`.
-- `[output].auto_merge` in `ghostrail.toml` (it stays `false`).
+- `[output].auto_merge` in `ghostrail.example.toml` and `templates/` (it stays
+  `false`).
 - Secrets and real tokens. Never read, print, or commit them.
 
 <!-- ghostrail:managed id="result-contract" -->

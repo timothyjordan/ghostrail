@@ -4,15 +4,16 @@ Source of intent: TJ-1546. Written before the implementation.
 
 ## Problem
 
-`install` already asks about the two things it cannot infer: the factory image
-and the credentials file. Keeping a factory running is the obvious next item on
-that list, and today nobody learns it is possible until they go looking for it.
+`install` already handles post-install setup steps (creating the credentials
+file interactively, and building the optional factory image when `--image` is
+passed). Keeping a factory running is the obvious next item on that list, and
+today nobody learns it is possible until they go looking for it.
 
 Now that TJ-1545 and TJ-1547 exist, `start` is one call away.
 
 ## The offer
 
-A third offer, after the existing two, following the conventions already there
+An additional offer, following the conventions already there
 rather than inventing new ones:
 
 - **An explicit flag decides**: `--start` and `--no-start`, with the negative
