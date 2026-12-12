@@ -8,7 +8,7 @@ export interface Stats {
   prCount: number;
   /** done / (runs that reached a terminal state), 0 when there are none. */
   successRate: number;
-  /** Median finishedAt-startedAt over finished (terminal) runs that have both, or null. */
+  /** Median finishedAt-startedAt over settled (finished) runs that have both, or null. */
   medianDurationMs: number | null;
   /** Gate step names that failed, with counts, most-frequent first. */
   gateFailures: { name: string; count: number }[];
@@ -26,10 +26,30 @@ function median(values: number[]): number | null {
 }
 
 /**
+ * Whether a run row is settled (not currently in flight). A row without a
+ * terminal `state` has never finished; a row with `outcomes` whose `finishedAt`
+ * has advanced past its latest outcome timestamp is mid-pass (for example, a
+ * continued `respond` pass reusing an existing `runId`). Legacy rows without
+ * `outcomes` fall back to `state !== undefined`.
+ */
+function isSettled(row: RunRow): boolean {
+  if (row.state === undefined) return false;
+  if (row.outcomes !== undefined && row.outcomes.length > 0) {
+    if (row.finishedAt === undefined) return false;
+    let maxOutcomeTs = Number.NEGATIVE_INFINITY;
+    for (const outcome of row.outcomes) {
+      if (outcome.ts > maxOutcomeTs) maxOutcomeTs = outcome.ts;
+    }
+    return maxOutcomeTs === row.finishedAt;
+  }
+  return true;
+}
+
+/**
  * Aggregate run rows into board statistics. Pure: depends only on the rows.
  * `byState` counts each row's state (a row with no state yet is "in-progress").
  * `successRate` is done over the runs that reached a terminal state.
- * `medianDurationMs` is over finished (terminal) rows with both a start and finish.
+ * `medianDurationMs` is over settled (finished) rows with both a start and finish.
  * `gateFailures` counts non-zero gate steps by name, most frequent first (ties broken by name).
  */
 export function computeStats(rows: readonly RunRow[]): Stats {
@@ -47,7 +67,7 @@ export function computeStats(rows: readonly RunRow[]): Stats {
     if (row.state !== undefined) {
       terminal++;
       if (row.state === "done") done++;
-      if (row.startedAt !== undefined && row.finishedAt !== undefined) {
+      if (isSettled(row) && row.startedAt !== undefined && row.finishedAt !== undefined) {
         durations.push(row.finishedAt - row.startedAt);
       }
     }

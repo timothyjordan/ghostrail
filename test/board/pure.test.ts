@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { computeStats, parseRoute } from "../../src/board/index.js";
-import type { RunRow } from "../../src/store/index.js";
+import { type RunRow, foldRun } from "../../src/store/index.js";
 
 function row(partial: Partial<RunRow> = {}): RunRow {
   return {
@@ -111,8 +111,8 @@ describe("computeStats", () => {
     expect(computeStats(rows).medianDurationMs).toBeNull();
   });
 
-  it("preserves exact finishedAt - startedAt durations across terminal states (TJ-1569)", () => {
-    for (const state of ["done", "failed", "blocked", "noop"]) {
+  it("preserves exact finishedAt - startedAt durations across all terminal states (TJ-1569)", () => {
+    for (const state of ["done", "failed", "blocked", "noop", "abandoned", "skipped"]) {
       const rows = [row({ state, startedAt: 5_000, finishedAt: 17_500 })];
       expect(computeStats(rows).medianDurationMs).toBe(12_500);
     }
@@ -121,8 +121,36 @@ describe("computeStats", () => {
       row({ state: "failed", startedAt: 100, finishedAt: 400 }),
       row({ state: "blocked", startedAt: 100, finishedAt: 600 }),
       row({ state: "noop", startedAt: 100, finishedAt: 800 }),
+      row({ state: "abandoned", startedAt: 100, finishedAt: 1_000 }),
+      row({ state: "skipped", startedAt: 100, finishedAt: 1_200 }),
     ];
-    expect(computeStats(mixed).medianDurationMs).toBe(400);
+    expect(computeStats(mixed).medianDurationMs).toBe(600);
+  });
+
+  it("excludes a continued respond pass while in flight (TJ-1569)", () => {
+    const continuedInFlight = foldRun("run-respond-1", [
+      { type: "claimed", runId: "run-respond-1", ts: 1_000, itemId: "TJ-1569" },
+      { type: "outcome", runId: "run-respond-1", ts: 61_000, state: "done" },
+      { type: "agent_finished", runId: "run-respond-1", ts: 601_000, status: "done" },
+    ]);
+    expect(computeStats([continuedInFlight]).medianDurationMs).toBeNull();
+
+    const settled = [
+      row({ state: "done", startedAt: 0, finishedAt: 60_000 }),
+      row({ state: "done", startedAt: 0, finishedAt: 120_000 }),
+      row({ state: "done", startedAt: 0, finishedAt: 180_000 }),
+    ];
+    expect(computeStats([...settled, continuedInFlight]).medianDurationMs).toBe(120_000);
+  });
+
+  it("re-includes a continued respond pass once its follow-up outcome settles (TJ-1569)", () => {
+    const continuedSettled = foldRun("run-respond-2", [
+      { type: "claimed", runId: "run-respond-2", ts: 1_000, itemId: "TJ-1569" },
+      { type: "outcome", runId: "run-respond-2", ts: 61_000, state: "done" },
+      { type: "agent_finished", runId: "run-respond-2", ts: 601_000, status: "done" },
+      { type: "outcome", runId: "run-respond-2", ts: 661_000, state: "done" },
+    ]);
+    expect(computeStats([continuedSettled]).medianDurationMs).toBe(660_000);
   });
 
   it("counts gate failures by step name, sorted by count desc then name asc", () => {
