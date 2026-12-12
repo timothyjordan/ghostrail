@@ -473,9 +473,12 @@ interface ResolvedOptions {
 
 /**
  * The Linear implementation of the {@link Source} port, over the GraphQL API
- * (a headless `claude -p` has no Linear MCP). Claiming an item moves it to the
- * in-progress state and assigns it to the acting user, which removes it from the
- * eligible pool; reset returns it to the reset state, unassigned.
+ * (a headless `claude -p` has no Linear MCP). Claiming an item pre-checks
+ * current state and assignee, moves it to the in-progress state and assigns it
+ * to the acting user, and re-reads the issue to verify ownership (Linear's
+ * GraphQL API has no atomic compare-and-set). Reset returns it to the reset
+ * state, unassigning in "unassigned" and any-assignee modes while preserving
+ * the bot assignee in "me" mode so the item remains in the bot's eligible pool.
  */
 export class LinearSource implements TriageSource {
   private readonly request: LinearRequester;
@@ -556,7 +559,7 @@ export class LinearSource implements TriageSource {
       ...(item.url === undefined ? {} : { url: item.url }),
       ...(item.description === undefined ? {} : { description: item.description }),
     };
-    await this.claim(workItem);
+    if (!(await this.claim(workItem))) return;
     await this.comment(
       workItem,
       `This issue depends on ${blockerIdentifier}, which is outside the factory's scope (not tagged for this factory, and not a sub-issue of a tagged epic). A human needs to resolve the dependency before the factory can pick this up.`,
@@ -564,26 +567,45 @@ export class LinearSource implements TriageSource {
     await this.reassignToHuman(workItem);
   }
 
-  async claim(item: WorkItem): Promise<boolean> {
-    const { viewerId, stateIdByName } = await this.ensureBootstrap();
-    const id = await this.uuidFor(item);
-    const stateId = stateIdByName.get(this.opts.inProgressState);
-
+  private async readClaimState(id: string): Promise<{
+    exists: boolean;
+    stateId: string | undefined;
+    assigneeId: string | null;
+  }> {
     const data = await this.request(ISSUE_CLAIM_STATE_QUERY, { id });
     const issue = data.issue as
       | { state?: { id?: unknown; name?: unknown } | null; assignee?: { id?: unknown } | null }
       | null
       | undefined;
-    const currentStateId = typeof issue?.state?.id === "string" ? issue.state.id : undefined;
-    const currentAssigneeId = typeof issue?.assignee?.id === "string" ? issue.assignee.id : null;
+    if (issue == null) {
+      return { exists: false, stateId: undefined, assigneeId: null };
+    }
+    return {
+      exists: true,
+      stateId: typeof issue.state?.id === "string" ? issue.state.id : undefined,
+      assigneeId: typeof issue.assignee?.id === "string" ? issue.assignee.id : null,
+    };
+  }
 
-    if (stateId !== undefined && currentStateId === stateId) {
+  async claim(item: WorkItem): Promise<boolean> {
+    const { viewerId, stateIdByName } = await this.ensureBootstrap();
+    const id = await this.uuidFor(item);
+    const stateId = stateIdByName.get(this.opts.inProgressState);
+
+    // Linear's GraphQL API has no atomic compare-and-set mutation, so claim()
+    // pre-checks the issue state and assignee before writing and re-reads after
+    // IssueUpdate to verify ownership and narrow the concurrent-claim window.
+    const before = await this.readClaimState(id);
+    if (!before.exists) {
       return false;
     }
-    if (this.opts.eligible.assignee === "unassigned" && currentAssigneeId !== null) {
+    if (stateId !== undefined && before.stateId === stateId) {
       return false;
     }
-    if (this.opts.eligible.assignee !== "me" && currentAssigneeId === viewerId) {
+    if (this.opts.eligible.assignee === "unassigned" && before.assigneeId !== null) {
+      return false;
+    }
+    if (this.opts.eligible.assignee !== "me" && before.assigneeId === viewerId) {
       return false;
     }
 
@@ -591,6 +613,14 @@ export class LinearSource implements TriageSource {
       id,
       input: stateId === undefined ? { assigneeId: viewerId } : { stateId, assigneeId: viewerId },
     });
+
+    const after = await this.readClaimState(id);
+    if (!after.exists || after.assigneeId !== viewerId) {
+      return false;
+    }
+    if (stateId !== undefined && after.stateId !== stateId) {
+      return false;
+    }
     return true;
   }
 

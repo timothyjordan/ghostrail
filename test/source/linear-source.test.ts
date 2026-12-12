@@ -29,11 +29,16 @@ interface FakeOptions {
   viewerId?: string;
   /** Workflow states for the Bootstrap payload. */
   states?: Array<{ id: string; name: string }>;
-  /** State/assignee returned by IssueClaimState. Defaults to unassigned Todo. */
+  /** State/assignee returned by IssueClaimState. Defaults to unassigned Todo. Pass null for missing issue. */
   claimState?: {
     state: { id: string; name: string } | null;
     assignee: { id: string } | null;
-  };
+  } | null;
+  /** Optional state/assignee to install after IssueUpdate (simulates a concurrent overwrite). */
+  postUpdateClaimState?: {
+    state: { id: string; name: string } | null;
+    assignee: { id: string } | null;
+  } | null;
 }
 
 function makeFakeRequester(opts: FakeOptions = {}): {
@@ -51,10 +56,15 @@ function makeFakeRequester(opts: FakeOptions = {}): {
   ];
   const eligibleNodes = opts.eligibleNodes ?? [];
   const historyNodes = opts.historyNodes ?? [];
-  const claimState = opts.claimState ?? {
-    state: { id: "s-todo", name: "Todo" },
-    assignee: null,
-  };
+  let currentClaimState: {
+    state: { id: string; name: string } | null;
+    assignee: { id: string } | null;
+  } | null =
+    opts.claimState === undefined
+      ? { state: { id: "s-todo", name: "Todo" }, assignee: null }
+      : opts.claimState === null
+        ? null
+        : { state: opts.claimState.state, assignee: opts.claimState.assignee };
 
   const opNameOf = (query: string): string => {
     for (const name of [
@@ -79,15 +89,38 @@ function makeFakeRequester(opts: FakeOptions = {}): {
       case "Bootstrap":
         return { viewer: { id: viewerId }, workflowStates: { nodes: states } };
       case "IssueClaimState":
+        if (currentClaimState === null) {
+          return { issue: null };
+        }
         return {
           issue: {
             id: variables.id,
-            state: claimState.state,
-            assignee: claimState.assignee,
+            state: currentClaimState.state,
+            assignee: currentClaimState.assignee,
           },
         };
-      case "IssueUpdate":
+      case "IssueUpdate": {
+        if (opts.postUpdateClaimState !== undefined) {
+          currentClaimState =
+            opts.postUpdateClaimState === null
+              ? null
+              : {
+                  state: opts.postUpdateClaimState.state,
+                  assignee: opts.postUpdateClaimState.assignee,
+                };
+        } else if (currentClaimState !== null) {
+          const input = (variables.input ?? {}) as { stateId?: unknown; assigneeId?: unknown };
+          if (typeof input.stateId === "string") {
+            const matched = states.find((s) => s.id === input.stateId);
+            currentClaimState.state = matched ?? { id: input.stateId, name: "" };
+          }
+          if ("assigneeId" in input) {
+            currentClaimState.assignee =
+              typeof input.assigneeId === "string" ? { id: input.assigneeId } : null;
+          }
+        }
         return { issueUpdate: { success: true } };
+      }
       case "CommentCreate":
         return { commentCreate: { success: true } };
       case "IssueHistory":
@@ -304,6 +337,55 @@ describe("LinearSource.claim", () => {
 
     expect(ok).toBe(false);
     expect(fake.callFor("IssueUpdate")).toBeUndefined();
+  });
+
+  it("returns false without updating when IssueClaimState returns null", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      claimState: null,
+    });
+    const source = new LinearSource(fake.requester, { team: "TJ", eligible: baseEligible });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    const ok = await source.claim(item);
+
+    expect(ok).toBe(false);
+    expect(fake.callFor("IssueUpdate")).toBeUndefined();
+  });
+
+  it("returns false when another actor overwrites the assignee after IssueUpdate", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      postUpdateClaimState: {
+        state: { id: "s-inprog", name: "In Progress" },
+        assignee: { id: "other-worker" },
+      },
+    });
+    const source = new LinearSource(fake.requester, { team: "TJ", eligible: baseEligible });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    const ok = await source.claim(item);
+
+    expect(ok).toBe(false);
+    expect(fake.ops().filter((op) => op === "IssueClaimState")).toHaveLength(2);
+    expect(fake.callFor("IssueUpdate")).toBeDefined();
+  });
+
+  it("returns false when another actor overwrites the state after IssueUpdate", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      postUpdateClaimState: {
+        state: { id: "s-todo", name: "Todo" },
+        assignee: { id: "bot-1" },
+      },
+    });
+    const source = new LinearSource(fake.requester, { team: "TJ", eligible: baseEligible });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    const ok = await source.claim(item);
+
+    expect(ok).toBe(false);
+    expect(fake.ops().filter((op) => op === "IssueClaimState")).toHaveLength(2);
   });
 });
 
