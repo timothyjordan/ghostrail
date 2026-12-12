@@ -181,6 +181,48 @@ describe("prBody", () => {
     const markdown = "Did a thing.\n\n- one\n- two\n\n```ts\nconst x = 1;\n```";
     expect(prBody(item, markdown)).toContain(markdown);
   });
+
+  it("emits Closes #<N> for GH-<N> items without a url", () => {
+    const item: WorkItem = { id: "GH-42", title: "Fix issue" };
+    const result = prBody(item, summary);
+    expect(result).toContain(`Factory run for GH-42.\nCloses #42\n\n${GHOSTRAIL_MARKER}`);
+  });
+
+  it("emits Closes #<N> when GH-<N> url matches the target repoSlug (case-insensitively)", () => {
+    const url = "https://github.com/Acme/App/issues/42";
+    const item: WorkItem = { id: "GH-42", title: "Fix issue", url };
+    const result = prBody(item, summary, undefined, { repoSlug: "acme/app" });
+    expect(result).toContain(`Factory run for GH-42.\n${url}\nCloses #42\n\n${GHOSTRAIL_MARKER}`);
+  });
+
+  it("emits Closes <owner>/<repo>#<N> for cross-repo GitHub issues or when repoSlug is omitted", () => {
+    const url = "https://github.com/acme/tracker/issues/42";
+    const item: WorkItem = { id: "GH-42", title: "Fix issue", url };
+
+    const crossRepo = prBody(item, summary, undefined, { repoSlug: "acme/code" });
+    expect(crossRepo).toContain(
+      `Factory run for GH-42.\n${url}\nCloses acme/tracker#42\n\n${GHOSTRAIL_MARKER}`,
+    );
+
+    const noSlug = prBody(item, summary);
+    expect(noSlug).toContain(
+      `Factory run for GH-42.\n${url}\nCloses acme/tracker#42\n\n${GHOSTRAIL_MARKER}`,
+    );
+  });
+
+  it("omits closing keywords for non-GH ids, malformed GH ids, non-GitHub urls, and mismatched issue numbers", () => {
+    const cases: WorkItem[] = [
+      { id: "TJ-42", title: "Linear", url: "https://linear.app/team/issue/TJ-42" },
+      { id: "GH-42", title: "Linear GH team", url: "https://linear.app/acme/issue/GH-42" },
+      { id: "GH-42", title: "Mismatched", url: "https://github.com/acme/app/issues/99" },
+      { id: "GH-0", title: "Zero" },
+      { id: "GH-042", title: "Leading zero" },
+      { id: "GH-abc", title: "Non-numeric" },
+    ];
+    for (const item of cases) {
+      expect(prBody(item, summary, undefined, { repoSlug: "acme/app" })).not.toContain("Closes ");
+    }
+  });
 });
 
 describe("ghOpenPrArgs", () => {

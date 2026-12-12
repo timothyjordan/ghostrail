@@ -208,4 +208,63 @@ describe("prBody properties", () => {
       { numRuns: 300 },
     );
   });
+
+  it("emits a valid GitHub closing line in the footer for GH-<N> items with same-repo or cross-repo urls", () => {
+    const slugSegment = fc.stringMatching(/^[A-Za-z0-9][A-Za-z0-9._-]{0,12}$/);
+    const positiveInt = fc.integer({ min: 1, max: 999_999 });
+
+    fc.assert(
+      fc.property(
+        positiveInt,
+        slugSegment,
+        slugSegment,
+        slugSegment,
+        slugSegment,
+        plainText,
+        optionalPlan,
+        (num, issueOwner, issueRepo, prOwner, prRepo, summary, testPlan) => {
+          const id = `GH-${num}`;
+          const issueSlug = `${issueOwner}/${issueRepo}`;
+          const prSlug = `${prOwner}/${prRepo}`;
+          const url = `https://github.com/${issueSlug}/issues/${num}`;
+
+          const sameRepoBody = prBody({ id, title: "Issue", url }, summary, testPlan, {
+            repoSlug: issueSlug,
+          });
+          expect(sameRepoBody).toContain(
+            `Factory run for ${id}.\n${url}\nCloses #${num}\n\n${GHOSTRAIL_MARKER}`,
+          );
+          expect(sameRepoBody.endsWith(GHOSTRAIL_MARKER)).toBe(true);
+
+          const otherRepoBody = prBody({ id, title: "Issue", url }, summary, testPlan, {
+            repoSlug: prSlug,
+          });
+          const expectedClosing =
+            prSlug.toLowerCase() === issueSlug.toLowerCase()
+              ? `Closes #${num}`
+              : `Closes ${issueSlug}#${num}`;
+          expect(otherRepoBody).toContain(
+            `Factory run for ${id}.\n${url}\n${expectedClosing}\n\n${GHOSTRAIL_MARKER}`,
+          );
+          expect(otherRepoBody.endsWith(GHOSTRAIL_MARKER)).toBe(true);
+        },
+      ),
+      { numRuns: 200 },
+    );
+  });
+
+  it("never emits a GitHub closing line in the footer for non-GH ids", () => {
+    const nonGhId = safeId.filter((id) => !/^GH-[1-9]\d*$/.test(id));
+    fc.assert(
+      fc.property(nonGhId, plainText, optionalPlan, (id, summary, testPlan) => {
+        const body = prBody({ id, title: "Non-GH" }, summary, testPlan, {
+          repoSlug: "acme/app",
+        });
+        const footerStart = body.lastIndexOf(`Factory run for ${id}.`);
+        expect(footerStart).toBeGreaterThanOrEqual(0);
+        expect(body.slice(footerStart)).not.toContain("Closes ");
+      }),
+      { numRuns: 200 },
+    );
+  });
 });

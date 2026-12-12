@@ -11,6 +11,8 @@ export interface PublisherOptions {
   commitType?: string;
   /** Open PRs as drafts (the content-factory default). */
   draft?: boolean;
+  /** `owner/repo` slug of the target repository, used for same-repo vs cross-repo closing keywords. */
+  repoSlug?: string;
 }
 
 const GIT_NO_HOOKS = ["-c", "core.hooksPath=/dev/null"] as const;
@@ -29,6 +31,7 @@ export class GitHubPublisher implements Publisher {
   private readonly labels: readonly string[];
   private readonly commitType: string;
   private readonly draft: boolean;
+  private readonly repoSlug?: string;
 
   constructor(backend: Backend, host: GitHost, options: PublisherOptions) {
     this.backend = backend;
@@ -37,6 +40,9 @@ export class GitHubPublisher implements Publisher {
     this.labels = options.labels ?? ["ghostrail"];
     this.commitType = options.commitType ?? "fix";
     this.draft = options.draft ?? false;
+    if (options.repoSlug !== undefined) {
+      this.repoSlug = options.repoSlug;
+    }
   }
 
   async openPullRequest(
@@ -64,7 +70,12 @@ export class GitHubPublisher implements Publisher {
       baseBranch: this.baseBranch,
       headBranch: workspace.branch,
       title: commitMessage(item.id, item.title, type),
-      body: prBody(item, summary, content.testPlan),
+      body: prBody(
+        item,
+        summary,
+        content.testPlan,
+        this.repoSlug === undefined ? undefined : { repoSlug: this.repoSlug },
+      ),
       labels: this.labels,
       draft: this.draft,
     });

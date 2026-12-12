@@ -285,6 +285,11 @@ describe("buildLoopDeps", () => {
     expect(typeof deps.publisher.openPullRequest).toBe("function");
     expect(deps.lock).toBe(lock);
   });
+
+  it("forwards ctx.repoSlug to GitHubPublisher", () => {
+    const deps = buildLoopDeps(makeConfig(), { ...ctx, repoSlug: "acme/app" });
+    expect((deps.publisher as unknown as { repoSlug?: string }).repoSlug).toBe("acme/app");
+  });
 });
 
 describe("buildTriageDeps", () => {

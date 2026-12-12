@@ -199,6 +199,7 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
     baseBranch: config.factory.baseBranch,
     draft: config.output.draft || (config.review?.openAsDraftUntilGreen ?? false),
     commitType: config.output.commitType,
+    ...(ctx.repoSlug === undefined ? {} : { repoSlug: ctx.repoSlug }),
   });
   // One store instance for both the write side (events) and the read side
   // (history) the retry decision needs, so a run's own failure is visible to
