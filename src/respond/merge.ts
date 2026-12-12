@@ -298,7 +298,10 @@ async function runMerge(
         mergeHead.exitCode === 0 && /^[0-9a-f]{7,40}$/i.test(mergeHeadSha)
           ? mergeHeadSha
           : `origin/${deps.baseBranch}`;
-      preAgentHead = await capturePreAgentHead(deps.backend, workspace, baseGuardRules);
+      preAgentHead = await capturePreAgentHead(deps.backend, workspace, baseGuardRules, {
+        preferRemoteBranch: true,
+        ...(pr.headRefOid === undefined ? {} : { remoteHeadOid: pr.headRefOid }),
+      });
     }
 
     const outcome = await resolveWithAgent(

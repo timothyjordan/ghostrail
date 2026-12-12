@@ -357,13 +357,28 @@ async function resolveCompareBase(
   return undefined;
 }
 
+async function runGitNameOnlyDiff(
+  backend: Backend,
+  workspace: Workspace,
+  diffArgs: readonly string[],
+): Promise<string[]> {
+  const args = ["git", ...GIT_NO_HOOKS, "diff", "-z", "--no-renames", ...diffArgs];
+  const result = await backend.exec(workspace, args, { forwardEnv: false });
+  if (result.exitCode !== 0) {
+    throw new Error(`${args.join(" ")} failed: ${result.stderr.trim() || result.stdout.trim()}`);
+  }
+  return parseStagedPathsOutput(result.stdout);
+}
+
 /**
  * Inspect staged changes (`git diff -z --no-renames --cached --name-only`) and
  * any commits made in the workspace since `baseRef` / `merge-base(baseBranch, HEAD)`,
  * throwing {@link PathGuardrailError} if any touched file violates `rules`.
  * `--no-renames` ensures renames out of a forbidden or unallowed tree still
- * report the source path. No-ops without running git when `rules` defines
- * neither allow nor forbid globs.
+ * report the source path. In merge-conflict mode (`mergeTargetRef`), only paths
+ * differing from both `baseRef` and `mergeTargetRef` are flagged so neither
+ * base-only files nor commits already on the PR branch are falsely rejected.
+ * No-ops without running git when `rules` defines neither allow nor forbid globs.
  */
 export async function assertStagedPathsAllowed(
   backend: Backend,
@@ -384,36 +399,27 @@ export async function assertStagedPathsAllowed(
     );
   }
   const mergeTarget = rules.mergeTargetRef?.trim();
-  const stagedDiffArgs =
-    mergeTarget !== undefined && mergeTarget.length > 0
-      ? [
-          "git",
-          ...GIT_NO_HOOKS,
-          "diff",
-          "-z",
-          "--no-renames",
-          "--cached",
-          "--name-only",
-          mergeTarget,
-        ]
-      : ["git", ...GIT_NO_HOOKS, "diff", "-z", "--no-renames", "--cached", "--name-only"];
-  const diff = await backend.exec(workspace, stagedDiffArgs, { forwardEnv: false });
-  if (diff.exitCode !== 0) {
-    throw new Error(
-      `${stagedDiffArgs.join(" ")} failed: ${diff.stderr.trim() || diff.stdout.trim()}`,
-    );
-  }
-  const touchedPaths = new Set(parseStagedPathsOutput(diff.stdout));
+  const touchedPaths = new Set<string>();
 
   if (mergeTarget !== undefined && mergeTarget.length > 0) {
-    // Only compare HEAD against mergeTarget if the agent moved HEAD itself
-    // via `git commit`; otherwise HEAD is still the pre-merge branch tip.
     const preAgentHead = rules.baseRef?.trim();
     if (preAgentHead === undefined || !HEX_SHA_RE.test(preAgentHead)) {
       throw new Error(
         "refusing to commit: path guardrails are enabled, but no valid pre-agent HEAD commit was available to verify merge changes",
       );
     }
+    const stagedVsMerge = new Set(
+      await runGitNameOnlyDiff(backend, workspace, ["--cached", "--name-only", mergeTarget]),
+    );
+    const stagedVsBranch = await runGitNameOnlyDiff(backend, workspace, [
+      "--cached",
+      "--name-only",
+      preAgentHead,
+    ]);
+    for (const p of stagedVsBranch) {
+      if (stagedVsMerge.has(p)) touchedPaths.add(p);
+    }
+
     const currentHead = await backend.exec(
       workspace,
       ["git", ...GIT_NO_HOOKS, "rev-parse", "--verify", "HEAD"],
@@ -426,38 +432,33 @@ export async function assertStagedPathsAllowed(
       );
     }
     if (headSha !== preAgentHead) {
-      const committedDiff = await backend.exec(
-        workspace,
-        ["git", ...GIT_NO_HOOKS, "diff", "-z", "--no-renames", "--name-only", mergeTarget, "HEAD"],
-        { forwardEnv: false },
+      const headVsMerge = new Set(
+        await runGitNameOnlyDiff(backend, workspace, ["--name-only", mergeTarget, "HEAD"]),
       );
-      if (committedDiff.exitCode !== 0) {
-        throw new Error(
-          `git diff -z --no-renames --name-only ${mergeTarget} HEAD failed: ${committedDiff.stderr.trim() || committedDiff.stdout.trim()}`,
-        );
-      }
-      for (const p of parseStagedPathsOutput(committedDiff.stdout)) {
-        touchedPaths.add(p);
+      const headVsBranch = await runGitNameOnlyDiff(backend, workspace, [
+        "--name-only",
+        preAgentHead,
+        "HEAD",
+      ]);
+      for (const p of headVsBranch) {
+        if (headVsMerge.has(p)) touchedPaths.add(p);
       }
     }
   } else {
+    for (const p of await runGitNameOnlyDiff(backend, workspace, ["--cached", "--name-only"])) {
+      touchedPaths.add(p);
+    }
     const compareBase = await resolveCompareBase(backend, workspace, rules);
     if (compareBase === undefined) {
       throw new Error(
         "refusing to commit: path guardrails are enabled, but could not resolve a base commit to verify committed changes",
       );
     }
-    const committedDiff = await backend.exec(
-      workspace,
-      ["git", ...GIT_NO_HOOKS, "diff", "-z", "--no-renames", "--name-only", compareBase, "HEAD"],
-      { forwardEnv: false },
-    );
-    if (committedDiff.exitCode !== 0) {
-      throw new Error(
-        `git diff -z --no-renames --name-only ${compareBase} HEAD failed: ${committedDiff.stderr.trim() || committedDiff.stdout.trim()}`,
-      );
-    }
-    for (const p of parseStagedPathsOutput(committedDiff.stdout)) {
+    for (const p of await runGitNameOnlyDiff(backend, workspace, [
+      "--name-only",
+      compareBase,
+      "HEAD",
+    ])) {
       touchedPaths.add(p);
     }
   }

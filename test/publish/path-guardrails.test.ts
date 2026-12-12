@@ -997,4 +997,70 @@ forbidden_paths = [".github/**"]
       repo.cleanup();
     }
   });
+
+  it("resolveConflictsAndMergeSafely does not re-flag a human-pushed forbidden-path commit already on the PR branch", async () => {
+    const repo = initMergeConflictRepo();
+    try {
+      // Simulate a maintainer pushing a workflow tweak onto the PR branch before conflict resolution
+      writeFileSync(
+        join(repo.work, ".github/workflows/human-fix.yml"),
+        "name: Maintainer fix\n",
+        "utf8",
+      );
+      gitIn(repo.work, ["add", ".github/workflows/human-fix.yml"]);
+      gitIn(repo.work, ["commit", "-m", "maintainer workflow tweak"]);
+      gitIn(repo.work, ["push", "origin", "ghostrail/tj-1"]);
+      const remoteTip = gitIn(repo.bare, ["rev-parse", "refs/heads/ghostrail/tj-1"]).trim();
+
+      const mergePr = vi.fn(async () => {});
+      const host: GitHost = {
+        openPr: vi.fn(async () => ({ number: 0, url: "" })),
+        listOpenPrs: vi.fn(async () => []),
+        findOpenPrByBranch: vi.fn(async () => undefined),
+        listComments: vi.fn(async () => []),
+        postComment: vi.fn(async () => {}),
+        getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
+        mergePr,
+      };
+      const pr: OpenPr = {
+        number: 23,
+        url: "https://github.com/o/r/pull/23",
+        headBranch: "ghostrail/tj-1",
+        headRefOid: remoteTip,
+      };
+
+      const result = await resolveConflictsAndMergeSafely(
+        {
+          repoPath: repo.work,
+          host,
+          backend: repo.backend,
+          agent: {
+            run: vi.fn(async () => {
+              // Resolve ONLY reports/weekly.md; do not touch .github/workflows/human-fix.yml
+              writeFileSync(join(repo.work, "reports/weekly.md"), "line 1 resolved\n", "utf8");
+              return { status: "done" as const, summary: "Resolved" };
+            }),
+          },
+          watermarks: new MemoryWatermarkStore(),
+          baseBranch: "main",
+        },
+        {
+          label: "ghostrail",
+          selfLogins: [],
+          agent: { kind: "claude-code", prompt: "respond.md", allowedTools: [] },
+          guardrails: DEFAULT_GUARDRAILS,
+          allowedPaths: ["reports/**"],
+          forbiddenPaths: [".github/**"],
+        },
+        pr,
+        [],
+        { info: vi.fn(), warn: vi.fn() },
+      );
+
+      expect(result.state).toBe("responded");
+      expect(mergePr).toHaveBeenCalledTimes(1);
+    } finally {
+      repo.cleanup();
+    }
+  });
 });
