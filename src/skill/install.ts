@@ -102,6 +102,19 @@ export async function applySkillPlan(plan: SkillPlan, fs: FsFacade = nodeFs): Pr
 }
 
 /**
+ * List every place ghostrail's skill is installed under `scope`, verified by
+ * frontmatter so foreign skills are never reported.
+ */
+export async function listInstalledSkills(
+  ctx: PathCtx,
+  scope: Scope,
+  fs: FsFacade = nodeFs,
+): Promise<Array<{ path: string; label: string; kind: "link" | "dir"; version: string | null }>> {
+  const found = await scanInstalled(ctx, scope, fs, GHOSTRAIL_SKILL);
+  return found.map((t) => ({ path: t.path, label: t.label, kind: t.kind, version: t.version }));
+}
+
+/**
  * Remove ghostrail's skill from every place it is installed under `scope`.
  *
  * Only the paths `scanInstalled` verified as *ours* are removed. It checks each

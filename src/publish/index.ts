@@ -18,6 +18,7 @@ export {
   commitMessage,
   hasFailingCheck,
   type OpenPr,
+  type PrBodyOptions,
   type PrComment,
   type PrRef,
   type PrReviewFinding,

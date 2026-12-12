@@ -7,6 +7,7 @@ export {
   enableAndStart,
   installUnit,
   listUserUnits,
+  readUnitFile,
   reload,
   removeUnit,
   systemdManager,

@@ -657,6 +657,76 @@ describe("GitHubIssuesSource.listEligible", () => {
       "repos/{owner}/{repo}/issues?state=open&per_page=100&page=1",
     ]);
   });
+
+  it("excludes issues carrying inProgressLabel before applying maxItems in assignee 'me' and label-only modes", async () => {
+    const fake = makeFakeGh({
+      viewer: "factory-bot",
+      listPayload: [
+        {
+          number: 1,
+          title: "Already claimed",
+          assignees: [{ login: "factory-bot" }],
+          labels: [{ name: "factory" }, { name: "In-Progress" }],
+          author_association: "OWNER",
+        },
+        {
+          number: 2,
+          title: "Unstarted",
+          assignees: [{ login: "factory-bot" }],
+          labels: [{ name: "factory" }],
+          author_association: "OWNER",
+        },
+      ],
+    });
+
+    const meSource = new GitHubIssuesSource(fake.runner, {
+      repo: "o/r",
+      eligible: { labels: ["factory"], assignee: "me" },
+      inProgressLabel: "in-progress",
+      maxItems: 1,
+    });
+    expect((await meSource.listEligible()).map((i) => i.id)).toEqual(["GH-2"]);
+
+    const labelOnlySource = new GitHubIssuesSource(fake.runner, {
+      repo: "o/r",
+      eligible: { labels: ["factory"] },
+      inProgressLabel: "in-progress",
+      maxItems: 1,
+    });
+    expect((await labelOnlySource.listEligible()).map((i) => i.id)).toEqual(["GH-2"]);
+  });
+
+  it("paginates past a page full of inProgressLabel issues to find unstarted items", async () => {
+    const page1 = Array.from({ length: 100 }, (_, i) => ({
+      number: i + 1,
+      title: `In progress ${i + 1}`,
+      assignees: [{ login: "factory-bot" }],
+      labels: [{ name: "factory" }, { name: "in-progress" }],
+      author_association: "OWNER",
+    }));
+    const page2 = [
+      {
+        number: 101,
+        title: "Unstarted on page 2",
+        assignees: [{ login: "factory-bot" }],
+        labels: [{ name: "factory" }],
+        author_association: "OWNER",
+      },
+    ];
+    const fake = makeFakeGh({
+      viewer: "factory-bot",
+      listPages: { 1: page1, 2: page2 },
+    });
+    const source = new GitHubIssuesSource(fake.runner, {
+      repo: "o/r",
+      eligible: { labels: ["factory"] },
+      inProgressLabel: "in-progress",
+      maxItems: 1,
+    });
+
+    const items = await source.listEligible();
+    expect(items).toEqual([{ id: "GH-101", title: "Unstarted on page 2" }]);
+  });
 });
 
 describe("GitHubIssuesSource.claim", () => {
@@ -904,6 +974,157 @@ describe("GitHubIssuesSource.reassignToHuman", () => {
     await source.reassignToHuman(item);
 
     expect(fake.calls.at(-1)).toEqual(["issue", "edit", "42", "--remove-assignee", "factory-bot"]);
+  });
+
+  it("keeps viewer assigned and preserves queue labels under assignee 'unassigned' when humanAssignee matches viewer", async () => {
+    const fake = makeFakeGh({
+      viewer: "maintainer",
+      ownershipByNumber: {
+        42: {
+          author: { login: "maintainer" },
+          assignees: [{ login: "maintainer" }],
+          labels: [{ name: "Factory" }, { name: "in-progress" }, { name: "bug" }],
+        },
+      },
+    });
+    const source = new GitHubIssuesSource(fake.runner, {
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+      humanAssignee: "Maintainer",
+      inProgressLabel: "in-progress",
+    });
+
+    await source.reassignToHuman(item);
+
+    expect(fake.calls.at(-1)).toEqual(["issue", "edit", "42", "--remove-label", "in-progress"]);
+  });
+
+  it("assigns viewer when missing and preserves queue labels under assignee 'unassigned' when single-account viewer authored the issue", async () => {
+    const fake = makeFakeGh({
+      viewer: "maintainer",
+      ownershipByNumber: {
+        42: {
+          author: { login: "maintainer" },
+          assignees: [],
+          labels: [{ name: "factory" }, { name: "enhancement" }],
+        },
+      },
+    });
+    const source = new GitHubIssuesSource(fake.runner, {
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+    });
+
+    await source.reassignToHuman(item);
+
+    expect(fake.calls.at(-1)).toEqual(["issue", "edit", "42", "--add-assignee", "maintainer"]);
+  });
+
+  it("strips eligible queue labels and inProgressLabel on a label-only queue in single-account mode", async () => {
+    const fake = makeFakeGh({
+      viewer: "maintainer",
+      ownershipByNumber: {
+        42: {
+          author: { login: "maintainer" },
+          assignees: [{ login: "maintainer" }],
+          labels: [{ name: "Factory" }, { name: "in-progress" }, { name: "bug" }],
+        },
+      },
+    });
+    const source = new GitHubIssuesSource(fake.runner, {
+      eligible: { state: "open", labels: ["factory"] },
+      humanAssignee: "Maintainer",
+      inProgressLabel: "in-progress",
+    });
+
+    await source.reassignToHuman(item);
+
+    const editCall = fake.calls.find((c) => c[0] === "issue" && c[1] === "edit");
+    expect(editCall).toEqual([
+      "issue",
+      "edit",
+      "42",
+      "--remove-assignee",
+      "maintainer",
+      "--remove-label",
+      "in-progress",
+      "--remove-label",
+      "Factory",
+    ]);
+    const commentCall = fake.calls.find((c) => c[0] === "issue" && c[1] === "comment");
+    expect(commentCall?.[4]).toContain("<!-- ghostrail:handback -->");
+    expect(commentCall?.[4]).toContain(GHOSTRAIL_MARKER);
+  });
+
+  it("keeps eligible labels intact in assignee 'me' mode since removing viewer leaves the queue", async () => {
+    const fake = makeFakeGh({
+      viewer: "maintainer",
+      ownershipByNumber: {
+        42: {
+          author: { login: "maintainer" },
+          assignees: [{ login: "maintainer" }],
+          labels: [{ name: "factory" }, { name: "in-progress" }],
+        },
+      },
+    });
+    const source = new GitHubIssuesSource(fake.runner, {
+      eligible: { state: "open", labels: ["factory"], assignee: "me" },
+      humanAssignee: "maintainer",
+      inProgressLabel: "in-progress",
+    });
+
+    await source.reassignToHuman(item);
+
+    expect(fake.calls.at(-1)).toEqual([
+      "issue",
+      "edit",
+      "42",
+      "--remove-assignee",
+      "maintainer",
+      "--remove-label",
+      "in-progress",
+    ]);
+  });
+
+  it("keeps viewer assigned and removes inProgressLabel on an epic sub-issue without queue labels under assignee 'unassigned'", async () => {
+    const fake = makeFakeGh({
+      viewer: "maintainer",
+      ownershipByNumber: {
+        42: {
+          author: { login: "maintainer" },
+          assignees: [{ login: "maintainer" }],
+          labels: [{ name: "in-progress" }],
+        },
+      },
+    });
+    const source = new GitHubIssuesSource(fake.runner, {
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+      humanAssignee: "maintainer",
+      inProgressLabel: "in-progress",
+    });
+
+    await source.reassignToHuman(item);
+
+    expect(fake.calls.at(-1)).toEqual(["issue", "edit", "42", "--remove-label", "in-progress"]);
+  });
+
+  it("skips gh issue edit when a single-account issue under assignee 'unassigned' is already assigned and no inProgressLabel is set", async () => {
+    const fake = makeFakeGh({
+      viewer: "maintainer",
+      ownershipByNumber: {
+        42: {
+          author: { login: "maintainer" },
+          assignees: [{ login: "maintainer" }],
+          labels: [{ name: "factory" }],
+        },
+      },
+    });
+    const source = new GitHubIssuesSource(fake.runner, {
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+      humanAssignee: "maintainer",
+    });
+
+    await source.reassignToHuman(item);
+
+    expect(fake.calls.filter((c) => c[0] === "issue" && c[1] === "edit")).toHaveLength(0);
   });
 });
 

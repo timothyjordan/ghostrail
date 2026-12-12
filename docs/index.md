@@ -50,7 +50,7 @@ Ghostrail extracts factory orchestration behind four config tables in `ghostrail
 - `/ghostrail doctor`: Runs `ghostrail doctor` to probe the live agent, tracker, gate, and container image (`--quick` skips slow or paid probes; `--json` outputs machine-readable results).
 - `/ghostrail init`, `update`, `status`, `run`, `respond`, `triage`, `release`.
 
-The installer is idempotent: `--project` commits the skill into a repo, `--check` reports staleness, and `ghostrail skill uninstall` removes only Ghostrail's own files. `ghostrail self-update` upgrades both the CLI and the skill together.
+The installer is idempotent: `--project` commits the skill into a repo, `--check` reports staleness, and `ghostrail skill uninstall` removes only Ghostrail's own files. `ghostrail self-update` upgrades both the CLI and the skill together, and `ghostrail uninstall` removes background services, the global skill, and the global CLI (with optional removal of the factory image, `~/.config/ghostrail`, and `~/.local/state/ghostrail`).
 
 ## Where to go next
 

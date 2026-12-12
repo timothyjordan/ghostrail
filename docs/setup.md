@@ -71,9 +71,11 @@ assignee all AND together). Two ways to mark work for the factory:
 
 Both Linear and GitHub Issues support epics and dependency ordering (using native sub-issues and `blocks` / `blocked_by` links). An issue does not have to carry the label itself: if its *parent* issue does (an epic tagged for the factory), each of the epic's sub-issues becomes eligible on its own, in the order their blocking relations allow (matching the sub-issues and dependency links `ghostrail triage` creates when it splits a large issue). The epic itself is never run directly once it has children.
 
+For GitHub Issues, pull requests opened by Ghostrail automatically include a closing keyword (`Closes #<N>` for same-repo issues, or `Closes <owner>/<repo>#<N>` for cross-repo issues) in the PR footer. When the PR targets the repository's default branch, merging it closes the issue on GitHub and unblocks any dependent sub-issues automatically (GitHub only applies closing keywords on merges to the default branch, so if `[factory].base_branch` targets another branch, close the issue manually or wait until the change reaches the default branch).
+
 A sub-issue blocked by another sub-issue of the same epic just waits for its turn. A sub-issue blocked by something outside the factory's scope (not tagged, and not under a tagged epic) is not run blind: the factory claims it, comments naming the blocker, and reassigns it to a human, the same way a `blocked` agent outcome is routed.
 
-On a blocked outcome, Linear hands the issue back to whoever held it just before the bot (from issue history), while GitHub Issues hands it to `source.human_assignee` (or `review.notify_assignee`), a prior human assignee, or the issue author, and leaves it there rather than re-queuing it.
+On a `blocked`, `noop`, retry give-up, or out-of-scope outcome, Linear hands the issue back to whoever held it just before the bot (from issue history), while GitHub Issues hands it to `source.human_assignee` (or `review.notify_assignee`), a prior human assignee, or the issue author, and leaves it there rather than re-queuing it. In a single-account GitHub setup (where `GH_TOKEN` belongs to the maintainer rather than a separate bot account), set `assignee = "unassigned"`: handback keeps the maintainer assigned, removes `in_progress_label`, and preserves queue labels so both top-level issues and epic sub-issues leave the queue while dependent `blocked_by` issues still treat them as in scope (unassign yourself to re-enqueue after answering). On label-only queues without `assignee = "unassigned"`, handback strips the eligible queue labels from top-level issues (re-add the label to re-enqueue); epic sub-issues require `assignee = "unassigned"` so handback can exclude them without changing the parent epic.
 
 ## Running fully ephemeral (no local checkout)
 
@@ -220,3 +222,18 @@ Shared references (writing guidelines, formats, strategy) live once in `~/.confi
 
 All three commands share the repo's global `FileLock` (`<state-dir>/lock`), so overlapping schedules skip cleanly without racing. `ghostrail run` also prunes merged branches and runs throttled `[retention]` store pruning opportunistically at the end of a tick. Schedule `ghostrail maintain` (use `--dry-run` or `--json` to inspect) when you want deterministic daily or hourly cleanup of merged branches and old run rows, events, and artifacts even on idle queues.
 
+## Uninstalling Ghostrail
+
+`ghostrail uninstall` is the machine-level inverse of `ghostrail install`. On a terminal it inspects what is installed and shows a multiselect checklist with safe defaults pre-selected and optional user data unselected:
+
+- **Selected by default:** background systemd user units (`services`), the global `/ghostrail` agent skill (`skill`), and the global npm package (`cli`).
+- **Unselected by default:** the factory container image (`image`, default `ghostrail-factory:local`), the global config and secrets directory (`config`, `~/.config/ghostrail`), and the global run state directory (`state`, `~/.local/state/ghostrail`).
+
+```bash
+ghostrail uninstall                 # interactive multiselect on a TTY
+ghostrail uninstall --dry-run       # preview without modifying anything
+ghostrail uninstall --yes           # non-interactive safe default (services, skill, CLI)
+ghostrail uninstall --purge --yes   # remove everything including image, config, and state
+```
+
+Individual flags (`--services`/`--no-services`, `--skill`/`--no-skill`, `--cli`/`--no-cli`, `--image`/`--no-image`, `--config`/`--no-config`, `--state`/`--no-state`, `--data`/`--no-data`, `-t`/`--tag`) override defaults, with negative flags always winning. Hand-edited systemd units are stopped without deleting their files, foreign skills are never touched, and per-repo files (`ghostrail.toml`, `prompts/`, `.ghostrail.env`, `.ghostrail-config`) are left untouched and listed at the end.

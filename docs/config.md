@@ -49,8 +49,8 @@ Place top-level keys before the first `[table]` header in `ghostrail.toml`. In T
 | `repo` | string | `owner/repo` slug for `github-issues` when issues live in another repo | origin remote slug | no |
 | `in_progress_state` | string | Linear workflow state name set when claiming an item (`kind = "linear"` only; ignored by `github-issues`; shared with triage) | `"In Progress"` | no |
 | `reset_state` | string | Linear workflow state name set when resetting a failed fix-loop item (`kind = "linear"` only; ignored by `github-issues`; triage always resets to `triage.eligible.state`) | `eligible.state`, else `"Todo"` | no |
-| `in_progress_label` | string | GitHub label added on claim and removed on reset, handback, or triage decompose (`kind = "github-issues"` only; ignored by `linear`) | none | no |
-| `human_assignee` | string | GitHub login assigned when handing a blocked or out-of-scope item back to a human (`kind = "github-issues"` only; falls back to `[review].notify_assignee`, prior assignee, or issue author) | none | no |
+| `in_progress_label` | string | GitHub label added on claim, excluded during eligible-issue discovery (`listEligible`), and removed on reset, handback, or triage decompose (`kind = "github-issues"` only; ignored by `linear`). Set this when `eligible.assignee` is `"me"` or omitted so claimed items do not starve unstarted work. | none | no |
+| `human_assignee` | string | GitHub login assigned when handing a blocked or out-of-scope item back to a human (`kind = "github-issues"` only; falls back to `[review].notify_assignee`, prior assignee, or issue author). In a single-account setup under `assignee = "unassigned"`, handback keeps the viewer assigned, removes `in_progress_label`, and preserves queue labels; on label-only queues (or unowned issues), it strips eligible queue labels so the item leaves the queue. | none | no |
 
 \* A missing or invalid `kind` records a validation error and falls back to `"linear"` while the rest of the file continues validating.
 
@@ -65,7 +65,7 @@ Place top-level keys before the first `[table]` header in `ghostrail.toml`. In T
 | `exclude_labels` | string or array of strings | one or more label names to exclude (case-insensitive) | `[]` (not filtered) | no |
 | `assignee` | string | `"unassigned"` \| `"me"` \| user email or ID | none (not filtered) | no |
 
-Note: when an item exhausts its failure allowance and gives up, Ghostrail claims it (moving it to `in_progress_state`) and reassigns it to a human without removing labels. Pure label-only filters without `state` or `assignee` will therefore still match the item on later ticks; include `state` or `assignee` in `eligible` if you want give-up to take an item out of the eligible pool automatically.
+Note: on Linear, when an item exhausts its failure allowance and gives up, Ghostrail claims it (moving it to `in_progress_state`) and reassigns it to a human without removing labels; pure label-only filters without `state` or `assignee` will therefore still match the item on later ticks. Include `state` or `assignee` in `eligible` if you want give-up to take an item out of the eligible pool automatically. On GitHub Issues, set `assignee = "unassigned"` when using epics or single-account setups (so handed-back issues and epic sub-issues stay out of the queue while preserving `blocked_by` scope), and set `in_progress_label` if using `assignee = "me"` or omitting `assignee`.
 
 ## `[agent]`
 

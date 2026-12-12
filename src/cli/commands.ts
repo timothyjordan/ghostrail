@@ -185,6 +185,7 @@ import {
   writeTelemetryState,
 } from "../telemetry/index.js";
 import { triageTick } from "../triage/engine.js";
+import { type UninstallDeps, runUninstall } from "../uninstall/index.js";
 import type { Scope } from "../vendor/skilltend/paths.js";
 import { STABILITY_NOTICE, VERSION } from "../version.js";
 import { type Asker, askOnTerminal, parseInstallOffers } from "./prompt.js";
@@ -3282,6 +3283,22 @@ export async function cmdInstall(
   const skillCode = await cmdSkill(argv, streams, env, cwd);
   await runInstallOffers(argv, streams, env, deps);
   return code === 0 ? skillCode : 1;
+}
+
+/**
+ * `ghostrail uninstall`: machine-level inverse of `ghostrail install`.
+ * Stops and removes generated services, removes the global `/ghostrail` skill,
+ * uninstalls the global npm package, and optionally removes the factory Docker
+ * image, global config dir, and global run state dir.
+ */
+export async function cmdUninstall(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  cwd = process.cwd(),
+  deps: UninstallDeps = {},
+): Promise<number> {
+  return runUninstall(argv, streams, env, cwd, deps);
 }
 
 /**

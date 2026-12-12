@@ -230,6 +230,45 @@ export function commitMessage(id: string, title: string, type = "fix"): string {
   return `${type}: ${title} (${id})`;
 }
 
+export interface PrBodyOptions {
+  /** `owner/repo` slug of the pull request's target repository. */
+  repoSlug?: string;
+}
+
+const GITHUB_ISSUE_ID_RE = /^GH-([1-9]\d*)$/;
+const GITHUB_ISSUE_PATH_RE = /^\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/issues\/([1-9]\d*)\/?$/;
+
+function githubClosingLine(item: WorkItem, repoSlug?: string): string | undefined {
+  const idMatch = GITHUB_ISSUE_ID_RE.exec(item.id);
+  if (idMatch?.[1] === undefined) return undefined;
+  const issueNumber = idMatch[1];
+
+  const rawUrl = item.url?.trim();
+  if (rawUrl === undefined || rawUrl.length === 0) {
+    return `Closes #${issueNumber}`;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+  const pathMatch = GITHUB_ISSUE_PATH_RE.exec(parsed.pathname);
+  if (pathMatch?.[1] === undefined || pathMatch[2] === undefined || pathMatch[3] === undefined) {
+    return undefined;
+  }
+  if (pathMatch[3] !== issueNumber) return undefined;
+
+  const issueRepoSlug = `${pathMatch[1]}/${pathMatch[2]}`;
+  const normalizedTarget = repoSlug?.trim().toLowerCase();
+  if (normalizedTarget !== undefined && normalizedTarget === issueRepoSlug.toLowerCase()) {
+    return `Closes #${issueNumber}`;
+  }
+  return `Closes ${issueRepoSlug}#${issueNumber}`;
+}
+
 /**
  * Build the PR body: the agent's summary under a heading, an optional test plan
  * under its own, a ruled-off footer linking the tracker item, and the hidden
@@ -240,7 +279,12 @@ export function commitMessage(id: string, title: string, type = "fix"): string {
  * paragraph breaks would corrupt code fences and lists. Structure comes from
  * the headings around it; the prose itself is the prompt's job.
  */
-export function prBody(item: WorkItem, summary: string, testPlan?: string): string {
+export function prBody(
+  item: WorkItem,
+  summary: string,
+  testPlan?: string,
+  options?: PrBodyOptions,
+): string {
   const lines = ["## What changed", "", summary.trim()];
 
   // Only when there is one: a heading over nothing is worse than no heading.
@@ -253,6 +297,8 @@ export function prBody(item: WorkItem, summary: string, testPlan?: string): stri
   // together is a good part of what made the old body hard to scan.
   lines.push("", "---", "", `Factory run for ${item.id}.`);
   if (item.url !== undefined && item.url.length > 0) lines.push(item.url);
+  const closingLine = githubClosingLine(item, options?.repoSlug);
+  if (closingLine !== undefined) lines.push(closingLine);
   lines.push("", GHOSTRAIL_MARKER);
   return lines.join("\n");
 }
