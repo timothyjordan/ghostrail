@@ -216,6 +216,7 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
     ...(config.output.forbiddenPaths === undefined
       ? {}
       : { forbiddenPaths: config.output.forbiddenPaths }),
+    ...(ctx.logger === undefined ? {} : { onWarn: (message) => ctx.logger?.warn(message) }),
   });
   // One store instance for both the write side (events) and the read side
   // (history) the retry decision needs, so a run's own failure is visible to

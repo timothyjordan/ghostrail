@@ -608,6 +608,8 @@ async function respondToPr(
     if (ci.actionable && ci.status !== undefined) sections.push(renderCiFailureFeedback(ci.status));
     await writeWorkspaceFile(deps.backend, workspace, FEEDBACK_PATH, sections.join("\n"));
 
+    const preAgentHead = await capturePreAgentHead(deps.backend, workspace, config);
+
     const outcome = await deps.agent.run({
       backend: deps.backend,
       workspace,
@@ -637,6 +639,7 @@ async function respondToPr(
       logger,
       fresh,
       ci.actionable,
+      preAgentHead,
     );
     const summary = result.summary === undefined ? undefined : redact(result.summary, deps.secrets);
     await emitEvent(deps.events, {
@@ -891,6 +894,8 @@ async function runGreenGateForPr(
     const feedback = renderGreenGateFeedback(decision.failingChecks, decision.reviewFindings);
     await writeWorkspaceFile(deps.backend, workspace, FEEDBACK_PATH, feedback);
 
+    const preAgentHead = await capturePreAgentHead(deps.backend, workspace, config);
+
     const outcome = await deps.agent.run({
       backend: deps.backend,
       workspace,
@@ -937,15 +942,7 @@ async function runGreenGateForPr(
       if (result === undefined) {
         let committed = false;
         let commitError: string | undefined;
-        const pathGuard: PathGuardRules | undefined =
-          config.allowedPaths !== undefined || config.forbiddenPaths !== undefined
-            ? {
-                ...(config.allowedPaths === undefined ? {} : { allowedPaths: config.allowedPaths }),
-                ...(config.forbiddenPaths === undefined
-                  ? {}
-                  : { forbiddenPaths: config.forbiddenPaths }),
-              }
-            : undefined;
+        const pathGuard = buildPathGuard(config, preAgentHead);
         try {
           committed = await commitAndPush(
             deps.backend,
@@ -1029,12 +1026,45 @@ async function runGreenGateForPr(
   }
 }
 
+async function capturePreAgentHead(
+  backend: RespondDeps["backend"],
+  workspace: Workspace,
+  config: RespondConfig,
+): Promise<string | undefined> {
+  if (
+    (config.allowedPaths === undefined || config.allowedPaths.length === 0) &&
+    (config.forbiddenPaths === undefined || config.forbiddenPaths.length === 0)
+  ) {
+    return undefined;
+  }
+  const head = await backend.exec(
+    workspace,
+    ["git", "-c", "core.hooksPath=/dev/null", "rev-parse", "--verify", "HEAD"],
+    { forwardEnv: false },
+  );
+  const sha = head.stdout.trim();
+  return head.exitCode === 0 && /^[0-9a-f]{7,40}$/i.test(sha) ? sha : undefined;
+}
+
+function buildPathGuard(config: RespondConfig, preAgentHead?: string): PathGuardRules | undefined {
+  if (config.allowedPaths === undefined && config.forbiddenPaths === undefined) {
+    return undefined;
+  }
+  return {
+    ...(config.allowedPaths === undefined ? {} : { allowedPaths: config.allowedPaths }),
+    ...(config.forbiddenPaths === undefined ? {} : { forbiddenPaths: config.forbiddenPaths }),
+    ...(preAgentHead === undefined ? {} : { baseRef: preAgentHead }),
+  };
+}
+
 /**
- * Post a marked response back to the PR. When inline review comments are among
- * the handled feedback and the host supports in-thread replies, reply in-thread
- * to each unique review thread root (`inReplyToId ?? id`). Also post a top-level
- * PR comment whenever non-inline feedback or CI failures were part of the pass,
- * or if an inline reply was unsupported or failed.
+ * Post a marked response back to the PR.
+ * - Single inline thread with no non-inline feedback: reply in-thread with the
+ *   full marked body (falling back to a top-level comment if unsupported/failed).
+ * - Multiple inline threads or mixed inline + conversation/tracker/CI feedback:
+ *   post the full marked body once as a top-level PR comment, and post a short
+ *   marked acknowledgment in each inline thread so reviewers are not spammed
+ *   with N identical copies of the full summary.
  */
 async function postRespondReply(
   deps: RespondDeps,
@@ -1043,6 +1073,7 @@ async function postRespondReply(
   ciActionable: boolean,
   body: string,
   logger: Logger,
+  inlineShortAck = "See the latest PR comment for details.",
 ): Promise<void> {
   const marked = markedComment(body);
   const threadRootIds: string[] = [];
@@ -1063,27 +1094,38 @@ async function postRespondReply(
     }
   }
 
-  let inlineFallbackNeeded = false;
-  if (threadRootIds.length > 0) {
-    if (deps.host.replyToReviewComment === undefined) {
-      inlineFallbackNeeded = true;
-    } else {
-      for (const rootId of threadRootIds) {
-        try {
-          await deps.host.replyToReviewComment(pr.number, rootId, marked);
-        } catch (error) {
-          const rawMessage = error instanceof Error ? error.message : String(error);
-          logger.warn(
-            `respond #${pr.number}: could not reply inline to review comment ${rootId}: ${redact(rawMessage, deps.secrets)}`,
-          );
-          inlineFallbackNeeded = true;
-        }
-      }
+  // Single inline thread with no other feedback: put the full reply right in that thread.
+  if (threadRootIds.length === 1 && !hasNonInline && deps.host.replyToReviewComment !== undefined) {
+    const [rootId] = threadRootIds as [string];
+    try {
+      await deps.host.replyToReviewComment(pr.number, rootId, marked);
+      return;
+    } catch (error) {
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      logger.warn(
+        `respond #${pr.number}: could not reply inline to review comment ${rootId}: ${redact(rawMessage, deps.secrets)}`,
+      );
+      await deps.host.postComment(pr.number, marked);
+      return;
     }
   }
 
-  if (threadRootIds.length === 0 || hasNonInline || inlineFallbackNeeded) {
-    await deps.host.postComment(pr.number, marked);
+  // Multiple inline threads, mixed feedback, or no inline comments: post the full body once top-level.
+  await deps.host.postComment(pr.number, marked);
+
+  // Leave a brief marked pointer in each inline thread when supported.
+  if (threadRootIds.length > 0 && deps.host.replyToReviewComment !== undefined) {
+    const shortMarked = markedComment(inlineShortAck);
+    for (const rootId of threadRootIds) {
+      try {
+        await deps.host.replyToReviewComment(pr.number, rootId, shortMarked);
+      } catch (error) {
+        const rawMessage = error instanceof Error ? error.message : String(error);
+        logger.warn(
+          `respond #${pr.number}: could not reply inline to review comment ${rootId}: ${redact(rawMessage, deps.secrets)}`,
+        );
+      }
+    }
   }
 }
 
@@ -1149,6 +1191,7 @@ async function routeRespond(
   logger: Logger,
   fresh: readonly PrComment[] = [],
   ciActionable = false,
+  preAgentHead?: string,
 ): Promise<RespondResult> {
   switch (outcome.status) {
     case "blocked": {
@@ -1213,15 +1256,7 @@ async function routeRespond(
         }
       }
       let committed: boolean;
-      const pathGuard: PathGuardRules | undefined =
-        config.allowedPaths !== undefined || config.forbiddenPaths !== undefined
-          ? {
-              ...(config.allowedPaths === undefined ? {} : { allowedPaths: config.allowedPaths }),
-              ...(config.forbiddenPaths === undefined
-                ? {}
-                : { forbiddenPaths: config.forbiddenPaths }),
-            }
-          : undefined;
+      const pathGuard = buildPathGuard(config, preAgentHead);
       try {
         committed = await commitAndPush(
           deps.backend,
@@ -1262,7 +1297,15 @@ async function routeRespond(
         return { prNumber: pr.number, state: "noop" };
       }
       const summary = redact(outcome.summary, deps.secrets);
-      await postRespondReply(deps, pr, fresh, ciActionable, summary, logger);
+      await postRespondReply(
+        deps,
+        pr,
+        fresh,
+        ciActionable,
+        summary,
+        logger,
+        "Addressed in the latest update (see PR summary comment).",
+      );
       logger.info(`respond #${pr.number}: pushed an update`);
       return { prNumber: pr.number, state: "responded", summary };
     }

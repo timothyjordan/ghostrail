@@ -412,4 +412,84 @@ describe("respondTick inline review comments and ack/resolve", () => {
     expect(reactions).toEqual([]);
     expect(resolved).toEqual([]);
   });
+
+  it("posts the full summary once top-level and short marked pointers in each thread when multiple inline threads are handled", async () => {
+    const inlineComments: PrComment[] = [
+      {
+        id: "601",
+        kind: "inline",
+        author: "alice",
+        authorAssociation: "OWNER",
+        path: "docs/a.md",
+        line: 5,
+        body: "Clarify section A",
+        createdAt: "2026-03-01T04:00:00Z",
+      },
+      {
+        id: "602",
+        kind: "inline",
+        author: "alice",
+        authorAssociation: "OWNER",
+        path: "docs/b.md",
+        line: 12,
+        body: "Fix table in section B",
+        createdAt: "2026-03-01T04:01:00Z",
+      },
+    ];
+
+    const inlineReplies: Array<{ prNumber: number; commentId: string; body: string }> = [];
+    const topLevelPosts: Array<{ prNumber: number; body: string }> = [];
+
+    const host: GitHost = {
+      openPr: vi.fn(async () => ({ number: 0, url: "" })),
+      listOpenPrs: vi.fn(async () => [PR]),
+      findOpenPrByBranch: vi.fn(async () => undefined),
+      listComments: vi.fn(async () => []),
+      listReviewComments: vi.fn(async () => inlineComments),
+      postComment: vi.fn(async (prNumber, body) => {
+        topLevelPosts.push({ prNumber, body });
+      }),
+      replyToReviewComment: vi.fn(async (prNumber, commentId, body) => {
+        inlineReplies.push({ prNumber, commentId, body });
+      }),
+      getPrStatus: vi.fn(async () => ({ state: "open" as const, url: PR.url, checks: [] })),
+      mergePr: vi.fn(async () => {}),
+    };
+
+    const { backend } = makeBackend();
+    const results = await respondTick(
+      {
+        repoPath: "/repo",
+        host,
+        backend,
+        agent: {
+          run: vi.fn(async () => ({
+            status: "done" as const,
+            summary: "Detailed multi-paragraph summary covering both A and B",
+          })),
+        },
+        watermarks: new MemoryWatermarkStore(),
+        baseBranch: "main",
+      },
+      {
+        label: "ghostrail",
+        selfLogins: [],
+        agent: agentConfig,
+        guardrails,
+      },
+    );
+
+    expect(results[0]?.state).toBe("responded");
+    expect(topLevelPosts).toHaveLength(1);
+    expect(topLevelPosts[0]?.body).toContain(
+      "Detailed multi-paragraph summary covering both A and B",
+    );
+    expect(topLevelPosts[0]?.body).toContain(GHOSTRAIL_MARKER);
+
+    expect(inlineReplies.map((r) => r.commentId)).toEqual(["601", "602"]);
+    for (const reply of inlineReplies) {
+      expect(reply.body).toContain(GHOSTRAIL_MARKER);
+      expect(reply.body).not.toContain("Detailed multi-paragraph summary");
+    }
+  });
 });

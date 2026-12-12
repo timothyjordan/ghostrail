@@ -7,6 +7,17 @@ export interface PathGuardRules {
   allowedPaths?: readonly string[];
   /** No staged path may match any glob pattern in this list. */
   forbiddenPaths?: readonly string[];
+  /**
+   * Optional commit SHA or ref representing the workspace HEAD before the agent
+   * ran (used by `respond` so agent-made `git commit`s cannot bypass checks).
+   */
+  baseRef?: string;
+  /**
+   * Optional base branch name (used by `GitHubPublisher` to compute
+   * `merge-base` against `origin/<baseBranch>` or `<baseBranch>` so agent-made
+   * `git commit`s cannot bypass checks).
+   */
+  baseBranch?: string;
 }
 
 export interface PathGuardViolation {
@@ -201,10 +212,43 @@ export function parseStagedPathsOutput(stdout: string): string[] {
   return parts.map((p) => p.trim()).filter((p) => p.length > 0);
 }
 
+const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
+
 /**
- * Inspect `git diff --cached --name-only` inside `workspace` and throw
- * {@link PathGuardrailError} if any staged file violates `rules`.
- * No-ops without running git when `rules` defines neither allow nor forbid globs.
+ * Resolve the base commit SHA to compare `HEAD` against for detecting any
+ * commits the agent made directly via `git commit` inside the workspace.
+ */
+async function resolveCompareBase(
+  backend: Backend,
+  workspace: Workspace,
+  rules: PathGuardRules,
+): Promise<string | undefined> {
+  if (rules.baseRef !== undefined && HEX_SHA_RE.test(rules.baseRef.trim())) {
+    return rules.baseRef.trim();
+  }
+  if (rules.baseBranch !== undefined && rules.baseBranch.length > 0) {
+    for (const candidate of [`origin/${rules.baseBranch}`, rules.baseBranch]) {
+      const mb = await backend.exec(
+        workspace,
+        ["git", ...GIT_NO_HOOKS, "merge-base", "--", candidate, "HEAD"],
+        { forwardEnv: false },
+      );
+      const sha = mb.stdout.trim();
+      if (mb.exitCode === 0 && HEX_SHA_RE.test(sha)) {
+        return sha;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Inspect staged changes (`git diff -z --no-renames --cached --name-only`) and
+ * any commits made in the workspace since `baseRef` / `merge-base(baseBranch, HEAD)`,
+ * throwing {@link PathGuardrailError} if any touched file violates `rules`.
+ * `--no-renames` ensures renames out of a forbidden or unallowed tree still
+ * report the source path. No-ops without running git when `rules` defines
+ * neither allow nor forbid globs.
  */
 export async function assertStagedPathsAllowed(
   backend: Backend,
@@ -214,16 +258,34 @@ export async function assertStagedPathsAllowed(
   if (!hasPathGuardRules(rules) || rules === undefined) return;
   const diff = await backend.exec(
     workspace,
-    ["git", ...GIT_NO_HOOKS, "diff", "-z", "--cached", "--name-only"],
+    ["git", ...GIT_NO_HOOKS, "diff", "-z", "--no-renames", "--cached", "--name-only"],
     { forwardEnv: false },
   );
   if (diff.exitCode !== 0) {
     throw new Error(
-      `git diff -z --cached --name-only failed: ${diff.stderr.trim() || diff.stdout.trim()}`,
+      `git diff -z --no-renames --cached --name-only failed: ${diff.stderr.trim() || diff.stdout.trim()}`,
     );
   }
-  const stagedPaths = parseStagedPathsOutput(diff.stdout);
-  const violation = checkStagedPaths(stagedPaths, rules);
+  const touchedPaths = new Set(parseStagedPathsOutput(diff.stdout));
+
+  const compareBase = await resolveCompareBase(backend, workspace, rules);
+  if (compareBase !== undefined) {
+    const committedDiff = await backend.exec(
+      workspace,
+      ["git", ...GIT_NO_HOOKS, "diff", "-z", "--no-renames", "--name-only", compareBase, "HEAD"],
+      { forwardEnv: false },
+    );
+    if (committedDiff.exitCode !== 0) {
+      throw new Error(
+        `git diff -z --no-renames --name-only ${compareBase} HEAD failed: ${committedDiff.stderr.trim() || committedDiff.stdout.trim()}`,
+      );
+    }
+    for (const p of parseStagedPathsOutput(committedDiff.stdout)) {
+      touchedPaths.add(p);
+    }
+  }
+
+  const violation = checkStagedPaths([...touchedPaths], rules);
   if (violation.notAllowed.length > 0 || violation.forbidden.length > 0) {
     throw new PathGuardrailError(violation);
   }

@@ -18,10 +18,16 @@ export interface PublisherOptions {
   allowedPaths?: readonly string[];
   /** Optional glob denylist enforced against staged files before committing. */
   forbiddenPaths?: readonly string[];
+  /** Optional warning sink for non-fatal post-creation notices (e.g. failed draft-to-ready transition). */
+  onWarn?: (message: string) => void;
 }
 
 const GIT_NO_HOOKS = ["-c", "core.hooksPath=/dev/null"] as const;
 const GIT_NETWORK_ENV = ["GH_TOKEN", "GITHUB_TOKEN"] as const;
+
+function defaultWarn(message: string): void {
+  process.stderr.write(`[warn] ${message}\n`);
+}
 
 /**
  * Opens the pull request for a green run and never merges. It commits the
@@ -38,6 +44,7 @@ export class GitHubPublisher implements Publisher {
   private readonly draft: boolean;
   private readonly openAsDraftThenReady: boolean;
   private readonly pathGuard?: PathGuardRules;
+  private readonly onWarn: (message: string) => void;
 
   constructor(backend: Backend, host: GitHost, options: PublisherOptions) {
     this.backend = backend;
@@ -47,8 +54,10 @@ export class GitHubPublisher implements Publisher {
     this.commitType = options.commitType ?? "fix";
     this.draft = options.draft ?? false;
     this.openAsDraftThenReady = options.openAsDraftThenReady ?? false;
+    this.onWarn = options.onWarn ?? defaultWarn;
     if (options.allowedPaths !== undefined || options.forbiddenPaths !== undefined) {
       this.pathGuard = {
+        baseBranch: options.baseBranch,
         ...(options.allowedPaths === undefined ? {} : { allowedPaths: options.allowedPaths }),
         ...(options.forbiddenPaths === undefined ? {} : { forbiddenPaths: options.forbiddenPaths }),
       };
@@ -85,10 +94,26 @@ export class GitHubPublisher implements Publisher {
       labels: this.labels,
       draft: this.draft || this.openAsDraftThenReady,
     });
-    if (this.openAsDraftThenReady && !this.draft) {
-      await this.host.markPrReady?.(pr.number);
+    if (this.openAsDraftThenReady && !this.draft && this.host.markPrReady !== undefined) {
+      await this.markReadyBestEffort(pr);
     }
     return pr;
+  }
+
+  private async markReadyBestEffort(pr: PullRequest): Promise<void> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await this.host.markPrReady?.(pr.number);
+        return;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    const detail = lastError instanceof Error ? lastError.message : String(lastError);
+    this.onWarn(
+      `PR #${pr.number} (${pr.url}) was opened as a draft, but marking it ready for review failed: ${detail}`,
+    );
   }
 
   /**

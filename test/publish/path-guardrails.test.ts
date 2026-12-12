@@ -1,9 +1,14 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Backend, ExecResult, Workspace } from "../../src/backend/types.js";
 import { DEFAULT_GUARDRAILS, parseConfig } from "../../src/config/index.js";
 import {
   GitHubPublisher,
   PathGuardrailError,
+  assertStagedPathsAllowed,
   checkStagedPaths,
   matchesGlob,
 } from "../../src/publish/index.js";
@@ -241,5 +246,179 @@ describe("respond commitAndPush and respondTick path guardrails", () => {
     expect(results[0]?.state).toBe("failed");
     expect(results[0]?.summary).toContain(".github/workflows/ci.yml");
     expect(posted[0]).toContain(".github/workflows/ci.yml");
+  });
+});
+
+describe("path guardrails against real git repositories", () => {
+  function gitIn(dir: string, args: readonly string[]): string {
+    return execFileSync("git", args, {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Test",
+        GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "Test",
+        GIT_COMMITTER_EMAIL: "test@example.com",
+      },
+    });
+  }
+
+  function makeRealGitBackend(repoDir: string): Backend {
+    return {
+      kind: "local-test",
+      provision: vi.fn(),
+      exec: vi.fn(async (_w, cmd) => {
+        try {
+          const [bin, ...args] = cmd as [string, ...string[]];
+          const stdout = execFileSync(bin, args, {
+            cwd: repoDir,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"],
+            env: {
+              ...process.env,
+              GIT_AUTHOR_NAME: "Test",
+              GIT_AUTHOR_EMAIL: "test@example.com",
+              GIT_COMMITTER_NAME: "Test",
+              GIT_COMMITTER_EMAIL: "test@example.com",
+            },
+          });
+          return { exitCode: 0, stdout, stderr: "", durationMs: 1, timedOut: false };
+        } catch (err) {
+          const e = err as { status?: number; stdout?: string; stderr?: string };
+          return {
+            exitCode: e.status ?? 1,
+            stdout: typeof e.stdout === "string" ? e.stdout : "",
+            stderr: typeof e.stderr === "string" ? e.stderr : "",
+            durationMs: 1,
+            timedOut: false,
+          };
+        }
+      }),
+      stream: vi.fn(),
+      teardown: vi.fn(),
+    };
+  }
+
+  function initTestRepo(files: Record<string, string>): {
+    dir: string;
+    cleanup: () => void;
+    backend: Backend;
+    workspace: Workspace;
+  } {
+    const dir = mkdtempSync(join(tmpdir(), "ghostrail-path-guard-"));
+    gitIn(dir, ["init", "-b", "main"]);
+    for (const [rel, content] of Object.entries(files)) {
+      const abs = join(dir, rel);
+      mkdirSync(dirname(abs), { recursive: true });
+      writeFileSync(abs, content, "utf8");
+    }
+    gitIn(dir, ["add", "-A"]);
+    gitIn(dir, ["commit", "-m", "initial"]);
+    gitIn(dir, ["checkout", "-b", "ghostrail/tj-1"]);
+    return {
+      dir,
+      cleanup: () => rmSync(dir, { recursive: true, force: true }),
+      backend: makeRealGitBackend(dir),
+      workspace: { id: "real", backend: "local-test", ref: dir, branch: "ghostrail/tj-1" },
+    };
+  }
+
+  it("blocks renaming a forbidden file into an allowed path", async () => {
+    const repo = initTestRepo({
+      ".github/workflows/ci.yml": "name: CI\n",
+      "docs/readme.md": "# Docs\n",
+    });
+    try {
+      gitIn(repo.dir, ["mv", ".github/workflows/ci.yml", "docs/ci.yml"]);
+      await expect(
+        assertStagedPathsAllowed(repo.backend, repo.workspace, {
+          forbiddenPaths: [".github/**"],
+        }),
+      ).rejects.toThrow(/\.github\/workflows\/ci\.yml/);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("blocks renaming an unallowed file into an allowed directory", async () => {
+    const repo = initTestRepo({
+      "src/outside.ts": "export const x = 1;\n",
+      "reports/existing.md": "# Report\n",
+    });
+    try {
+      gitIn(repo.dir, ["mv", "src/outside.ts", "reports/moved.md"]);
+      await expect(
+        assertStagedPathsAllowed(repo.backend, repo.workspace, {
+          allowedPaths: ["reports/**"],
+        }),
+      ).rejects.toThrow(/src\/outside\.ts/);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("blocks GitHubPublisher when the agent committed a forbidden file directly via git commit", async () => {
+    const repo = initTestRepo({
+      "reports/existing.md": "# Report\n",
+    });
+    try {
+      const evilPath = join(repo.dir, ".github/workflows/evil.yml");
+      mkdirSync(dirname(evilPath), { recursive: true });
+      writeFileSync(evilPath, "name: Evil\n", "utf8");
+      gitIn(repo.dir, ["add", ".github/workflows/evil.yml"]);
+      gitIn(repo.dir, ["commit", "-m", "agent self commit"]);
+
+      // Even if the agent also leaves an allowed edit unstaged, the earlier commit is caught
+      writeFileSync(join(repo.dir, "reports/existing.md"), "# Updated Report\n", "utf8");
+
+      const host: GitHost = {
+        openPr: vi.fn(async () => ({ number: 1, url: "https://github.com/o/r/pull/1" })),
+        listOpenPrs: vi.fn(async () => []),
+        findOpenPrByBranch: vi.fn(async () => undefined),
+        listComments: vi.fn(async () => []),
+        postComment: vi.fn(async () => {}),
+        getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
+        mergePr: vi.fn(async () => {}),
+      };
+      const publisher = new GitHubPublisher(repo.backend, host, {
+        baseBranch: "main",
+        forbiddenPaths: [".github/**"],
+      });
+
+      await expect(
+        publisher.openPullRequest({ id: "TJ-1", title: "Report" }, repo.workspace, "Summary"),
+      ).rejects.toThrow(/\.github\/workflows\/evil\.yml/);
+      expect(host.openPr).not.toHaveBeenCalled();
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("blocks commitAndPush when the agent committed a forbidden file after baseRef", async () => {
+    const repo = initTestRepo({
+      "reports/existing.md": "# Report\n",
+    });
+    try {
+      const preAgentHead = gitIn(repo.dir, ["rev-parse", "HEAD"]).trim();
+
+      const evilPath = join(repo.dir, ".github/workflows/evil.yml");
+      mkdirSync(dirname(evilPath), { recursive: true });
+      writeFileSync(evilPath, "name: Evil\n", "utf8");
+      gitIn(repo.dir, ["add", ".github/workflows/evil.yml"]);
+      gitIn(repo.dir, ["commit", "-m", "agent self commit"]);
+
+      writeFileSync(join(repo.dir, "reports/existing.md"), "# Updated Report\n", "utf8");
+
+      await expect(
+        commitAndPush(repo.backend, repo.workspace, "respond: update", [], {
+          allowedPaths: ["reports/**"],
+          forbiddenPaths: [".github/**"],
+          baseRef: preAgentHead,
+        }),
+      ).rejects.toThrow(/\.github\/workflows\/evil\.yml/);
+    } finally {
+      repo.cleanup();
+    }
   });
 });
