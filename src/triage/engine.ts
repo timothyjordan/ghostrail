@@ -8,9 +8,22 @@ import { branchName } from "../loop/branch.js";
 import { type RunBudget, createRunBudget } from "../loop/budget.js";
 import { writeCommentThread } from "../loop/comments.js";
 import { mapWithConcurrency } from "../loop/concurrency.js";
-import type { Agent, Lock, Logger, TriageSource, WorkItem } from "../loop/ports.js";
+import type { Agent, AgentOutcome, Lock, Logger, TriageSource, WorkItem } from "../loop/ports.js";
+import {
+  type RetryDecision,
+  decideRetry,
+  giveUpReason,
+  resolveRetryGuardrails,
+} from "../loop/retry.js";
 import { redactSecrets } from "../secrets/redact.js";
-import { type EventSink, type RunEvent, TRIAGE_RUN_KIND } from "../store/events.js";
+import {
+  type EventSink,
+  type FailureKind,
+  type RunEvent,
+  type RunRow,
+  TRIAGE_RUN_KIND,
+} from "../store/events.js";
+import type { RunStore } from "../store/port.js";
 import { type TriageResult, applyTriagePlan } from "./apply.js";
 import { parseTriagePlan } from "./plan.js";
 
@@ -46,6 +59,12 @@ export interface TriageDeps {
    * dashboard like a fix-loop run does. Absent means "don't record".
    */
   events?: EventSink;
+  /**
+   * Optional read side of the run store, for the retry-backoff decision at
+   * discovery time (`listRuns` is all this needs). Omit to disable
+   * backoff/give-up and claim every eligible triage item.
+   */
+  history?: Pick<RunStore, "listRuns">;
   /** Secret values to redact from persisted events and posted tracker comments. */
   secrets?: readonly string[];
 }
@@ -66,6 +85,7 @@ async function recordOutcome(
   runId: string,
   result: TriageResult,
   secrets?: readonly string[],
+  failureKind?: FailureKind,
 ): Promise<void> {
   const rawSummary = triageSummary(result);
   const summary = rawSummary === undefined ? undefined : redact(rawSummary, secrets);
@@ -77,6 +97,7 @@ async function recordOutcome(
     state: result.state,
     ...(error === undefined ? {} : { error }),
     ...(summary === undefined ? {} : { summary }),
+    ...(failureKind === undefined ? {} : { failureKind }),
   });
 }
 
@@ -99,6 +120,18 @@ export function triageSummary(result: TriageResult): string | undefined {
   return created.length === 0
     ? `Split into ${count}.`
     : `Split into ${count}: ${created.join(", ")}.`;
+}
+
+/** Group triage-only run rows by item id so fix-loop and triage streaks never interfere. */
+function groupTriageRowsByItem(rows: readonly RunRow[]): Map<string, RunRow[]> {
+  const byItem = new Map<string, RunRow[]>();
+  for (const row of rows) {
+    if (row.kind !== TRIAGE_RUN_KIND || row.itemId === undefined) continue;
+    const existing = byItem.get(row.itemId);
+    if (existing === undefined) byItem.set(row.itemId, [row]);
+    else existing.push(row);
+  }
+  return byItem;
 }
 
 async function ignoreErrors(action: () => Promise<unknown>): Promise<void> {
@@ -134,22 +167,110 @@ export async function triageTick(
 
   try {
     const eligible = await deps.source.listEligible();
-    const items = eligible.slice(0, config.guardrails.maxItemsPerRun);
-    logger.info(`triage: discovered ${eligible.length} item(s), taking ${items.length}`);
+    const retryGuardrails = resolveRetryGuardrails(config.guardrails);
+    const rowsByItem =
+      deps.history === undefined ? undefined : groupTriageRowsByItem(await deps.history.listRuns());
+    const now = Date.now();
+    const ready: WorkItem[] = [];
+    const givingUp: { item: WorkItem; decision: RetryDecision }[] = [];
+    let waiting = 0;
+    for (const item of eligible) {
+      if (rowsByItem === undefined) {
+        ready.push(item);
+        continue;
+      }
+      const itemRows = rowsByItem.get(item.id) ?? [];
+      const decision = decideRetry(itemRows, now, retryGuardrails);
+      if (decision.action === "ready") ready.push(item);
+      else if (decision.action === "waiting") waiting++;
+      else givingUp.push({ item, decision });
+    }
+
+    const items = ready.slice(0, config.guardrails.maxItemsPerRun);
+    const waitingNote = waiting > 0 ? `, ${waiting} waiting on backoff` : "";
+    const givingUpNote = givingUp.length > 0 ? `, giving up on ${givingUp.length}` : "";
+    logger.info(
+      `triage: discovered ${eligible.length} item(s), taking ${items.length}${waitingNote}${givingUpNote}`,
+    );
+
+    const givenUp: TriageResult[] = [];
+    for (const { item, decision } of givingUp) {
+      givenUp.push(await giveUp(deps, item, decision, retryGuardrails, logger));
+    }
+
     const budget = createRunBudget(
       config.guardrails.maxCostUsdPerRun,
       config.guardrails.budgetUsdPerItem,
     );
-    const results = await mapWithConcurrency(items, config.guardrails.concurrency, (item) => {
-      if (budget.exhausted()) {
-        logger.info(`${item.id}: tick budget exhausted, skipping`);
-        return Promise.resolve<TriageResult>({ itemId: item.id, state: "noop" });
-      }
-      return triageItem(deps, config, triage.prompt, item, logger, budget);
-    });
+    const results = [
+      ...givenUp,
+      ...(await mapWithConcurrency(items, config.guardrails.concurrency, (item) => {
+        if (budget.exhausted()) {
+          logger.info(`${item.id}: tick budget exhausted, skipping`);
+          return Promise.resolve<TriageResult>({ itemId: item.id, state: "noop" });
+        }
+        return triageItem(deps, config, triage.prompt, item, logger, budget);
+      })),
+    ];
     return { lockAcquired: true, results };
   } finally {
     await deps.lock.release();
+  }
+}
+
+/**
+ * Give up on a triage item whose failure allowance is exhausted: claim it,
+ * comment why, hand it to a human, and record an "abandoned" triage row.
+ */
+async function giveUp(
+  deps: TriageDeps,
+  item: WorkItem,
+  decision: RetryDecision,
+  retryGuardrails: ReturnType<typeof resolveRetryGuardrails>,
+  logger: Logger,
+): Promise<TriageResult> {
+  const runId = randomUUID();
+  const reason = giveUpReason(decision, retryGuardrails);
+  try {
+    const claimed = await deps.source.claim(item);
+    if (!claimed) {
+      logger.info(`${item.id}: claim lost while giving up, skipping`);
+      return { itemId: item.id, state: "noop" };
+    }
+    await emitEvent(deps.events, {
+      type: "claimed",
+      runId,
+      ts: Date.now(),
+      itemId: item.id,
+      title: item.title,
+      kind: TRIAGE_RUN_KIND,
+      ...(item.url === undefined ? {} : { url: item.url }),
+    });
+    logger.info(`${item.id}: ${reason}`);
+    await deps.source.comment(item, reason);
+    await deps.source.reassignToHuman(item);
+    await emitEvent(deps.events, {
+      type: "outcome",
+      runId,
+      ts: Date.now(),
+      state: "abandoned",
+      summary: redact(reason, deps.secrets),
+    });
+    return { itemId: item.id, state: "noop" };
+  } catch (error) {
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = redact(rawMessage, deps.secrets);
+    logger.warn(`${item.id}: triage errored while giving up, resetting: ${message}`);
+    await ignoreErrors(() => deps.source.reset(item));
+    await emitEvent(deps.events, {
+      type: "outcome",
+      runId,
+      ts: Date.now(),
+      state: "failed",
+      error: message,
+      failureKind: "transient",
+    });
+    return { itemId: item.id, state: "failed", error: message };
   }
 }
 
@@ -226,8 +347,8 @@ async function triageItem(
       ...(outcome.costUsd === undefined ? {} : { costUsd: outcome.costUsd }),
     });
 
-    const result = await route(deps, item, workspace, outcome, logger);
-    await recordOutcome(deps.events, runId, result, deps.secrets);
+    const { result, failureKind } = await route(deps, item, workspace, outcome, logger);
+    await recordOutcome(deps.events, runId, result, deps.secrets, failureKind);
     return result;
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : String(error);
@@ -235,7 +356,7 @@ async function triageItem(
     logger.warn(`${item.id}: triage errored, resetting: ${message}`);
     await ignoreErrors(() => deps.source.reset(item));
     const result: TriageResult = { itemId: item.id, state: "failed", error: message };
-    await recordOutcome(deps.events, runId, result, deps.secrets);
+    await recordOutcome(deps.events, runId, result, deps.secrets, "transient");
     return result;
   } finally {
     if (workspace !== undefined) {
@@ -248,35 +369,42 @@ async function route(
   deps: TriageDeps,
   item: WorkItem,
   workspace: Workspace,
-  outcome: { status: string; questions?: string; error?: string },
+  outcome: AgentOutcome,
   logger: Logger,
-): Promise<TriageResult> {
+): Promise<{ result: TriageResult; failureKind?: FailureKind }> {
   if (outcome.status === "blocked") {
     logger.info(`${item.id}: triage blocked, handing back to a human`);
     const questions = redact(outcome.questions ?? "Triage needs a decision.", deps.secrets);
     await deps.source.comment(item, questions);
     await deps.source.reassignToHuman(item);
-    return { itemId: item.id, state: "noop" };
+    return { result: { itemId: item.id, state: "noop" } };
   }
   if (outcome.status === "failed") {
+    const failureKind: FailureKind = outcome.transient === true ? "transient" : "persistent";
     const error = redact(outcome.error ?? "unknown error", deps.secrets);
     await deps.source.comment(item, `Triage failed: ${error}`);
     await deps.source.reset(item);
-    return { itemId: item.id, state: "failed", error };
+    return { result: { itemId: item.id, state: "failed", error }, failureKind };
   }
 
   const raw = await readWorkspaceFile(deps.backend, workspace, TRIAGE_PLAN_PATH);
   if (raw === undefined || raw.trim().length === 0) {
     await deps.source.comment(item, "Triage produced no plan.");
     await deps.source.reset(item);
-    return { itemId: item.id, state: "failed", error: "no triage plan written" };
+    return {
+      result: { itemId: item.id, state: "failed", error: "no triage plan written" },
+      failureKind: "persistent",
+    };
   }
   const plan = parseTriagePlan(raw);
   if (plan.status === "invalid") {
     const error = redact(plan.error, deps.secrets);
     await deps.source.comment(item, `Triage plan was invalid: ${error}`);
     await deps.source.reset(item);
-    return { itemId: item.id, state: "failed", error };
+    return {
+      result: { itemId: item.id, state: "failed", error },
+      failureKind: "persistent",
+    };
   }
-  return applyTriagePlan(deps.source, item, plan, logger, deps.secrets);
+  return { result: await applyTriagePlan(deps.source, item, plan, logger, deps.secrets) };
 }

@@ -9,11 +9,51 @@ import {
   buildReleaseDeps,
   buildRespondDeps,
   buildSource,
+  buildTriageDeps,
 } from "../../src/factory/build.js";
 import type { Lock } from "../../src/loop/index.js";
 import { GitHubIssuesSource } from "../../src/source/github.js";
 
 const lock: Lock = { acquire: async () => true, release: async () => {} };
+
+interface GraphqlCall {
+  query: string;
+  variables: Record<string, unknown>;
+}
+
+/** Fake `fetch` for LinearSource GraphQL calls that records each operation and variables. */
+function makeLinearFetch(states: Array<{ id: string; name: string }>): {
+  fetchImpl: typeof fetch;
+  calls: GraphqlCall[];
+} {
+  const calls: GraphqlCall[] = [];
+  const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as GraphqlCall;
+    calls.push(body);
+    let data: Record<string, unknown>;
+    if (body.query.includes("EligibleIssues")) {
+      data = {
+        issues: {
+          nodes: [{ id: "uuid-1", identifier: "TJ-1", title: "Sample issue" }],
+        },
+      };
+    } else if (body.query.includes("Bootstrap")) {
+      data = {
+        viewer: { id: "bot-1" },
+        workflowStates: { nodes: states },
+      };
+    } else if (body.query.includes("IssueUpdate")) {
+      data = { issueUpdate: { success: true } };
+    } else {
+      throw new Error(`unexpected GraphQL query: ${body.query}`);
+    }
+    return new Response(JSON.stringify({ data }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+  return { fetchImpl, calls };
+}
 
 function makeConfig(overrides: Partial<GhostrailConfig> = {}): GhostrailConfig {
   return {
@@ -72,6 +112,37 @@ describe("buildSource", () => {
     expect(typeof source.listEligible).toBe("function");
   });
 
+  it("forwards inProgressState and resetState to LinearSource", async () => {
+    const { fetchImpl, calls } = makeLinearFetch([
+      { id: "s-working", name: "Working" },
+      { id: "s-attention", name: "Needs Attention" },
+      { id: "s-todo", name: "Todo" },
+    ]);
+    const source = buildSource(
+      makeConfig({
+        source: {
+          kind: "linear",
+          team: "TJ",
+          inProgressState: "Working",
+          resetState: "Needs Attention",
+          eligible: { state: "Todo", labels: ["factory"] },
+        },
+      }),
+      { ...ctx, fetchImpl },
+    );
+
+    const [item] = await source.listEligible();
+    expect(item).toBeDefined();
+    if (item === undefined) return;
+    await source.claim(item);
+    await source.reset(item);
+
+    const updates = calls.filter((c) => c.query.includes("IssueUpdate"));
+    expect(updates).toHaveLength(2);
+    expect(updates[0]?.variables.input).toEqual({ stateId: "s-working", assigneeId: "bot-1" });
+    expect(updates[1]?.variables.input).toEqual({ stateId: "s-attention", assigneeId: null });
+  });
+
   it("builds a GitHubIssuesSource for kind = github-issues", () => {
     const source = buildSource(
       makeConfig({
@@ -118,6 +189,46 @@ describe("buildLoopDeps", () => {
     expect(typeof deps.gate.run).toBe("function");
     expect(typeof deps.publisher.openPullRequest).toBe("function");
     expect(deps.lock).toBe(lock);
+  });
+});
+
+describe("buildTriageDeps", () => {
+  it("forwards inProgressState and resetState to LinearSource and wires shared history", async () => {
+    const { fetchImpl, calls } = makeLinearFetch([
+      { id: "s-triaging", name: "Triaging" },
+      { id: "s-attention", name: "Needs Attention" },
+      { id: "s-backlog", name: "Backlog" },
+    ]);
+    const deps = buildTriageDeps(
+      makeConfig({
+        source: {
+          kind: "linear",
+          team: "TJ",
+          inProgressState: "Triaging",
+          resetState: "Needs Attention",
+          eligible: { state: "Todo", labels: ["factory"] },
+        },
+        triage: {
+          prompt: "prompts/triage.md",
+          eligible: { state: "Backlog", labels: ["triage"] },
+        },
+      }),
+      { ...ctx, fetchImpl },
+    );
+
+    expect(deps.events).toBeDefined();
+    expect(deps.history).toBe(deps.events);
+
+    const [item] = await deps.source.listEligible();
+    expect(item).toBeDefined();
+    if (item === undefined) return;
+    await deps.source.claim(item);
+    await deps.source.reset(item);
+
+    const updates = calls.filter((c) => c.query.includes("IssueUpdate"));
+    expect(updates).toHaveLength(2);
+    expect(updates[0]?.variables.input).toEqual({ stateId: "s-triaging", assigneeId: "bot-1" });
+    expect(updates[1]?.variables.input).toEqual({ stateId: "s-attention", assigneeId: null });
   });
 });
 
