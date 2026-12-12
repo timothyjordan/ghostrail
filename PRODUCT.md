@@ -37,7 +37,7 @@ A single CLI and one config file (`ghostrail.toml`) over three clean adapter sea
 
 ## Capabilities and Constraints
 
-- **Confirmed shipped capabilities (pre-alpha v0.24.0):** config-driven loop, Linear and GitHub Issues source adapters, headless agent connectors (`claude-code`, `codex`, `antigravity`, `muse`), `local-worktree` and `container` isolation backends, CI gate mirror, `[review]` green-gate PR loop, git publisher, `respond` pass (including `"resolve conflicts and merge"`), `triage` pass, `release` pass, recurring issues (`#daily`, `#weekly`, `#monthly`, `#every-<n><h|d|w>`), `doctor` readiness probe, local run store + `board` + cross-ghostrail dashboard, and `/ghostrail` agent skill installer.
+- **Confirmed shipped capabilities (alpha):** config-driven loop, Linear and GitHub Issues source adapters, headless agent connectors (`claude-code`, `codex`, `antigravity`, `muse`), `local-worktree` and `container` isolation backends, CI gate mirror, `[review]` green-gate PR loop, git publisher, `respond` pass (including `"resolve conflicts and merge"`), `triage` pass, `release` pass, recurring issues (`#daily`, `#weekly`, `#monthly`, `#every-<n><h|d|w>`), `doctor` readiness probe, local run store + `board` + cross-ghostrail dashboard, and `/ghostrail` agent skill installer.
 - **Reserved for future use (not published as a public roadmap yet):** Beads queue (`TJ-1397`), Firecracker / E2B / remote backends, remote and cloud run store, OpenTelemetry operator observability, self-improvement loop (`ghostrail learn`), and Strands / ACP / PTY agent adapters.
 - **Constraints:**
   - Static site only (Cloudflare Workers Static Assets via `website/wrangler.jsonc`); no backend server or stored user tokens.
@@ -59,7 +59,7 @@ A single CLI and one config file (`ghostrail.toml`) over three clean adapter sea
 - `README.md` and `SPEC.md` (architecture, config reference, quickstart commands)
 - `docs/index.md`, `docs/setup.md`, `docs/config.md`, `docs/ticks.md`, `docs/backends.md`, `docs/board.md`, `docs/privacy.md`, `docs/llms.txt`
 - `ghostrail.example.toml` and `ghostrail.toml` (real dogfooded factory config)
-- `package.json` (`v0.24.0`, Apache-2.0 license, Node >= 22)
+- `package.json` (Apache-2.0 license, Node >= 22)
 - **Absences (must not fabricate):** No customer testimonials, no third-party logos, no benchmark numbers, no pricing tiers.
 
 ## Product Principles

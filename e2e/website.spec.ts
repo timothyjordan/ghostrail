@@ -135,12 +135,15 @@ test("landing page renders Lantern Signal Station, animated viaduct train, brass
   await expect(trainRunner).toBeVisible();
   await expect(trainRunner).toHaveAttribute("data-running", "true");
 
-  await trainRunner.click();
+  // Dispatch click while the train may already be moving (avoids Playwright bounding-box stability wait on animated transform)
+  await trainRunner.dispatchEvent("click");
   await expect(trainRunner).toHaveAttribute("data-running", "false");
   await expect(trainRunner).toHaveAttribute("aria-label", "Resume train");
 
+  // Once paused and stationary, a regular click resumes the train
   await trainRunner.click();
   await expect(trainRunner).toHaveAttribute("data-running", "true");
+  await expect(trainRunner).toHaveAttribute("aria-label", "Pause train");
 
   // Core flows board
   await expect(page.getByRole("heading", { name: "ghostrail run" })).toBeVisible();
