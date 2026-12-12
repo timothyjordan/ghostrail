@@ -84,10 +84,19 @@ export function isClean(signals: Signals): boolean {
 }
 
 /** The prompt roles a config can name, in report order. */
-export type PromptRole = "agent" | "respond" | "triage";
+export type PromptRole = "agent" | "respond" | "triage" | "release";
 
 /** Prompt paths a config names, by role. A role the config omits is absent. */
 export type PromptPaths = Partial<Record<PromptRole, string>>;
+
+const PROMPT_ROLES: readonly PromptRole[] = ["agent", "respond", "triage", "release"];
+
+const ROLE_CONFIG_KEY: Record<PromptRole, string> = {
+  agent: "[agent].prompt",
+  respond: "[respond].prompt",
+  triage: "[triage].prompt",
+  release: "[release].prompt",
+};
 
 /**
  * Pair a template file with the repo file that plays the same part.
@@ -115,10 +124,89 @@ export function repoPathFor(
   templatePrompts: PromptPaths,
   repoPrompts: PromptPaths | undefined,
 ): string | undefined {
-  const roles: PromptRole[] = ["agent", "respond", "triage"];
-  for (const role of roles) {
+  for (const role of PROMPT_ROLES) {
     if (templatePrompts[role] !== templateRel) continue;
     return repoPrompts === undefined ? templateRel : repoPrompts[role];
   }
   return templateRel;
+}
+
+/** A prompt file written by `init` that the repo's existing config does not reference. */
+export interface UnreferencedPrompt {
+  /** Repo-relative path that `init` just wrote. */
+  writtenPath: string;
+  /** Config key (for example `"[triage].prompt"`) that points elsewhere, when identifiable. */
+  divergingKey?: string;
+  /** Path that `divergingKey` points to in the repo's config. */
+  configuredPath?: string;
+}
+
+function normalizePromptPath(path: string): string {
+  return path.replaceAll("\\", "/").replace(/^\.\//, "");
+}
+
+function pathBasename(path: string): string {
+  const normalized = normalizePromptPath(path);
+  const idx = normalized.lastIndexOf("/");
+  return idx === -1 ? normalized : normalized.slice(idx + 1);
+}
+
+/**
+ * Cross-check prompt files written by `init` against the prompt paths
+ * referenced by the repo's existing `ghostrail.toml`.
+ *
+ * Any written file other than `ghostrail.toml` whose path does not appear in
+ * `configPrompts` is reported as unreferenced. When the written path matches a
+ * role in `templatePrompts` (or uniquely matches the filename of a configured
+ * prompt key), the diverging config key and its configured path are included.
+ */
+export function findUnreferencedWrittenPrompts(
+  written: readonly string[],
+  configPrompts: Readonly<Record<string, string>>,
+  templatePrompts: PromptPaths,
+): UnreferencedPrompt[] {
+  const referenced = new Set(Object.values(configPrompts).map(normalizePromptPath));
+  const configEntries = Object.entries(configPrompts);
+  const result: UnreferencedPrompt[] = [];
+
+  for (const writtenPath of written) {
+    const normalized = normalizePromptPath(writtenPath);
+    if (normalized === "ghostrail.toml") continue;
+    if (referenced.has(normalized)) continue;
+
+    let divergingKey: string | undefined;
+    let configuredPath: string | undefined;
+
+    for (const role of PROMPT_ROLES) {
+      const templateRel = templatePrompts[role];
+      if (templateRel === undefined || normalizePromptPath(templateRel) !== normalized) {
+        continue;
+      }
+      const key = ROLE_CONFIG_KEY[role];
+      const configured = configPrompts[key];
+      if (configured !== undefined) {
+        divergingKey = key;
+        configuredPath = configured;
+      }
+      break;
+    }
+
+    if (divergingKey === undefined) {
+      const base = pathBasename(normalized);
+      const matches = configEntries.filter(([, value]) => pathBasename(value) === base);
+      if (matches.length === 1) {
+        const [key, value] = matches[0] as [string, string];
+        divergingKey = key;
+        configuredPath = value;
+      }
+    }
+
+    result.push({
+      writtenPath,
+      ...(divergingKey === undefined ? {} : { divergingKey }),
+      ...(configuredPath === undefined ? {} : { configuredPath }),
+    });
+  }
+
+  return result;
 }
