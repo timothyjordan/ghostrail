@@ -58,7 +58,7 @@ A single CLI and one config file (`ghostrail.toml`) over three clean adapter sea
 
 - `README.md` and `SPEC.md` (architecture, config reference, quickstart commands)
 - `docs/index.md`, `docs/setup.md`, `docs/config.md`, `docs/ticks.md`, `docs/backends.md`, `docs/board.md`, `docs/factory-research.md`, `docs/privacy.md`, `docs/llms.txt`
-- `ghostrail.example.toml` and `ghostrail.toml` (real dogfooded factory config)
+- `ghostrail.example.toml` and `templates/` (example and quickstart factory configs)
 - `package.json` (Apache-2.0 license, Node >= 22)
 - **Absences (must not fabricate):** No customer testimonials, no third-party logos, no benchmark numbers, no pricing tiers.
 

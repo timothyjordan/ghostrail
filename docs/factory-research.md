@@ -15,7 +15,7 @@ This log keeps Ghostrail's guidance current on a weekly cadence:
 
 ## Weekly refresh workflow
 
-The reusable refresh prompt lives at [`prompts/weekly-research.md`](../prompts/weekly-research.md). It follows the same `.ghostrail/result.json` contract as `prompts/resolve-issue.md`, edits only workspace files, and never runs git commands or modifies `.github/workflows/*.yml`.
+The reusable refresh prompt lives at [`prompts/weekly-research.md`](../prompts/weekly-research.md). It follows the same `.ghostrail/result.json` contract as `templates/code/prompts/resolve-issue.md`, edits only workspace files, and never runs git commands or modifies `.github/workflows/*.yml`.
 
 Two supported ways to run the weekly pass without touching CI/CD workflows:
 
@@ -43,7 +43,7 @@ CI/CD workflows under `.github/workflows/*.yml` are intentionally untouched by t
 
 ## 2026-12-12: Initial baseline
 
-This baseline captures Ghostrail's shipped architecture and defaults as of December 2026 across all six software factory areas, verified directly against `SPEC.md`, `ghostrail.toml`, `docs/`, `docker/factory.Dockerfile`, and `src/`.
+This baseline captures Ghostrail's shipped architecture and defaults as of December 2026 across all six software factory areas, verified directly against `SPEC.md`, `ghostrail.example.toml`, `templates/code/ghostrail.toml`, `docs/`, `docker/factory.Dockerfile`, and `src/`.
 
 ### 1. Coding agent headless modes
 
@@ -89,13 +89,13 @@ Ghostrail runs `[gate].commands` inside the isolated workspace through `CommandG
 - Execution fails fast on the first non-zero exit code.
 - Failing step stdout and stderr are redacted against known secrets (`redactSecrets`) and bounded to `4,000` characters per stream using a 40% head and 60% tail slice (`truncateGateOutput`), preserving both summary headers and failure tails.
 - An empty `commands = []` list passes vacuously, supporting content and research factories that have no build step.
-- Spec-first verification (`prompts/resolve-issue.md`): code changes author `specs/<short-slug>.spec.md` (`## Problem`, `## Behavior`, `## Unaffected`) before editing implementation code so tests verify an independent behavioral oracle.
+- Spec-first verification (`AGENTS.md`, `specs/`): code changes author `specs/<short-slug>.spec.md` (`## Problem`, `## Behavior`, `## Unaffected`) before editing implementation code so tests verify an independent behavioral oracle.
 - Failure backoff defaults (`docs/config.md`): `max_failures = 3`, `max_transient_failures = 5`, `retry_backoff = "10m"`, and `retry_backoff_cap = "4h"`.
 
 Observed gaps:
 
-- Ghostrail's own `ghostrail.toml` omits `pnpm test:e2e` from `[gate].commands` because `docker/factory.Dockerfile` does not bundle Playwright browser binaries.
-- `agent.retry_prompt` is supported in the config schema so retries can receive focused failure-recovery instructions, but `ghostrail.toml` and `ghostrail init code` do not yet ship a default retry prompt.
+- `docker/factory.Dockerfile` does not bundle Playwright browser binaries, so container-mode `[gate].commands` cannot run `pnpm test:e2e` without a custom image.
+- `agent.retry_prompt` is supported in the config schema so retries can receive focused failure-recovery instructions, but `templates/code/ghostrail.toml` and `ghostrail init code` do not yet ship a default retry prompt.
 - Label-only `[source].eligible` filters without `state` or `assignee` can keep re-matching gave-up items; operators should pair `reset_state` and `in_progress_state` with `state` or `assignee` filters ([Configuration reference](config.md)).
 
 ### 4. Automated PR review loops
@@ -108,7 +108,6 @@ Ghostrail separates automated check/review iteration (`[review]` and `[respond]`
 
 Observed gaps:
 
-- Ghostrail's own `ghostrail.toml` does not yet configure `[review]` (for example, `reviewers = ["roborev"]` and `open_as_draft_until_green = true`), even though `AGENTS.md` requires green CI and `roborev` on every PR.
 - The default `settle_window = "60s"` can mark a PR green before slower external review bots or busy CI runners register their first check run.
 
 ### 5. `AGENTS.md` and skill/harness workflows
@@ -130,11 +129,10 @@ Observed gaps:
 | # | Area | Current shipped state | Recommendation | Target files / config |
 | --- | --- | --- | --- | --- |
 | 1 | Container hardening | `dockerRunArgs` runs as root with default capabilities and no resource caps (`src/backend/docker.ts`) | Add `--cap-drop=ALL`, `--security-opt=no-new-privileges`, and configurable `--memory`, `--cpus`, and `--pids-limit` defaults; evaluate running `factory.Dockerfile` as a non-root user where compatible with `docker cp` | `src/backend/docker.ts`, `docker/factory.Dockerfile`, `docs/backends.md` |
-| 2 | Dogfood `[review]` green-gate | `ghostrail.toml` omits `[review]`, while `AGENTS.md` requires CI and `roborev` | Configure `[review]` in `ghostrail.toml` with `wait_for_ci = true`, `reviewers = ["roborev"]`, and `open_as_draft_until_green = true` | `ghostrail.toml`, `docs/config.md` |
-| 3 | External reviewer `settle_window` | Default `settle_window` is `"60s"` (`docs/config.md`) | Document `"120s"` to `"180s"` guidance when external PR review bots are listed in `[review].reviewers` | `docs/config.md`, `docs/factory-research.md` |
-| 4 | Multi-agent guardrails | Only `claude-code` enforces `--max-budget-usd` and `--allowedTools`; `factory.Dockerfile` bundles only `claude` | Track upstream budget and tool-allowlist flags for `codex`, `agy`, and `muse` during weekly refreshes and keep connector capability tables current | `docs/config.md`, `docker/factory.Dockerfile`, `src/agent/connectors/` |
-| 5 | Retry prompt adoption | `agent.retry_prompt` exists in config schema but is not scaffolded by `ghostrail init code` | Document a concise retry prompt pattern that directs agents to inspect prior gate failure output before editing, and consider scaffolding it in `ghostrail init code` | `docs/setup.md`, `src/init/` |
-| 6 | MicroVM and cloud sandboxes | `firecracker`, `e2b`, and `remote` are reserved in schema | Track production readiness and API stability of microVM and cloud sandbox runtimes in weekly entries to inform Ghostrail's next isolation backend | `docs/factory-research.md`, `docs/backends.md` |
+| 2 | External reviewer `settle_window` | Default `settle_window` is `"60s"` (`docs/config.md`) | Document `"120s"` to `"180s"` guidance when external PR review bots are listed in `[review].reviewers` | `docs/config.md`, `docs/factory-research.md` |
+| 3 | Multi-agent guardrails | Only `claude-code` enforces `--max-budget-usd` and `--allowedTools`; `factory.Dockerfile` bundles only `claude` | Track upstream budget and tool-allowlist flags for `codex`, `agy`, and `muse` during weekly refreshes and keep connector capability tables current | `docs/config.md`, `docker/factory.Dockerfile`, `src/agent/connectors/` |
+| 4 | Retry prompt adoption | `agent.retry_prompt` exists in config schema but is not scaffolded by `ghostrail init code` | Document a concise retry prompt pattern that directs agents to inspect prior gate failure output before editing, and consider scaffolding it in `ghostrail init code` | `docs/setup.md`, `src/init/` |
+| 5 | MicroVM and cloud sandboxes | `firecracker`, `e2b`, and `remote` are reserved in schema | Track production readiness and API stability of microVM and cloud sandbox runtimes in weekly entries to inform Ghostrail's next isolation backend | `docs/factory-research.md`, `docs/backends.md` |
 
 ---
 

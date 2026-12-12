@@ -274,10 +274,9 @@ rules apply across every factory instance.
 
 ## Self-hosting and setup
 
-Ghostrail builds itself: [`ghostrail.toml`](./ghostrail.toml) and
-[`prompts/resolve-issue.md`](./prompts/resolve-issue.md) point the factory at its own repo.
-To set up a factory in your own repository, see
-[`docs/setup.md`](./docs/setup.md) and the templates in
+To set up a factory in your own repository (in-repo or in a private greenroom
+directory), see [`docs/setup.md`](./docs/setup.md),
+[`ghostrail.example.toml`](./ghostrail.example.toml), and the templates in
 [`templates/`](./templates/).
 
 ## Development

@@ -11,11 +11,12 @@ coverage/
 # testbotpro generation work dir (ephemeral; committed specs/tests live in test/)
 .testbotpro/
 
-# Env / secrets
+# Env / secrets / host-specific greenroom pointer
 .env
 .env.*
 !.env.example
 .ghostrail.env
+.ghostrail-config
 
 # Generated build-time telemetry config
 src/generated/
