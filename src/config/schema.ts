@@ -59,6 +59,10 @@ export interface SourceConfig {
    * different repository than the checkout's origin remote.
    */
   repo?: string;
+  /** Optional tracker state to move an item into when claiming it (Linear default: "In Progress"). */
+  inProgressState?: string;
+  /** Optional tracker state to move an item into on reset (Linear default: eligible.state, else "Todo"). */
+  resetState?: string;
   eligible: EligibleFilter;
 }
 
