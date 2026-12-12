@@ -386,7 +386,7 @@ export function isValidEnvVarName(name: string): boolean {
 /** True when `host` is a safe absolute (or `~/...`) host mount path with no traversal or docker-flag separators. */
 export function isSafeMountHostPath(host: string): boolean {
   if (host.length === 0) return false;
-  if (/[\0:\r\n]/.test(host)) return false;
+  if (/[\0:,\r\n]/.test(host)) return false;
   if (!host.startsWith("/") && !host.startsWith("~/")) return false;
   if (host.split(/[\\/]/).includes("..")) return false;
   return true;
@@ -395,7 +395,7 @@ export function isSafeMountHostPath(host: string): boolean {
 /** True when `container` is a safe absolute POSIX container target path outside reserved work/system trees. */
 export function isSafeMountContainerPath(container: string): boolean {
   if (container.length === 0) return false;
-  if (/[\0:\r\n\\]/.test(container)) return false;
+  if (/[\0:,\r\n\\]/.test(container)) return false;
   if (!container.startsWith("/")) return false;
   if (container.split("/").includes("..")) return false;
   const normalized = posix.normalize(container).replace(/\/+$/, "") || "/";
@@ -429,13 +429,13 @@ function validateMountEntry(ctx: Ctx, entry: unknown, path: string): BackendMoun
     }
     let valid = true;
     if (!isSafeMountHostPath(host)) {
-      ctx.add(path, 'host path must be an absolute (or "~/...") path without ".." or ":"');
+      ctx.add(path, 'host path must be an absolute (or "~/...") path without "..", ":", or ","');
       valid = false;
     }
     if (!isSafeMountContainerPath(container)) {
       ctx.add(
         path,
-        'container path must be an absolute path without ".." and outside reserved targets (/work, /workspace, /ghostrail-profile, /proc, /sys, /dev)',
+        'container path must be an absolute path without "..", ":", or "," and outside reserved targets (/work, /workspace, /ghostrail-profile, /proc, /sys, /dev)',
       );
       valid = false;
     }
@@ -448,13 +448,16 @@ function validateMountEntry(ctx: Ctx, entry: unknown, path: string): BackendMoun
     const readonly = ctx.optionalBool(entry, "readonly", path, true);
     let valid = host !== undefined && container !== undefined;
     if (host !== undefined && !isSafeMountHostPath(host)) {
-      ctx.add(join(path, "host"), 'must be an absolute (or "~/...") path without ".." or ":"');
+      ctx.add(
+        join(path, "host"),
+        'must be an absolute (or "~/...") path without "..", ":", or ","',
+      );
       valid = false;
     }
     if (container !== undefined && !isSafeMountContainerPath(container)) {
       ctx.add(
         join(path, "container"),
-        'must be an absolute path without ".." and outside reserved targets (/work, /workspace, /ghostrail-profile, /proc, /sys, /dev)',
+        'must be an absolute path without "..", ":", or "," and outside reserved targets (/work, /workspace, /ghostrail-profile, /proc, /sys, /dev)',
       );
       valid = false;
     }

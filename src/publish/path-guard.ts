@@ -120,7 +120,12 @@ function escapeRegexChar(ch: string): string {
 
 /** Compile one brace-free POSIX glob pattern to a RegExp anchored on the full path. */
 function compileSingleGlob(pattern: string): RegExp {
-  const p = normalizeRelPath(pattern);
+  const raw = normalizeRelPath(pattern);
+  const trailingSlash = raw.endsWith("/");
+  const p = trailingSlash ? raw.replace(/\/+$/, "") : raw;
+  if (p.length === 0) return /^$/;
+  const hasGlobMeta = /[*?[\]]/.test(p);
+
   let regex = "^";
   let i = 0;
   while (i < p.length) {
@@ -166,6 +171,15 @@ function compileSingleGlob(pattern: string): RegExp {
     }
     regex += escapeRegexChar(ch);
     i += 1;
+  }
+  if (trailingSlash) {
+    // Trailing `/` explicitly denotes a directory prefix (e.g. `.github/` -> `.github/**`).
+    regex += "/.*";
+  } else if (!hasGlobMeta) {
+    // Plain path with no glob characters matches either that exact file or any
+    // file nested inside it as a directory (e.g. `.github` -> `.github/...`),
+    // without matching sibling names like `.github2/...`.
+    regex += "(?:/.*)?";
   }
   regex += "$";
   return new RegExp(regex);
@@ -264,6 +278,18 @@ export async function assertStagedPathsAllowed(
   rules?: PathGuardRules,
 ): Promise<void> {
   if (!hasPathGuardRules(rules) || rules === undefined) return;
+  const expectedRef = `refs/heads/${workspace.branch}`;
+  const headRef = await backend.exec(
+    workspace,
+    ["git", ...GIT_NO_HOOKS, "symbolic-ref", "-q", "HEAD"],
+    { forwardEnv: false },
+  );
+  const actualRef = headRef.stdout.trim();
+  if (headRef.exitCode !== 0 || actualRef !== expectedRef) {
+    throw new Error(
+      `refusing to commit: workspace HEAD is ${actualRef.length > 0 ? JSON.stringify(actualRef) : "detached"} instead of expected branch ${JSON.stringify(expectedRef)}`,
+    );
+  }
   const mergeTarget = rules.mergeTargetRef?.trim();
   const stagedDiffArgs =
     mergeTarget !== undefined && mergeTarget.length > 0

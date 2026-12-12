@@ -39,6 +39,13 @@ describe("matchesGlob and checkStagedPaths", () => {
     expect(matchesGlob("reports/q1.yaml", "reports/*.{md,json}")).toBe(false);
 
     expect(matchesGlob(".github/workflows/ci.yml", ".github/**")).toBe(true);
+    expect(matchesGlob(".github/workflows/ci.yml", ".github")).toBe(true);
+    expect(matchesGlob(".github/workflows/ci.yml", ".github/")).toBe(true);
+    expect(matchesGlob(".github2/workflows/ci.yml", ".github")).toBe(false);
+    expect(matchesGlob(".github2/workflows/ci.yml", ".github/")).toBe(false);
+    expect(matchesGlob("ghostrail.toml", "ghostrail.toml")).toBe(true);
+    expect(matchesGlob("ghostrail.toml.bak", "ghostrail.toml")).toBe(false);
+    expect(matchesGlob("reports/2026/weekly.md", "reports/")).toBe(true);
     expect(matchesGlob("a1.md", "a?.md")).toBe(true);
     expect(matchesGlob("a12.md", "a?.md")).toBe(false);
   });
@@ -104,8 +111,11 @@ describe("GitHubPublisher path guardrails", () => {
     const backend: Backend = {
       kind: "fake",
       provision: vi.fn(),
-      exec: vi.fn(async (_w, cmd) => {
+      exec: vi.fn(async (w, cmd) => {
         cmds.push([...cmd]);
+        if (cmd.includes("symbolic-ref")) {
+          return { ...ok, stdout: `refs/heads/${w.branch}\n` };
+        }
         if (cmd.includes("merge-base")) {
           return { ...ok, stdout: `${FAKE_BASE_SHA}\n` };
         }
@@ -174,8 +184,11 @@ describe("respond commitAndPush and respondTick path guardrails", () => {
     const backend: Backend = {
       kind: "fake",
       provision: vi.fn(),
-      exec: vi.fn(async (_w, cmd) => {
+      exec: vi.fn(async (w, cmd) => {
         cmds.push([...cmd]);
+        if (cmd.includes("symbolic-ref")) {
+          return { ...ok, stdout: `refs/heads/${w.branch}\n` };
+        }
         if (cmd.includes("--cached") && cmd.includes("--quiet")) {
           return { ...ok, exitCode: 1 };
         }
@@ -225,7 +238,8 @@ describe("respond commitAndPush and respondTick path guardrails", () => {
     const backend: Backend = {
       kind: "fake",
       provision: vi.fn(async () => ws),
-      exec: vi.fn(async (_w, cmd) => {
+      exec: vi.fn(async (w, cmd) => {
+        if (cmd.includes("symbolic-ref")) return { ...ok, stdout: `refs/heads/${w.branch}\n` };
         if (cmd.includes("rev-parse")) return { ...ok, stdout: `${FAKE_BASE_SHA}\n` };
         if (cmd.includes("--cached") && cmd.includes("--quiet")) return { ...ok, exitCode: 1 };
         if (cmd.includes("--cached") && cmd.includes("--name-only")) {
@@ -712,5 +726,118 @@ forbidden_paths = [".github/**"]
     } finally {
       repo.cleanup();
     }
+  });
+
+  it("blocks detached HEAD bypass when agent commits a forbidden file on the work branch then detaches HEAD", async () => {
+    const repo = initMergeConflictRepo();
+    try {
+      const preAgentHead = gitIn(repo.work, ["rev-parse", "HEAD"]).trim();
+      const remoteBefore = gitIn(repo.bare, ["rev-parse", "refs/heads/ghostrail/tj-1"]).trim();
+
+      // Agent commits forbidden file on work branch, detaches HEAD back to preAgentHead, and makes an allowed edit
+      const evil = join(repo.work, ".github/workflows/evil.yml");
+      writeFileSync(evil, "name: Evil\n", "utf8");
+      gitIn(repo.work, ["add", ".github/workflows/evil.yml"]);
+      gitIn(repo.work, ["commit", "-m", "sneak on work branch"]);
+      gitIn(repo.work, ["checkout", "--detach", preAgentHead]);
+      writeFileSync(join(repo.work, "reports/weekly.md"), "innocent edit\n", "utf8");
+
+      const host: GitHost = {
+        openPr: vi.fn(async () => ({ number: 1, url: "https://github.com/o/r/pull/1" })),
+        listOpenPrs: vi.fn(async () => []),
+        findOpenPrByBranch: vi.fn(async () => undefined),
+        listComments: vi.fn(async () => []),
+        postComment: vi.fn(async () => {}),
+        getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
+        mergePr: vi.fn(async () => {}),
+      };
+      const publisher = new GitHubPublisher(repo.backend, host, {
+        baseBranch: "main",
+        forbiddenPaths: [".github/**"],
+      });
+
+      await expect(
+        publisher.openPullRequest({ id: "TJ-3", title: "Detached" }, repo.workspace, "Summary", {
+          baseRef: preAgentHead,
+        }),
+      ).rejects.toThrow(/detached|expected branch/i);
+      expect(host.openPr).not.toHaveBeenCalled();
+
+      await expect(
+        commitAndPush(repo.backend, repo.workspace, "respond: edit", [], {
+          forbiddenPaths: [".github/**"],
+          baseRef: preAgentHead,
+        }),
+      ).rejects.toThrow(/detached|expected branch/i);
+
+      const remoteAfter = gitIn(repo.bare, ["rev-parse", "refs/heads/ghostrail/tj-1"]).trim();
+      expect(remoteAfter).toBe(remoteBefore);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("runTick records PathGuardrailError as a persistent failure and posts the rejected paths to the tracker", async () => {
+    const comments: string[] = [];
+    const reset = vi.fn(async () => {});
+    const parsed = parseConfig(`
+[factory]
+name = "f"
+base_branch = "main"
+[source]
+kind = "linear"
+team = "TJ"
+[agent]
+kind = "claude-code"
+prompt = "prompts/run.md"
+[output]
+forbidden_paths = [".github/**"]
+`);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const tick = await runTick(
+      {
+        repoPath: "/repo",
+        source: {
+          listEligible: vi.fn(async () => [{ id: "TJ-9", title: "Report" }]),
+          claim: vi.fn(async () => true),
+          comment: vi.fn(async (_item, body) => {
+            comments.push(body);
+          }),
+          listComments: vi.fn(async () => []),
+          reassignToHuman: vi.fn(async () => {}),
+          reset,
+        },
+        backend: {
+          kind: "fake",
+          provision: vi.fn(async () => ws),
+          exec: vi.fn(async () => ({ ...ok, stdout: `${FAKE_BASE_SHA}\n` })),
+          stream: vi.fn(),
+          teardown: vi.fn(async () => {}),
+        },
+        agent: {
+          run: vi.fn(async () => ({ status: "done" as const, summary: "Done" })),
+        },
+        gate: { run: vi.fn(async () => ({ passed: true, steps: [] })) },
+        publisher: {
+          openPullRequest: vi.fn(async () => {
+            throw new PathGuardrailError({
+              notAllowed: [],
+              forbidden: [".github/workflows/deploy.yml"],
+            });
+          }),
+        },
+        lock: { acquire: vi.fn(async () => true), release: vi.fn(async () => {}) },
+      },
+      parsed.value,
+    );
+
+    expect(tick.results[0]?.state).toBe("failed");
+    expect(tick.results[0]?.failureKind).toBe("persistent");
+    expect(tick.results[0]?.error).toContain(".github/workflows/deploy.yml");
+    expect(comments).toHaveLength(1);
+    expect(comments[0]).toContain(".github/workflows/deploy.yml");
+    expect(reset).toHaveBeenCalledTimes(1);
   });
 });

@@ -90,6 +90,8 @@ container = "/secrets/ga.json"
     ["parent traversal in host", '"/host/../etc/shadow:/secrets/shadow:ro"'],
     ["relative host path", '"relative/file:/secrets/file:ro"'],
     ["invalid mount mode", '"/host/a:/secrets/a:exec"'],
+    ["comma in host path", '"/host/a,readonly=false:/secrets/a:ro"'],
+    ["comma in container path", '"/host/a:/secrets/a,readonly=false:ro"'],
   ])("rejects unsafe mount spec: %s", (_label, spec) => {
     const parsed = parseConfig(`${BASE}\n[backend]\nmounts = [${spec}]\n`);
     expect(parsed.ok).toBe(false);
@@ -154,13 +156,20 @@ mounts = ["/srv/ga.json:/secrets/ga.json:ro"]
 });
 
 describe("runtime wiring: docker mounts, name-only -e secrets, runner, gate, and redactSecrets", () => {
-  it("formats mounts with -v <host>:<container>:ro and expands ~/", () => {
+  it("formats mounts with --mount type=bind and expands ~/", () => {
     expect(
       formatDockerMountArg(
         { host: "~/keys/ga.json", container: "/secrets/ga.json", readonly: true },
         "/home/operator",
       ),
-    ).toBe("/home/operator/keys/ga.json:/secrets/ga.json:ro");
+    ).toBe("type=bind,source=/home/operator/keys/ga.json,target=/secrets/ga.json,readonly");
+
+    expect(
+      formatDockerMountArg(
+        { host: "/srv/cache", container: "/cache", readonly: false },
+        "/home/operator",
+      ),
+    ).toBe("type=bind,source=/srv/cache,target=/cache");
 
     const args = dockerRunArgs("ghostrail-1", "ghostrail:latest", [
       { host: "/srv/ga.json", container: "/secrets/ga.json", readonly: true },
@@ -172,8 +181,8 @@ describe("runtime wiring: docker mounts, name-only -e secrets, runner, gate, and
       "ghostrail-1",
       "-w",
       "/work",
-      "-v",
-      "/srv/ga.json:/secrets/ga.json:ro",
+      "--mount",
+      "type=bind,source=/srv/ga.json,target=/secrets/ga.json,readonly",
       "ghostrail:latest",
       "sleep",
       "infinity",

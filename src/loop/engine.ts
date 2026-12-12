@@ -4,6 +4,7 @@ import type { GhostrailConfig } from "../config/schema.js";
 import { formatGateStepOutput } from "../gate/gate.js";
 import { stageArtifacts } from "../global/stage.js";
 import type { GlobalStore } from "../global/store.js";
+import { PathGuardrailError } from "../publish/path-guard.js";
 import { redactSecrets } from "../secrets/redact.js";
 import {
   type EventSink,
@@ -21,6 +22,7 @@ import type {
   Agent,
   AgentOutcome,
   Gate,
+  GateResult,
   Lock,
   Logger,
   Publisher,
@@ -693,15 +695,48 @@ async function routeDone(
     if (!config.output.openPr) {
       return { itemId: item.id, state: "done", summary, gate };
     }
-    const pr = await deps.publisher.openPullRequest(item, workspace, summary, content);
-    logger.info(`${item.id}: opened ${pr.url}`);
-    return { itemId: item.id, state: "done", summary, gate, prUrl: pr.url };
+    return publishWithPathGuardHandling(deps, item, workspace, summary, content, logger, gate);
   }
 
   if (!config.output.openPr) {
     return { itemId: item.id, state: "done", summary };
   }
-  const pr = await deps.publisher.openPullRequest(item, workspace, summary, content);
-  logger.info(`${item.id}: opened ${pr.url}`);
-  return { itemId: item.id, state: "done", summary, prUrl: pr.url };
+  return publishWithPathGuardHandling(deps, item, workspace, summary, content, logger);
+}
+
+async function publishWithPathGuardHandling(
+  deps: LoopDeps,
+  item: WorkItem,
+  workspace: Workspace,
+  summary: string,
+  content: PullRequestContent,
+  logger: Logger,
+  gate?: GateResult,
+): Promise<RunResult> {
+  try {
+    const pr = await deps.publisher.openPullRequest(item, workspace, summary, content);
+    logger.info(`${item.id}: opened ${pr.url}`);
+    return {
+      itemId: item.id,
+      state: "done",
+      summary,
+      ...(gate === undefined ? {} : { gate }),
+      prUrl: pr.url,
+    };
+  } catch (error) {
+    if (error instanceof PathGuardrailError) {
+      const reason = redact(error.message, deps.secrets);
+      logger.info(`${item.id}: ${reason}, resetting`);
+      await deps.source.comment(item, reason);
+      await deps.source.reset(item);
+      return {
+        itemId: item.id,
+        state: "failed",
+        error: reason,
+        ...(gate === undefined ? {} : { gate }),
+        failureKind: "persistent",
+      };
+    }
+    throw error;
+  }
 }

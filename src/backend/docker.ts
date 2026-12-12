@@ -33,8 +33,11 @@ export const CONTAINER_GIT_IDENTITY = {
 } as const;
 
 /**
- * Validate and format a single container bind mount into Docker's `-v` argument
- * (`<host>:<container>:ro` or `:rw`). Expands a leading `~/` on the host path.
+ * Validate and format a single container bind mount into Docker's `--mount`
+ * argument (`type=bind,source=<host>,target=<container>[,readonly]`). Using
+ * `--mount` rather than `-v` ensures Docker fails container creation if the
+ * host path does not exist instead of silently creating an empty root-owned
+ * directory on the host. Expands a leading `~/` on the host path.
  */
 export function formatDockerMountArg(mount: BackendMount, homeDir: string = homedir()): string {
   if (!isSafeMountHostPath(mount.host)) {
@@ -46,11 +49,11 @@ export function formatDockerMountArg(mount: BackendMount, homeDir: string = home
   const resolvedHost = mount.host.startsWith("~/")
     ? join(homeDir, mount.host.slice(2))
     : mount.host;
-  if (/[\0:\r\n]/.test(resolvedHost)) {
+  if (/[\0:,\r\n]/.test(resolvedHost)) {
     throw new Error(`unsafe resolved container mount host path: ${JSON.stringify(resolvedHost)}`);
   }
-  const mode = mount.readonly === false ? "rw" : "ro";
-  return `${resolvedHost}:${mount.container}:${mode}`;
+  const readonlySuffix = mount.readonly === false ? "" : ",readonly";
+  return `type=bind,source=${resolvedHost},target=${mount.container}${readonlySuffix}`;
 }
 
 /**
@@ -67,7 +70,7 @@ export function dockerRunArgs(
 ): string[] {
   const args = ["run", "-d", "--name", name, "-w", CONTAINER_WORKDIR];
   for (const mount of mounts) {
-    args.push("-v", formatDockerMountArg(mount, homeDir));
+    args.push("--mount", formatDockerMountArg(mount, homeDir));
   }
   args.push(image, "sleep", "infinity");
   return args;
