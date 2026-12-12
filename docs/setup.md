@@ -131,13 +131,17 @@ Claude CLI (agent). `alpine:3` (the conformance default) has none of these. Buil
 the factory image once and point `[backend].image` at it:
 
 ```bash
-ghostrail image build                   # builds ghostrail-factory:local
+ghostrail image build                   # builds ghostrail-factory:local (fresh --pull --no-cache)
+ghostrail image update                  # alias for `ghostrail image build`
 ghostrail image build --tag mine:v2     # or under your own tag
+ghostrail image build --cached          # reuse Docker cache when iterating on the Dockerfile
 ```
 
-The Dockerfile ships inside the npm package, so this works from an install with
-no checkout. From a repo checkout, `scripts/build-factory-image.sh` does the
-same thing and is what CI uses.
+Every build passes `--pull --no-cache` by default so re-running it picks up a
+newer base image, `gh`, and `@anthropic-ai/claude-code`, then prints the
+installed toolchain versions. The Dockerfile ships inside the npm package, so
+this works from an install with no checkout. From a repo checkout,
+`scripts/build-factory-image.sh` does the same thing and is what CI uses.
 
 Pushes run on the host from a git bundle of the workspace branch, using a fresh
 temporary bare repository and the trusted `origin` URL captured at provision

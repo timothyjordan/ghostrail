@@ -25,13 +25,23 @@ Three changes: ship `scripts/`, add a `ghostrail image build` command, and let
 // src/image/build.ts
 export const DEFAULT_FACTORY_IMAGE = "ghostrail-factory:local";
 
+export interface DockerBuildOptions {
+  cached?: boolean;
+}
+
 export function dockerBuildArgs(
   dockerfile: string,
   context: string,
   tag: string,
+  options?: DockerBuildOptions,
 ): string[];
 
-export interface ImageFlags { tag: string }
+export function dockerInspectVersionsArgs(tag: string): string[];
+
+export interface ImageFlags {
+  tag: string;
+  cached: boolean;
+}
 export function parseImageFlags(argv: readonly string[]): ImageFlags;
 
 // src/cli/prompt.ts
@@ -53,9 +63,15 @@ example configs already reference, so changing it would break existing configs.
 
 Returns the argv for the build, not counting the `docker` executable itself.
 
-- The result is exactly `["build", "-f", dockerfile, "-t", tag, context]`, in
-  that order. `-f` names the Dockerfile, `-t` the tag, and the context directory
-  comes last, which is what `docker build` requires.
+- By default (when `options?.cached` is not `true`), the result is exactly
+  `["build", "--pull", "--no-cache", "-f", dockerfile, "-t", tag, context]`, in
+  that order. `--pull` refreshes the base image and `--no-cache` reinstalls the
+  toolchain layers so rebuilding actually updates the software inside the image.
+- When `options?.cached === true`, the result is exactly
+  `["build", "-f", dockerfile, "-t", tag, context]`, omitting `--pull` and
+  `--no-cache` for fast iteration on the Dockerfile itself.
+- In both modes, `-f` names the Dockerfile, `-t` the tag, and the context
+  directory comes last, which is what `docker build` requires.
 - Every value is passed as its own array element, never concatenated or shell
   quoted. A path containing a space must survive as a single element, since the
   command is spawned directly rather than through a shell.
@@ -63,12 +79,23 @@ Returns the argv for the build, not counting the `docker` executable itself.
 - The returned array is fresh on every call, so a caller mutating one result
   cannot affect another.
 
+## `dockerInspectVersionsArgs`
+
+Returns the argv to inspect installed toolchain versions (`node`, `gh`,
+`claude`) inside a built image, not counting the `docker` executable itself.
+
+- Runs a disposable container (`run --rm --entrypoint sh <tag> -c ...`) so
+  nothing is left behind.
+- Falls back to `unknown` if any tool fails or is missing.
+- Pure and returns a fresh array on every call.
+
 ## `parseImageFlags`
 
-Parses the flags for `ghostrail image build`.
+Parses the flags for `ghostrail image build` and `ghostrail image update`.
 
 - `--tag <value>` sets the tag. So does `-t <value>`.
 - With no tag flag, `tag` is {@link DEFAULT_FACTORY_IMAGE}.
+- `--cached` sets `cached` to `true`; otherwise `cached` is `false`.
 - A tag flag with no following value is ignored, leaving the default, matching
   how the repo's other flag parsers treat a value-less flag.
 - An empty-string value is ignored the same way: an empty tag would produce an
@@ -112,18 +139,22 @@ Parses the offer flags for `ghostrail install`.
 
 ## Command behavior
 
-### `ghostrail image build [--tag <tag>]`
+### `ghostrail image build|update [--tag <tag>] [--cached]`
 
-Builds the factory toolchain image from the Dockerfile that ships inside the
-installed package, so no repo checkout is needed.
+Builds or refreshes the factory toolchain image from the Dockerfile that ships
+inside the installed package, so no repo checkout is needed. `update` is an
+alias for `build`.
 
 - Resolves the Dockerfile as `docker/factory.Dockerfile` relative to the
   installed package root, and uses that `docker` directory as the build context.
-- Runs `docker` with {@link dockerBuildArgs}, streaming its output so a long
-  build shows progress rather than appearing hung.
+- Runs `docker` with {@link dockerBuildArgs} (passing `--pull --no-cache` by
+  default, or omitting them when `--cached` is given), streaming its output so a
+  long build shows progress rather than appearing hung.
 - Exit code is docker's own. A missing Docker daemon or CLI must produce a clear
   message naming docker, not a stack trace.
-- Reports the tag it built on success.
+- Reports the tag it built on success, then inspects the built image and prints
+  the installed `node`, `gh`, and `claude` versions if available. If inspection
+  fails or returns nothing, the build still exits 0.
 
 ### `ghostrail install [--image] [--secrets]`
 

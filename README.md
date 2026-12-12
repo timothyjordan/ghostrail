@@ -206,14 +206,18 @@ needs node and pnpm for the gate, git and `gh` to publish, and the Claude CLI fo
 the agent. The default `alpine:3` has none of them.
 
 ```bash
-ghostrail image build                  # -> ghostrail-factory:local
+ghostrail image build                  # -> ghostrail-factory:local (fresh --pull --no-cache)
+ghostrail image update                 # alias for `ghostrail image build`
 ghostrail image build --tag mine:v2    # or your own tag
+ghostrail image build --cached         # reuse Docker cache when iterating on the Dockerfile
 ```
 
-The Dockerfile ships inside the npm package, so this needs no checkout. From a
-repo checkout, `scripts/build-factory-image.sh` does the same thing. `ghostrail
-install` offers to run the build for you, defaulting to no since most people
-start on `local-worktree`.
+Every build passes `--pull --no-cache` by default so re-running it picks up the
+latest base image, `gh`, and `@anthropic-ai/claude-code`, then prints the
+installed toolchain versions. The Dockerfile ships inside the npm package, so
+this needs no checkout. From a repo checkout, `scripts/build-factory-image.sh`
+does the same thing. `ghostrail install` offers to run the build for you,
+defaulting to no since most people start on `local-worktree`.
 
 Point the config at whatever you built:
 

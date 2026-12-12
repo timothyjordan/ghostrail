@@ -169,6 +169,138 @@ describe("cmdImage", () => {
       expect(runDocker).toHaveBeenCalledTimes(1);
       expect(c.all().toLowerCase()).toContain("docker");
     });
+
+    it("passes --pull and --no-cache by default to refresh the toolchain", async () => {
+      const c = capture();
+      const runDocker = dockerSpy(0);
+
+      const code = await cmdImage(["build"], c.streams, {
+        runDocker,
+        ask: askSpy(),
+        launchEditor: editorSpy(),
+        isTty: false,
+      });
+
+      expect(code).toBe(0);
+      const [args] = at(runDocker.mock.calls, 0);
+      expect(args).toContain("--pull");
+      expect(args).toContain("--no-cache");
+    });
+
+    it("omits --pull and --no-cache when --cached is passed", async () => {
+      const c = capture();
+      const runDocker = dockerSpy(0);
+
+      const code = await cmdImage(["build", "--cached"], c.streams, {
+        runDocker,
+        ask: askSpy(),
+        launchEditor: editorSpy(),
+        isTty: false,
+      });
+
+      expect(code).toBe(0);
+      const [args] = at(runDocker.mock.calls, 0);
+      expect(args).not.toContain("--pull");
+      expect(args).not.toContain("--no-cache");
+    });
+
+    it("accepts `image update` as an alias for `image build`", async () => {
+      const c = capture();
+      const runDocker = dockerSpy(0);
+
+      const code = await cmdImage(["update", "--tag", "refreshed:v2"], c.streams, {
+        runDocker,
+        ask: askSpy(),
+        launchEditor: editorSpy(),
+        isTty: false,
+      });
+
+      expect(code).toBe(0);
+      expect(runDocker).toHaveBeenCalledTimes(1);
+      const [args] = at(runDocker.mock.calls, 0);
+      expect(args).toContain("--pull");
+      expect(args).toContain("--no-cache");
+      expect(valueAfter(args, "-t")).toBe("refreshed:v2");
+      expect(c.all()).toContain("built refreshed:v2");
+    });
+
+    it("prints toolchain versions returned by inspectImage on build success", async () => {
+      const c = capture();
+      const runDocker = dockerSpy(0);
+      const inspectImage = vi.fn(
+        async (_tag: string) => "node v22.14.0\ngh gh version 2.67.0\nclaude 2.1.263 (Claude Code)",
+      );
+
+      const code = await cmdImage(["build", "--tag", "checked:v1"], c.streams, {
+        runDocker,
+        inspectImage,
+        ask: askSpy(),
+        launchEditor: editorSpy(),
+        isTty: false,
+      });
+
+      expect(code).toBe(0);
+      expect(inspectImage).toHaveBeenCalledTimes(1);
+      expect(inspectImage).toHaveBeenCalledWith("checked:v1");
+      expect(c.out.join("")).toContain("built checked:v1\n");
+      expect(c.out.join("")).toContain("node v22.14.0");
+      expect(c.out.join("")).toContain("claude 2.1.263 (Claude Code)");
+    });
+
+    it("skips inspectImage when docker build fails", async () => {
+      const c = capture();
+      const runDocker = dockerSpy(1);
+      const inspectImage = vi.fn(async (_tag: string) => "node v22.14.0");
+
+      const code = await cmdImage(["build"], c.streams, {
+        runDocker,
+        inspectImage,
+        ask: askSpy(),
+        launchEditor: editorSpy(),
+        isTty: false,
+      });
+
+      expect(code).toBe(1);
+      expect(inspectImage).not.toHaveBeenCalled();
+    });
+
+    it("still exits 0 when inspectImage returns undefined", async () => {
+      const c = capture();
+      const runDocker = dockerSpy(0);
+      const inspectImage = vi.fn(async (_tag: string) => undefined);
+
+      const code = await cmdImage(["build"], c.streams, {
+        runDocker,
+        inspectImage,
+        ask: askSpy(),
+        launchEditor: editorSpy(),
+        isTty: false,
+      });
+
+      expect(code).toBe(0);
+      expect(inspectImage).toHaveBeenCalledTimes(1);
+      expect(c.out.join("")).toContain(`built ${DEFAULT_FACTORY_IMAGE}\n`);
+    });
+
+    it("still exits 0 when inspectImage rejects", async () => {
+      const c = capture();
+      const runDocker = dockerSpy(0);
+      const inspectImage = vi.fn(async (_tag: string) => {
+        throw new Error("docker run failed");
+      });
+
+      const code = await cmdImage(["build"], c.streams, {
+        runDocker,
+        inspectImage,
+        ask: askSpy(),
+        launchEditor: editorSpy(),
+        isTty: false,
+      });
+
+      expect(code).toBe(0);
+      expect(inspectImage).toHaveBeenCalledTimes(1);
+      expect(c.out.join("")).toContain(`built ${DEFAULT_FACTORY_IMAGE}\n`);
+    });
   });
 
   describe("subcommand dispatch", () => {
