@@ -30,6 +30,7 @@ interface FakeIssuePayload {
     total_blocking?: number;
   };
   parent_issue_url?: string | null;
+  repository_url?: string;
   pull_request?: Record<string, unknown>;
 }
 
@@ -62,6 +63,10 @@ function makeFakeGh(opts: FakeGitHubOptions = {}): {
   let nextNum = opts.nextCreatedNumber ?? 100;
   let nextDbId = opts.nextCreatedDatabaseId ?? 9000;
   const subIssues = new Map<number, FakeIssuePayload[]>();
+  const commentsByNumber = new Map<
+    number,
+    Array<{ author: { login: string }; body: string; createdAt: string; authorAssociation: string }>
+  >();
   for (const [k, v] of Object.entries(opts.subIssuesByParent ?? {})) {
     subIssues.set(Number(k), [...v]);
   }
@@ -191,6 +196,15 @@ function makeFakeGh(opts: FakeGitHubOptions = {}): {
 
     if (argv[0] === "issue" && argv[1] === "view") {
       const num = Number(argv[2]);
+      const jsonIdx = argv.indexOf("--json");
+      const fields = jsonIdx >= 0 ? argv[jsonIdx + 1] : "";
+      if (fields === "comments") {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({ comments: commentsByNumber.get(num) ?? [] }),
+          stderr: "",
+        };
+      }
       const ownership = opts.ownershipByNumber?.[num] ?? {
         author: { login: "alice" },
         assignees: [],
@@ -199,7 +213,22 @@ function makeFakeGh(opts: FakeGitHubOptions = {}): {
       return { exitCode: 0, stdout: JSON.stringify(ownership), stderr: "" };
     }
 
-    if (argv[0] === "issue" && (argv[1] === "edit" || argv[1] === "comment")) {
+    if (argv[0] === "issue" && argv[1] === "comment") {
+      const num = Number(argv[2]);
+      const bodyIdx = argv.indexOf("--body");
+      const body = bodyIdx >= 0 ? (argv[bodyIdx + 1] ?? "") : "";
+      const existing = commentsByNumber.get(num) ?? [];
+      existing.push({
+        author: { login: viewer },
+        body,
+        createdAt: "2026-12-12T00:00:00Z",
+        authorAssociation: "COLLABORATOR",
+      });
+      commentsByNumber.set(num, existing);
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+
+    if (argv[0] === "issue" && argv[1] === "edit") {
       return { exitCode: 0, stdout: "", stderr: "" };
     }
 
@@ -747,5 +776,142 @@ describe("GitHubIssuesSource epic and dependency resolution", () => {
     expect(items.map((i) => i.id)).toEqual(["GH-1", "GH-2"]);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("404/410");
+  });
+
+  it("escalates an out-of-scope blocked issue only once even when eligible.assignee is unset", async () => {
+    const { runner, calls } = makeFakeGh({
+      viewer: "factory-bot",
+      issues: [
+        {
+          id: 2000,
+          number: 20,
+          title: "Label-only blocked issue",
+          state: "open",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          author_association: "OWNER",
+          sub_issues_summary: { total: 0 },
+          issue_dependencies_summary: { blocked_by: 1 },
+        },
+      ],
+      blockersByNumber: {
+        20: [
+          {
+            id: 3000,
+            number: 30,
+            title: "External blocker",
+            state: "open",
+            labels: [],
+            author_association: "OWNER",
+          },
+        ],
+      },
+      ownershipByNumber: {
+        20: { author: { login: "factory-bot" }, assignees: [], labels: [{ name: "factory" }] },
+      },
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"] },
+    });
+
+    // First tick escalates once.
+    expect(await source.listEligible()).toEqual([]);
+    expect(calls.filter((c) => c[0] === "issue" && c[1] === "comment")).toHaveLength(1);
+    expect(calls.filter((c) => c[0] === "issue" && c[1] === "edit")).toHaveLength(2);
+
+    // Second tick sees the existing ghostrail-marked notice and makes no edit/comment calls.
+    calls.length = 0;
+    expect(await source.listEligible()).toEqual([]);
+    expect(calls.filter((c) => c[0] === "issue" && c[1] === "comment")).toHaveLength(0);
+    expect(calls.filter((c) => c[0] === "issue" && c[1] === "edit")).toHaveLength(0);
+  });
+
+  it("does not misclassify non-404 errors on issue #404 or #410 as unsupported dependencies", async () => {
+    const warnings: string[] = [];
+    const { runner } = makeFakeGh({
+      issues: [
+        {
+          id: 4040,
+          number: 404,
+          title: "Issue numbered 404",
+          state: "open",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          author_association: "OWNER",
+          issue_dependencies_summary: { blocked_by: 1 },
+        },
+      ],
+      failOn: (args) => {
+        if (args[0] === "api" && args[1]?.includes("/issues/404/dependencies/blocked_by")) {
+          return "gh: API rate limit exceeded (HTTP 403)";
+        }
+        return undefined;
+      },
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+      onWarn: (msg) => warnings.push(msg),
+    });
+
+    await expect(source.listEligible()).rejects.toThrow(/HTTP 403/);
+    expect(warnings).toHaveLength(0);
+  });
+
+  it("treats cross-repo blockers as out-of-scope without querying the local repo parent endpoint", async () => {
+    const { runner, calls } = makeFakeGh({
+      viewer: "factory-bot",
+      issues: [
+        {
+          id: 2000,
+          number: 20,
+          title: "Blocked across repos",
+          state: "open",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          repository_url: "https://api.github.com/repos/owner/repo",
+          author_association: "OWNER",
+          sub_issues_summary: { total: 0 },
+          issue_dependencies_summary: { blocked_by: 1 },
+        },
+      ],
+      blockersByNumber: {
+        20: [
+          {
+            id: 9999,
+            number: 11,
+            title: "Upstream issue in another repo",
+            state: "open",
+            labels: [{ name: "factory" }],
+            repository_url: "https://api.github.com/repos/other-org/other-repo",
+            parent_issue_url: "https://api.github.com/repos/other-org/other-repo/issues/1",
+            author_association: "OWNER",
+          },
+        ],
+      },
+      // Local issue #11 belongs to a factory-labeled epic; must NOT be queried for cross-repo blocker!
+      parentByNumber: {
+        11: {
+          id: 1000,
+          number: 10,
+          title: "Local tagged epic",
+          labels: [{ name: "factory" }],
+          author_association: "OWNER",
+        },
+      },
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+    });
+
+    expect(await source.listEligible()).toEqual([]);
+    expect(calls.some((c) => c[0] === "api" && c[1]?.includes("/issues/11/parent"))).toBe(false);
+    const commentCall = calls.find((c) => c[0] === "issue" && c[1] === "comment");
+    expect(commentCall?.[4]).toContain("other-org/other-repo#11");
   });
 });

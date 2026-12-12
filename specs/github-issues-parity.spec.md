@@ -45,12 +45,13 @@ Wiring:
 - **Epics:** When a root issue reports sub-issues (`sub_issues_summary.total > 0`), `listEligible` fetches `GET /repos/{owner}/{repo}/issues/{number}/sub_issues` (skipping PRs and untrusted authors). A root with one or more trusted sub-issues is treated as an epic: the epic itself is never returned as workable, and each open child matching `eligible.state` and `eligible.assignee` (client-side) becomes a candidate inheriting the epic's scope.
 - **Dependencies:** For every candidate (a root with no children, or an eligible epic child), when `issue_dependencies_summary` reports active blockers (`blocked_by > 0`, or `total_blocked_by > 0` when `blocked_by` is absent), fetch `GET /repos/{owner}/{repo}/issues/{number}/dependencies/blocked_by`.
   - A blocker is `done` when its `state` is `"closed"`.
-  - A blocker is `inScope` when its own labels contain all `eligible.labels`, or (if `parent_issue_url` is present and own labels do not match) its parent issue fetched via `GET /repos/{owner}/{repo}/issues/{blockerNumber}/parent` carries all `eligible.labels`.
-  - If `GET .../dependencies/blocked_by` returns 404 or 410 (for example, on an enterprise server without issue dependencies enabled), treat the issue as having no blockers rather than crashing the tick, and emit a warning once.
+  - A blocker from another repository (detected from `repository_url` or `html_url`) is always treated as out of scope while open, named as `owner/repo#<number>`, and never triggers a local-repo `/parent` lookup.
+  - A same-repo blocker is `inScope` when its own labels contain all `eligible.labels`, or (if `parent_issue_url` is present and own labels do not match) its parent issue fetched via `GET /repos/{owner}/{repo}/issues/{blockerNumber}/parent` carries all `eligible.labels`.
+  - If `GET .../dependencies/blocked_by` returns HTTP 404 or 410 (for example, on an enterprise server without issue dependencies enabled), treat the issue as having no blockers rather than crashing the tick, and emit a warning once.
 - **Routing:**
   - Candidate with no open blockers: returned in `listEligible()`, up to `maxItems`.
   - Candidate with only open in-scope blockers: withheld quietly this tick.
-  - Candidate with at least one open out-of-scope blocker: not returned; `listEligible()` calls `claim`, `comment` naming the out-of-scope blocker (`GH-<number>`), and `reassignToHuman` (only if `claim` succeeded).
+  - Candidate with at least one open out-of-scope blocker: not returned; `listEligible()` checks existing comments and skips escalation if ghostrail already posted a marked out-of-scope notice for that blocker, otherwise calls `claim`, `comment` naming the out-of-scope blocker (`GH-<number>` or `owner/repo#<number>`), and `reassignToHuman` (only if `claim` succeeded).
 
 ### 4. Source-aware `ghostrail doctor`
 

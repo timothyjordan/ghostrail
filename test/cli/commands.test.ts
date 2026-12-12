@@ -90,4 +90,66 @@ describe("cmdRun error paths", () => {
     expect(code).toBe(1);
     expect(err.join("")).toContain("LINEAR_API_KEY is not set");
   });
+
+  it("allows cmdTriage without LINEAR_API_KEY for github-issues and forwards resolved repoSlug", async () => {
+    const { spawnSync } = await import("node:child_process");
+    const { chmod, mkdir, readFile } = await import("node:fs/promises");
+
+    const git = (...args: string[]) => {
+      const res = spawnSync("git", args, { cwd: repo });
+      if (res.status !== 0) throw new Error(`git ${args.join(" ")} failed`);
+    };
+    git("init", "--quiet");
+    git("remote", "add", "origin", "https://github.com/acme/widgets.git");
+
+    const binDir = join(globalDir, "bin");
+    const logPath = join(globalDir, "gh-calls.log");
+    await mkdir(binDir, { recursive: true });
+    const fakeGh = join(binDir, "gh");
+    await writeFile(
+      fakeGh,
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> "${logPath}"\nprintf '[]\\n'\n`,
+      "utf8",
+    );
+    await chmod(fakeGh, 0o755);
+
+    await writeFile(
+      join(repo, "ghostrail.toml"),
+      `
+[factory]
+name = "gh-triage"
+
+[source]
+kind = "github-issues"
+eligible = { state = "open", label = "factory", assignee = "unassigned" }
+
+[agent]
+kind = "claude-code"
+prompt = "prompts/fix.md"
+
+[triage]
+prompt = "prompts/triage.md"
+eligible = { state = "open", label = "triage", assignee = "unassigned" }
+`,
+      "utf8",
+    );
+
+    const { streams, out, err } = capture();
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+    let code: number;
+    try {
+      code = await cmdTriage([], streams, env(), repo);
+    } finally {
+      if (prevPath === undefined) Reflect.deleteProperty(process.env, "PATH");
+      else process.env.PATH = prevPath;
+    }
+
+    expect(code).toBe(0);
+    expect(err.join("")).not.toContain("LINEAR_API_KEY is not set");
+    expect(JSON.parse(out.at(-1) ?? "")).toEqual({ lockAcquired: true, results: [] });
+
+    const logged = await readFile(logPath, "utf8");
+    expect(logged).toContain("api repos/acme/widgets/issues?");
+  });
 });

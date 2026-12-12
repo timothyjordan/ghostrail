@@ -29,6 +29,8 @@ export interface GitHubIssueNode {
   blockedByCount?: number;
   /** API URL of the parent issue when this issue is a sub-issue (`parent_issue_url`). */
   parentIssueUrl?: string;
+  /** `owner/repo` slug parsed from `repository_url` or `html_url`, used to detect cross-repo blockers. */
+  repoSlug?: string;
 }
 
 /** Issue ownership metadata returned by `gh issue view --json author,assignees,labels`. */
@@ -261,6 +263,16 @@ function parseGitHubApiIssue(row: unknown): GitHubIssueNode | undefined {
       ? record.parent_issue_url
       : undefined;
 
+  let repoSlug: string | undefined;
+  if (typeof record.repository_url === "string") {
+    const repoMatch = /\/repos\/([^/]+\/[^/]+)\/?$/.exec(record.repository_url.trim());
+    if (repoMatch?.[1] !== undefined) repoSlug = repoMatch[1];
+  }
+  if (repoSlug === undefined && url !== undefined) {
+    const htmlMatch = /\/([^/]+\/[^/]+)\/issues\/\d+(?:[/?#]|$)/.exec(url);
+    if (htmlMatch?.[1] !== undefined) repoSlug = htmlMatch[1];
+  }
+
   return {
     number,
     ...(databaseId === undefined ? {} : { databaseId }),
@@ -274,6 +286,7 @@ function parseGitHubApiIssue(row: unknown): GitHubIssueNode | undefined {
     ...(subIssuesTotal === undefined ? {} : { subIssuesTotal }),
     ...(blockedByCount === undefined ? {} : { blockedByCount }),
     ...(parentIssueUrl === undefined ? {} : { parentIssueUrl }),
+    ...(repoSlug === undefined ? {} : { repoSlug }),
   };
 }
 
@@ -407,8 +420,10 @@ export function parseViewerLogin(stdout: string): string | undefined {
 }
 
 function isNotFoundOrGoneError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /\b(?:HTTP\s*)?(?:404|410)\b|not found|gone/i.test(message);
+  const raw = error instanceof Error ? error.message : String(error);
+  const sep = raw.indexOf(" failed: ");
+  const detail = sep >= 0 ? raw.slice(sep + " failed: ".length) : raw;
+  return /\bHTTP\s*(?:404|410)\b|\b(?:not found|gone)\b/i.test(detail);
 }
 
 function isDuplicateDependencyError(error: unknown): boolean {
@@ -553,9 +568,10 @@ export class GitHubIssuesSource implements Source, TriageSource {
         const children: DependencyChild[] = [];
         for (const child of subNodes) {
           const isOpen = child.state !== "closed";
+          const childRepoSlug = child.repoSlug ?? root.repoSlug ?? this.opts.repo;
           const childBlockers =
             isOpen && child.blockedByCount !== undefined && child.blockedByCount > 0
-              ? await this.fetchBlockers(child.number, parentLabelsCache)
+              ? await this.fetchBlockers(child.number, parentLabelsCache, childRepoSlug)
               : [];
           children.push({
             id: String(child.databaseId ?? child.number),
@@ -585,9 +601,10 @@ export class GitHubIssuesSource implements Source, TriageSource {
         continue;
       }
 
+      const rootRepoSlug = root.repoSlug ?? this.opts.repo;
       const rootBlockers =
         root.blockedByCount !== undefined && root.blockedByCount > 0
-          ? await this.fetchBlockers(root.number, parentLabelsCache)
+          ? await this.fetchBlockers(root.number, parentLabelsCache, rootRepoSlug)
           : [];
       roots.push({
         id: String(root.databaseId ?? root.number),
@@ -623,10 +640,21 @@ export class GitHubIssuesSource implements Source, TriageSource {
       ...(item.url === undefined ? {} : { url: item.url }),
       ...(item.description === undefined ? {} : { description: item.description }),
     };
+    const notice = `This issue depends on ${blockerIdentifier}, which is outside the factory's scope`;
+    // Unlike Linear (where claiming changes workflow state), GitHub issues stay
+    // open after reassignToHuman. Skip re-escalating when ghostrail has already
+    // posted a marked out-of-scope notice for this blocker so label-only or
+    // unassigned bot-authored queues never loop on every tick.
+    const existingComments = await this.listComments(workItem);
+    if (
+      existingComments.some((c) => c.body.includes(GHOSTRAIL_MARKER) && c.body.includes(notice))
+    ) {
+      return;
+    }
     if (!(await this.claim(workItem))) return;
     await this.comment(
       workItem,
-      `This issue depends on ${blockerIdentifier}, which is outside the factory's scope (not tagged for this factory, and not a sub-issue of a tagged epic). A human needs to resolve the dependency before the factory can pick this up.`,
+      `${notice} (not tagged for this factory, and not a sub-issue of a tagged epic). A human needs to resolve the dependency before the factory can pick this up.`,
     );
     await this.reassignToHuman(workItem);
   }
@@ -886,6 +914,7 @@ export class GitHubIssuesSource implements Source, TriageSource {
   private async fetchBlockers(
     issueNumber: number,
     parentLabelsCache: Map<string, string[]>,
+    targetRepoSlug?: string,
   ): Promise<BlockerRef[]> {
     const repoPath = this.opts.repo ?? "{owner}/{repo}";
     const required = this.opts.eligible.labels;
@@ -912,8 +941,25 @@ export class GitHubIssuesSource implements Source, TriageSource {
 
       const { rawCount, issues } = parseGitHubApiIssuesPage(stdout);
       for (const blocker of issues) {
-        this.rememberDatabaseId(blocker);
         const done = blocker.state === "closed";
+        const isCrossRepo =
+          blocker.repoSlug !== undefined &&
+          targetRepoSlug !== undefined &&
+          blocker.repoSlug.toLowerCase() !== targetRepoSlug.toLowerCase();
+
+        if (isCrossRepo) {
+          // Cross-repository blockers live outside this factory's repo; never
+          // cache their database id under a local issue number or query the
+          // local repo's /parent endpoint for them.
+          blockers.push({
+            identifier: `${blocker.repoSlug}#${blocker.number}`,
+            done,
+            inScope: done,
+          });
+          continue;
+        }
+
+        this.rememberDatabaseId(blocker);
         let inScope = done || hasAllLabels(blocker.labels, required);
         if (!inScope && blocker.parentIssueUrl !== undefined) {
           const parentLabels = await this.fetchParentLabels(
