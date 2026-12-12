@@ -29,6 +29,11 @@ interface FakeOptions {
   viewerId?: string;
   /** Workflow states for the Bootstrap payload. */
   states?: Array<{ id: string; name: string }>;
+  /** State/assignee returned by IssueClaimState. Defaults to unassigned Todo. */
+  claimState?: {
+    state: { id: string; name: string } | null;
+    assignee: { id: string } | null;
+  };
 }
 
 function makeFakeRequester(opts: FakeOptions = {}): {
@@ -46,11 +51,16 @@ function makeFakeRequester(opts: FakeOptions = {}): {
   ];
   const eligibleNodes = opts.eligibleNodes ?? [];
   const historyNodes = opts.historyNodes ?? [];
+  const claimState = opts.claimState ?? {
+    state: { id: "s-todo", name: "Todo" },
+    assignee: null,
+  };
 
   const opNameOf = (query: string): string => {
     for (const name of [
       "EligibleIssues",
       "Bootstrap",
+      "IssueClaimState",
       "IssueUpdate",
       "CommentCreate",
       "IssueHistory",
@@ -68,6 +78,14 @@ function makeFakeRequester(opts: FakeOptions = {}): {
         return { issues: { nodes: eligibleNodes } };
       case "Bootstrap":
         return { viewer: { id: viewerId }, workflowStates: { nodes: states } };
+      case "IssueClaimState":
+        return {
+          issue: {
+            id: variables.id,
+            state: claimState.state,
+            assignee: claimState.assignee,
+          },
+        };
       case "IssueUpdate":
         return { issueUpdate: { success: true } };
       case "CommentCreate":
@@ -173,6 +191,32 @@ describe("LinearSource.listEligible", () => {
     expect(fake.ops()).not.toContain("Bootstrap");
     expect(fake.ops()).toContain("EligibleIssues");
   });
+
+  it("returns an empty list without issuing requests when maxItems <= 0", async () => {
+    const fakeZero = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t" }],
+    });
+    const zeroSource = new LinearSource(fakeZero.requester, {
+      team: "TJ",
+      eligible: baseEligible,
+      maxItems: 0,
+    });
+
+    await expect(zeroSource.listEligible()).resolves.toEqual([]);
+    expect(fakeZero.ops()).toEqual([]);
+
+    const fakeNeg = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t" }],
+    });
+    const negSource = new LinearSource(fakeNeg.requester, {
+      team: "TJ",
+      eligible: { labels: [], assignee: "me" },
+      maxItems: -3,
+    });
+
+    await expect(negSource.listEligible()).resolves.toEqual([]);
+    expect(fakeNeg.ops()).toEqual([]);
+  });
 });
 
 describe("LinearSource.claim", () => {
@@ -214,6 +258,52 @@ describe("LinearSource.claim", () => {
 
     const input = fake.callFor("IssueUpdate")?.variables.input as Record<string, unknown>;
     expect(input.stateId).toBe("s-doing");
+  });
+
+  it("returns false without updating when the issue is already in inProgressState", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      claimState: { state: { id: "s-inprog", name: "In Progress" }, assignee: { id: "bot-1" } },
+    });
+    const source = new LinearSource(fake.requester, { team: "TJ", eligible: baseEligible });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    const ok = await source.claim(item);
+
+    expect(ok).toBe(false);
+    expect(fake.callFor("IssueClaimState")).toBeDefined();
+    expect(fake.callFor("IssueUpdate")).toBeUndefined();
+  });
+
+  it("returns false without updating in unassigned mode when another user already holds the issue", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      claimState: { state: { id: "s-todo", name: "Todo" }, assignee: { id: "other-user" } },
+    });
+    const source = new LinearSource(fake.requester, {
+      team: "TJ",
+      eligible: { labels: [], assignee: "unassigned" },
+    });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    const ok = await source.claim(item);
+
+    expect(ok).toBe(false);
+    expect(fake.callFor("IssueUpdate")).toBeUndefined();
+  });
+
+  it("returns false without updating in non-me mode when already assigned to the viewer", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      claimState: { state: { id: "s-todo", name: "Todo" }, assignee: { id: "bot-1" } },
+    });
+    const source = new LinearSource(fake.requester, { team: "TJ", eligible: baseEligible });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    const ok = await source.claim(item);
+
+    expect(ok).toBe(false);
+    expect(fake.callFor("IssueUpdate")).toBeUndefined();
   });
 });
 
@@ -323,6 +413,39 @@ describe("LinearSource.reset", () => {
 
     const input = fake.callFor("IssueUpdate")?.variables.input as Record<string, unknown>;
     expect(input.stateId).toBe("s-backlog");
+  });
+
+  it("preserves the bot assignee when eligible.assignee is 'me'", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+    });
+    const source = new LinearSource(fake.requester, {
+      team: "TJ",
+      eligible: { labels: [], assignee: "me", state: "Todo" },
+    });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    await source.reset(item);
+
+    const input = fake.callFor("IssueUpdate")?.variables.input as Record<string, unknown>;
+    expect(input).toEqual({ stateId: "s-todo" });
+    expect("assigneeId" in input).toBe(false);
+  });
+
+  it("is a no-op in 'me' mode when resetState does not resolve to a workflow state", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      states: [{ id: "s-backlog", name: "Backlog" }],
+    });
+    const source = new LinearSource(fake.requester, {
+      team: "TJ",
+      eligible: { labels: [], assignee: "me" },
+    });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    await source.reset(item);
+
+    expect(fake.callFor("IssueUpdate")).toBeUndefined();
   });
 });
 

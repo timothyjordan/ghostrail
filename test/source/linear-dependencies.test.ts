@@ -19,6 +19,7 @@ interface RecordedCall {
 const OP_NAMES = [
   "Bootstrap",
   "EligibleIssues",
+  "IssueClaimState",
   "IssueHistory",
   "IssueUpdate",
   "CommentCreate",
@@ -48,6 +49,14 @@ function makeFakeRequester(eligibleNodes: unknown[]): {
           viewer: { id: "bot-1" },
           teams: { nodes: [{ id: "team-1" }] },
           workflowStates: { nodes: [{ id: "s-inprog", name: "In Progress" }] },
+        };
+      case "IssueClaimState":
+        return {
+          issue: {
+            id: variables.id,
+            state: { id: "s-todo", name: "Todo" },
+            assignee: null,
+          },
         };
       case "IssueHistory":
         return { issue: { history: { nodes: [] } } };

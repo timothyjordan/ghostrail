@@ -364,6 +364,15 @@ query IssueHistory($id: String!) {
   }
 }`;
 
+const ISSUE_CLAIM_STATE_QUERY = `
+query IssueClaimState($id: String!) {
+  issue(id: $id) {
+    id
+    state { id name }
+    assignee { id }
+  }
+}`;
+
 /**
  * Every GraphQL document this module sends, by operation name.
  *
@@ -386,6 +395,7 @@ export const LINEAR_DOCUMENTS: Readonly<Record<string, string>> = {
   IssueComments: ISSUE_COMMENTS_QUERY,
   IssueId: ISSUE_ID_QUERY,
   IssueHistory: ISSUE_HISTORY_QUERY,
+  IssueClaimState: ISSUE_CLAIM_STATE_QUERY,
 };
 
 /** One assignment-relevant issue-history entry. */
@@ -488,6 +498,7 @@ export class LinearSource implements TriageSource {
   }
 
   async listEligible(): Promise<WorkItem[]> {
+    if (this.opts.maxItems <= 0) return [];
     // Only "me" needs the viewer id, and only then do we pay for a bootstrap.
     const viewerId =
       this.opts.eligible.assignee === "me" ? (await this.ensureBootstrap()).viewerId : undefined;
@@ -555,9 +566,29 @@ export class LinearSource implements TriageSource {
 
   async claim(item: WorkItem): Promise<boolean> {
     const { viewerId, stateIdByName } = await this.ensureBootstrap();
+    const id = await this.uuidFor(item);
     const stateId = stateIdByName.get(this.opts.inProgressState);
+
+    const data = await this.request(ISSUE_CLAIM_STATE_QUERY, { id });
+    const issue = data.issue as
+      | { state?: { id?: unknown; name?: unknown } | null; assignee?: { id?: unknown } | null }
+      | null
+      | undefined;
+    const currentStateId = typeof issue?.state?.id === "string" ? issue.state.id : undefined;
+    const currentAssigneeId = typeof issue?.assignee?.id === "string" ? issue.assignee.id : null;
+
+    if (stateId !== undefined && currentStateId === stateId) {
+      return false;
+    }
+    if (this.opts.eligible.assignee === "unassigned" && currentAssigneeId !== null) {
+      return false;
+    }
+    if (this.opts.eligible.assignee !== "me" && currentAssigneeId === viewerId) {
+      return false;
+    }
+
     await this.request(ISSUE_UPDATE, {
-      id: await this.uuidFor(item),
+      id,
       input: stateId === undefined ? { assigneeId: viewerId } : { stateId, assigneeId: viewerId },
     });
     return true;
@@ -595,6 +626,15 @@ export class LinearSource implements TriageSource {
   async reset(item: WorkItem): Promise<void> {
     const { stateIdByName } = await this.ensureBootstrap();
     const stateId = stateIdByName.get(this.opts.resetState);
+    if (this.opts.eligible.assignee === "me") {
+      if (stateId !== undefined) {
+        await this.request(ISSUE_UPDATE, {
+          id: await this.uuidFor(item),
+          input: { stateId },
+        });
+      }
+      return;
+    }
     await this.request(ISSUE_UPDATE, {
       id: await this.uuidFor(item),
       input: stateId === undefined ? { assigneeId: null } : { stateId, assigneeId: null },
