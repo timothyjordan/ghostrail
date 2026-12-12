@@ -69,6 +69,13 @@ interface ResolvedOptions {
 const ISSUES_PER_PAGE = 100;
 const MAX_ISSUE_PAGES = 10;
 
+/**
+ * Hidden marker included when `reassignToHuman` strips eligible queue labels on a
+ * label-only or unowned queue, so `fetchBlockers` still treats that handed-back
+ * issue as in scope without conflating it with generic failed-run comments.
+ */
+export const GHOSTRAIL_HANDBACK_MARKER = "<!-- ghostrail:handback -->";
+
 function defaultWarn(message: string): void {
   process.stderr.write(`[warn] ${message}\n`);
 }
@@ -502,6 +509,7 @@ export class GitHubIssuesSource implements Source, TriageSource {
     };
 
     const parentLabelsCache = new Map<string, string[]>();
+    const blockerCommentCache = new Map<number, boolean>();
     const workable: WorkItem[] = [];
     let skippedUntrusted = 0;
 
@@ -518,6 +526,9 @@ export class GitHubIssuesSource implements Source, TriageSource {
 
       for (const issue of issues) {
         if (requireUnassigned && issue.assignees.length > 0) {
+          continue;
+        }
+        if (this.hasInProgressLabel(issue.labels)) {
           continue;
         }
         if (
@@ -542,6 +553,7 @@ export class GitHubIssuesSource implements Source, TriageSource {
           normalizedEligible,
           resolvedAssignee,
           parentLabelsCache,
+          blockerCommentCache,
         );
         if (root === undefined) continue;
 
@@ -581,6 +593,7 @@ export class GitHubIssuesSource implements Source, TriageSource {
     normalizedEligible: EligibleFilter,
     resolvedAssignee: string | undefined,
     parentLabelsCache: Map<string, string[]>,
+    blockerCommentCache: Map<number, boolean>,
   ): Promise<DependencyRoot | undefined> {
     const hasSubIssues = root.subIssuesTotal !== undefined && root.subIssuesTotal > 0;
     if (hasSubIssues) {
@@ -591,11 +604,19 @@ export class GitHubIssuesSource implements Source, TriageSource {
 
       const children: DependencyChild[] = [];
       for (const child of subNodes) {
+        if (this.hasInProgressLabel(child.labels)) {
+          continue;
+        }
         const isOpen = child.state !== "closed";
         const childRepoSlug = child.repoSlug ?? root.repoSlug ?? this.opts.repo;
         const childBlockers =
           isOpen && child.blockedByCount !== undefined && child.blockedByCount > 0
-            ? await this.fetchBlockers(child.number, parentLabelsCache, childRepoSlug)
+            ? await this.fetchBlockers(
+                child.number,
+                parentLabelsCache,
+                blockerCommentCache,
+                childRepoSlug,
+              )
             : [];
         children.push({
           id: String(child.databaseId ?? child.number),
@@ -613,6 +634,8 @@ export class GitHubIssuesSource implements Source, TriageSource {
           blockers: childBlockers,
         });
       }
+      // An epic whose remaining children are all in progress must still never be worked directly.
+      if (children.length === 0) return undefined;
       return {
         id: String(root.databaseId ?? root.number),
         identifier: formatIssueId(root.number),
@@ -627,7 +650,12 @@ export class GitHubIssuesSource implements Source, TriageSource {
     const rootRepoSlug = root.repoSlug ?? this.opts.repo;
     const rootBlockers =
       root.blockedByCount !== undefined && root.blockedByCount > 0
-        ? await this.fetchBlockers(root.number, parentLabelsCache, rootRepoSlug)
+        ? await this.fetchBlockers(
+            root.number,
+            parentLabelsCache,
+            blockerCommentCache,
+            rootRepoSlug,
+          )
         : [];
     return {
       id: String(root.databaseId ?? root.number),
@@ -680,17 +708,18 @@ export class GitHubIssuesSource implements Source, TriageSource {
     ) {
       return false;
     }
-    if (this.opts.eligible.assignee !== "me" && ownership.assignees.includes(viewer)) {
-      return false;
-    }
+    const viewerLower = viewer.toLowerCase();
     if (
-      this.opts.inProgressLabel !== undefined &&
-      ownership.labels.includes(this.opts.inProgressLabel)
+      this.opts.eligible.assignee !== "me" &&
+      ownership.assignees.some((login) => login.toLowerCase() === viewerLower)
     ) {
       return false;
     }
+    if (this.hasInProgressLabel(ownership.labels)) {
+      return false;
+    }
 
-    const priorHumans = ownership.assignees.filter((login) => login !== viewer);
+    const priorHumans = ownership.assignees.filter((login) => login.toLowerCase() !== viewerLower);
     if (priorHumans.length > 0) {
       this.priorAssigneesByIssue.set(issueNumber, priorHumans);
     }
@@ -731,27 +760,126 @@ export class GitHubIssuesSource implements Source, TriageSource {
   async reassignToHuman(item: WorkItem): Promise<void> {
     const issueNumber = parseIssueNumber(item.id);
     const viewer = await this.ensureViewer();
+    const viewerLower = viewer.toLowerCase();
 
     let target = this.opts.humanAssignee;
     if (target === undefined) {
       const prior = this.priorAssigneesByIssue.get(issueNumber);
-      target = prior?.find((login) => login !== viewer);
+      target = prior?.find((login) => login.toLowerCase() !== viewerLower);
     }
+
+    let ownership: GitHubIssueOwnership | undefined;
     if (target === undefined) {
-      const ownership = await this.viewIssueOwnership(issueNumber);
-      if (ownership.author !== undefined && ownership.author !== viewer) {
+      ownership = await this.viewIssueOwnership(issueNumber);
+      if (ownership.author !== undefined && ownership.author.toLowerCase() !== viewerLower) {
         target = ownership.author;
       }
     }
 
-    const editArgs = ["issue", "edit", String(issueNumber), "--remove-assignee", viewer];
-    if (target !== undefined && target !== viewer) {
-      editArgs.push("--add-assignee", target);
+    if (target !== undefined && target.toLowerCase() !== viewerLower) {
+      const editArgs = [
+        "issue",
+        "edit",
+        String(issueNumber),
+        "--remove-assignee",
+        viewer,
+        "--add-assignee",
+        target,
+      ];
+      if (this.opts.inProgressLabel !== undefined) {
+        editArgs.push("--remove-label", this.opts.inProgressLabel);
+      }
+      await this.execRepo(editArgs);
+      this.priorAssigneesByIssue.delete(issueNumber);
+      return;
     }
+
+    const isViewerAssignedQueue =
+      this.opts.eligible.assignee === "me" ||
+      (this.opts.eligible.assignee !== undefined &&
+        this.opts.eligible.assignee.toLowerCase() === viewerLower);
+
+    if (isViewerAssignedQueue) {
+      const editArgs = ["issue", "edit", String(issueNumber), "--remove-assignee", viewer];
+      if (this.opts.inProgressLabel !== undefined) {
+        editArgs.push("--remove-label", this.opts.inProgressLabel);
+      }
+      await this.execRepo(editArgs);
+      this.priorAssigneesByIssue.delete(issueNumber);
+      return;
+    }
+
+    // Single-account or unowned handback: inspect the issue's current labels and
+    // assignees so the item leaves the eligible queue instead of looping on the next tick.
+    if (ownership === undefined) {
+      ownership = await this.viewIssueOwnership(issueNumber);
+    }
+
+    const isSingleAccountHuman =
+      (target !== undefined && target.toLowerCase() === viewerLower) ||
+      (ownership.author !== undefined && ownership.author.toLowerCase() === viewerLower);
+    const requireUnassigned =
+      this.opts.eligible.assignee === "unassigned" || this.opts.eligible.assignee === "none";
+
+    // When the queue requires unassigned issues and the authenticated viewer is
+    // the human (single-account setup), keeping the viewer assigned removes both
+    // top-level issues and epic sub-issues (labeled or not) from the queue while
+    // preserving eligible labels so dependent `blocked_by` issues still treat
+    // this issue as in scope.
+    if (requireUnassigned && isSingleAccountHuman) {
+      const editArgs = ["issue", "edit", String(issueNumber)];
+      if (!ownership.assignees.some((login) => login.toLowerCase() === viewerLower)) {
+        editArgs.push("--add-assignee", viewer);
+      }
+      if (this.opts.inProgressLabel !== undefined) {
+        editArgs.push("--remove-label", this.opts.inProgressLabel);
+      }
+      if (editArgs.length > 3) {
+        await this.execRepo(editArgs);
+      }
+      this.priorAssigneesByIssue.delete(issueNumber);
+      return;
+    }
+
+    const queueLabelsLower = new Set(this.opts.eligible.labels.map((label) => label.toLowerCase()));
+    const presentQueueLabels = ownership.labels.filter((label) =>
+      queueLabelsLower.has(label.toLowerCase()),
+    );
+
+    const editArgs = ["issue", "edit", String(issueNumber)];
+    if (presentQueueLabels.length > 0 || !requireUnassigned) {
+      editArgs.push("--remove-assignee", viewer);
+    } else if (!ownership.assignees.some((login) => login.toLowerCase() === viewerLower)) {
+      // Unowned epic sub-issues (or unlabeled unassigned queues) do not carry eligible
+      // queue labels directly; keeping the viewer assigned removes them from the unassigned
+      // queue without modifying the parent epic's labels.
+      editArgs.push("--add-assignee", viewer);
+    }
+
+    const removedLabelsLower = new Set<string>();
+    const addRemoveLabel = (label: string): void => {
+      const lower = label.toLowerCase();
+      if (removedLabelsLower.has(lower)) return;
+      removedLabelsLower.add(lower);
+      editArgs.push("--remove-label", label);
+    };
     if (this.opts.inProgressLabel !== undefined) {
-      editArgs.push("--remove-label", this.opts.inProgressLabel);
+      addRemoveLabel(this.opts.inProgressLabel);
     }
-    await this.execRepo(editArgs);
+    for (const label of presentQueueLabels) {
+      addRemoveLabel(label);
+    }
+
+    if (editArgs.length > 3) {
+      await this.execRepo(editArgs);
+    }
+    if (presentQueueLabels.length > 0) {
+      const removed = presentQueueLabels.map((label) => `\`${label}\``).join(", ");
+      await this.comment(
+        item,
+        `Removed queue label(s) ${removed} on handback so the factory will not re-run this issue until re-labeled.\n\n${GHOSTRAIL_HANDBACK_MARKER}`,
+      );
+    }
     this.priorAssigneesByIssue.delete(issueNumber);
   }
 
@@ -881,6 +1009,12 @@ export class GitHubIssuesSource implements Source, TriageSource {
     }
   }
 
+  private hasInProgressLabel(labels: readonly string[]): boolean {
+    if (this.opts.inProgressLabel === undefined) return false;
+    const target = this.opts.inProgressLabel.toLowerCase();
+    return labels.some((label) => label.toLowerCase() === target);
+  }
+
   private toWorkItem(issue: GitHubIssueNode): WorkItem {
     return {
       id: formatIssueId(issue.number),
@@ -967,6 +1101,7 @@ export class GitHubIssuesSource implements Source, TriageSource {
   private async fetchBlockers(
     issueNumber: number,
     parentLabelsCache: Map<string, string[]>,
+    blockerCommentCache: Map<number, boolean>,
     targetRepoSlug?: string,
   ): Promise<BlockerRef[]> {
     const repoPath = this.opts.repo ?? "{owner}/{repo}";
@@ -1022,6 +1157,13 @@ export class GitHubIssuesSource implements Source, TriageSource {
           );
           inScope = hasAllLabels(parentLabels, required);
         }
+        if (!inScope) {
+          // A blocker previously handed back on a label-only or unowned queue
+          // had its eligible labels stripped with a dedicated handback marker;
+          // keep treating it as in scope so dependent issues wait quietly while
+          // generic failed-run comments still escalate if a human removes labels.
+          inScope = await this.hasGhostrailHandbackComment(blocker.number, blockerCommentCache);
+        }
         blockers.push({
           identifier: formatIssueId(blocker.number),
           done,
@@ -1033,6 +1175,26 @@ export class GitHubIssuesSource implements Source, TriageSource {
     }
 
     return blockers;
+  }
+
+  private async hasGhostrailHandbackComment(
+    issueNumber: number,
+    cache: Map<number, boolean>,
+  ): Promise<boolean> {
+    const cached = cache.get(issueNumber);
+    if (cached !== undefined) return cached;
+    try {
+      const comments = await this.listComments({ id: formatIssueId(issueNumber), title: "" });
+      const marked = comments.some((comment) => comment.body.includes(GHOSTRAIL_HANDBACK_MARKER));
+      cache.set(issueNumber, marked);
+      return marked;
+    } catch (error) {
+      if (isNotFoundOrGoneError(error)) {
+        cache.set(issueNumber, false);
+        return false;
+      }
+      throw error;
+    }
   }
 
   private async fetchParentLabels(

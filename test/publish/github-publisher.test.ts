@@ -86,4 +86,43 @@ describe("GitHubPublisher", () => {
     const show = await spawnCollect(["git", "-C", bare, "show", "fix/tj-1-x:CHANGE.txt"]);
     expect(show.stdout).toContain("the fix");
   }, 20_000);
+
+  it("forwards repoSlug to prBody so GitHub issues emit same-repo and cross-repo closing keywords", async () => {
+    await writeWorkspaceFile(backend, workspace, "GH_FIX.txt", "second fix");
+
+    const capturedBodies: string[] = [];
+    const host: GitHost = {
+      openPr: vi.fn(async (spec: PrSpec) => {
+        capturedBodies.push(spec.body);
+        return { number: 8, url: "https://github.com/o/r/pull/8" };
+      }),
+      listOpenPrs: vi.fn(async () => []),
+      findOpenPrByBranch: vi.fn(async () => undefined),
+      listComments: vi.fn(async () => []),
+      postComment: vi.fn(async () => {}),
+      getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
+      mergePr: vi.fn(async () => {}),
+    };
+
+    const publisher = new GitHubPublisher(backend, host, {
+      baseBranch: "main",
+      repoSlug: "o/r",
+    });
+    await publisher.openPullRequest(
+      { id: "GH-42", title: "Fix issue", url: "https://github.com/o/r/issues/42" },
+      workspace,
+      "Fixed GitHub issue.",
+    );
+
+    expect(capturedBodies[0]).toContain("Closes #42");
+
+    await writeWorkspaceFile(backend, workspace, "GH_FIX_2.txt", "third fix");
+    await publisher.openPullRequest(
+      { id: "GH-99", title: "Fix cross-repo", url: "https://github.com/org/issues/issues/99" },
+      workspace,
+      "Fixed cross-repo issue.",
+    );
+
+    expect(capturedBodies[1]).toContain("Closes org/issues#99");
+  }, 20_000);
 });

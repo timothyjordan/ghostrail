@@ -251,6 +251,60 @@ describe("buildSource", () => {
     const fallbackEdit = calls.find((c) => c[0] === "issue" && c[1] === "edit");
     expect(fallbackEdit).toContain("--add-assignee");
     expect(fallbackEdit).toContain("fallback-dev");
+
+    // Single-account setup under assignee = "unassigned": when viewer equals
+    // notifyAssignee, reassignToHuman keeps maintainer assigned and removes in-progress
+    // while preserving the queue label so dependent blockers stay in scope.
+    calls.length = 0;
+    const singleAccountRunner = async (args: readonly string[]) => {
+      calls.push([...args]);
+      if (args[0] === "api" && args[1] === "user") {
+        return { exitCode: 0, stdout: "maintainer\n", stderr: "" };
+      }
+      if (args[0] === "issue" && args[1] === "view") {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            author: { login: "maintainer" },
+            assignees: [{ login: "maintainer" }],
+            labels: [{ name: "factory" }, { name: "in-progress" }],
+          }),
+          stderr: "",
+        };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+    const singleAccountSource = buildSource(
+      makeConfig({
+        source: {
+          kind: "github-issues",
+          team: "",
+          repo: "owner/repo",
+          inProgressLabel: "in-progress",
+          eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+        },
+        review: {
+          waitForCi: true,
+          reviewers: [],
+          maxFixAttempts: 2,
+          openAsDraftUntilGreen: false,
+          settleWindowMs: 0,
+          notifyAssignee: "maintainer",
+        },
+      }),
+      { ...ctx, ghRunner: singleAccountRunner },
+    );
+    await singleAccountSource.reassignToHuman({ id: "GH-9", title: "Blocked single-account" });
+    const singleAccountEdit = calls.find((c) => c[0] === "issue" && c[1] === "edit");
+    expect(singleAccountEdit).toEqual([
+      "issue",
+      "edit",
+      "9",
+      "--remove-label",
+      "in-progress",
+      "--repo",
+      "owner/repo",
+    ]);
   });
 
   it("throws for an unsupported source kind", () => {
@@ -284,6 +338,11 @@ describe("buildLoopDeps", () => {
     expect(typeof deps.gate.run).toBe("function");
     expect(typeof deps.publisher.openPullRequest).toBe("function");
     expect(deps.lock).toBe(lock);
+  });
+
+  it("forwards ctx.repoSlug to GitHubPublisher", () => {
+    const deps = buildLoopDeps(makeConfig(), { ...ctx, repoSlug: "acme/app" });
+    expect((deps.publisher as unknown as { repoSlug?: string }).repoSlug).toBe("acme/app");
   });
 });
 

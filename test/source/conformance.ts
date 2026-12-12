@@ -255,6 +255,54 @@ export function sourceConformance(adapter: SourceAdapterRegistration): void {
         expect(items.map((item) => item.id)).toEqual([harness.itemFor("open").id]);
       });
 
+      it("excludes in-progress items before applying maxItems when assignee is 'me' or omitted", async () => {
+        const meHarness = adapter.create({
+          eligible: { labels: ["factory"], assignee: "me" },
+          maxItems: 1,
+          issues: [
+            {
+              key: "active",
+              title: "Already claimed by bot",
+              status: "in-progress",
+              labels: ["factory"],
+              assignee: "bot",
+            },
+            {
+              key: "ready",
+              title: "Ready for bot",
+              status: "eligible",
+              labels: ["factory"],
+              assignee: "bot",
+            },
+          ],
+        });
+        const meItems = await meHarness.source.listEligible();
+        expect(meItems.map((item) => item.id)).toEqual([meHarness.itemFor("ready").id]);
+
+        const labelOnlyHarness = adapter.create({
+          eligible: { labels: ["factory"] },
+          maxItems: 1,
+          issues: [
+            {
+              key: "active",
+              title: "Already in progress",
+              status: "in-progress",
+              labels: ["factory"],
+            },
+            {
+              key: "ready",
+              title: "Unstarted",
+              status: "eligible",
+              labels: ["factory"],
+            },
+          ],
+        });
+        const labelOnlyItems = await labelOnlyHarness.source.listEligible();
+        expect(labelOnlyItems.map((item) => item.id)).toEqual([
+          labelOnlyHarness.itemFor("ready").id,
+        ]);
+      });
+
       it("propagates transport errors", async () => {
         const { source } = adapter.create({
           eligible: { labels: ["factory"], assignee: "unassigned" },
@@ -531,6 +579,7 @@ export function sourceConformance(adapter: SourceAdapterRegistration): void {
         await harness.source.reassignToHuman(item as WorkItem);
 
         expect(harness.assigneesOf("item-1")).toEqual([]);
+        await expect(harness.source.listEligible()).resolves.toEqual([]);
       });
     });
 
