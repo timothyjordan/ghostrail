@@ -10,7 +10,7 @@ field, and `renderPrompt` substituted `{{id}}`, `{{title}}`, and `{{url}}` and
 nothing else. The agent's tool list is Read, Edit, Write, Bash, Grep, Glob: no
 WebFetch, no tracker MCP, so a link in the prompt is dead weight.
 
-Observed against `timothyjordan/testbotpro`: TJ-683's description reads
+Observed against `acme/example-app`: an issue's description reads
 "Milestone issue, will be broken into sub-issues when started", exactly the fact
 that should have kept it out of the factory. The agent never saw it and spent 47
 turns reconstructing scope from git history instead.

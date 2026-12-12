@@ -13,7 +13,7 @@ command it had left to run:
 
 ```
 gh pr create --base main --head ghostrail/tj-1278-... --title ... --body ...
---label ghostrail --repo timothyjordan/testbotpro failed:
+--label ghostrail --repo acme/example-app failed:
 could not add label: 'ghostrail' not found
 ```
 

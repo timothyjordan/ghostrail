@@ -26,8 +26,8 @@ output is not in scope.
 
 ```toml
 [[ghostrail]]
-name  = "testbotpro"
-path  = "/home/timothy/Development/testbotpro"
+name  = "example-app"
+path  = "/home/alice/Development/example-app"
 added = "2026-08-21"
 watch = true
 ```

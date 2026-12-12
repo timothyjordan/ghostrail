@@ -1,12 +1,12 @@
 # Spec: Anonymous Usage Telemetry via Google Analytics 4 (CLI and `ghostrail.dev`)
 
-Supersedes `specs/posthog-usage-telemetry.spec.md`. Aligns Ghostrail telemetry with `a14y` and `testbotpro` on Google Analytics 4 (GA4).
+Supersedes `specs/posthog-usage-telemetry.spec.md`. Standardizes Ghostrail telemetry on Google Analytics 4 (GA4).
 
 ## Problem
 
 Maintainers need lightweight, anonymous visibility into which CLI commands, coding agent connectors, isolation backends, issue trackers, and OS/Node versions operators use, where `init` and `doctor` checks fail, and which docs or install CTAs visitors use on `ghostrail.dev`.
 
-Ghostrail previously targeted PostHog (PR #154), while sibling projects (`a14y` and `testbotpro`) already run on GA4. Standardizing Ghostrail on GA4 eliminates a separate analytics vendor and dashboard while preserving Ghostrail's strict zero-PII allowlist sanitizer, zero runtime CLI dependencies, and immediate opt-out guarantees.
+Ghostrail previously targeted PostHog (PR #154). Standardizing Ghostrail on GA4 eliminates a separate analytics vendor and dashboard while preserving Ghostrail's strict zero-PII allowlist sanitizer, zero runtime CLI dependencies, and immediate opt-out guarantees.
 
 This feature remains strictly distinct from Phase 3 OpenTelemetry operator observability (TJ-1400). Phase 3 OpenTelemetry exports per-run traces and metrics to an operator's own backend. This spec covers anonymous product usage telemetry sent to Ghostrail's GA4 property from the CLI and `ghostrail.dev`.
 

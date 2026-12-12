@@ -9,7 +9,7 @@ the agent writes **no** result document. That is the rare path. The common one
 is an agent doing exactly what the prompt asks: writing `{"status":"noop"}`,
 which parses to a reason-less noop.
 
-Verified against `timothyjordan/testbotpro` with a local build: a 113 second run
+Verified against a consumer repository with a local build: a 113 second run
 in which the agent wrote its result document still produced the tracker comment
 "The agent gave no reason, so this one needs a human look".
 
