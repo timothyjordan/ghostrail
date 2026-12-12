@@ -1,17 +1,18 @@
 # Using the board and dashboard
 
-Ghostrail ships two local web views over your run store: `ghostrail board` for a single repository and `ghostrail dashboard` for every factory registered on your machine. Both bind to `127.0.0.1` by default and require no cloud service.
+`ghostrail dashboard` serves Ghostrail's local web UI over your run store. By default it shows every factory registered on your machine; passing `-C <path>` (or `--repo <path>`) scopes it to a single repository's run store without touching the global registry. It binds to `127.0.0.1` by default and requires no cloud service.
 
-## Per-repo board vs. cross-ghostrail dashboard
+## Fleet view vs. single-repo view
 
-The two commands serve the same run detail and live PR status, scoped differently:
+Both views share the same run detail, live PR status, and Ghostrail theme:
 
 | Command | Scope | Default URL | Started by `ghostrail start`? |
 | --- | --- | --- | --- |
-| `ghostrail board` | One repo (`-C <path>` or cwd) | `http://127.0.0.1:5050/` | no |
 | `ghostrail dashboard` | Every registered ghostrail | `http://127.0.0.1:5051/` (`?token=...` when started by `ghostrail start`) | yes (unless `--no-dashboard`) |
+| `ghostrail dashboard -C <path>` | One repo (`-C <path>` or `--repo <path>`) | `http://127.0.0.1:5051/` | no |
+| `ghostrail board` (alias) | One repo (`-C <path>` or cwd) | `http://127.0.0.1:5050/` | no |
 
-If the default port is busy, either server tries the next available port and prints the URL it bound. A port you specify with `--port` is never shifted silently.
+If the default port is busy, the server tries the next available port and prints the URL it bound. A port you specify with `--port` is never shifted silently. `ghostrail board` remains available as a backwards-compatible alias for single-repo mode.
 
 Run history, events, lock files, and respond watermarks live outside the repository under `<XDG_STATE_HOME or ~/.local/state>/ghostrail/repos/<repo-key>/` (or `$GHOSTRAIL_HOME/state` when `GHOSTRAIL_HOME` is set), so two clones of the same repository share one store.
 

@@ -24,10 +24,10 @@ ghostrail init code           # or: ghostrail init content
 ghostrail doctor              # probe config, credentials, agent, and tracker
 ghostrail run                 # one tick: claim, isolate, run, gate, open PRs
 ghostrail respond             # fold new human PR comments back into branches
-ghostrail board               # watch runs at http://127.0.0.1:5050/
+ghostrail dashboard           # watch runs at http://127.0.0.1:5051/
 ```
 
-`ghostrail run` does one tick and exits; `ghostrail watch --interval <dur>` and `ghostrail start --interval <dur>` run ticks on a loop. See the [overview](docs/index.md), [setup guide](docs/setup.md), [board guide](docs/board.md), and [how a tick works](docs/ticks.md).
+`ghostrail run` does one tick and exits; `ghostrail watch --interval <dur>` and `ghostrail start --interval <dur>` run ticks on a loop. See the [overview](docs/index.md), [setup guide](docs/setup.md), [dashboard guide](docs/board.md), and [how a tick works](docs/ticks.md).
 
 ## Configuration reference
 

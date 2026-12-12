@@ -1098,13 +1098,15 @@ interface BoardFlags {
   port: number;
   bind: string;
   token?: string;
+  /** True when --repo/-C named a single repository explicitly. */
+  repoExplicit?: boolean;
   /** True when --port/-p named the port, rather than it coming from the default. */
   portExplicit: boolean;
   /** True when --no-token opted out of authentication for a non-loopback bind. */
   noToken: boolean;
 }
 
-/** Parse `board` flags: `--repo`, `--port`, `--bind`, `--token`. */
+/** Parse `board` / `dashboard` flags: `--repo`, `--port`, `--bind`, `--token`, `--no-token`. */
 export function parseBoardFlags(argv: readonly string[], defaults: BoardFlags): BoardFlags {
   const flags: BoardFlags = { ...defaults };
   if (argv.includes("--no-token")) flags.noToken = true;
@@ -1114,6 +1116,7 @@ export function parseBoardFlags(argv: readonly string[], defaults: BoardFlags): 
     if (next === undefined) continue;
     if (arg === "--repo" || arg === "-C") {
       flags.repo = next;
+      flags.repoExplicit = true;
       i++;
     } else if (arg === "--port" || arg === "-p") {
       if (isValidPort(Number(next))) {
@@ -1185,22 +1188,24 @@ function listenWithPortFallback(
   });
 }
 
-/** `ghostrail board`: serve the run store as a dashboard. Runs until stopped. */
-export async function cmdBoard(
+async function serveSingleRepoBoard(
   argv: readonly string[],
   streams: CommandStreams,
-  env: CommandEnv = process.env,
-  cwd = process.cwd(),
+  env: CommandEnv,
+  cwd: string,
+  options: { defaultPort: number; name: "board" | "dashboard" },
 ): Promise<number> {
+  const { defaultPort, name } = options;
   const preExistingBoardToken = normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
   const preFlags = parseBoardFlags(argv, {
     repo: cwd,
-    port: DEFAULT_BOARD_PORT,
+    port: defaultPort,
     bind: "127.0.0.1",
     portExplicit: false,
     noToken: false,
   });
-  await applySecrets({ config: "ghostrail.toml", repo: preFlags.repo }, env);
+  const repoPath = isAbsolute(preFlags.repo) ? preFlags.repo : resolve(cwd, preFlags.repo);
+  await applySecrets({ config: "ghostrail.toml", repo: repoPath }, env);
   const envToken = preExistingBoardToken ?? normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
   if (envToken !== undefined) {
     env.GHOSTRAIL_BOARD_TOKEN = envToken;
@@ -1208,7 +1213,7 @@ export async function cmdBoard(
 
   const flags = parseBoardFlags(argv, {
     repo: cwd,
-    port: DEFAULT_BOARD_PORT,
+    port: defaultPort,
     bind: "127.0.0.1",
     portExplicit: false,
     noToken: false,
@@ -1227,23 +1232,20 @@ export async function cmdBoard(
   const unauthenticated = flags.noToken && token === undefined;
   if (unauthenticated && !isLoopback(flags.bind)) {
     streams.err(
-      `serving the board unauthenticated (read-only) on ${flags.bind}: anyone who can reach this host can read your run history, issue titles, branch names, and gate output; write routes are refused without a token\n`,
+      `serving the ${name} unauthenticated (read-only) on ${flags.bind}: anyone who can reach this host can read your run history, issue titles, branch names, and gate output; write routes are refused without a token\n`,
     );
   } else if (!isLoopback(flags.bind) && token !== undefined) {
     streams.err(
-      `warning: serving the board over plain HTTP on ${flags.bind}; prefer SSH port-forwarding or a TLS reverse proxy on untrusted networks\n`,
+      `warning: serving the ${name} over plain HTTP on ${flags.bind}; prefer SSH port-forwarding or a TLS reverse proxy on untrusted networks\n`,
     );
   }
 
   // The config, not just the checkout's origin: a factory with `[factory].source`
   // is keyed on that, so reading the origin alone would point the board at a
   // different repo's history than the one the runs are written to.
-  const boardConfig = await configAt(flags.repo, env);
-  const store = new FileStore((await stateDirFor(flags.repo, boardConfig, env)).dir);
-  const gitHost = new GhHost(
-    repoGhRunner(flags.repo),
-    await resolveRepoSlug(boardConfig, flags.repo),
-  );
+  const boardConfig = await configAt(repoPath, env);
+  const store = new FileStore((await stateDirFor(repoPath, boardConfig, env)).dir);
+  const gitHost = new GhHost(repoGhRunner(repoPath), await resolveRepoSlug(boardConfig, repoPath));
   let server: ReturnType<typeof createBoardServer>;
   try {
     server = createBoardServer(store, {
@@ -1263,11 +1265,24 @@ export async function cmdBoard(
   }
 
   return listenWithPortFallback(server, {
-    name: "board",
+    name,
     bind: flags.bind,
     port: flags.port,
     portExplicit: flags.portExplicit,
     streams,
+  });
+}
+
+/** `ghostrail board`: hidden compatibility alias for single-repo `ghostrail dashboard -C <path>`. */
+export async function cmdBoard(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  cwd = process.cwd(),
+): Promise<number> {
+  return serveSingleRepoBoard(argv, streams, env, cwd, {
+    defaultPort: DEFAULT_BOARD_PORT,
+    name: "board",
   });
 }
 
@@ -1397,7 +1412,8 @@ export function dashboardDeps(env: CommandEnv, manager: ServiceManager): Dashboa
 }
 
 /**
- * `ghostrail dashboard`: serve every registered ghostrail.
+ * `ghostrail dashboard`: serve every registered ghostrail, or a single
+ * repository's run store when `-C`/`--repo` is given.
  *
  * This is what the dashboard's service unit invokes, the way `watch` is what a
  * ghostrail's unit invokes. Running it by hand works, but `ghostrail start` is
@@ -1408,7 +1424,22 @@ export async function cmdDashboard(
   streams: CommandStreams,
   env: CommandEnv = process.env,
   manager: ServiceManager = systemdManager(env as NodeJS.ProcessEnv),
+  cwd = process.cwd(),
 ): Promise<number> {
+  const preFlags = parseBoardFlags(argv, {
+    repo: cwd,
+    port: DEFAULT_DASHBOARD_PORT,
+    bind: "127.0.0.1",
+    portExplicit: false,
+    noToken: false,
+  });
+  if (preFlags.repoExplicit) {
+    return serveSingleRepoBoard(argv, streams, env, cwd, {
+      defaultPort: DEFAULT_DASHBOARD_PORT,
+      name: "dashboard",
+    });
+  }
+
   const preExistingBoardToken = normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
   await applyGlobalSecrets(env);
   const envToken = preExistingBoardToken ?? normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);

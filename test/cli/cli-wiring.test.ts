@@ -272,4 +272,37 @@ describe("CLI command config guards and wiring (TJ-2218)", () => {
     expect(c.stderr()).toContain("warning: serving the board over plain HTTP on 192.0.2.1");
     expect(c.stderr()).not.toContain("a token is required");
   });
+
+  it("cmdDashboard -C <repo> serves single-repo mode and loads repo .ghostrail.env", async () => {
+    await writeFile(
+      join(globalDir, "secrets.env"),
+      "GH_TOKEN=ghp_global\nGHOSTRAIL_BOARD_TOKEN=board_from_global\n",
+      "utf8",
+    );
+    await writeFile(join(repo, ".ghostrail.env"), "GH_TOKEN=ghp_repo_override\n", "utf8");
+    const env: Record<string, string | undefined> = { GHOSTRAIL_HOME: globalDir };
+    const c = capture();
+
+    const code = await cmdDashboard(["-C", repo, "--bind", "192.0.2.1"], c.streams, env);
+
+    expect(code).toBe(1);
+    expect(env.GH_TOKEN).toBe("ghp_repo_override");
+    expect(env.GHOSTRAIL_BOARD_TOKEN).toBe("board_from_global");
+    expect(c.stderr()).toContain("warning: serving the dashboard over plain HTTP on 192.0.2.1");
+  });
+
+  it("cmdDashboard --repo <repo> warns that off-loopback --no-token is read-only", async () => {
+    const env: Record<string, string | undefined> = { GHOSTRAIL_HOME: globalDir };
+    const c = capture();
+
+    const code = await cmdDashboard(
+      ["--repo", repo, "--bind", "192.0.2.1", "--no-token"],
+      c.streams,
+      env,
+    );
+
+    expect(code).toBe(1);
+    expect(c.stderr()).toContain("serving the dashboard unauthenticated (read-only) on 192.0.2.1");
+    expect(c.stderr()).toContain("write routes are refused without a token");
+  });
 });
