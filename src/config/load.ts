@@ -271,6 +271,8 @@ function validateSource(ctx: Ctx, root: Record<string, unknown>): SourceConfig {
   const repo = ctx.optionalString(table, "repo", "source");
   const inProgressState = ctx.optionalString(table, "in_progress_state", "source");
   const resetState = ctx.optionalString(table, "reset_state", "source");
+  const inProgressLabel = ctx.optionalString(table, "in_progress_label", "source");
+  const humanAssignee = ctx.optionalString(table, "human_assignee", "source");
   const eligible = validateEligible(ctx, table);
   return {
     kind,
@@ -280,6 +282,8 @@ function validateSource(ctx: Ctx, root: Record<string, unknown>): SourceConfig {
     ...(repo === undefined ? {} : { repo }),
     ...(inProgressState === undefined ? {} : { inProgressState }),
     ...(resetState === undefined ? {} : { resetState }),
+    ...(inProgressLabel === undefined ? {} : { inProgressLabel }),
+    ...(humanAssignee === undefined ? {} : { humanAssignee }),
   };
 }
 

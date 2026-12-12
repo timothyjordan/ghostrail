@@ -144,9 +144,14 @@ export function buildSource(config: GhostrailConfig, ctx: BuildContext): Source 
   }
   if (config.source.kind === "github-issues") {
     const repoSlug = config.source.repo ?? ctx.repoSlug;
+    const humanAssignee = config.source.humanAssignee ?? config.review?.notifyAssignee;
     return new GitHubIssuesSource(ctx.ghRunner ?? repoGhRunner(ctx.repoPath), {
       ...(repoSlug === undefined ? {} : { repo: repoSlug }),
       eligible: config.source.eligible,
+      ...(config.source.inProgressLabel === undefined
+        ? {}
+        : { inProgressLabel: config.source.inProgressLabel }),
+      ...(humanAssignee === undefined ? {} : { humanAssignee }),
       maxItems: config.guardrails.maxItemsPerRun,
       ...(ctx.logger === undefined ? {} : { onWarn: (message) => ctx.logger?.warn(message) }),
     });

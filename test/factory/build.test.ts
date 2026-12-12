@@ -178,6 +178,81 @@ describe("buildSource", () => {
     expect(source).toBeInstanceOf(GitHubIssuesSource);
   });
 
+  it("forwards inProgressLabel and humanAssignee (with review.notifyAssignee fallback) to GitHubIssuesSource", async () => {
+    const calls: string[][] = [];
+    const ghRunner = async (args: readonly string[]) => {
+      calls.push([...args]);
+      if (args[0] === "api" && args[1] === "user") {
+        return { exitCode: 0, stdout: "factory-bot\n", stderr: "" };
+      }
+      if (args[0] === "issue" && args[1] === "view") {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({ author: { login: "author" }, assignees: [], labels: [] }),
+          stderr: "",
+        };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const explicitSource = buildSource(
+      makeConfig({
+        source: {
+          kind: "github-issues",
+          team: "",
+          repo: "owner/repo",
+          inProgressLabel: "in-progress",
+          humanAssignee: "lead-dev",
+          eligible: { labels: ["factory"] },
+        },
+        review: {
+          waitForCi: true,
+          reviewers: [],
+          maxFixAttempts: 2,
+          openAsDraftUntilGreen: false,
+          settleWindowMs: 0,
+          notifyAssignee: "fallback-dev",
+        },
+      }),
+      { ...ctx, ghRunner },
+    );
+    expect(await explicitSource.claim({ id: "GH-7", title: "Fix" })).toBe(true);
+    await explicitSource.reassignToHuman({ id: "GH-7", title: "Fix" });
+
+    const editCalls = calls.filter((c) => c[0] === "issue" && c[1] === "edit");
+    expect(editCalls[0]).toContain("--add-label");
+    expect(editCalls[0]).toContain("in-progress");
+    expect(editCalls[1]).toContain("--add-assignee");
+    expect(editCalls[1]).toContain("lead-dev");
+    expect(editCalls[1]).toContain("--remove-label");
+    expect(editCalls[1]).toContain("in-progress");
+
+    calls.length = 0;
+    const fallbackSource = buildSource(
+      makeConfig({
+        source: {
+          kind: "github-issues",
+          team: "",
+          repo: "owner/repo",
+          eligible: { labels: ["factory"] },
+        },
+        review: {
+          waitForCi: true,
+          reviewers: [],
+          maxFixAttempts: 2,
+          openAsDraftUntilGreen: false,
+          settleWindowMs: 0,
+          notifyAssignee: "fallback-dev",
+        },
+      }),
+      { ...ctx, ghRunner },
+    );
+    await fallbackSource.reassignToHuman({ id: "GH-8", title: "Blocked" });
+    const fallbackEdit = calls.find((c) => c[0] === "issue" && c[1] === "edit");
+    expect(fallbackEdit).toContain("--add-assignee");
+    expect(fallbackEdit).toContain("fallback-dev");
+  });
+
   it("throws for an unsupported source kind", () => {
     expect(() =>
       buildSource(
