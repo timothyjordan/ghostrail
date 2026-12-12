@@ -39,6 +39,7 @@ import {
   createTelemetrySession,
   sanitizeCommand,
 } from "./telemetry/index.js";
+import type { UninstallDeps } from "./uninstall/index.js";
 import { VERSION } from "./version.js";
 
 /** Minimal stream sink so `run` can be driven and observed in tests. */
@@ -54,6 +55,7 @@ export interface RunOptions {
   isTty?: boolean;
   fetchImpl?: FetchLike;
   telemetry?: TelemetryClient;
+  uninstallDeps?: UninstallDeps;
 }
 
 const defaultStreams: Streams = {
@@ -76,6 +78,7 @@ async function dispatch(
   env: Record<string, string | undefined>,
   cwd: string,
   telemetry: TelemetryClient,
+  uninstallDeps?: UninstallDeps,
 ): Promise<number> {
   const [first, ...rest] = argv;
 
@@ -111,7 +114,7 @@ async function dispatch(
   if (first === "init") return cmdInit(rest, streams, cwd, env, telemetry);
   if (first === "skill") return cmdSkill(rest, streams);
   if (first === "install") return cmdInstall(rest, streams);
-  if (first === "uninstall") return cmdUninstall(rest, streams, env, cwd);
+  if (first === "uninstall") return cmdUninstall(rest, streams, env, cwd, uninstallDeps);
   if (first === "image") return cmdImage(rest, streams);
   if (first === "self-update") return cmdSelfUpdate(rest, streams);
   if (first === "artifacts") return cmdArtifacts(rest, streams);
@@ -185,7 +188,7 @@ export async function run(
   const startedAt = Date.now();
   let exitCode = 1;
   try {
-    exitCode = await dispatch(argv, streams, env, cwd, telemetry);
+    exitCode = await dispatch(argv, streams, env, cwd, telemetry, options.uninstallDeps);
     return exitCode;
   } finally {
     if (!skipTelemetry) {

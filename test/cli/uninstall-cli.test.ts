@@ -67,6 +67,29 @@ describe("ghostrail uninstall CLI wiring and telemetry guard", () => {
         cwd: repo,
         isTty: true,
         fetchImpl: fetchSpy,
+        uninstallDeps: {
+          homedir: home,
+          platform: "linux",
+          isTty: true,
+          manager: {
+            kind: async () => "none",
+            installRaw: async () => "written",
+            install: async () => ({ outcome: "written", unit: "", file: "" }),
+            enable: async () => undefined,
+            disable: async () => undefined,
+            remove: async () => {},
+            states: async () => new Map(),
+            listUnits: async () => [],
+            readUnit: async () => undefined,
+          },
+          runCommand: async () => ({
+            exitCode: 1,
+            stdout: "",
+            stderr: "",
+            timedOut: false,
+            durationMs: 1,
+          }),
+        },
       },
     );
 

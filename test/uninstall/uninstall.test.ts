@@ -611,8 +611,9 @@ describe("ghostrail uninstall end-to-end orchestration", () => {
     expect(items[0]?.selected).toBe(true);
   });
 
-  it("refuses to recursively delete unsafe root or home directories when GHOSTRAIL_HOME is misconfigured", async () => {
+  it("refuses to recursively delete unsafe root, home, parent-of-home, or cwd directories", async () => {
     await writeFile(join(fakeHome, "important.txt"), "keep", "utf8");
+    await writeFile(join(cwd, "README.md"), "repo file", "utf8");
     const serviceState: FakeServiceState = {
       kind: "none",
       units: new Map(),
@@ -620,23 +621,85 @@ describe("ghostrail uninstall end-to-end orchestration", () => {
       removed: [],
       reloaded: 0,
     };
-    const cap = capture();
-    const code = await runUninstall(
-      ["--config", "--no-services", "--no-skill", "--no-cli", "--yes"],
-      cap.streams,
-      { GHOSTRAIL_HOME: fakeHome },
-      cwd,
-      {
-        manager: makeFakeManager(serviceState),
-        runCommand: async () => fail(1),
-        homedir: fakeHome,
-        platform: "linux",
-        isTty: false,
-      },
-    );
+    const deps: UninstallDeps = {
+      manager: makeFakeManager(serviceState),
+      runCommand: async () => fail(1),
+      homedir: fakeHome,
+      platform: "linux",
+      isTty: false,
+    };
 
-    expect(code).toBe(1);
-    expect(cap.stderr()).toContain("refusing to delete unsafe config directory");
+    // 1. GHOSTRAIL_HOME set to $HOME itself.
+    const capHome = capture();
+    expect(
+      await runUninstall(
+        ["--config", "--no-services", "--no-skill", "--no-cli", "--yes"],
+        capHome.streams,
+        { GHOSTRAIL_HOME: fakeHome },
+        cwd,
+        deps,
+      ),
+    ).toBe(1);
+    expect(capHome.stderr()).toContain("refusing to delete unsafe config directory");
     expect(await exists(join(fakeHome, "important.txt"))).toBe(true);
+
+    // 2. GHOSTRAIL_HOME set to a parent directory of $HOME (e.g. /home or /Users).
+    const capParent = capture();
+    expect(
+      await runUninstall(
+        ["--config", "--no-services", "--no-skill", "--no-cli", "--yes"],
+        capParent.streams,
+        { GHOSTRAIL_HOME: root },
+        cwd,
+        deps,
+      ),
+    ).toBe(1);
+    expect(capParent.stderr()).toContain("refusing to delete unsafe config directory");
+    expect(await exists(join(fakeHome, "important.txt"))).toBe(true);
+
+    // 3. GHOSTRAIL_HOME set to "." (relative path resolving to cwd / repo root).
+    const capCwd = capture();
+    expect(
+      await runUninstall(
+        ["--config", "--no-services", "--no-skill", "--no-cli", "--yes"],
+        capCwd.streams,
+        { GHOSTRAIL_HOME: "." },
+        cwd,
+        deps,
+      ),
+    ).toBe(1);
+    expect(capCwd.stderr()).toContain("refusing to delete unsafe config directory");
+    expect(await exists(join(cwd, "README.md"))).toBe(true);
+  });
+
+  it("skips npm uninstall cleanly when ghostrail is installed via a non-npm manager on a machine without npm", async () => {
+    const serviceState: FakeServiceState = {
+      kind: "none",
+      units: new Map(),
+      disabled: [],
+      removed: [],
+      reloaded: 0,
+    };
+    const calls: string[][] = [];
+    const cap = capture();
+    const code = await runUninstall(["--yes"], cap.streams, baseEnv(), cwd, {
+      manager: makeFakeManager(serviceState),
+      runCommand: async (argv) => {
+        calls.push([...argv]);
+        if (argv[0] === "npm") return fail(127, "npm: not found");
+        if (argv[0] === "which" && argv[1] === "ghostrail") {
+          return ok("/home/user/.bun/bin/ghostrail\n");
+        }
+        return fail(1);
+      },
+      homedir: fakeHome,
+      platform: "linux",
+      isTty: false,
+    });
+
+    expect(code).toBe(0);
+    expect(calls.some((c) => c[0] === "npm" && c[1] === "uninstall")).toBe(false);
+    expect(cap.stdout()).toContain("skipped  global CLI (not installed via npm");
+    expect(cap.stdout()).toContain("/home/user/.bun/bin/ghostrail");
   });
 });
