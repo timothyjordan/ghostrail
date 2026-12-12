@@ -16,12 +16,12 @@ updating ghostrail (currently 0.7.2)...
 
 updated 0.7.2 -> 0.7.3
 
-  current   Claude Code — /home/timothy/.claude/skills/ghostrail/SKILL.md
-  current   GitHub Copilot — /home/timothy/.copilot/skills/ghostrail/SKILL.md
-  current   Gemini CLI — /home/timothy/.gemini/skills/ghostrail/SKILL.md
-  current   Codex — /home/timothy/.codex/skills/ghostrail/SKILL.md
-  current   Antigravity — /home/timothy/.gemini/antigravity/skills/ghostrail/SKILL.md
-  current   OpenCode — /home/timothy/.config/opencode/skills/ghostrail/SKILL.md
+  current   Claude Code — /home/alice/.claude/skills/ghostrail/SKILL.md
+  current   GitHub Copilot — /home/alice/.copilot/skills/ghostrail/SKILL.md
+  current   Gemini CLI — /home/alice/.gemini/skills/ghostrail/SKILL.md
+  current   Codex — /home/alice/.codex/skills/ghostrail/SKILL.md
+  current   Antigravity — /home/alice/.gemini/antigravity/skills/ghostrail/SKILL.md
+  current   OpenCode — /home/alice/.config/opencode/skills/ghostrail/SKILL.md
 
 already up to date
 ```

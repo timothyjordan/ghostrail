@@ -11,7 +11,7 @@ stops, and `--force` overwrites the customization, which the skill correctly
 forbids.
 
 Three template improvements shipped in two days and none reached
-`timothyjordan/testbotpro`. Each was ported by hand:
+`acme/example-app`. Each was ported by hand:
 
 - `{{description}}`, without which the agent worked from a title alone
 - `reason` on the noop result
@@ -19,7 +19,7 @@ Three template improvements shipped in two days and none reached
 
 Two separate defects made this worse than it had to be.
 
-**The drift report cannot see a relocated prompt.** testbotpro keeps its prompts
+**The drift report cannot see a relocated prompt.** `example-app` keeps its prompts
 at `ghostrail/prompts/` and points `[agent].prompt` there, but `--diff` walks
 the *template's* file list. Every real prompt is invisible and the three it
 names do not exist:

@@ -55,6 +55,10 @@ pnpm test:e2e
 4. Commit with `-s` to include your DCO `Signed-off-by` trailer.
 5. Open a pull request against `main` with a short summary of the change and how you verified it.
 
+## Code of Conduct
+
+Participation in this project is governed by the [Code of Conduct](./CODE_OF_CONDUCT.md).
+
 ## Reporting security issues
 
 Please do not open public GitHub issues for security vulnerabilities. See [SECURITY.md](./SECURITY.md) for private reporting instructions.

@@ -13,8 +13,8 @@ on the spot:
 
 ```
 this repo already has the ghostrail "ghostrail"; pointed it at this checkout
-  was: /home/timothy/Development/ghostrail
-  now: /home/timothy/Development/Projects/ghostrail/ghostrail-2
+  was: /home/alice/Development/ghostrail
+  now: /home/alice/Development/Projects/ghostrail/ghostrail-2
 ```
 
 A second clone of a registered repo is ordinary: one checkout for the factory,

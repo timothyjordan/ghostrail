@@ -24,7 +24,7 @@ Past that, the run died at the push:
 
 ```
 git push -u origin ghostrail/tj-1278-... failed:
-fatal: '/home/timothy/Development/testbotpro' does not appear to be a git repository
+fatal: '/home/alice/Development/example-app' does not appear to be a git repository
 ```
 
 `provision` clones from `spec.repoPath` and copies the clone into the container.

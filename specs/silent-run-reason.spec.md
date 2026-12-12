@@ -12,7 +12,7 @@ completely different things:
 - the agent exited 0 and wrote no result document at all
 
 Both printed `TJ-683: no change` and nothing else. Observed against
-`timothyjordan/testbotpro`: the real run wrote no result (90s); a replay of the
+`acme/example-app`: the real run wrote no result (90s); a replay of the
 identical invocation wrote `{"status":"noop"}` (168s, 47 turns, $1.05). Nothing
 downstream could tell them apart.
 

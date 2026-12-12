@@ -9,8 +9,8 @@ changed, and said:
 
 ```
 still on 0.15.0 after updating; the new version went somewhere else
-npm installs into: /home/timothy/.nvm/versions/node/v24.16.0/lib/node_modules
-your shell runs:   /home/timothy/.nvm/versions/node/v24.16.0/bin/ghostrail
+npm installs into: /home/alice/.nvm/versions/node/v24.16.0/lib/node_modules
+your shell runs:   /home/alice/.nvm/versions/node/v24.16.0/bin/ghostrail
 If those disagree, you have more than one node version...
 ```
 
