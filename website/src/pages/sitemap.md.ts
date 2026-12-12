@@ -1,9 +1,8 @@
 import type { APIRoute } from "astro";
-import { loadDocPages, readRepoFile } from "../lib/docs";
+import { loadDocPages } from "../lib/docs";
 
 export const GET: APIRoute = () => {
   const docs = loadDocPages();
-  const spec = readRepoFile("SPEC.md");
 
   const lines = [
     "# Ghostrail Sitemap (Agent-Readable)",
@@ -25,7 +24,6 @@ export const GET: APIRoute = () => {
       const mdUrl = `https://ghostrail.dev${doc.mdEndpoint}`;
       return `- [${doc.navTitle}](${htmlUrl}), raw: [${doc.mdEndpoint}](${mdUrl}) (last_updated: ${doc.lastUpdated})`;
     }),
-    `- [Architecture Spec (SPEC.md)](https://ghostrail.dev/SPEC.md) (last_updated: ${spec.lastUpdated})`,
     "",
   ];
 

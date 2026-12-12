@@ -1,5 +1,8 @@
 ---
+import { getPackageVersion } from "../lib/docs";
 import GhostMark from "./GhostMark.astro";
+
+const version = getPackageVersion();
 ---
 
 <footer class="site-footer">
@@ -10,9 +13,9 @@ import GhostMark from "./GhostMark.astro";
         <span class="brand-title">Ghostrail</span>
       </a>
       <p class="footer-tagline">
-        Open source software factory for coding agents. One light left on, on rails that hold.
+        Open source software factory for coding agents.
       </p>
-      <p class="footer-license">Apache-2.0 License &middot; Node.js &ge; 22 &middot; Local-first by default</p>
+      <p class="footer-license">Apache-2.0 &middot; v{version} Alpha</p>
     </div>
 
     <div class="footer-columns">
@@ -34,9 +37,6 @@ import GhostMark from "./GhostMark.astro";
         <ul>
           <li><a href="/llms.txt">llms.txt</a></li>
           <li><a href="/sitemap.md">sitemap.md</a></li>
-          <li><a href="/index.md">index.md</a></li>
-          <li><a href="/config.md">config.md</a></li>
-          <li><a href="/SPEC.md">SPEC.md</a></li>
         </ul>
       </div>
 

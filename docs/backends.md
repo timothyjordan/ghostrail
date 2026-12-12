@@ -88,11 +88,4 @@ details.
 
 ## Not implemented yet
 
-`firecracker`, `e2b`, and `remote` are reserved in the config schema for Phase 1.
-Selecting one today fails with a clear error rather than falling back, so a typo
-or an early adopter never gets silently downgraded isolation.
-
-The intent: `firecracker` for hardware-level isolation on your own machine, `e2b`
-and `remote` for pushing runs off your machine entirely. Each will join the same
-conformance suite the two shipping backends already pass, which is the point of
-the five-verb contract.
+`firecracker`, `e2b`, and `remote` are reserved for future use.

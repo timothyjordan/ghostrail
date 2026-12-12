@@ -1,9 +1,8 @@
 # Ghostrail spec (overview PRD)
 
 Distilled from the research report *An open-source software-factory orchestrator*
-(2026-07-23, Linear TJ-1239). This is the design Phase 0 builds toward; it is a
-living document, not a frozen contract. Illustrative config shapes below are not
-final.
+(2026-07-23, Linear TJ-1239). This is a living design document, not a frozen
+contract. Illustrative config shapes below are not final.
 
 ## What it is
 
@@ -60,8 +59,8 @@ than a standing config switch.
     use.
   - `remote`: hand the run to a cloud sandbox.
 
-  Both `local-worktree` and `container` are first-class in Phase 0; the
-  rest are Phase 1.
+  Both `local-worktree` and `container` ship today; the rest are reserved for
+  future use.
 
 ## Illustrative config: `ghostrail.toml`
 
@@ -122,7 +121,7 @@ yet wired into the store. `ghostrail board` serves a static page plus a small
 read API over that store, bound to loopback by default. Local, remote, and cloud
 store modes share one schema.
 
-## Phase 0 exit criteria
+## Core capabilities
 
 - Runs locally with `local-worktree` and `container` backends.
 - Supports both code repositories (with CI-mirrored gates) and content/research
