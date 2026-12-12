@@ -37,4 +37,5 @@ export {
   hasPathGuardRules,
   matchesGlob,
   parseStagedPathsOutput,
+  validateGlobPattern,
 } from "./path-guard.js";

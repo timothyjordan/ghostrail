@@ -187,11 +187,35 @@ function compileSingleGlob(pattern: string): RegExp {
 
 /**
  * True when workspace-relative `filePath` matches POSIX glob `pattern`.
- * Supports `*`, `**`, `?`, `[abc]`/`[!abc]`, and `{a,b}` brace groups.
+ * Supports `*`, `**`, `?`, `[abc]`/`[!abc]`, `{a,b}` brace groups, and
+ * directory prefixes (plain path or trailing `/`).
  */
 export function matchesGlob(filePath: string, pattern: string): boolean {
   const normalizedPath = normalizeRelPath(filePath);
   return expandBraces(pattern).some((p) => compileSingleGlob(p).test(normalizedPath));
+}
+
+/**
+ * Validate a glob pattern at config load time, returning an error message when
+ * the pattern is empty or fails to compile (for example an inverted character
+ * range like `[z-a]*`), or `undefined` when valid.
+ */
+export function validateGlobPattern(pattern: string): string | undefined {
+  if (pattern.includes("\0")) return "must not contain NUL bytes";
+  const expanded = expandBraces(pattern);
+  for (const part of expanded) {
+    const normalized = normalizeRelPath(part).replace(/\/+$/, "");
+    if (normalized.length === 0) {
+      return `invalid empty glob pattern ${JSON.stringify(pattern)}`;
+    }
+    try {
+      compileSingleGlob(part);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return `invalid glob pattern ${JSON.stringify(pattern)}: ${detail}`;
+    }
+  }
+  return undefined;
 }
 
 /** True when `rules` has at least one `allowedPaths` or `forbiddenPaths` pattern. */

@@ -151,10 +151,14 @@ Each connector runs headless inside the isolated workspace and forwards its own 
 | `branch_prefix` | string | any non-empty string | `"ghostrail"` | no |
 | `commit_type` | string | conventional-commit type (e.g. `"feat"`, `"fix"`, `"chore"`) | `"chore"` | no |
 | `retain_merged_branches` | duration string | non-negative duration (`s`, `m`, `h`, `d`; e.g. `"0h"`, `"24h"`, `"7d"`) | none (prune immediately) | no |
-| `allowed_paths` | array of strings | POSIX glob patterns; when non-empty, every staged path must match at least one pattern | `[]` (no allowlist) | no |
-| `forbidden_paths` | array of strings | POSIX glob patterns; no staged path may match any pattern | `[]` (no denylist) | no |
+| `allowed_paths` | array of strings | repo-root-anchored glob patterns; when non-empty, every touched path must match at least one pattern | `[]` (no allowlist) | no |
+| `forbidden_paths` | array of strings | repo-root-anchored glob patterns; no touched path may match any pattern | `[]` (no denylist) | no |
 
-`auto_merge` hard-defaults to `false` because a human owns every merge. Setting `open_as_draft_then_ready = true` opens the PR as a draft and immediately calls `gh pr ready` so automations listening for the draft-to-ready event (such as Linear status transitions) fire without leaving the PR in draft state. `allowed_paths` and `forbidden_paths` are checked against `git diff --cached --name-only` after staging and before committing in both `ghostrail run` and `ghostrail respond`; offending paths fail cleanly without committing. Local branches under `branch_prefix` are pruned automatically once their PR merges (after each `ghostrail run` tick, after non-idle ticks or every 15 minutes during `ghostrail watch`, or via `ghostrail maintain`). Run `ghostrail prune` (with `--dry-run`, `--include-closed`, or `--json`) or `ghostrail maintain` to preview or run cleanup manually.
+`auto_merge` hard-defaults to `false` because a human owns every merge. Setting `open_as_draft_then_ready = true` opens the PR as a draft and immediately calls `gh pr ready` so automations listening for the draft-to-ready event (such as Linear status transitions) fire without leaving the PR in draft state.
+
+`allowed_paths` and `forbidden_paths` are enforced before committing and pushing in `ghostrail run` and `ghostrail respond` (including conflict resolution), checking both staged changes and commits made during the run; offending paths fail cleanly without pushing. Patterns match against the full repo-relative path from the repo root (a leading `/` is normalized to the root): `*` and `?` do not match `/`, `**/` matches any directory depth including zero directories, and a plain path with no glob characters (`.github`) or a trailing `/` (`.github/`) matches that entire directory tree. To block matching filenames at any depth, prefix them with `**/` (for example, `forbidden_paths = ["**/*.pem", "**/*.env", ".github/"]`).
+
+Local branches under `branch_prefix` are pruned automatically once their PR merges (after each `ghostrail run` tick, after non-idle ticks or every 15 minutes during `ghostrail watch`, or via `ghostrail maintain`). Run `ghostrail prune` (with `--dry-run`, `--include-closed`, or `--json`) or `ghostrail maintain` to preview or run cleanup manually.
 
 ## `[review]` (optional)
 

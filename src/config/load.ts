@@ -1,6 +1,7 @@
 import { isAbsolute, posix } from "node:path";
 import { TomlError, parse as parseToml } from "smol-toml";
 import { isSafeArtifactName } from "../global/store.js";
+import { validateGlobPattern } from "../publish/path-guard.js";
 import { parseDuration } from "./duration.js";
 import { type ConfigError, type Result, err, ok } from "./result.js";
 import {
@@ -645,12 +646,18 @@ function validateOutput(ctx: Ctx, root: Record<string, unknown>): OutputConfig {
     }
   }
   const allowedPaths = ctx.stringArray(table, "allowed_paths", "output");
-  if (allowedPaths?.some((p) => p.includes("\0"))) {
-    ctx.add("output.allowed_paths", "must not contain NUL bytes");
+  if (allowedPaths !== undefined) {
+    for (let i = 0; i < allowedPaths.length; i++) {
+      const error = validateGlobPattern(allowedPaths[i] as string);
+      if (error !== undefined) ctx.add(`output.allowed_paths[${i}]`, error);
+    }
   }
   const forbiddenPaths = ctx.stringArray(table, "forbidden_paths", "output");
-  if (forbiddenPaths?.some((p) => p.includes("\0"))) {
-    ctx.add("output.forbidden_paths", "must not contain NUL bytes");
+  if (forbiddenPaths !== undefined) {
+    for (let i = 0; i < forbiddenPaths.length; i++) {
+      const error = validateGlobPattern(forbiddenPaths[i] as string);
+      if (error !== undefined) ctx.add(`output.forbidden_paths[${i}]`, error);
+    }
   }
   const draft = ctx.optionalBool(table, "draft", "output", false);
   const openAsDraftThenReady =

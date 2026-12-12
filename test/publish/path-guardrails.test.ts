@@ -96,6 +96,20 @@ forbidden_paths = [".github/**", "ghostrail.toml"]
     if (bad.ok) return;
     expect(bad.errors.some((e) => e.path === "output.allowed_paths")).toBe(true);
     expect(bad.errors.some((e) => e.path === "output.forbidden_paths")).toBe(true);
+
+    const badGlob = parseConfig(
+      `${BASE}\n[output]\nallowed_paths = ["[z-a]*"]\nforbidden_paths = ["/", "[9-0].env"]\n`,
+    );
+    expect(badGlob.ok).toBe(false);
+    if (badGlob.ok) return;
+    expect(badGlob.errors.some((e) => e.path === "output.allowed_paths[0]")).toBe(true);
+    expect(badGlob.errors.some((e) => e.path === "output.forbidden_paths[0]")).toBe(true);
+    expect(badGlob.errors.some((e) => e.path === "output.forbidden_paths[1]")).toBe(true);
+
+    const validCharClass = parseConfig(
+      `${BASE}\n[output]\nallowed_paths = ["reports/*.{md,json}", "[!a]*"]\n`,
+    );
+    expect(validCharClass.ok).toBe(true);
   });
 });
 
