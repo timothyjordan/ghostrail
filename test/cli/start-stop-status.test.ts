@@ -11,7 +11,7 @@
 // Every case drives a fake ServiceManager instead, and the suite also redirects
 // XDG_CONFIG_HOME so the unit directory cannot fall back to the real ~/.config.
 
-import { access, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -23,7 +23,13 @@ import {
   parseRegistry,
   renderRegistry,
 } from "../../src/global/registry.js";
-import { DASHBOARD_UNIT, type ManagerKind, type ServiceManager } from "../../src/service/index.js";
+import {
+  DASHBOARD_UNIT,
+  type ManagerKind,
+  type ServiceManager,
+  renderDashboardUnit,
+  systemdUnitDir,
+} from "../../src/service/index.js";
 
 function capture() {
   const out: string[] = [];
@@ -86,7 +92,7 @@ async function readEntries(): Promise<Ghostrail[]> {
   return parseRegistry(await readFile(join(home, REGISTRY_FILE), "utf8")) as Ghostrail[];
 }
 
-const env = () => ({ GHOSTRAIL_HOME: home }) as NodeJS.ProcessEnv;
+const env = () => ({ GHOSTRAIL_HOME: home, XDG_CONFIG_HOME: home }) as NodeJS.ProcessEnv;
 
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "ghostrail-start-home-"));
@@ -536,5 +542,103 @@ describe("start: dashboard authentication (TJ-1554)", () => {
       "warning: serving the dashboard over plain HTTP on 192.0.2.1",
     );
     expect(dashCapPublic.errText()).not.toContain("a token is required");
+  });
+});
+
+describe("status: dashboard authentication URL (TJ-1554)", () => {
+  async function writeDashboardUnit(content: string): Promise<void> {
+    const dir = systemdUnitDir(env());
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, DASHBOARD_UNIT), content, "utf8");
+  }
+
+  it("prints ?token= from the installed dashboard unit and unescapes %% specifiers", async () => {
+    await writeRegistryFile([{ name: "alpha", path: repoA, added: "2026-01-01", watch: true }]);
+    await writeDashboardUnit(
+      renderDashboardUnit("/usr/bin/ghostrail", 5051, "127.0.0.1", "tok%20secret", false),
+    );
+    const cap = capture();
+
+    const code = await cmdStatus([], cap.streams, env(), fakeManager().manager);
+
+    expect(code).toBe(0);
+    expect(cap.text()).toContain("http://127.0.0.1:5051/?token=tok%2520secret\n");
+    await expect(access(join(home, DASHBOARD_TOKEN_FILE))).rejects.toThrow();
+  });
+
+  it("prints the bare URL when the dashboard unit runs with --no-token", async () => {
+    await writeRegistryFile([{ name: "alpha", path: repoA, added: "2026-01-01", watch: true }]);
+    await writeFile(join(home, DASHBOARD_TOKEN_FILE), "stale-token\n", "utf8");
+    await writeFile(join(home, "secrets.env"), "GHOSTRAIL_BOARD_TOKEN=secrets-token\n", "utf8");
+    await writeDashboardUnit(
+      renderDashboardUnit("/usr/bin/ghostrail", 5051, "0.0.0.0", undefined, true),
+    );
+    const cap = capture();
+
+    const code = await cmdStatus([], cap.streams, env(), fakeManager().manager);
+
+    expect(code).toBe(0);
+    expect(cap.text()).toContain("http://127.0.0.1:5051/\n");
+    expect(cap.text()).not.toContain("?token=");
+  });
+
+  it("prints the bare URL when a loopback unit omits GHOSTRAIL_BOARD_TOKEN even if a stale dashboard-token file exists", async () => {
+    await writeRegistryFile([{ name: "alpha", path: repoA, added: "2026-01-01", watch: true }]);
+    await writeFile(join(home, DASHBOARD_TOKEN_FILE), "stale-token\n", "utf8");
+    await writeDashboardUnit(
+      renderDashboardUnit("/usr/bin/ghostrail", 5051, "127.0.0.1", undefined, false),
+    );
+    const cap = capture();
+
+    const code = await cmdStatus([], cap.streams, env(), fakeManager().manager);
+
+    expect(code).toBe(0);
+    expect(cap.text()).toContain("http://127.0.0.1:5051/\n");
+    expect(cap.text()).not.toContain("?token=");
+  });
+
+  it("prints ?token= from secrets.env when the dashboard unit omits GHOSTRAIL_BOARD_TOKEN", async () => {
+    await writeRegistryFile([{ name: "alpha", path: repoA, added: "2026-01-01", watch: true }]);
+    await writeFile(join(home, "secrets.env"), "GHOSTRAIL_BOARD_TOKEN=from-secrets\n", "utf8");
+    await writeDashboardUnit(
+      renderDashboardUnit("/usr/bin/ghostrail", 5051, "127.0.0.1", undefined, false),
+    );
+    const cap = capture();
+
+    const code = await cmdStatus([], cap.streams, env(), fakeManager().manager);
+
+    expect(code).toBe(0);
+    expect(cap.text()).toContain("http://127.0.0.1:5051/?token=from-secrets\n");
+    await expect(access(join(home, DASHBOARD_TOKEN_FILE))).rejects.toThrow();
+  });
+
+  it("prints ?token= after a default cmdStart when no unit file is on disk, and never creates dashboard-token on a fresh home", async () => {
+    await writeRegistryFile([{ name: "alpha", path: repoA, added: "2026-01-01", watch: true }]);
+
+    // Fresh home: status prints bare URL and must not create dashboard-token.
+    const freshCap = capture();
+    const freshCode = await cmdStatus([], freshCap.streams, env(), fakeManager().manager);
+    expect(freshCode).toBe(0);
+    expect(freshCap.text()).toContain("http://127.0.0.1:5051/\n");
+    expect(freshCap.text()).not.toContain("?token=");
+    await expect(access(join(home, DASHBOARD_TOKEN_FILE))).rejects.toThrow();
+
+    // After default cmdStart: status prints the persisted token URL.
+    const startCap = capture();
+    const startCode = await cmdStart(
+      ["--all"],
+      startCap.streams,
+      env(),
+      undefined,
+      false,
+      fakeManager().manager,
+    );
+    expect(startCode).toBe(0);
+    const persisted = (await readFile(join(home, DASHBOARD_TOKEN_FILE), "utf8")).trim();
+
+    const statusCap = capture();
+    const statusCode = await cmdStatus([], statusCap.streams, env(), fakeManager().manager);
+    expect(statusCode).toBe(0);
+    expect(statusCap.text()).toContain(`http://127.0.0.1:5051/?token=${persisted}\n`);
   });
 });

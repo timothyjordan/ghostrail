@@ -59,7 +59,7 @@ import {
   resolveWorkRepo,
   stateDirFor,
 } from "../factory/state.js";
-import { ensureDashboardToken } from "../global/dashboard-token.js";
+import { DASHBOARD_TOKEN_FILE, ensureDashboardToken } from "../global/dashboard-token.js";
 import {
   type Ghostrail,
   entryKey,
@@ -152,6 +152,7 @@ import {
   servicePath,
   stopTimeoutSeconds,
   systemdManager,
+  systemdUnitDir,
   unitName,
 } from "../service/index.js";
 import {
@@ -2043,13 +2044,69 @@ export async function cmdStatus(
   if (kind === "systemd") {
     // Listed with the ghostrails so "what is running" has one answer, not two.
     const dash = (await manager.states([DASHBOARD_UNIT])).get(DASHBOARD_UNIT) ?? "unknown";
-    streams.out(
-      `\n        ${dash.padEnd(8)}  dashboard  http://127.0.0.1:${DEFAULT_DASHBOARD_PORT}/\n`,
-    );
+    const token = await resolveStatusDashboardToken(env);
+    const dashUrl =
+      token === undefined
+        ? `http://127.0.0.1:${DEFAULT_DASHBOARD_PORT}/`
+        : `http://127.0.0.1:${DEFAULT_DASHBOARD_PORT}/?token=${encodeURIComponent(token)}`;
+    streams.out(`\n        ${dash.padEnd(8)}  dashboard  ${dashUrl}\n`);
   } else {
     streams.out("\nno supported service manager here, so nothing is reported as running\n");
   }
   return 0;
+}
+
+/** Parse GHOSTRAIL_BOARD_TOKEN and --no-token from a systemd dashboard unit file. */
+function parseDashboardUnitToken(unitContent: string): {
+  readonly noToken: boolean;
+  readonly token: string | undefined;
+} {
+  const noToken = /^ExecStart=.*(?:\s)--no-token(?:\s|$)/m.test(unitContent);
+  if (noToken) return { noToken: true, token: undefined };
+  const match =
+    /^Environment=(?:"GHOSTRAIL_BOARD_TOKEN=([^"\r\n]*)"|GHOSTRAIL_BOARD_TOKEN="([^"\r\n]*)"|GHOSTRAIL_BOARD_TOKEN=([^\s\r\n]*))$/m.exec(
+      unitContent,
+    );
+  const raw = match?.[1] ?? match?.[2] ?? match?.[3];
+  const token = raw === undefined ? undefined : normalizeToken(raw.replace(/%%/g, "%"));
+  return { noToken: false, token };
+}
+
+/**
+ * Resolve the active dashboard token for `ghostrail status` without mutating
+ * the filesystem (never creates `<globalDir>/dashboard-token`).
+ */
+async function resolveStatusDashboardToken(env: CommandEnv): Promise<string | undefined> {
+  const unitPath = join(systemdUnitDir(env as NodeJS.ProcessEnv), DASHBOARD_UNIT);
+  const unitContent = await readIfPresent(unitPath);
+  if (unitContent !== undefined) {
+    const parsed = parseDashboardUnitToken(unitContent);
+    if (parsed.noToken) return undefined;
+    if (parsed.token !== undefined) return parsed.token;
+    // Unit exists without GHOSTRAIL_BOARD_TOKEN: fall back to env or secrets.env
+    // only, without reading a potentially stale dashboard-token file.
+    const preExisting = normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
+    if (preExisting !== undefined) return preExisting;
+    const secretsEnv: CommandEnv = { ...env };
+    await applyGlobalSecrets(secretsEnv);
+    return normalizeToken(secretsEnv.GHOSTRAIL_BOARD_TOKEN);
+  }
+
+  // No unit file on disk: resolve read-only using the same precedence as
+  // `cmdStart` (env, then secrets.env, then an existing dashboard-token file).
+  const preExisting = normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
+  if (preExisting !== undefined) return preExisting;
+  const secretsEnv: CommandEnv = { ...env };
+  await applyGlobalSecrets(secretsEnv);
+  const secretsToken = normalizeToken(secretsEnv.GHOSTRAIL_BOARD_TOKEN);
+  if (secretsToken !== undefined) return secretsToken;
+
+  const globalDir = resolveGlobalDir(
+    { GHOSTRAIL_HOME: env.GHOSTRAIL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
+    homedir(),
+  );
+  const persisted = await readIfPresent(join(globalDir, DASHBOARD_TOKEN_FILE));
+  return normalizeToken(persisted?.trim());
 }
 
 /** The quickstart templates bundled with the package. */
