@@ -3,6 +3,7 @@ export {
   type CiFacts,
   type ClaudeProbeResult,
   type CredentialShape,
+  type GitHubProbeResult,
   type LinearProbeResult,
   type PrReviewFacts,
   type PromptField,
@@ -16,6 +17,7 @@ export {
   checkConfig,
   checkGate,
   checkGithubCredential,
+  checkGithubProbe,
   checkHistory,
   checkLinearCredential,
   checkLinearProbe,
@@ -27,6 +29,7 @@ export {
   unresolvedGateCommands,
 } from "./checks.js";
 export {
+  type GitHubProbeOptions,
   claudeProbeInvocation,
   interpretClaudeProbe,
   isCommitted,
@@ -35,6 +38,7 @@ export {
   probeAgentsMd,
   probeCiWorkflows,
   probeClaudeAuth,
+  probeGitHubAuth,
   probeLinearAuth,
   probePrReviewers,
   probeRecentCheckRuns,

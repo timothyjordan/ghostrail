@@ -540,4 +540,111 @@ commands = ["pnpm lint"]
     expect(respondCheck?.detail).toContain("vercel[bot]");
     expect(respondCheck?.detail).not.toContain("roborev");
   });
+
+  it("omits Linear checks, requires GitHub credential, and runs probe:github-auth for github-issues", async () => {
+    const githubToml = `
+[factory]
+name = "gh-factory"
+
+[source]
+kind = "github-issues"
+repo = "acme/widgets"
+eligible = { state = "open", label = "factory", assignee = "unassigned" }
+
+[agent]
+kind = "claude-code"
+prompt = "prompts/agent.md"
+
+[backend]
+kind = "local-worktree"
+
+[gate]
+commands = ["pnpm lint"]
+`;
+    const probeGitHubAuth = vi.fn(async () => ({ kind: "ok" as const }));
+    const deps = {
+      ...noopDeps(),
+      probeGitHubAuth,
+      probePrCommentAuthors: vi.fn(async () => []),
+    };
+    await mkdir(join(repoPath, "prompts"), { recursive: true });
+    await writeFile(join(repoPath, "prompts", "agent.md"), "prompt body", "utf8");
+
+    const passing = await runDoctor(
+      {
+        repoPath,
+        config: parsedConfig(githubToml),
+        env: { ANTHROPIC_API_KEY: "sk-real", GH_TOKEN: "ghp_real" },
+        quick: false,
+        claudeSourceHome: "/home/op",
+        historyRows: [],
+      },
+      deps,
+    );
+
+    expect(ids(passing.checks)).toEqual([
+      "config",
+      "prompt:agent.prompt",
+      "gate",
+      "respond:ignore-authors",
+      "backend",
+      "claude-profile",
+      "credential:claude-auth",
+      "credential:github",
+      "probe:claude-auth",
+      "probe:github-auth",
+      "component:vcs",
+      "component:ci",
+      "component:pr-review",
+      "component:agents-md",
+      "history",
+    ]);
+    expect(passing.checks.every((check) => check.status !== "fail")).toBe(true);
+    expect(deps.probeLinearAuth).not.toHaveBeenCalled();
+    expect(probeGitHubAuth).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repoPath,
+        repoSlug: "acme/widgets",
+        eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+      }),
+    );
+
+    // Missing GitHub token fails credential:github and marks probe:github-auth as not-run
+    probeGitHubAuth.mockClear();
+    const missingToken = await runDoctor(
+      {
+        repoPath,
+        config: parsedConfig(githubToml),
+        env: { ANTHROPIC_API_KEY: "sk-real" },
+        quick: false,
+        claudeSourceHome: "/home/op",
+        historyRows: [],
+      },
+      deps,
+    );
+    const ghCred = missingToken.checks.find((c) => c.id === "credential:github");
+    const ghProbe = missingToken.checks.find((c) => c.id === "probe:github-auth");
+    expect(ghCred?.status).toBe("fail");
+    expect(ghProbe?.status).toBe("warn");
+    expect(ghProbe?.detail).toContain("not run");
+    expect(probeGitHubAuth).not.toHaveBeenCalled();
+
+    // --quick skips probe:github-auth with warn
+    const quickReport = await runDoctor(
+      {
+        repoPath,
+        config: parsedConfig(githubToml),
+        env: { ANTHROPIC_API_KEY: "sk-real", GH_TOKEN: "ghp_real" },
+        quick: true,
+        claudeSourceHome: "/home/op",
+        historyRows: [],
+      },
+      deps,
+    );
+    const quickProbe = quickReport.checks.find((c) => c.id === "probe:github-auth");
+    expect(quickProbe?.status).toBe("warn");
+    expect(quickProbe?.detail).toContain("--quick");
+    expect(probeGitHubAuth).not.toHaveBeenCalled();
+  });
 });
+

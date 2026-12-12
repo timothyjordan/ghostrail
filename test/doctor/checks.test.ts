@@ -7,6 +7,7 @@ import {
   checkConfig,
   checkGate,
   checkGithubCredential,
+  checkGithubProbe,
   checkHistory,
   checkLinearCredential,
   checkLinearProbe,
@@ -278,6 +279,13 @@ describe("checkGithubCredential", () => {
     expect(check.status).toBe("warn");
   });
 
+  it("fails when required is true and neither GH_TOKEN nor GITHUB_TOKEN is set", () => {
+    const check = checkGithubCredential(undefined, undefined, { required: true });
+    expect(check.status).toBe("fail");
+    expect(check.detail).toContain("github-issues");
+    expect(check.fix).toContain("secrets-setup");
+  });
+
   it("fails when GH_TOKEN is set but blank", () => {
     expect(checkGithubCredential("  ", undefined).status).toBe("fail");
   });
@@ -347,6 +355,31 @@ describe("checkLinearProbe", () => {
     const check = checkLinearProbe({ kind: "error", message: "network unreachable" });
     expect(check.status).toBe("fail");
     expect(check.detail).toContain("network unreachable");
+  });
+});
+
+describe("checkGithubProbe", () => {
+  it("passes when the GitHub Issues API authenticated", () => {
+    const check = checkGithubProbe({ kind: "ok" });
+    expect(check.id).toBe("probe:github-auth");
+    expect(check.status).toBe("pass");
+  });
+
+  it("warns on not-run and skipped", () => {
+    expect(checkGithubProbe({ kind: "not-run", reason: "no token" }).status).toBe("warn");
+    const skipped = checkGithubProbe({ kind: "skipped" });
+    expect(skipped.status).toBe("warn");
+    expect(skipped.detail).toContain("--quick");
+  });
+
+  it("fails with a token refresh fix on unauthorized and carries error details otherwise", () => {
+    const unauth = checkGithubProbe({ kind: "unauthorized" });
+    expect(unauth.status).toBe("fail");
+    expect(unauth.fix).toContain("GH_TOKEN");
+
+    const err = checkGithubProbe({ kind: "error", message: "HTTP 404 Not Found" });
+    expect(err.status).toBe("fail");
+    expect(err.detail).toContain("HTTP 404 Not Found");
   });
 });
 

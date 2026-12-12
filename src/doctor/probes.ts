@@ -14,8 +14,10 @@ import { CONTAINER_PROFILE_DIR, DEFAULT_CONTAINER_IMAGE } from "../backend/docke
 import { spawnCollect } from "../backend/proc.js";
 import type { ExecOptions, ExecResult } from "../backend/types.js";
 import type { AgentConfig, BackendKind, EligibleFilter } from "../config/schema.js";
-import { GhHost } from "../publish/gh.js";
+import { GhHost, type GhRunner } from "../publish/gh.js";
 import { GHOSTRAIL_MARKER } from "../publish/githost.js";
+import { redactSecrets } from "../secrets/redact.js";
+import { ghIssuesApiEndpoint, parseViewerLogin } from "../source/github.js";
 import {
   BOOTSTRAP_QUERY,
   ELIGIBLE_ISSUES_QUERY,
@@ -26,6 +28,7 @@ import {
 import {
   type AgentsMdFacts,
   type ClaudeProbeResult,
+  type GitHubProbeResult,
   type LinearProbeResult,
   type VcsFacts,
   classifyCredential,
@@ -360,6 +363,84 @@ export async function probeLinearAuth(
     return { kind: "error", message };
   }
   return { kind: "ok" };
+}
+
+export interface GitHubProbeOptions {
+  /** Repo directory used as cwd when `gh` infers the repository. */
+  repoPath: string;
+  /** Optional `owner/repo` slug (`[source].repo` or resolved origin remote). */
+  repoSlug?: string;
+  /** The configured eligibility filter (`[source].eligible`). */
+  eligible: EligibleFilter;
+  /** Environment carrying `GH_TOKEN` / `GITHUB_TOKEN`. */
+  env: Record<string, string | undefined>;
+}
+
+const GITHUB_PROBE_PER_PAGE = 1;
+
+function githubAuthEnv(env: Record<string, string | undefined>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of ["GH_TOKEN", "GITHUB_TOKEN"] as const) {
+    const value = env[key];
+    if (value !== undefined && value.trim().length > 0) out[key] = value;
+  }
+  return out;
+}
+
+function classifyGitHubProbeError(message: string): GitHubProbeResult {
+  if (/HTTP 401\b|bad credentials|requires authentication|not logged into|unauthorized/i.test(message)) {
+    return { kind: "unauthorized" };
+  }
+  return { kind: "error", message };
+}
+
+/**
+ * Run the real GitHub Issues eligibility query (`per_page=1`) via `gh api`,
+ * scoped to the configured repo and filter, rather than a presence check.
+ */
+export async function probeGitHubAuth(
+  options: GitHubProbeOptions,
+  runImpl?: GhRunner,
+): Promise<GitHubProbeResult> {
+  const authEnv = githubAuthEnv(options.env);
+  const secrets = Object.values(authEnv);
+  const run: GhRunner =
+    runImpl ??
+    ((args) =>
+      spawnCollect(["gh", ...args], {
+        cwd: options.repoPath,
+        ...(Object.keys(authEnv).length > 0 ? { env: authEnv } : {}),
+        timeoutMs: DEFAULT_PROBE_TIMEOUT_MS,
+      }));
+  const repoPath = options.repoSlug ?? "{owner}/{repo}";
+
+  try {
+    let resolvedAssignee: string | undefined;
+    if (options.eligible.assignee === "me") {
+      const userRes = await run(["api", "user", "--jq", ".login"]);
+      if (userRes.exitCode !== 0) {
+        const raw = userRes.stderr.trim() || userRes.stdout.trim() || `exit ${userRes.exitCode}`;
+        return classifyGitHubProbeError(redactSecrets(raw, secrets));
+      }
+      resolvedAssignee = parseViewerLogin(userRes.stdout);
+    }
+    const endpoint = ghIssuesApiEndpoint(
+      repoPath,
+      options.eligible,
+      1,
+      GITHUB_PROBE_PER_PAGE,
+      resolvedAssignee,
+    );
+    const result = await run(["api", endpoint]);
+    if (result.exitCode !== 0) {
+      const raw = result.stderr.trim() || result.stdout.trim() || `exit ${result.exitCode}`;
+      return classifyGitHubProbeError(redactSecrets(raw, secrets));
+    }
+    return { kind: "ok" };
+  } catch (error) {
+    const raw = error instanceof Error ? error.message : String(error);
+    return classifyGitHubProbeError(redactSecrets(raw, secrets));
+  }
 }
 
 /**
