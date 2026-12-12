@@ -9,7 +9,7 @@ The two commands serve the same run detail and live PR status, scoped differentl
 | Command | Scope | Default URL | Started by `ghostrail start`? |
 | --- | --- | --- | --- |
 | `ghostrail board` | One repo (`-C <path>` or cwd) | `http://127.0.0.1:5050/` | no |
-| `ghostrail dashboard` | Every registered ghostrail | `http://127.0.0.1:5051/` | yes (unless `--no-dashboard`) |
+| `ghostrail dashboard` | Every registered ghostrail | `http://127.0.0.1:5051/` (`?token=...` when started by `ghostrail start`) | yes (unless `--no-dashboard`) |
 
 If the default port is busy, either server tries the next available port and prints the URL it bound. A port you specify with `--port` is never shifted silently.
 
@@ -60,9 +60,11 @@ If you need to bind a routable interface directly, Ghostrail refuses to start on
 
 ```bash
 ghostrail board --bind 0.0.0.0 --token "$(openssl rand -hex 24)"
-ghostrail board --bind 0.0.0.0 --no-token     # trusted private network only
+ghostrail board --bind 0.0.0.0 --no-token     # read-only; POST write routes return 403
 ```
 
 Open `http://your_server_host:5050/?token=your_board_token`, or send the token in the `x-ghostrail-token` HTTP header. Setting `GHOSTRAIL_BOARD_TOKEN` in the environment supplies the token without passing `--token` on the command line. When both a token and `--no-token` are provided, the token wins.
 
-For the cross-ghostrail dashboard managed by `ghostrail start`, pass `--dashboard-bind`, `--dashboard-port`, and `--dashboard-token` (or `--dashboard-no-token`).
+Passing `--no-token` on a non-loopback bind exposes the board or dashboard read-only: anyone who can reach the host can read run history and fleet status, while all mutating `POST` write routes return HTTP `403`. Binding off loopback with a token emits a plain-HTTP warning recommending SSH port-forwarding or a TLS reverse proxy on untrusted networks.
+
+For the cross-ghostrail dashboard managed by `ghostrail start`, Ghostrail automatically generates a mode `0600` token at `<globalDir>/dashboard-token` (under `$GHOSTRAIL_HOME` or `<XDG_CONFIG_HOME or ~/.config>/ghostrail`) when no token is configured via `--dashboard-token`, `GHOSTRAIL_BOARD_TOKEN`, or `secrets.env`. Both `ghostrail start` and `ghostrail status` print the dashboard URL with `?token=...`. You can customize the service with `--dashboard-bind`, `--dashboard-port`, `--dashboard-token`, or `--dashboard-no-token`.

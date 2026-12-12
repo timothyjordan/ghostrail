@@ -59,6 +59,7 @@ import {
   resolveWorkRepo,
   stateDirFor,
 } from "../factory/state.js";
+import { DASHBOARD_TOKEN_FILE, ensureDashboardToken } from "../global/dashboard-token.js";
 import {
   type Ghostrail,
   entryKey,
@@ -155,6 +156,7 @@ import {
   servicePath,
   stopTimeoutSeconds,
   systemdManager,
+  systemdUnitDir,
   unitName,
 } from "../service/index.js";
 import {
@@ -1190,6 +1192,7 @@ export async function cmdBoard(
   env: CommandEnv = process.env,
   cwd = process.cwd(),
 ): Promise<number> {
+  const preExistingBoardToken = normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
   const preFlags = parseBoardFlags(argv, {
     repo: cwd,
     port: DEFAULT_BOARD_PORT,
@@ -1198,6 +1201,10 @@ export async function cmdBoard(
     noToken: false,
   });
   await applySecrets({ config: "ghostrail.toml", repo: preFlags.repo }, env);
+  const envToken = preExistingBoardToken ?? normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
+  if (envToken !== undefined) {
+    env.GHOSTRAIL_BOARD_TOKEN = envToken;
+  }
 
   const flags = parseBoardFlags(argv, {
     repo: cwd,
@@ -1205,7 +1212,7 @@ export async function cmdBoard(
     bind: "127.0.0.1",
     portExplicit: false,
     noToken: false,
-    ...(env.GHOSTRAIL_BOARD_TOKEN === undefined ? {} : { token: env.GHOSTRAIL_BOARD_TOKEN }),
+    ...(envToken === undefined ? {} : { token: envToken }),
   });
 
   // A --port that failed validation leaves the default in place. Say so, rather
@@ -1216,10 +1223,15 @@ export async function cmdBoard(
 
   // A token wins over --no-token: given a contradictory command line, serving
   // authenticated is the safer reading and almost certainly what was meant.
-  const unauthenticated = flags.noToken && flags.token === undefined;
+  const token = normalizeToken(flags.token);
+  const unauthenticated = flags.noToken && token === undefined;
   if (unauthenticated && !isLoopback(flags.bind)) {
     streams.err(
-      `serving the board unauthenticated on ${flags.bind}: anyone who can reach this host can read your run history, issue titles, branch names, and gate output\n`,
+      `serving the board unauthenticated (read-only) on ${flags.bind}: anyone who can reach this host can read your run history, issue titles, branch names, and gate output; write routes are refused without a token\n`,
+    );
+  } else if (!isLoopback(flags.bind) && token !== undefined) {
+    streams.err(
+      `warning: serving the board over plain HTTP on ${flags.bind}; prefer SSH port-forwarding or a TLS reverse proxy on untrusted networks\n`,
     );
   }
 
@@ -1397,7 +1409,12 @@ export async function cmdDashboard(
   env: CommandEnv = process.env,
   manager: ServiceManager = systemdManager(env as NodeJS.ProcessEnv),
 ): Promise<number> {
+  const preExistingBoardToken = normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
   await applyGlobalSecrets(env);
+  const envToken = preExistingBoardToken ?? normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
+  if (envToken !== undefined) {
+    env.GHOSTRAIL_BOARD_TOKEN = envToken;
+  }
 
   const flags = parseBoardFlags(argv, {
     repo: ".",
@@ -1405,17 +1422,22 @@ export async function cmdDashboard(
     bind: "127.0.0.1",
     portExplicit: false,
     noToken: false,
-    ...(env.GHOSTRAIL_BOARD_TOKEN === undefined ? {} : { token: env.GHOSTRAIL_BOARD_TOKEN }),
+    ...(envToken === undefined ? {} : { token: envToken }),
   });
 
   if (!flags.portExplicit && (argv.includes("--port") || argv.includes("-p"))) {
     streams.err("ignoring --port: must be a whole number from 1 to 65535\n");
   }
 
-  const unauthenticated = flags.noToken && flags.token === undefined;
+  const token = normalizeToken(flags.token);
+  const unauthenticated = flags.noToken && token === undefined;
   if (unauthenticated && !isLoopback(flags.bind)) {
     streams.err(
-      `serving the dashboard unauthenticated on ${flags.bind}: anyone who can reach this host can read your run history and change which ghostrails run\n`,
+      `serving the dashboard unauthenticated (read-only) on ${flags.bind}: anyone who can reach this host can read your run history and fleet status; write routes are refused without a token\n`,
+    );
+  } else if (!isLoopback(flags.bind) && token !== undefined) {
+    streams.err(
+      `warning: serving the dashboard over plain HTTP on ${flags.bind}; prefer SSH port-forwarding or a TLS reverse proxy on untrusted networks\n`,
     );
   }
 
@@ -1816,10 +1838,24 @@ export async function cmdStart(
   // The dashboard is how you see what any of this is doing, so it comes up with
   // the ghostrails rather than being a command to remember.
   if (!flags.noDashboard) {
-    const token = normalizeToken(flags.dashboardToken) ?? env.GHOSTRAIL_BOARD_TOKEN;
-    // Refuse here rather than writing a unit that will crash-loop on startup.
-    // The server refuses the same combination; catching it now means the
-    // operator reads one clear sentence instead of hunting through journalctl.
+    const preExistingBoardToken = normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
+    const secretsEnv: CommandEnv = { ...env };
+    await applyGlobalSecrets(secretsEnv);
+    const explicitToken =
+      normalizeToken(flags.dashboardToken) ??
+      preExistingBoardToken ??
+      normalizeToken(secretsEnv.GHOSTRAIL_BOARD_TOKEN);
+    // A token wins over --dashboard-no-token, matching `dashboard` itself:
+    // given a contradictory command line, serve the authenticated reading.
+    // When neither an explicit token nor --dashboard-no-token is supplied,
+    // persist an auto-generated token in the global config dir so the
+    // long-lived dashboard service is authenticated by default.
+    const globalDir = resolveGlobalDir(
+      { GHOSTRAIL_HOME: env.GHOSTRAIL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
+      homedir(),
+    );
+    const token =
+      explicitToken ?? (flags.dashboardNoToken ? undefined : await ensureDashboardToken(globalDir));
     // Quoting in a unit file only goes so far. Rather than half-escaping, refuse
     // a token that cannot be written cleanly and say which characters are out.
     if (token !== undefined && /["'\\\n\r]/.test(token)) {
@@ -1828,28 +1864,24 @@ export async function cmdStart(
       );
       return 1;
     }
-    // A token wins over --dashboard-no-token, matching `dashboard` itself:
-    // given a contradictory command line, serve the authenticated reading.
     // Non-loopback is part of the condition, so a loopback unit never carries
     // `--no-token`. On loopback the flag changes nothing today, but it would sit
     // in the unit waiting for someone to hand-edit the bind, and then quietly
     // mean "serve this to the network unauthenticated".
     const unauthenticated =
-      flags.dashboardNoToken &&
-      normalizeToken(token) === undefined &&
-      !isLoopback(flags.dashboardBind);
-    if (!isLoopback(flags.dashboardBind) && normalizeToken(token) === undefined) {
-      if (!unauthenticated) {
+      flags.dashboardNoToken && token === undefined && !isLoopback(flags.dashboardBind);
+    if (!isLoopback(flags.dashboardBind)) {
+      if (unauthenticated) {
+        // Loud, because it is not a footgun anyone should hit silently: the unit
+        // outlives the command, and nothing later in its life says it is open.
         streams.err(
-          `  skipped  dashboard: --dashboard-bind ${flags.dashboardBind} needs --dashboard-token or --dashboard-no-token, since this surface can change which ghostrails run\n`,
+          `  warning  dashboard: serving ${flags.dashboardBind} unauthenticated (read-only); anyone who can reach this host can read your run history and fleet status; write routes are refused without a token\n`,
         );
-        return 1;
+      } else if (token !== undefined) {
+        streams.err(
+          `  warning  dashboard: serving over plain HTTP on ${flags.dashboardBind}; prefer SSH port-forwarding or a TLS reverse proxy on untrusted networks\n`,
+        );
       }
-      // Loud, because it is not a footgun anyone should hit silently: the unit
-      // outlives the command, and nothing later in its life says it is open.
-      streams.err(
-        `  warning  dashboard: serving ${flags.dashboardBind} unauthenticated; anyone who can reach this host can change which ghostrails run\n`,
-      );
     }
     const outcome = await manager.installRaw(
       DASHBOARD_UNIT,
@@ -1857,7 +1889,7 @@ export async function cmdStart(
         ghostrailExecPath(),
         flags.dashboardPort,
         flags.dashboardBind,
-        normalizeToken(token),
+        token,
         unauthenticated,
       ),
     );
@@ -1867,9 +1899,11 @@ export async function cmdStart(
     } else {
       const error = await manager.enable(DASHBOARD_UNIT);
       if (error === undefined) {
-        streams.out(
-          `  started  dashboard  http://${flags.dashboardBind}:${flags.dashboardPort}/\n`,
-        );
+        const url =
+          token === undefined
+            ? `http://${flags.dashboardBind}:${flags.dashboardPort}/`
+            : `http://${flags.dashboardBind}:${flags.dashboardPort}/?token=${encodeURIComponent(token)}`;
+        streams.out(`  started  dashboard  ${url}\n`);
       } else {
         streams.err(`  failed   dashboard: ${error}\n`);
         failed = true;
@@ -2014,13 +2048,68 @@ export async function cmdStatus(
   if (kind === "systemd") {
     // Listed with the ghostrails so "what is running" has one answer, not two.
     const dash = (await manager.states([DASHBOARD_UNIT])).get(DASHBOARD_UNIT) ?? "unknown";
-    streams.out(
-      `\n        ${dash.padEnd(8)}  dashboard  http://127.0.0.1:${DEFAULT_DASHBOARD_PORT}/\n`,
-    );
+    const token = await resolveStatusDashboardToken(env);
+    const dashUrl =
+      token === undefined
+        ? `http://127.0.0.1:${DEFAULT_DASHBOARD_PORT}/`
+        : `http://127.0.0.1:${DEFAULT_DASHBOARD_PORT}/?token=${encodeURIComponent(token)}`;
+    streams.out(`\n        ${dash.padEnd(8)}  dashboard  ${dashUrl}\n`);
   } else {
     streams.out("\nno supported service manager here, so nothing is reported as running\n");
   }
   return 0;
+}
+
+/** Parse GHOSTRAIL_BOARD_TOKEN from a systemd dashboard unit file. */
+function parseDashboardUnitToken(unitContent: string): string | undefined {
+  const match =
+    /^Environment=(?:"GHOSTRAIL_BOARD_TOKEN=([^"\r\n]*)"|GHOSTRAIL_BOARD_TOKEN="([^"\r\n]*)"|GHOSTRAIL_BOARD_TOKEN=([^\s\r\n]*))$/m.exec(
+      unitContent,
+    );
+  const raw = match?.[1] ?? match?.[2] ?? match?.[3];
+  return raw === undefined ? undefined : normalizeToken(raw.replace(/%%/g, "%"));
+}
+
+/**
+ * Resolve the active dashboard token for `ghostrail status` without mutating
+ * the filesystem (never creates `<globalDir>/dashboard-token`).
+ */
+async function resolveStatusDashboardToken(env: CommandEnv): Promise<string | undefined> {
+  const unitPath = join(systemdUnitDir(env as NodeJS.ProcessEnv), DASHBOARD_UNIT);
+  const unitContent = await readIfPresent(unitPath);
+  if (unitContent !== undefined) {
+    const unitToken = parseDashboardUnitToken(unitContent);
+    if (unitToken !== undefined) return unitToken;
+    // Unit exists without Environment=GHOSTRAIL_BOARD_TOKEN: systemd never
+    // inherits the caller's interactive shell env, so only secrets.env applies
+    // at runtime (even when ExecStart passes --no-token). Never fall back to a
+    // potentially stale dashboard-token file.
+    const secretsEnv: CommandEnv = {
+      GHOSTRAIL_HOME: env.GHOSTRAIL_HOME,
+      XDG_CONFIG_HOME: env.XDG_CONFIG_HOME,
+    };
+    await applyGlobalSecrets(secretsEnv);
+    return normalizeToken(secretsEnv.GHOSTRAIL_BOARD_TOKEN);
+  }
+
+  // No unit file on disk: resolve read-only using the same precedence as
+  // `cmdStart` (env, then secrets.env, then an existing dashboard-token file).
+  const preExisting = normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
+  if (preExisting !== undefined) return preExisting;
+  const secretsEnv: CommandEnv = {
+    GHOSTRAIL_HOME: env.GHOSTRAIL_HOME,
+    XDG_CONFIG_HOME: env.XDG_CONFIG_HOME,
+  };
+  await applyGlobalSecrets(secretsEnv);
+  const secretsToken = normalizeToken(secretsEnv.GHOSTRAIL_BOARD_TOKEN);
+  if (secretsToken !== undefined) return secretsToken;
+
+  const globalDir = resolveGlobalDir(
+    { GHOSTRAIL_HOME: env.GHOSTRAIL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
+    homedir(),
+  );
+  const persisted = await readIfPresent(join(globalDir, DASHBOARD_TOKEN_FILE));
+  return normalizeToken(persisted?.trim());
 }
 
 /** The quickstart templates bundled with the package. */

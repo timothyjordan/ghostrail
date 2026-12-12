@@ -1,7 +1,12 @@
 import { type Server, type ServerResponse, createServer } from "node:http";
 import { homedir } from "node:os";
 import process from "node:process";
-import { isLoopback, isLoopbackHost, normalizeToken } from "../board/server.js";
+import {
+  READ_ONLY_WRITE_ERROR,
+  isLoopback,
+  isLoopbackHost,
+  normalizeToken,
+} from "../board/server.js";
 import { resolveStateDir } from "../factory/state.js";
 import type { Ghostrail } from "../global/registry.js";
 import { repoStateDir } from "../global/state-dir.js";
@@ -249,6 +254,9 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
     );
   }
 
+  const readOnlyUnauthenticated =
+    !isLoopback(bind) && token === undefined && options.allowNoToken === true;
+
   // Serializes POST /api/watch read-modify-write cycles so concurrent toggles
   // cannot read the same stale registry and overwrite each other's updates.
   let watchQueue: Promise<void> = Promise.resolve();
@@ -358,6 +366,9 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
 
       if (route.kind === "queueCiFix") {
         if (req.method !== "POST") return sendJson(res, 405, { error: "use POST" });
+        if (readOnlyUnauthenticated) {
+          return sendJson(res, 403, { error: READ_ONLY_WRITE_ERROR });
+        }
         // Same hygiene the `watch` write route already applies: a mutating
         // route refuses a request that looks like a cross-origin form post.
         if (isCrossOriginWrite(req.headers)) {
@@ -425,6 +436,9 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
 
       if (route.kind === "merge") {
         if (req.method !== "POST") return sendJson(res, 405, { error: "use POST" });
+        if (readOnlyUnauthenticated) {
+          return sendJson(res, 403, { error: READ_ONLY_WRITE_ERROR });
+        }
         // Same hygiene as the write route below: a form on any site can POST
         // here cross-origin, and by inherited board behaviour there is no
         // token in the way on loopback.
@@ -463,6 +477,9 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
 
       if (route.kind === "release") {
         if (req.method !== "POST") return sendJson(res, 405, { error: "use POST" });
+        if (readOnlyUnauthenticated) {
+          return sendJson(res, 403, { error: READ_ONLY_WRITE_ERROR });
+        }
         // Same hygiene as /api/merge and /api/watch: a form on any site can
         // POST here cross-origin, and by inherited board behaviour there is
         // no token in the way on loopback.
@@ -498,6 +515,9 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
 
       if (route.kind === "watch") {
         if (req.method !== "POST") return sendJson(res, 405, { error: "use POST" });
+        if (readOnlyUnauthenticated) {
+          return sendJson(res, 403, { error: READ_ONLY_WRITE_ERROR });
+        }
         // Hygiene for a mutating route, not the token decision (TJ-1554). A
         // form on any site can POST here cross-origin, and by inherited board
         // behaviour there is no token in the way on loopback.
