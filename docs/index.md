@@ -9,7 +9,7 @@ Drop in `ghostrail.toml` and a prompt file. Ghostrail pulls eligible work from y
 Install the CLI and `/ghostrail` agent skill, scaffold your repository, verify your setup, and run your first tick:
 
 ```bash
-npx ghostrail install         # CLI + skill, then offers credential and image setup
+npx ghostrail install         # CLI + skill, then offers credential setup
 ghostrail init code           # or: ghostrail init content
 ghostrail doctor              # probe config, credentials, agent, and tracker
 ghostrail run                 # one tick: claim, isolate, run, gate, open PRs

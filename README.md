@@ -216,8 +216,8 @@ Every build passes `--pull --no-cache` by default so re-running it picks up the
 latest base image, `gh`, and `@anthropic-ai/claude-code`, then prints the
 installed toolchain versions. The Dockerfile ships inside the npm package, so
 this needs no checkout. From a repo checkout, `scripts/build-factory-image.sh`
-does the same thing. `ghostrail install` offers to run the build for you,
-defaulting to no since most people start on `local-worktree`.
+does the same thing, or pass `--image` to `ghostrail install` to build it during
+installation.
 
 Point the config at whatever you built:
 

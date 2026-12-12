@@ -158,28 +158,27 @@ alias for `build`.
 
 ### `ghostrail install [--image] [--secrets]`
 
-After the existing global install and skill install, it offers each of the two
-setup steps. The existing behavior is unchanged when neither is requested and
+After the existing global install and skill install, it handles the optional
+setup steps. The existing behavior is unchanged when none are requested and
 nothing can be asked.
 
-- **Deciding.** For each offer: an explicit flag decides it. Otherwise, if stdin
-  is a TTY, ask. Otherwise skip it.
 - **Never blocks unattended.** A non-interactive `ghostrail install` with no
   offer flags must complete without waiting on stdin. This is the load-bearing
   property: the command runs inside Dockerfiles and CI.
-- **The image offer** defaults to no, because most users start on the
-  `local-worktree` backend and never need an image. The prompt says so, and
-  mentions the build takes a while.
-- **The secrets offer** defaults to yes, because every factory needs
-  credentials whatever the backend.
-- **Each prompt names what it will create**, so the answer is informed: the
-  image prompt names the tag, and the secrets prompt names the resolved file
-  path. A prompt that only says "create your credentials file" leaves the user
-  guessing where it lands.
+- **The image step is opt-in only.** Default worktree-first isolation
+  (`local-worktree`) relies on each coding agent's built-in sandbox and does
+  not need a Docker container image, so `ghostrail install` never prompts to
+  build the factory image on a TTY. Passing `--image` (without `--no-image`)
+  builds the image without prompting; omitting it or passing `--no-image` skips
+  the build silently.
+- **The secrets offer** decides from an explicit flag (`--secrets` /
+  `--no-secrets`), or asks on a TTY (defaulting to yes) because every factory
+  needs credentials whatever the backend, or skips when stdin is not a TTY.
+- **The secrets prompt names what it will create**, showing the resolved file
+  path so the answer is informed rather than leaving the user guessing where it
+  lands.
 - **Ordering.** Offers run after the CLI and skill are installed, so a failure
-  in either is reported before the user is asked anything. The two offers are
-  not ordered relative to each other, so nothing may depend on which is asked
-  first.
+  in either is reported before the user is asked anything.
 - **Failure is not fatal to the install.** If the image build or the secrets
   step fails, the command reports it and still reflects the install result in
   its exit code. A failed optional extra must not make a successful install look

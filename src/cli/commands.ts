@@ -72,7 +72,6 @@ import { canonicalRepoId, localRepoId, repoKey } from "../global/repo-id.js";
 import { GlobalStore, resolveGlobalDir } from "../global/store.js";
 import { isTempPath } from "../global/tempdir.js";
 import {
-  DEFAULT_FACTORY_IMAGE,
   dockerBuildArgs,
   dockerDir,
   dockerInspectVersionsArgs,
@@ -3262,9 +3261,10 @@ export async function cmdInstall(
 }
 
 /**
- * Offer the two setup steps `install` cannot infer: the factory image and the
- * credentials file. An explicit flag decides; otherwise ask, but only on a TTY,
- * so a Dockerfile or CI install never blocks on stdin.
+ * Handle optional post-install setup steps: building the container image when
+ * explicitly requested with `--image`, offering to create the credentials file,
+ * and offering to start registered ghostrails. Interactive prompts only run on
+ * a TTY, so a Dockerfile or CI install never blocks on stdin.
  *
  * Failures here are reported and swallowed. A failed optional extra must not
  * make a successful install look like a failed one.
@@ -3289,12 +3289,9 @@ export async function runInstallOffers(
     return ask(question, defaultYes);
   };
 
-  const wantsImage = await decide(
-    offers.image,
-    `\nBuild the factory container image (${DEFAULT_FACTORY_IMAGE})?\nOnly needed for [backend].kind = "container", and it takes a few minutes.`,
-    false,
-  );
-  if (wantsImage) {
+  // Default worktree-first isolation relies on each agent's built-in sandbox,
+  // so only build the optional container image when `--image` is passed.
+  if (offers.image === true) {
     const code = await cmdImage(["build"], streams, deps);
     if (code !== 0) streams.err("image build failed; run `ghostrail image build` to retry\n");
   }
