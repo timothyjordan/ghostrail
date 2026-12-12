@@ -61,4 +61,5 @@ The installer is idempotent: `--project` commits the skill into a repo, `--check
 | [How a tick works](ticks.md) | Exact tick sequence, global lock, guardrail interactions, failure backoff, and store retention |
 | [Choosing a backend](backends.md) | `local-worktree` vs. `container` isolation, environment forwarding, and building the factory image |
 | [Board and dashboard](board.md) | Live run detail, PR CI state, review mode, pausing, release button, and remote access |
+| [Factory research log](factory-research.md) | Weekly software factory research baseline, refresh cadence, and recommendations mapped to Ghostrail defaults |
 | [Telemetry and privacy](privacy.md) | Anonymous usage metrics, opt-out controls, and allowlisted events |

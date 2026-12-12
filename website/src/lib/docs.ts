@@ -75,6 +75,14 @@ const ALL_DOC_DEFINITIONS: DocDefinition[] = [
     mdEndpoint: "/board.md",
   },
   {
+    slug: "factory-research",
+    navTitle: "Factory Research",
+    description:
+      "Weekly software factory research log, refresh cadence, and recommendations mapped to Ghostrail defaults.",
+    relativePath: "docs/factory-research.md",
+    mdEndpoint: "/factory-research.md",
+  },
+  {
     slug: "privacy",
     navTitle: "Telemetry & Privacy",
     description:
@@ -116,6 +124,8 @@ function rewriteDocHref(href: string): string {
     "docs/backends.md": "/docs/backends",
     "board.md": "/docs/board",
     "docs/board.md": "/docs/board",
+    "factory-research.md": "/docs/factory-research",
+    "docs/factory-research.md": "/docs/factory-research",
     "privacy.md": "/docs/privacy",
     "docs/privacy.md": "/docs/privacy",
     "SPEC.md": "https://github.com/timothyjordan/ghostrail/blob/main/SPEC.md",
@@ -128,7 +138,12 @@ function rewriteDocHref(href: string): string {
   if (filePart && map[filePart]) {
     return hashPart ? `${map[filePart]}#${hashPart}` : map[filePart];
   }
-  if (filePart && (filePart.startsWith("../specs/") || filePart.startsWith("../src/"))) {
+  if (
+    filePart &&
+    (filePart.startsWith("../specs/") ||
+      filePart.startsWith("../src/") ||
+      filePart.startsWith("../prompts/"))
+  ) {
     const repoRel = filePart.replace(/^\.\.\//, "");
     const ghUrl = `https://github.com/timothyjordan/ghostrail/blob/main/${repoRel}`;
     return hashPart ? `${ghUrl}#${hashPart}` : ghUrl;

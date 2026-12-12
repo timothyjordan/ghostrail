@@ -24,6 +24,7 @@
 - **Setup:** `docs/setup.md`
 - **Index:** `docs/index.md`
 - **Ticks:** `docs/ticks.md`
+- **Factory research:** `docs/factory-research.md`
 
 ## Repo boundaries
 
