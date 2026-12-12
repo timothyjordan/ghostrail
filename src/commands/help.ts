@@ -154,7 +154,7 @@ export const COMMANDS: readonly CommandHelp[] = [
       "  -p, --port <n>        Port to bind (default: 5050, falling back upward)",
       "      --bind <addr>     Address to bind (default: 127.0.0.1; use 0.0.0.0 for LAN)",
       "      --token <token>   Require this token on every request",
-      "      --no-token        Serve unauthenticated off loopback (trusted networks only)",
+      "      --no-token        Serve read-only off loopback without a token (write routes refused)",
     ],
   },
   {
@@ -167,6 +167,7 @@ export const COMMANDS: readonly CommandHelp[] = [
       "  -p, --port <n>        Port to bind (default: 5051, falling back upward)",
       "      --bind <addr>     Address to bind (default: 127.0.0.1)",
       "      --token <token>   Require this token on every request",
+      "      --no-token        Serve read-only off loopback without a token (write routes refused)",
     ],
   },
   {
@@ -183,8 +184,8 @@ export const COMMANDS: readonly CommandHelp[] = [
       "      --no-dashboard    Do not start the cross-ghostrail dashboard",
       "      --dashboard-bind <addr>   Address the dashboard binds (default: 127.0.0.1)",
       "      --dashboard-port <n>      Port the dashboard binds (default: 5051)",
-      "      --dashboard-token <tok>   Required to bind the dashboard off loopback",
-      "      --dashboard-no-token      Serve it off loopback unauthenticated (a token wins)",
+      "      --dashboard-token <tok>   Token for the dashboard (default: auto-generated in config dir)",
+      "      --dashboard-no-token      Serve unauthenticated (read-only off loopback; write routes refused)",
     ],
   },
   {

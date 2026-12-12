@@ -233,6 +233,78 @@ describe("board security controls", () => {
       const artifactRes = await fetch(`${base}/api/artifacts/%ZZ`);
       expect(artifactRes.status).toBe(400);
     });
+
+    it("refuses board write routes with 403 off loopback under --no-token while keeping GET routes working", async () => {
+      const control = fileControl(dir);
+      const ciFixQueue = new MemoryCiFixQueueStore();
+      const server = createBoardServer(store, {
+        bind: "0.0.0.0",
+        allowNoToken: true,
+        control,
+        ciFixQueue,
+      });
+      servers.push(server);
+      const base = await listen(server);
+
+      expect((await fetch(`${base}/`)).status).toBe(200);
+      expect((await fetch(`${base}/api/runs`)).status).toBe(200);
+      expect((await fetch(`${base}/api/control`)).status).toBe(200);
+
+      const controlPost = await fetch(`${base}/api/control`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ enabled: false }),
+      });
+      expect(controlPost.status).toBe(403);
+      expect(await controlPost.json()).toEqual({
+        error: "write routes require a token when serving off loopback without authentication",
+      });
+      expect(await control.read()).toEqual({ enabled: true });
+
+      const queuePost = await fetch(`${base}/api/runs/r1/queue-ci-fix`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+      });
+      expect(queuePost.status).toBe(403);
+      expect(await queuePost.json()).toEqual({
+        error: "write routes require a token when serving off loopback without authentication",
+      });
+      expect(await ciFixQueue.has(9)).toBe(false);
+    });
+
+    it("allows board write routes off loopback when a valid token is presented", async () => {
+      const control = fileControl(dir);
+      const ciFixQueue = new MemoryCiFixQueueStore();
+      const server = createBoardServer(store, {
+        bind: "0.0.0.0",
+        token: "secret",
+        control,
+        ciFixQueue,
+      });
+      servers.push(server);
+      const base = await listen(server);
+
+      const controlPost = await fetch(`${base}/api/control`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-ghostrail-token": "secret",
+        },
+        body: JSON.stringify({ enabled: false }),
+      });
+      expect(controlPost.status).toBe(200);
+      expect(await control.read()).toEqual({ enabled: false });
+
+      const queuePost = await fetch(`${base}/api/runs/r1/queue-ci-fix`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-ghostrail-token": "secret",
+        },
+      });
+      expect(queuePost.status).toBe(200);
+      expect(await ciFixQueue.has(9)).toBe(true);
+    });
   });
 
   describe("isLoopbackHost", () => {

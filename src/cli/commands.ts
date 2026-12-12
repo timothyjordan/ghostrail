@@ -59,6 +59,7 @@ import {
   resolveWorkRepo,
   stateDirFor,
 } from "../factory/state.js";
+import { ensureDashboardToken } from "../global/dashboard-token.js";
 import {
   type Ghostrail,
   entryKey,
@@ -1212,10 +1213,15 @@ export async function cmdBoard(
 
   // A token wins over --no-token: given a contradictory command line, serving
   // authenticated is the safer reading and almost certainly what was meant.
-  const unauthenticated = flags.noToken && flags.token === undefined;
+  const token = normalizeToken(flags.token);
+  const unauthenticated = flags.noToken && token === undefined;
   if (unauthenticated && !isLoopback(flags.bind)) {
     streams.err(
-      `serving the board unauthenticated on ${flags.bind}: anyone who can reach this host can read your run history, issue titles, branch names, and gate output\n`,
+      `serving the board unauthenticated (read-only) on ${flags.bind}: anyone who can reach this host can read your run history, issue titles, branch names, and gate output; write routes are refused without a token\n`,
+    );
+  } else if (!isLoopback(flags.bind) && token !== undefined) {
+    streams.err(
+      `warning: serving the board over plain HTTP on ${flags.bind}; prefer SSH port-forwarding or a TLS reverse proxy on untrusted networks\n`,
     );
   }
 
@@ -1408,10 +1414,15 @@ export async function cmdDashboard(
     streams.err("ignoring --port: must be a whole number from 1 to 65535\n");
   }
 
-  const unauthenticated = flags.noToken && flags.token === undefined;
+  const token = normalizeToken(flags.token);
+  const unauthenticated = flags.noToken && token === undefined;
   if (unauthenticated && !isLoopback(flags.bind)) {
     streams.err(
-      `serving the dashboard unauthenticated on ${flags.bind}: anyone who can reach this host can read your run history and change which ghostrails run\n`,
+      `serving the dashboard unauthenticated (read-only) on ${flags.bind}: anyone who can reach this host can read your run history and fleet status; write routes are refused without a token\n`,
+    );
+  } else if (!isLoopback(flags.bind) && token !== undefined) {
+    streams.err(
+      `warning: serving the dashboard over plain HTTP on ${flags.bind}; prefer SSH port-forwarding or a TLS reverse proxy on untrusted networks\n`,
     );
   }
 
@@ -1812,10 +1823,19 @@ export async function cmdStart(
   // The dashboard is how you see what any of this is doing, so it comes up with
   // the ghostrails rather than being a command to remember.
   if (!flags.noDashboard) {
-    const token = normalizeToken(flags.dashboardToken) ?? env.GHOSTRAIL_BOARD_TOKEN;
-    // Refuse here rather than writing a unit that will crash-loop on startup.
-    // The server refuses the same combination; catching it now means the
-    // operator reads one clear sentence instead of hunting through journalctl.
+    const explicitToken =
+      normalizeToken(flags.dashboardToken) ?? normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
+    // A token wins over --dashboard-no-token, matching `dashboard` itself:
+    // given a contradictory command line, serve the authenticated reading.
+    // When neither an explicit token nor --dashboard-no-token is supplied,
+    // persist an auto-generated token in the global config dir so the
+    // long-lived dashboard service is authenticated by default.
+    const globalDir = resolveGlobalDir(
+      { GHOSTRAIL_HOME: env.GHOSTRAIL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
+      homedir(),
+    );
+    const token =
+      explicitToken ?? (flags.dashboardNoToken ? undefined : await ensureDashboardToken(globalDir));
     // Quoting in a unit file only goes so far. Rather than half-escaping, refuse
     // a token that cannot be written cleanly and say which characters are out.
     if (token !== undefined && /["'\\\n\r]/.test(token)) {
@@ -1824,28 +1844,24 @@ export async function cmdStart(
       );
       return 1;
     }
-    // A token wins over --dashboard-no-token, matching `dashboard` itself:
-    // given a contradictory command line, serve the authenticated reading.
     // Non-loopback is part of the condition, so a loopback unit never carries
     // `--no-token`. On loopback the flag changes nothing today, but it would sit
     // in the unit waiting for someone to hand-edit the bind, and then quietly
     // mean "serve this to the network unauthenticated".
     const unauthenticated =
-      flags.dashboardNoToken &&
-      normalizeToken(token) === undefined &&
-      !isLoopback(flags.dashboardBind);
-    if (!isLoopback(flags.dashboardBind) && normalizeToken(token) === undefined) {
-      if (!unauthenticated) {
+      flags.dashboardNoToken && token === undefined && !isLoopback(flags.dashboardBind);
+    if (!isLoopback(flags.dashboardBind)) {
+      if (unauthenticated) {
+        // Loud, because it is not a footgun anyone should hit silently: the unit
+        // outlives the command, and nothing later in its life says it is open.
         streams.err(
-          `  skipped  dashboard: --dashboard-bind ${flags.dashboardBind} needs --dashboard-token or --dashboard-no-token, since this surface can change which ghostrails run\n`,
+          `  warning  dashboard: serving ${flags.dashboardBind} unauthenticated (read-only); anyone who can reach this host can read your run history and fleet status; write routes are refused without a token\n`,
         );
-        return 1;
+      } else if (token !== undefined) {
+        streams.err(
+          `  warning  dashboard: serving over plain HTTP on ${flags.dashboardBind}; prefer SSH port-forwarding or a TLS reverse proxy on untrusted networks\n`,
+        );
       }
-      // Loud, because it is not a footgun anyone should hit silently: the unit
-      // outlives the command, and nothing later in its life says it is open.
-      streams.err(
-        `  warning  dashboard: serving ${flags.dashboardBind} unauthenticated; anyone who can reach this host can change which ghostrails run\n`,
-      );
     }
     const outcome = await manager.installRaw(
       DASHBOARD_UNIT,
@@ -1853,7 +1869,7 @@ export async function cmdStart(
         ghostrailExecPath(),
         flags.dashboardPort,
         flags.dashboardBind,
-        normalizeToken(token),
+        token,
         unauthenticated,
       ),
     );
@@ -1863,9 +1879,11 @@ export async function cmdStart(
     } else {
       const error = await manager.enable(DASHBOARD_UNIT);
       if (error === undefined) {
-        streams.out(
-          `  started  dashboard  http://${flags.dashboardBind}:${flags.dashboardPort}/\n`,
-        );
+        const url =
+          token === undefined
+            ? `http://${flags.dashboardBind}:${flags.dashboardPort}/`
+            : `http://${flags.dashboardBind}:${flags.dashboardPort}/?token=${encodeURIComponent(token)}`;
+        streams.out(`  started  dashboard  ${url}\n`);
       } else {
         streams.err(`  failed   dashboard: ${error}\n`);
         failed = true;

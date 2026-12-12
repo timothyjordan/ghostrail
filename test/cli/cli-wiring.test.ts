@@ -169,5 +169,38 @@ describe("CLI command config guards and wiring (TJ-2218)", () => {
     expect(code).toBe(1);
     expect(env.GH_TOKEN).toBe("ghp_repo_override");
     expect(env.GHOSTRAIL_BOARD_TOKEN).toBe("board_from_global");
+    expect(c.stderr()).toContain("warning: serving the board over plain HTTP on 192.0.2.1");
+  });
+
+  it("cmdBoard warns that off-loopback --no-token is read-only and refuses write routes", async () => {
+    const env: Record<string, string | undefined> = { GHOSTRAIL_HOME: globalDir };
+    const c = capture();
+
+    const code = await cmdBoard(["--bind", "192.0.2.1", "--no-token"], c.streams, env, repo);
+
+    expect(code).toBe(1);
+    expect(c.stderr()).toContain("serving the board unauthenticated (read-only) on 192.0.2.1");
+    expect(c.stderr()).toContain("write routes are refused without a token");
+  });
+
+  it("cmdDashboard warns that off-loopback --no-token is read-only and refuses write routes", async () => {
+    const env: Record<string, string | undefined> = { GHOSTRAIL_HOME: globalDir };
+    const c = capture();
+
+    const code = await cmdDashboard(["--bind", "192.0.2.1", "--no-token"], c.streams, env);
+
+    expect(code).toBe(1);
+    expect(c.stderr()).toContain("serving the dashboard unauthenticated (read-only) on 192.0.2.1");
+    expect(c.stderr()).toContain("write routes are refused without a token");
+  });
+
+  it("cmdDashboard emits a plain-HTTP warning when bound off loopback with a token", async () => {
+    const env: Record<string, string | undefined> = { GHOSTRAIL_HOME: globalDir };
+    const c = capture();
+
+    const code = await cmdDashboard(["--bind", "192.0.2.1", "--token", "secret"], c.streams, env);
+
+    expect(code).toBe(1);
+    expect(c.stderr()).toContain("warning: serving the dashboard over plain HTTP on 192.0.2.1");
   });
 });

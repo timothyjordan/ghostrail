@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createDashboardServer } from "../../src/dashboard/server.js";
 import type { DashboardDeps, DashboardOptions } from "../../src/dashboard/server.js";
 import type { Ghostrail } from "../../src/global/registry.js";
+import { MemoryCiFixQueueStore } from "../../src/respond/index.js";
 
 function rawRequest(
   port: number,
@@ -198,5 +199,166 @@ describe("dashboard HTTP hardening (TJ-2215)", () => {
     // Both toggles must be preserved in the final registry.
     expect(entries.find((e) => e.path === "/repos/alpha")?.watch).toBe(true);
     expect(entries.find((e) => e.path === "/repos/beta")?.watch).toBe(true);
+  });
+
+  function makeWritableDeps() {
+    let entries: Ghostrail[] = [
+      { name: "alpha", path: "/repos/alpha", watch: false, added: "2026-01-01" },
+    ];
+    const ciFixQueue = new MemoryCiFixQueueStore();
+    const mergeCalls: number[] = [];
+    const releaseCalls: string[] = [];
+
+    const deps: DashboardDeps = {
+      async readRegistry() {
+        return entries.map((e) => ({ ...e }));
+      },
+      async writeRegistry(next) {
+        entries = next.map((e) => ({ ...e }));
+      },
+      async health() {
+        return "ok";
+      },
+      async releaseEnabled() {
+        return true;
+      },
+      async states() {
+        return new Map();
+      },
+      async stateDir() {
+        return "/tmp/nonexistent";
+      },
+      store() {
+        return {
+          async emit() {},
+          async append() {},
+          async listRuns() {
+            return [];
+          },
+          async getRun(id: string) {
+            return id === "r1"
+              ? {
+                  schemaVersion: 1,
+                  runId: "r1",
+                  itemId: "TJ-1",
+                  title: "Fix",
+                  prNumber: 42,
+                  state: "done" as const,
+                  gate: [],
+                  artifacts: [],
+                  events: 1,
+                }
+              : undefined;
+          },
+          async getEvents() {
+            return [];
+          },
+          async putArtifact() {
+            return "";
+          },
+          async getArtifact() {
+            return undefined;
+          },
+          async prune() {},
+        };
+      },
+      async ciFixQueue() {
+        return ciFixQueue;
+      },
+      async mergeTrigger(_entry, prNumber) {
+        mergeCalls.push(prNumber);
+      },
+      async releaseTrigger(entry) {
+        releaseCalls.push(entry.path);
+        return { runId: "rel-1" };
+      },
+    };
+
+    return { deps, getEntries: () => entries, ciFixQueue, mergeCalls, releaseCalls };
+  }
+
+  it("refuses all 4 dashboard POST write routes with 403 off loopback under --no-token while keeping GET routes working", async () => {
+    const { deps, getEntries, ciFixQueue, mergeCalls, releaseCalls } = makeWritableDeps();
+    const { base } = await start(deps, { bind: "0.0.0.0", allowNoToken: true });
+
+    expect((await fetch(`${base}/`)).status).toBe(200);
+    expect((await fetch(`${base}/review`)).status).toBe(200);
+    expect((await fetch(`${base}/api/ghostrails`)).status).toBe(200);
+
+    const expectedError = {
+      error: "write routes require a token when serving off loopback without authentication",
+    };
+
+    const watchRes = await fetch(`${base}/api/watch`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: "/repos/alpha", watch: true }),
+    });
+    expect(watchRes.status).toBe(403);
+    expect(await watchRes.json()).toEqual(expectedError);
+
+    const queueRes = await fetch(`${base}/api/queue-ci-fix?path=%2Frepos%2Falpha&run=r1`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+    });
+    expect(queueRes.status).toBe(403);
+    expect(await queueRes.json()).toEqual(expectedError);
+
+    const mergeRes = await fetch(`${base}/api/merge?path=%2Frepos%2Falpha&run=r1`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+    });
+    expect(mergeRes.status).toBe(403);
+    expect(await mergeRes.json()).toEqual(expectedError);
+
+    const releaseRes = await fetch(`${base}/api/release?path=%2Frepos%2Falpha`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+    });
+    expect(releaseRes.status).toBe(403);
+    expect(await releaseRes.json()).toEqual(expectedError);
+
+    expect(getEntries()[0]?.watch).toBe(false);
+    expect(await ciFixQueue.has(42)).toBe(false);
+    expect(mergeCalls).toEqual([]);
+    expect(releaseCalls).toEqual([]);
+  });
+
+  it("allows all 4 dashboard POST write routes off loopback when a valid token is presented", async () => {
+    const { deps, getEntries, ciFixQueue, mergeCalls, releaseCalls } = makeWritableDeps();
+    const { base } = await start(deps, { bind: "0.0.0.0", token: "secret" });
+    const headers = {
+      "content-type": "application/json",
+      "x-ghostrail-token": "secret",
+    };
+
+    const watchRes = await fetch(`${base}/api/watch`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ path: "/repos/alpha", watch: true }),
+    });
+    expect(watchRes.status).toBe(200);
+    expect(getEntries()[0]?.watch).toBe(true);
+
+    const queueRes = await fetch(`${base}/api/queue-ci-fix?path=%2Frepos%2Falpha&run=r1`, {
+      method: "POST",
+      headers,
+    });
+    expect(queueRes.status).toBe(200);
+    expect(await ciFixQueue.has(42)).toBe(true);
+
+    const mergeRes = await fetch(`${base}/api/merge?path=%2Frepos%2Falpha&run=r1`, {
+      method: "POST",
+      headers,
+    });
+    expect(mergeRes.status).toBe(200);
+    expect(mergeCalls).toEqual([42]);
+
+    const releaseRes = await fetch(`${base}/api/release?path=%2Frepos%2Falpha`, {
+      method: "POST",
+      headers,
+    });
+    expect(releaseRes.status).toBe(200);
+    expect(releaseCalls).toEqual(["/repos/alpha"]);
   });
 });
