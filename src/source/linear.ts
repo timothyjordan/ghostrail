@@ -605,9 +605,6 @@ export class LinearSource implements TriageSource {
     if (this.opts.eligible.assignee === "unassigned" && before.assigneeId !== null) {
       return false;
     }
-    if (this.opts.eligible.assignee !== "me" && before.assigneeId === viewerId) {
-      return false;
-    }
 
     await this.request(ISSUE_UPDATE, {
       id,

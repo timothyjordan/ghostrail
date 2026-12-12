@@ -27,6 +27,8 @@ function makeLinearFetch(states: Array<{ id: string; name: string }>): {
   calls: GraphqlCall[];
 } {
   const calls: GraphqlCall[] = [];
+  let currentStateId: string | null = null;
+  let currentAssigneeId: string | null = null;
   const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body ?? "{}")) as GraphqlCall;
     calls.push(body);
@@ -42,7 +44,25 @@ function makeLinearFetch(states: Array<{ id: string; name: string }>): {
         viewer: { id: "bot-1" },
         workflowStates: { nodes: states },
       };
+    } else if (body.query.includes("IssueClaimState")) {
+      const state = states.find((s) => s.id === currentStateId) ?? null;
+      data = {
+        issue: {
+          id: "uuid-1",
+          state: state === null ? null : { id: state.id, name: state.name },
+          assignee: currentAssigneeId === null ? null : { id: currentAssigneeId },
+        },
+      };
     } else if (body.query.includes("IssueUpdate")) {
+      const input = body.variables.input as
+        | { stateId?: string; assigneeId?: string | null }
+        | undefined;
+      if (typeof input?.stateId === "string") {
+        currentStateId = input.stateId;
+      }
+      if (input !== undefined && "assigneeId" in input) {
+        currentAssigneeId = input.assigneeId ?? null;
+      }
       data = { issueUpdate: { success: true } };
     } else {
       throw new Error(`unexpected GraphQL query: ${body.query}`);
@@ -134,7 +154,7 @@ describe("buildSource", () => {
     const [item] = await source.listEligible();
     expect(item).toBeDefined();
     if (item === undefined) return;
-    await source.claim(item);
+    expect(await source.claim(item)).toBe(true);
     await source.reset(item);
 
     const updates = calls.filter((c) => c.query.includes("IssueUpdate"));
@@ -222,7 +242,7 @@ describe("buildTriageDeps", () => {
     const [item] = await deps.source.listEligible();
     expect(item).toBeDefined();
     if (item === undefined) return;
-    await deps.source.claim(item);
+    expect(await deps.source.claim(item)).toBe(true);
     await deps.source.reset(item);
 
     const updates = calls.filter((c) => c.query.includes("IssueUpdate"));

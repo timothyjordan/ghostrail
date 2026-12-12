@@ -325,7 +325,40 @@ describe("LinearSource.claim", () => {
     expect(fake.callFor("IssueUpdate")).toBeUndefined();
   });
 
-  it("returns false without updating in non-me mode when already assigned to the viewer", async () => {
+  it("returns false without updating in unassigned mode when already assigned to the viewer", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      claimState: { state: { id: "s-todo", name: "Todo" }, assignee: { id: "bot-1" } },
+    });
+    const source = new LinearSource(fake.requester, {
+      team: "TJ",
+      eligible: { labels: [], assignee: "unassigned" },
+    });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    const ok = await source.claim(item);
+
+    expect(ok).toBe(false);
+    expect(fake.callFor("IssueUpdate")).toBeUndefined();
+  });
+
+  it("claims a Todo issue assigned to the viewer when eligible.assignee names the bot email, then rejects double-claim", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      claimState: { state: { id: "s-todo", name: "Todo" }, assignee: { id: "bot-1" } },
+    });
+    const source = new LinearSource(fake.requester, {
+      team: "TJ",
+      eligible: { labels: [], assignee: "bot@acme.com" },
+    });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    expect(await source.claim(item)).toBe(true);
+    expect(fake.callFor("IssueUpdate")).toBeDefined();
+    expect(await source.claim(item)).toBe(false);
+  });
+
+  it("claims a Todo issue assigned to the viewer when eligible.assignee is omitted", async () => {
     const fake = makeFakeRequester({
       eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
       claimState: { state: { id: "s-todo", name: "Todo" }, assignee: { id: "bot-1" } },
@@ -333,10 +366,8 @@ describe("LinearSource.claim", () => {
     const source = new LinearSource(fake.requester, { team: "TJ", eligible: baseEligible });
 
     const item = (await source.listEligible())[0] as WorkItem;
-    const ok = await source.claim(item);
-
-    expect(ok).toBe(false);
-    expect(fake.callFor("IssueUpdate")).toBeUndefined();
+    expect(await source.claim(item)).toBe(true);
+    expect(fake.callFor("IssueUpdate")).toBeDefined();
   });
 
   it("returns false without updating when IssueClaimState returns null", async () => {
