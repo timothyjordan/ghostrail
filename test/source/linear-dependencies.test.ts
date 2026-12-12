@@ -19,6 +19,7 @@ interface RecordedCall {
 const OP_NAMES = [
   "Bootstrap",
   "EligibleIssues",
+  "IssueClaimState",
   "IssueHistory",
   "IssueUpdate",
   "CommentCreate",
@@ -31,13 +32,45 @@ function opNameOf(query: string): string {
   return "Unknown";
 }
 
-function makeFakeRequester(eligibleNodes: unknown[]): {
+interface DependencyFakeOptions {
+  claimState?: {
+    state: { id: string; name: string } | null;
+    assignee: { id: string } | null;
+  } | null;
+}
+
+function makeFakeRequester(
+  eligibleNodes: unknown[],
+  opts: DependencyFakeOptions = {},
+): {
   requester: LinearRequester;
   calls: RecordedCall[];
   ops: () => string[];
   callsFor: (op: string) => RecordedCall[];
 } {
   const calls: RecordedCall[] = [];
+  const states = [
+    { id: "s-inprog", name: "In Progress" },
+    { id: "s-todo", name: "Todo" },
+  ];
+  const claimStateById = new Map<
+    string,
+    { state: { id: string; name: string } | null; assignee: { id: string } | null } | null
+  >();
+  const getClaimState = (id: string) => {
+    if (!claimStateById.has(id)) {
+      claimStateById.set(
+        id,
+        opts.claimState === undefined
+          ? { state: { id: "s-todo", name: "Todo" }, assignee: null }
+          : opts.claimState === null
+            ? null
+            : { state: opts.claimState.state, assignee: opts.claimState.assignee },
+      );
+    }
+    return claimStateById.get(id) ?? null;
+  };
+
   const requester: LinearRequester = async (query, variables) => {
     calls.push({ query, variables });
     switch (opNameOf(query)) {
@@ -47,12 +80,38 @@ function makeFakeRequester(eligibleNodes: unknown[]): {
         return {
           viewer: { id: "bot-1" },
           teams: { nodes: [{ id: "team-1" }] },
-          workflowStates: { nodes: [{ id: "s-inprog", name: "In Progress" }] },
+          workflowStates: { nodes: states },
         };
+      case "IssueClaimState": {
+        const id = String(variables.id);
+        const current = getClaimState(id);
+        if (current === null) return { issue: null };
+        return {
+          issue: {
+            id,
+            state: current.state,
+            assignee: current.assignee,
+          },
+        };
+      }
       case "IssueHistory":
         return { issue: { history: { nodes: [] } } };
-      case "IssueUpdate":
+      case "IssueUpdate": {
+        const id = String(variables.id);
+        const current = getClaimState(id);
+        if (current !== null) {
+          const input = (variables.input ?? {}) as { stateId?: unknown; assigneeId?: unknown };
+          if (typeof input.stateId === "string") {
+            const matched = states.find((s) => s.id === input.stateId);
+            current.state = matched ?? { id: input.stateId, name: "" };
+          }
+          if ("assigneeId" in input) {
+            current.assignee =
+              typeof input.assigneeId === "string" ? { id: input.assigneeId } : null;
+          }
+        }
         return { issueUpdate: { success: true } };
+      }
       case "CommentCreate":
         return { commentCreate: { success: true } };
       default:
@@ -195,6 +254,36 @@ describe("LinearSource.listEligible: epics and dependencies", () => {
     // Last IssueUpdate is the reassignment (no prior assignee found -> unassign).
     const lastUpdate = updates[updates.length - 1]?.variables.input as Record<string, unknown>;
     expect(lastUpdate.assigneeId).toBeNull();
+  });
+
+  it("skips commenting and reassigning an out-of-scope blocked child when claim() returns false", async () => {
+    const fake = makeFakeRequester(
+      [
+        epicNode([
+          childNode({
+            identifier: "TJ-101",
+            blockers: [
+              blocker({ identifier: "OTHER-5", stateType: "started", labels: ["unrelated"] }),
+            ],
+          }),
+        ]),
+      ],
+      {
+        claimState: {
+          state: { id: "s-inprog", name: "In Progress" },
+          assignee: { id: "other-worker" },
+        },
+      },
+    );
+    const source = new LinearSource(fake.requester, { team: "TJ", eligible });
+
+    const items = await source.listEligible();
+
+    expect(items).toEqual([]);
+    expect(fake.callsFor("IssueClaimState")).toHaveLength(1);
+    expect(fake.callsFor("IssueUpdate")).toHaveLength(0);
+    expect(fake.callsFor("CommentCreate")).toHaveLength(0);
+    expect(fake.callsFor("IssueHistory")).toHaveLength(0);
   });
 
   it("treats an in-scope sibling blocker (via the epic's own label) as in scope, not an error", async () => {
