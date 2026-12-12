@@ -680,7 +680,11 @@ export class GitHubIssuesSource implements Source, TriageSource {
     ) {
       return false;
     }
-    if (this.opts.eligible.assignee !== "me" && ownership.assignees.includes(viewer)) {
+    const viewerLower = viewer.toLowerCase();
+    if (
+      this.opts.eligible.assignee !== "me" &&
+      ownership.assignees.some((login) => login.toLowerCase() === viewerLower)
+    ) {
       return false;
     }
     if (
@@ -690,7 +694,7 @@ export class GitHubIssuesSource implements Source, TriageSource {
       return false;
     }
 
-    const priorHumans = ownership.assignees.filter((login) => login !== viewer);
+    const priorHumans = ownership.assignees.filter((login) => login.toLowerCase() !== viewerLower);
     if (priorHumans.length > 0) {
       this.priorAssigneesByIssue.set(issueNumber, priorHumans);
     }
@@ -731,27 +735,95 @@ export class GitHubIssuesSource implements Source, TriageSource {
   async reassignToHuman(item: WorkItem): Promise<void> {
     const issueNumber = parseIssueNumber(item.id);
     const viewer = await this.ensureViewer();
+    const viewerLower = viewer.toLowerCase();
 
     let target = this.opts.humanAssignee;
     if (target === undefined) {
       const prior = this.priorAssigneesByIssue.get(issueNumber);
-      target = prior?.find((login) => login !== viewer);
+      target = prior?.find((login) => login.toLowerCase() !== viewerLower);
     }
+
+    let ownership: GitHubIssueOwnership | undefined;
     if (target === undefined) {
-      const ownership = await this.viewIssueOwnership(issueNumber);
-      if (ownership.author !== undefined && ownership.author !== viewer) {
+      ownership = await this.viewIssueOwnership(issueNumber);
+      if (ownership.author !== undefined && ownership.author.toLowerCase() !== viewerLower) {
         target = ownership.author;
       }
     }
 
-    const editArgs = ["issue", "edit", String(issueNumber), "--remove-assignee", viewer];
-    if (target !== undefined && target !== viewer) {
-      editArgs.push("--add-assignee", target);
+    if (target !== undefined && target.toLowerCase() !== viewerLower) {
+      const editArgs = [
+        "issue",
+        "edit",
+        String(issueNumber),
+        "--remove-assignee",
+        viewer,
+        "--add-assignee",
+        target,
+      ];
+      if (this.opts.inProgressLabel !== undefined) {
+        editArgs.push("--remove-label", this.opts.inProgressLabel);
+      }
+      await this.execRepo(editArgs);
+      this.priorAssigneesByIssue.delete(issueNumber);
+      return;
     }
+
+    const isViewerAssignedQueue =
+      this.opts.eligible.assignee === "me" ||
+      (this.opts.eligible.assignee !== undefined &&
+        this.opts.eligible.assignee.toLowerCase() === viewerLower);
+
+    if (isViewerAssignedQueue) {
+      const editArgs = ["issue", "edit", String(issueNumber), "--remove-assignee", viewer];
+      if (this.opts.inProgressLabel !== undefined) {
+        editArgs.push("--remove-label", this.opts.inProgressLabel);
+      }
+      await this.execRepo(editArgs);
+      this.priorAssigneesByIssue.delete(issueNumber);
+      return;
+    }
+
+    // Single-account or unowned handback: inspect the issue's current labels and
+    // assignees so the item leaves the eligible queue instead of looping on the next tick.
+    if (ownership === undefined) {
+      ownership = await this.viewIssueOwnership(issueNumber);
+    }
+
+    const queueLabelsLower = new Set(this.opts.eligible.labels.map((label) => label.toLowerCase()));
+    const presentQueueLabels = ownership.labels.filter((label) =>
+      queueLabelsLower.has(label.toLowerCase()),
+    );
+    const requireUnassigned =
+      this.opts.eligible.assignee === "unassigned" || this.opts.eligible.assignee === "none";
+
+    const editArgs = ["issue", "edit", String(issueNumber)];
+    if (presentQueueLabels.length > 0 || !requireUnassigned) {
+      editArgs.push("--remove-assignee", viewer);
+    } else if (!ownership.assignees.some((login) => login.toLowerCase() === viewerLower)) {
+      // Epic sub-issues (or unlabeled unassigned queues) do not carry eligible queue labels
+      // directly; keeping the maintainer assigned removes them from the unassigned queue
+      // without modifying the parent epic's labels.
+      editArgs.push("--add-assignee", viewer);
+    }
+
+    const removedLabelsLower = new Set<string>();
+    const addRemoveLabel = (label: string): void => {
+      const lower = label.toLowerCase();
+      if (removedLabelsLower.has(lower)) return;
+      removedLabelsLower.add(lower);
+      editArgs.push("--remove-label", label);
+    };
     if (this.opts.inProgressLabel !== undefined) {
-      editArgs.push("--remove-label", this.opts.inProgressLabel);
+      addRemoveLabel(this.opts.inProgressLabel);
     }
-    await this.execRepo(editArgs);
+    for (const label of presentQueueLabels) {
+      addRemoveLabel(label);
+    }
+
+    if (editArgs.length > 3) {
+      await this.execRepo(editArgs);
+    }
     this.priorAssigneesByIssue.delete(issueNumber);
   }
 

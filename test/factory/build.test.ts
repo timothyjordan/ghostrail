@@ -251,6 +251,62 @@ describe("buildSource", () => {
     const fallbackEdit = calls.find((c) => c[0] === "issue" && c[1] === "edit");
     expect(fallbackEdit).toContain("--add-assignee");
     expect(fallbackEdit).toContain("fallback-dev");
+
+    // Single-account setup: when viewer equals notifyAssignee, reassignToHuman strips queue labels.
+    calls.length = 0;
+    const singleAccountRunner = async (args: readonly string[]) => {
+      calls.push([...args]);
+      if (args[0] === "api" && args[1] === "user") {
+        return { exitCode: 0, stdout: "maintainer\n", stderr: "" };
+      }
+      if (args[0] === "issue" && args[1] === "view") {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            author: { login: "maintainer" },
+            assignees: [{ login: "maintainer" }],
+            labels: [{ name: "factory" }, { name: "in-progress" }],
+          }),
+          stderr: "",
+        };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+    const singleAccountSource = buildSource(
+      makeConfig({
+        source: {
+          kind: "github-issues",
+          team: "",
+          repo: "owner/repo",
+          inProgressLabel: "in-progress",
+          eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+        },
+        review: {
+          waitForCi: true,
+          reviewers: [],
+          maxFixAttempts: 2,
+          openAsDraftUntilGreen: false,
+          settleWindowMs: 0,
+          notifyAssignee: "maintainer",
+        },
+      }),
+      { ...ctx, ghRunner: singleAccountRunner },
+    );
+    await singleAccountSource.reassignToHuman({ id: "GH-9", title: "Blocked single-account" });
+    const singleAccountEdit = calls.find((c) => c[0] === "issue" && c[1] === "edit");
+    expect(singleAccountEdit).toEqual([
+      "issue",
+      "edit",
+      "9",
+      "--remove-assignee",
+      "maintainer",
+      "--remove-label",
+      "in-progress",
+      "--remove-label",
+      "factory",
+      "--repo",
+      "owner/repo",
+    ]);
   });
 
   it("throws for an unsupported source kind", () => {

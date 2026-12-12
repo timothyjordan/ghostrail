@@ -531,6 +531,7 @@ export function sourceConformance(adapter: SourceAdapterRegistration): void {
         await harness.source.reassignToHuman(item as WorkItem);
 
         expect(harness.assigneesOf("item-1")).toEqual([]);
+        await expect(harness.source.listEligible()).resolves.toEqual([]);
       });
     });
 

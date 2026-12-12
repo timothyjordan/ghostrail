@@ -1108,4 +1108,131 @@ describe("GitHubIssuesSource epic and dependency resolution", () => {
     const items = await source.listEligible();
     expect(items.map((i) => i.id)).toEqual(["GH-50"]);
   });
+
+  it("strips eligible labels on single-account out-of-scope escalation for top-level issues", async () => {
+    const { runner, calls } = makeFakeGh({
+      viewer: "maintainer",
+      issues: [
+        {
+          id: 2000,
+          number: 20,
+          title: "Blocked top-level issue",
+          state: "open",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          repository_url: "https://api.github.com/repos/owner/repo",
+          author_association: "OWNER",
+          sub_issues_summary: { total: 0 },
+          issue_dependencies_summary: { blocked_by: 1 },
+        },
+      ],
+      blockersByNumber: {
+        20: [
+          {
+            id: 3000,
+            number: 30,
+            title: "External blocker",
+            state: "open",
+            labels: [],
+            repository_url: "https://api.github.com/repos/owner/repo",
+            author_association: "OWNER",
+          },
+        ],
+      },
+      ownershipByNumber: {
+        20: { author: { login: "maintainer" }, assignees: [], labels: [{ name: "factory" }] },
+      },
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+      inProgressLabel: "in-progress",
+      humanAssignee: "maintainer",
+    });
+
+    expect(await source.listEligible()).toEqual([]);
+
+    const editCalls = calls.filter((c) => c[0] === "issue" && c[1] === "edit");
+    expect(editCalls).toHaveLength(2);
+    expect(editCalls[1]).toEqual([
+      "issue",
+      "edit",
+      "20",
+      "--remove-assignee",
+      "maintainer",
+      "--remove-label",
+      "in-progress",
+      "--remove-label",
+      "factory",
+      "--repo",
+      "owner/repo",
+    ]);
+  });
+
+  it("keeps viewer assigned on single-account out-of-scope escalation for epic sub-issues under assignee 'unassigned'", async () => {
+    const { runner, calls } = makeFakeGh({
+      viewer: "maintainer",
+      issues: [
+        {
+          id: 1000,
+          number: 10,
+          title: "Epic",
+          state: "open",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          repository_url: "https://api.github.com/repos/owner/repo",
+          author_association: "OWNER",
+          sub_issues_summary: { total: 1 },
+        },
+      ],
+      subIssuesByParent: {
+        10: [
+          {
+            id: 1001,
+            number: 11,
+            title: "Blocked sub-issue",
+            state: "open",
+            assignees: [],
+            labels: [],
+            repository_url: "https://api.github.com/repos/owner/repo",
+            author_association: "OWNER",
+            issue_dependencies_summary: { blocked_by: 1 },
+          },
+        ],
+      },
+      blockersByNumber: {
+        11: [
+          {
+            id: 3000,
+            number: 30,
+            title: "External blocker",
+            state: "open",
+            labels: [],
+            repository_url: "https://api.github.com/repos/owner/repo",
+            author_association: "OWNER",
+          },
+        ],
+      },
+      ownershipByNumber: {
+        11: { author: { login: "maintainer" }, assignees: [], labels: [] },
+      },
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+      inProgressLabel: "in-progress",
+      humanAssignee: "maintainer",
+    });
+
+    expect(await source.listEligible()).toEqual([]);
+
+    const editCalls = calls.filter((c) => c[0] === "issue" && c[1] === "edit");
+    expect(editCalls).toHaveLength(2);
+    // Second edit is reassignToHuman: keeps maintainer assigned and removes in-progress label.
+    expect(editCalls[1]).not.toContain("--remove-assignee");
+    expect(editCalls[1]).toContain("--remove-label");
+    expect(editCalls[1]).toContain("in-progress");
+  });
 });

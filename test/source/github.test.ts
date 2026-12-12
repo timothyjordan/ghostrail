@@ -905,6 +905,139 @@ describe("GitHubIssuesSource.reassignToHuman", () => {
 
     expect(fake.calls.at(-1)).toEqual(["issue", "edit", "42", "--remove-assignee", "factory-bot"]);
   });
+
+  it("strips eligible queue labels and inProgressLabel in single-account mode when humanAssignee matches viewer", async () => {
+    const fake = makeFakeGh({
+      viewer: "maintainer",
+      ownershipByNumber: {
+        42: {
+          author: { login: "maintainer" },
+          assignees: [{ login: "maintainer" }],
+          labels: [{ name: "Factory" }, { name: "in-progress" }, { name: "bug" }],
+        },
+      },
+    });
+    const source = new GitHubIssuesSource(fake.runner, {
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+      humanAssignee: "Maintainer",
+      inProgressLabel: "in-progress",
+    });
+
+    await source.reassignToHuman(item);
+
+    expect(fake.calls.at(-1)).toEqual([
+      "issue",
+      "edit",
+      "42",
+      "--remove-assignee",
+      "maintainer",
+      "--remove-label",
+      "in-progress",
+      "--remove-label",
+      "Factory",
+    ]);
+  });
+
+  it("strips eligible queue labels when single-account viewer authored the issue", async () => {
+    const fake = makeFakeGh({
+      viewer: "maintainer",
+      ownershipByNumber: {
+        42: {
+          author: { login: "maintainer" },
+          assignees: [{ login: "maintainer" }],
+          labels: [{ name: "factory" }, { name: "enhancement" }],
+        },
+      },
+    });
+    const source = new GitHubIssuesSource(fake.runner, {
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+    });
+
+    await source.reassignToHuman(item);
+
+    expect(fake.calls.at(-1)).toEqual([
+      "issue",
+      "edit",
+      "42",
+      "--remove-assignee",
+      "maintainer",
+      "--remove-label",
+      "factory",
+    ]);
+  });
+
+  it("keeps eligible labels intact in assignee 'me' mode since removing viewer leaves the queue", async () => {
+    const fake = makeFakeGh({
+      viewer: "maintainer",
+      ownershipByNumber: {
+        42: {
+          author: { login: "maintainer" },
+          assignees: [{ login: "maintainer" }],
+          labels: [{ name: "factory" }, { name: "in-progress" }],
+        },
+      },
+    });
+    const source = new GitHubIssuesSource(fake.runner, {
+      eligible: { state: "open", labels: ["factory"], assignee: "me" },
+      humanAssignee: "maintainer",
+      inProgressLabel: "in-progress",
+    });
+
+    await source.reassignToHuman(item);
+
+    expect(fake.calls.at(-1)).toEqual([
+      "issue",
+      "edit",
+      "42",
+      "--remove-assignee",
+      "maintainer",
+      "--remove-label",
+      "in-progress",
+    ]);
+  });
+
+  it("keeps viewer assigned and removes inProgressLabel on an epic sub-issue without queue labels under assignee 'unassigned'", async () => {
+    const fake = makeFakeGh({
+      viewer: "maintainer",
+      ownershipByNumber: {
+        42: {
+          author: { login: "maintainer" },
+          assignees: [{ login: "maintainer" }],
+          labels: [{ name: "in-progress" }],
+        },
+      },
+    });
+    const source = new GitHubIssuesSource(fake.runner, {
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+      humanAssignee: "maintainer",
+      inProgressLabel: "in-progress",
+    });
+
+    await source.reassignToHuman(item);
+
+    expect(fake.calls.at(-1)).toEqual(["issue", "edit", "42", "--remove-label", "in-progress"]);
+  });
+
+  it("skips gh issue edit when a single-account epic sub-issue is already assigned and no inProgressLabel is set", async () => {
+    const fake = makeFakeGh({
+      viewer: "maintainer",
+      ownershipByNumber: {
+        42: {
+          author: { login: "maintainer" },
+          assignees: [{ login: "maintainer" }],
+          labels: [],
+        },
+      },
+    });
+    const source = new GitHubIssuesSource(fake.runner, {
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+      humanAssignee: "maintainer",
+    });
+
+    await source.reassignToHuman(item);
+
+    expect(fake.calls.filter((c) => c[0] === "issue" && c[1] === "edit")).toHaveLength(0);
+  });
 });
 
 describe("GitHubIssuesSource.reset", () => {
