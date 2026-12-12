@@ -47,24 +47,24 @@ A factory with a `[release]` section in `ghostrail.toml` gets a **release** butt
 
 A release never opens a pull request and never runs on a schedule. Because what a release does belongs to your prompt (bumping a version, updating a changelog, pushing a tag that triggers CI publish), a `released` row means the prompt finished its part, not that downstream CI publication has completed.
 
-## Reaching the board from another machine
+## Reaching the dashboard from another machine
 
-Because the board exposes run history, issue titles, branch names, and gate output over plain HTTP, prefer SSH port-forwarding on any network you do not control:
+Because the dashboard exposes run history, issue titles, branch names, and gate output over plain HTTP, prefer SSH port-forwarding on any network you do not control:
 
 ```bash
-ssh -L 5050:127.0.0.1:5050 your_server_host
+ssh -L 5051:127.0.0.1:5051 your_server_host
 ```
 
-Then open `http://127.0.0.1:5050/` locally. That keeps the bind on loopback, encrypts traffic over SSH, and needs no token.
+Then open `http://127.0.0.1:5051/` locally. That keeps the bind on loopback, encrypts traffic over SSH, and needs no token.
 
 If you need to bind a routable interface directly, Ghostrail refuses to start on a non-loopback address unless you pass a token or explicitly opt out:
 
 ```bash
-ghostrail board --bind 0.0.0.0 --token "$(openssl rand -hex 24)"
-ghostrail board --bind 0.0.0.0 --no-token     # read-only; POST write routes return 403
+ghostrail dashboard --bind 0.0.0.0 --token "$(openssl rand -hex 24)"
+ghostrail dashboard --bind 0.0.0.0 --no-token     # read-only; POST write routes return 403
 ```
 
-Open `http://your_server_host:5050/?token=your_board_token`, or send the token in the `x-ghostrail-token` HTTP header. Setting `GHOSTRAIL_BOARD_TOKEN` in the environment supplies the token without passing `--token` on the command line. When both a token and `--no-token` are provided, the token wins.
+Open `http://your_server_host:5051/?token=your_board_token`, or send the token in the `x-ghostrail-token` HTTP header. Setting `GHOSTRAIL_BOARD_TOKEN` in the environment supplies the token without passing `--token` on the command line. When both a token and `--no-token` are provided, the token wins.
 
 Passing `--no-token` on a non-loopback bind exposes the board or dashboard read-only: anyone who can reach the host can read run history and fleet status, while all mutating `POST` write routes return HTTP `403`. Binding off loopback with a token emits a plain-HTTP warning recommending SSH port-forwarding or a TLS reverse proxy on untrusted networks.
 

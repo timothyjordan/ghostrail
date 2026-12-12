@@ -15,7 +15,7 @@ against your CI, and opens a pull request. It never merges.
 ```bash
 ghostrail run          # one tick: claim eligible issues, fix, gate, open PRs
 ghostrail respond      # fold new human PR comments back into their branches
-ghostrail board        # watch runs at http://127.0.0.1:5050/
+ghostrail dashboard    # watch runs at http://127.0.0.1:5051/
 ```
 
 An issue is eligible when it is `Todo`, unassigned, and labeled `factory`
