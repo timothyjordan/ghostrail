@@ -74,6 +74,7 @@ import {
   DEFAULT_FACTORY_IMAGE,
   dockerBuildArgs,
   dockerDir,
+  dockerInspectVersionsArgs,
   parseImageFlags,
 } from "../image/build.js";
 import {
@@ -3394,6 +3395,11 @@ export async function cmdClaudeSetup(
 export interface InstallDeps extends SecretsSetupDeps {
   /** Runs docker; defaults to spawning it and streaming its output. */
   runDocker?: (args: readonly string[]) => Promise<number>;
+  /**
+   * Inspects installed toolchain versions inside a built image; defaults to
+   * running `docker` with `dockerInspectVersionsArgs` when `runDocker` is not mocked.
+   */
+  inspectImage?: (tag: string) => Promise<string | undefined>;
   /** Overrides TTY detection for the prompts. */
   isTty?: boolean;
   /** Answers a yes/no prompt; defaults to reading the terminal. */
@@ -3409,11 +3415,9 @@ export interface InstallDeps extends SecretsSetupDeps {
 }
 
 /**
- * `ghostrail image build`: build the factory toolchain image from the
- * Dockerfile inside the installed package, so no repo checkout is needed.
- *
- * Only `build` is supported today; the noun is a subcommand so `image push` or
- * `image check` can join it later without another top-level verb.
+ * `ghostrail image build` / `ghostrail image update`: build or refresh the
+ * factory toolchain image from the Dockerfile inside the installed package, so
+ * no repo checkout is needed.
  */
 export async function cmdImage(
   argv: readonly string[],
@@ -3421,29 +3425,46 @@ export async function cmdImage(
   deps: InstallDeps = {},
 ): Promise<number> {
   const [subcommand, ...rest] = argv;
-  if (subcommand !== "build") {
+  if (subcommand !== "build" && subcommand !== "update") {
     streams.err(
-      `ghostrail image: unknown subcommand '${subcommand ?? ""}'\n\nUsage: ghostrail image build [--tag <tag>]\n`,
+      `ghostrail image: unknown subcommand '${subcommand ?? ""}'\n\nUsage: ghostrail image build|update [--tag <tag>] [--cached]\n`,
     );
     return 1;
   }
 
-  const { tag } = parseImageFlags(rest);
+  const { tag, cached } = parseImageFlags(rest);
   const context = dockerDir();
   const dockerfile = join(context, "factory.Dockerfile");
-  const args = dockerBuildArgs(dockerfile, context, tag);
+  const args = dockerBuildArgs(dockerfile, context, tag, { cached });
 
   streams.out(`building ${tag} from ${dockerfile}\n`);
   const run = deps.runDocker ?? streamDocker;
   const code = await run(args);
   if (code === 0) {
     streams.out(`built ${tag}\n`);
+    const inspect = deps.inspectImage ?? (deps.runDocker ? undefined : inspectImageVersions);
+    if (inspect) {
+      const versions = await inspect(tag);
+      if (versions !== undefined && versions.trim().length > 0) {
+        streams.out(`${versions.trim()}\n`);
+      }
+    }
     return 0;
   }
   streams.err(
     `docker exited ${code}. Is Docker installed and running? \`docker version\` should succeed.\n`,
   );
   return code;
+}
+
+/** Inspect installed toolchain versions in a built image; returns undefined on failure. */
+async function inspectImageVersions(tag: string): Promise<string | undefined> {
+  const result = await spawnCollect(["docker", ...dockerInspectVersionsArgs(tag)], {
+    timeoutMs: 15_000,
+  });
+  if (result.exitCode !== 0) return undefined;
+  const text = result.stdout.trim();
+  return text.length > 0 ? text : undefined;
 }
 
 /** Spawn docker inheriting the terminal, so a long build shows progress. */
