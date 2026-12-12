@@ -255,7 +255,8 @@ auto_merge = false`;
                 id="hero-tab-agent"
                 class="hero-qs-tab active"
                 aria-selected="true"
-                aria-controls="copy-ticket-btn"
+                aria-controls="hero-qs-panel"
+                tabindex="0"
                 data-hero-tab="agent"
               >
                 Start in your coding agent
@@ -266,13 +267,20 @@ auto_merge = false`;
                 id="hero-tab-cli"
                 class="hero-qs-tab"
                 aria-selected="false"
-                aria-controls="copy-ticket-btn"
+                aria-controls="hero-qs-panel"
+                tabindex="-1"
                 data-hero-tab="cli"
               >
                 Start on your command line
               </button>
             </div>
 
+            <div
+              id="hero-qs-panel"
+              class="hero-qs-panel"
+              role="tabpanel"
+              aria-labelledby="hero-tab-agent"
+            >
             <button
               type="button"
               id="copy-ticket-btn"
@@ -354,6 +362,7 @@ auto_merge = false`;
               >
                 Pause train animation
               </button>
+            </div>
             </div>
           </div>
         </div>
@@ -493,45 +502,65 @@ auto_merge = false`;
   const ticketHint = document.getElementById("ticket-hint");
   const ticketContent = document.getElementById("ticket-content");
   const heroQsNote = document.getElementById("hero-qs-note");
-  const heroTabs = document.querySelectorAll<HTMLButtonElement>("[data-hero-tab]");
+  const heroQsPanel = document.getElementById("hero-qs-panel");
+  const heroTabs = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-hero-tab]"));
 
   let copyResetTimer: number | undefined;
 
-  heroTabs.forEach((tab) => {
-    tab.addEventListener("click", () => {
-      const mode = tab.getAttribute("data-hero-tab");
-      const tpl = document.getElementById(`hero-qs-tpl-${mode}`) as HTMLTemplateElement | null;
-      if (!tpl || !ticketBtn || !ticketContent || !mode) return;
+  function activateHeroTab(tab: HTMLButtonElement) {
+    const mode = tab.getAttribute("data-hero-tab");
+    const tpl = document.getElementById(`hero-qs-tpl-${mode}`) as HTMLTemplateElement | null;
+    if (!tpl || !ticketBtn || !ticketContent || !mode) return;
 
-      const text = tpl.content.textContent ?? "";
-      ticketBtn.setAttribute("data-mode", mode);
-      ticketBtn.setAttribute("data-command", text);
+    const text = tpl.content.textContent ?? "";
+    ticketBtn.setAttribute("data-mode", mode);
+    ticketBtn.setAttribute("data-command", text);
 
-      ticketContent.textContent = "";
-      if (mode === "cli") {
-        const codeEl = document.createElement("code");
-        codeEl.className = "ticket-cli";
-        codeEl.textContent = text;
-        ticketContent.appendChild(codeEl);
-        if (heroQsNote) {
-          heroQsNote.textContent = "Runs locally with Node 22+ and zero cloud setup.";
-        }
-      } else {
-        const promptEl = document.createElement("span");
-        promptEl.className = "ticket-prompt";
-        promptEl.textContent = text;
-        ticketContent.appendChild(promptEl);
-        if (heroQsNote) {
-          heroQsNote.textContent = "Works in Claude Code, Cursor, Codex, and Antigravity.";
-        }
+    ticketContent.textContent = "";
+    if (mode === "cli") {
+      const codeEl = document.createElement("code");
+      codeEl.className = "ticket-cli";
+      codeEl.textContent = text;
+      ticketContent.appendChild(codeEl);
+      if (heroQsNote) {
+        heroQsNote.textContent = "Runs locally with Node 22+ and zero cloud setup.";
       }
+    } else {
+      const promptEl = document.createElement("span");
+      promptEl.className = "ticket-prompt";
+      promptEl.textContent = text;
+      ticketContent.appendChild(promptEl);
+      if (heroQsNote) {
+        heroQsNote.textContent = "Works in Claude Code, Cursor, Codex, and Antigravity.";
+      }
+    }
 
-      if (ticketHint) ticketHint.textContent = "COPY";
-      heroTabs.forEach((t) => {
-        const isCurrent = t.getAttribute("data-hero-tab") === mode;
-        t.classList.toggle("active", isCurrent);
-        t.setAttribute("aria-selected", isCurrent ? "true" : "false");
-      });
+    if (ticketHint) ticketHint.textContent = "COPY";
+    if (heroQsPanel && tab.id) {
+      heroQsPanel.setAttribute("aria-labelledby", tab.id);
+    }
+    heroTabs.forEach((t) => {
+      const isCurrent = t === tab;
+      t.classList.toggle("active", isCurrent);
+      t.setAttribute("aria-selected", isCurrent ? "true" : "false");
+      t.setAttribute("tabindex", isCurrent ? "0" : "-1");
+    });
+  }
+
+  heroTabs.forEach((tab, index) => {
+    tab.addEventListener("click", () => activateHeroTab(tab));
+    tab.addEventListener("keydown", (event) => {
+      let nextIndex = -1;
+      if (event.key === "ArrowRight") nextIndex = (index + 1) % heroTabs.length;
+      else if (event.key === "ArrowLeft") nextIndex = (index - 1 + heroTabs.length) % heroTabs.length;
+      else if (event.key === "Home") nextIndex = 0;
+      else if (event.key === "End") nextIndex = heroTabs.length - 1;
+      if (nextIndex === -1) return;
+      event.preventDefault();
+      const nextTab = heroTabs[nextIndex];
+      if (!nextTab) return;
+      activateHeroTab(nextTab);
+      nextTab.focus();
     });
   });
 
@@ -1059,6 +1088,14 @@ auto_merge = false`;
     align-items: flex-start;
     gap: 0.7rem;
     max-width: 540px;
+  }
+
+  .hero-qs-panel {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.7rem;
   }
 
   .hero-qs-tabs {
