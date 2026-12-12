@@ -250,7 +250,7 @@ ${SHARED_THEME_CSS}
   </div>
 </header>
 <p class="sub">The checkbox is what <code>ghostrail start</code> should bring up. The pill beside it is what is running right now.</p>
-<div id="list" class="muted">loading…</div>
+<div id="list"><span class="muted">loading…</span></div>
 <footer class="notice">${STABILITY_NOTICE}</footer>
 </div>
 <script>
@@ -455,7 +455,7 @@ function runsHtml(g, gi) {
       "<td>" + pr + "</td>" +
       "<td class=muted>" + esc(fmtWhen(r.startedAt)) + "</td></tr>";
     if (!open) return main;
-    return main + "<tr><td colspan=8 class=detail-cell>" + detailHtml(g.path, r) + "</td></tr>";
+    return main + "<tr class=detail-row><td colspan=8 class=detail-cell>" + detailHtml(g.path, r) + "</td></tr>";
   }).join("");
   return "<div class='table-wrap'><table class=runs><thead><tr><th></th><th>Run</th><th>Item</th><th>State</th>" +
     "<th>Backend</th><th>Gate</th><th>PR</th><th>When</th></tr></thead><tbody>" +

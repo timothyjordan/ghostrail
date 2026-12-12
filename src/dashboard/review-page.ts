@@ -118,7 +118,7 @@ ${SHARED_THEME_CSS}
   <span class="pos" id="pos"></span>
   <button id="next" type="button">next &rarr;</button>
 </div>
-<div id="body" class="muted">loading…</div>
+<div id="body"><span class="muted">loading…</span></div>
 <footer class="notice">${STABILITY_NOTICE}</footer>
 </div>
 <script>

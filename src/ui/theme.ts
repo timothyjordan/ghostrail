@@ -461,6 +461,8 @@ table.board-table > tbody > tr > td:nth-child(5) {
 }
 
 /* Expanded detail panel (inset rail slot) */
+table.runs > tbody > tr > td.detail-cell,
+table.board-table > tbody > tr > td.detail-cell,
 .detail-cell {
   padding: 1rem 1.35rem;
   background: var(--bg-rail-slot);

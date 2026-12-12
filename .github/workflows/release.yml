@@ -78,11 +78,14 @@ jobs:
                    templates/code/prompts/respond.md \
                    templates/code/prompts/triage.md \
                    templates/content/ghostrail.toml \
+                   assets/fonts/bricolage-grotesque-latin.woff2 \
+                   assets/fonts/onest-latin.woff2 \
+                   assets/fonts/jetbrains-mono-latin.woff2 \
                    docker/factory.Dockerfile; do
             test -f "$f" || { echo "missing $f" >&2; exit 1; }
           done
           # Every command the CLI advertises must be in the built help.
-          for cmd in run watch triage respond board init skill install self-update artifacts claude-setup; do
+          for cmd in run watch triage respond dashboard init skill install self-update artifacts claude-setup; do
             node dist/bin.js help | grep -qE "^  $cmd " \
               || { echo "help is missing '$cmd'" >&2; exit 1; }
           done
