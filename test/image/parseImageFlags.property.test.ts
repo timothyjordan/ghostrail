@@ -63,7 +63,7 @@ const arbValue: fc.Arbitrary<string> = fc.oneof(
   },
 );
 
-/** Tokens that are not tag flags: pure noise the parser must ignore. */
+/** Tokens that are not tag or cache flags: pure noise the parser must ignore. */
 const arbNoiseToken: fc.Arbitrary<string> = fc
   .oneof(
     { weight: 3, arbitrary: fc.string() },
@@ -88,7 +88,7 @@ const arbNoiseToken: fc.Arbitrary<string> = fc
       ),
     },
   )
-  .filter((token) => !isTagFlag(token));
+  .filter((token) => !isTagFlag(token) && token !== "--cached");
 
 const arbNoise = fc.array(arbNoiseToken, { maxLength: 8 });
 
@@ -123,10 +123,21 @@ describe("parseImageFlags (properties)", () => {
     );
   });
 
-  it("yields the default for any argv containing no tag flag", () => {
+  it("yields the default for any argv containing no tag or cache flag", () => {
     fc.assert(
       fc.property(arbNoise, (noise) => {
-        expect(parseImageFlags(noise)).toEqual({ tag: DEFAULT_FACTORY_IMAGE });
+        expect(parseImageFlags(noise)).toEqual({ tag: DEFAULT_FACTORY_IMAGE, cached: false });
+      }),
+    );
+  });
+
+  it("sets cached: true whenever --cached appears outside a tag value", () => {
+    fc.assert(
+      fc.property(arbNoise, arbNoise, (before, after) => {
+        expect(parseImageFlags([...before, "--cached", ...after])).toEqual({
+          tag: DEFAULT_FACTORY_IMAGE,
+          cached: true,
+        });
       }),
     );
   });
@@ -251,7 +262,7 @@ describe("parseImageFlags (properties)", () => {
               value === null ? index === occurrences.length - 1 : true,
             ),
           );
-          expect(parseImageFlags(argv)).toEqual({ tag: DEFAULT_FACTORY_IMAGE });
+          expect(parseImageFlags(argv)).toEqual({ tag: DEFAULT_FACTORY_IMAGE, cached: false });
         },
       ),
     );

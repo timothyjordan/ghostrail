@@ -5,7 +5,13 @@ import { formatGateStepOutput } from "../gate/gate.js";
 import { stageArtifacts } from "../global/stage.js";
 import type { GlobalStore } from "../global/store.js";
 import { redactSecrets } from "../secrets/redact.js";
-import { type EventSink, type RunEvent, type RunRow, emitEvent } from "../store/events.js";
+import {
+  type EventSink,
+  type RunEvent,
+  type RunRow,
+  TRIAGE_RUN_KIND,
+  emitEvent,
+} from "../store/events.js";
 import type { RunStore } from "../store/port.js";
 import { branchName } from "./branch.js";
 import { type RunBudget, createRunBudget } from "./budget.js";
@@ -199,11 +205,11 @@ async function rescheduleIfRecurring(
   );
 }
 
-/** Every run row keyed by its item id, for the retry decision at discovery time. */
+/** Fix-loop run rows keyed by item id, excluding triage rows so the two loops never interfere. */
 function groupByItem(rows: readonly RunRow[]): Map<string, RunRow[]> {
   const byItem = new Map<string, RunRow[]>();
   for (const row of rows) {
-    if (row.itemId === undefined) continue;
+    if (row.itemId === undefined || row.kind === TRIAGE_RUN_KIND) continue;
     const existing = byItem.get(row.itemId);
     if (existing === undefined) byItem.set(row.itemId, [row]);
     else existing.push(row);
@@ -367,9 +373,10 @@ async function giveUp(
 ): Promise<RunResult> {
   const runId = randomUUID();
   const reason = giveUpReason(decision, retryGuardrails);
+  let claimed = false;
   try {
-    const claimed = await deps.source.claim(item);
-    if (!claimed) {
+    const didClaim = await deps.source.claim(item);
+    if (!didClaim) {
       logger.info(`${item.id}: claim lost while giving up, skipping`);
       return { itemId: item.id, state: "skipped" };
     }
@@ -383,6 +390,7 @@ async function giveUp(
       // it is the row a human is most likely to want to open.
       ...(item.url === undefined ? {} : { url: item.url }),
     });
+    claimed = true;
     logger.info(`${item.id}: ${reason}`);
     await deps.source.comment(item, reason);
     await deps.source.reassignToHuman(item);
@@ -392,16 +400,20 @@ async function giveUp(
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : String(error);
     const message = redact(rawMessage, deps.secrets);
-    logger.warn(`${item.id}: errored while giving up, resetting: ${message}`);
-    await ignoreErrors(() => deps.source.reset(item));
-    await emitEvent(deps.events, {
-      type: "outcome",
-      runId,
-      ts: Date.now(),
-      state: "failed",
-      error: message,
-      failureKind: "transient",
-    });
+    if (claimed) {
+      logger.warn(`${item.id}: errored while giving up, resetting: ${message}`);
+      await ignoreErrors(() => deps.source.reset(item));
+      await emitEvent(deps.events, {
+        type: "outcome",
+        runId,
+        ts: Date.now(),
+        state: "failed",
+        error: message,
+        failureKind: "transient",
+      });
+    } else {
+      logger.warn(`${item.id}: errored while claiming to give up: ${message}`);
+    }
     return { itemId: item.id, state: "failed", error: message, failureKind: "transient" };
   }
 }

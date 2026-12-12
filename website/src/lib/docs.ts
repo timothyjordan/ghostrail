@@ -118,8 +118,8 @@ function rewriteDocHref(href: string): string {
     "docs/board.md": "/docs/board",
     "privacy.md": "/docs/privacy",
     "docs/privacy.md": "/docs/privacy",
-    "SPEC.md": "/SPEC.md",
-    "../SPEC.md": "/SPEC.md",
+    "SPEC.md": "https://github.com/timothyjordan/ghostrail/blob/main/SPEC.md",
+    "../SPEC.md": "https://github.com/timothyjordan/ghostrail/blob/main/SPEC.md",
     "README.md": "https://github.com/timothyjordan/ghostrail/blob/main/README.md",
     "../README.md": "https://github.com/timothyjordan/ghostrail/blob/main/README.md",
   };

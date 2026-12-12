@@ -47,6 +47,8 @@ Place top-level keys before the first `[table]` header in `ghostrail.toml`. In T
 | `team` | string | Linear team key (for example `"TJ"`) | `""` | yes for `linear`, no otherwise |
 | `project` | string | Linear project name within the team | none | no |
 | `repo` | string | `owner/repo` slug for `github-issues` when issues live in another repo | origin remote slug | no |
+| `in_progress_state` | string | Linear workflow state name set when claiming an item (`kind = "linear"` only; ignored by `github-issues`; shared with triage) | `"In Progress"` | no |
+| `reset_state` | string | Linear workflow state name set when resetting a failed fix-loop item (`kind = "linear"` only; ignored by `github-issues`; triage always resets to `triage.eligible.state`) | `eligible.state`, else `"Todo"` | no |
 
 \* A missing or invalid `kind` records a validation error and falls back to `"linear"` while the rest of the file continues validating.
 
@@ -59,6 +61,8 @@ Place top-level keys before the first `[table]` header in `ghostrail.toml`. In T
 | `state` | string | tracker workflow state name | none (not filtered) | no |
 | `label` | string or array of strings | one or more label names (AND'd) | `[]` (not filtered) | no |
 | `assignee` | string | `"unassigned"` \| `"me"` \| user email or ID | none (not filtered) | no |
+
+Note: when an item exhausts its failure allowance and gives up, Ghostrail claims it (moving it to `in_progress_state`) and reassigns it to a human without removing labels. Pure label-only filters without `state` or `assignee` will therefore still match the item on later ticks; include `state` or `assignee` in `eligible` if you want give-up to take an item out of the eligible pool automatically.
 
 ## `[agent]`
 

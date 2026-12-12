@@ -385,6 +385,12 @@ export function formatEffectiveConfig(effective: EffectiveConfig): string {
   if (c.source.team.length > 0) lines.push(fmt("source.team", c.source.team));
   if (c.source.project !== undefined) lines.push(fmt("source.project", c.source.project));
   if (c.source.repo !== undefined) lines.push(fmt("source.repo", c.source.repo));
+  if (c.source.inProgressState !== undefined) {
+    lines.push(fmt("source.in_progress_state", c.source.inProgressState));
+  }
+  if (c.source.resetState !== undefined) {
+    lines.push(fmt("source.reset_state", c.source.resetState));
+  }
   lines.push(fmt("source.eligible", c.source.eligible));
 
   lines.push("", "[agent]");

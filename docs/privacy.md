@@ -42,9 +42,9 @@ Any of the following prevents Google Analytics from loading on `ghostrail.dev`:
 - Click the opt-out toggle on [`https://ghostrail.dev/privacy`](https://ghostrail.dev/privacy), which stores `"1"` under `localStorage` key `ghostrail:ga-opt-out` on this site only.
 - For a system-wide opt-out, install Google's [Google Analytics opt-out browser add-on](https://tools.google.com/dlpage/gaoptout).
 
-## What is never collected
+## What is not collected
 
-Ghostrail never collects:
+Ghostrail does not collect:
 
 - Repository names, git remote URLs, or branch names
 - File paths or working directories
@@ -64,7 +64,7 @@ All CLI events include these base parameters:
 | Parameter | Values |
 |---|---|
 | `app_name` | Always `"cli"` |
-| `cli_version` | Semver string (for example `0.24.0`) |
+| `cli_version` | Semver string (for example `0.25.0`) |
 | `os_platform` | `darwin`, `linux`, `win32`, or `other` |
 | `os_arch` | `arm64`, `x64`, or `other` |
 | `node_major` | Major Node.js version integer (for example `22`) |

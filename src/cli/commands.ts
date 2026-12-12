@@ -59,6 +59,7 @@ import {
   resolveWorkRepo,
   stateDirFor,
 } from "../factory/state.js";
+import { DASHBOARD_TOKEN_FILE, ensureDashboardToken } from "../global/dashboard-token.js";
 import {
   type Ghostrail,
   entryKey,
@@ -74,12 +75,16 @@ import {
   DEFAULT_FACTORY_IMAGE,
   dockerBuildArgs,
   dockerDir,
+  dockerInspectVersionsArgs,
   parseImageFlags,
 } from "../image/build.js";
 import {
   type PromptPaths,
+  type PromptRole,
   type Signals,
   extractPlaceholders,
+  findUnreferencedWrittenPrompts,
+  formatUnreferencedPromptNotes,
   isClean,
   missingSignals,
   repoPathFor,
@@ -151,6 +156,7 @@ import {
   servicePath,
   stopTimeoutSeconds,
   systemdManager,
+  systemdUnitDir,
   unitName,
 } from "../service/index.js";
 import {
@@ -1186,6 +1192,7 @@ export async function cmdBoard(
   env: CommandEnv = process.env,
   cwd = process.cwd(),
 ): Promise<number> {
+  const preExistingBoardToken = normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
   const preFlags = parseBoardFlags(argv, {
     repo: cwd,
     port: DEFAULT_BOARD_PORT,
@@ -1194,6 +1201,10 @@ export async function cmdBoard(
     noToken: false,
   });
   await applySecrets({ config: "ghostrail.toml", repo: preFlags.repo }, env);
+  const envToken = preExistingBoardToken ?? normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
+  if (envToken !== undefined) {
+    env.GHOSTRAIL_BOARD_TOKEN = envToken;
+  }
 
   const flags = parseBoardFlags(argv, {
     repo: cwd,
@@ -1201,7 +1212,7 @@ export async function cmdBoard(
     bind: "127.0.0.1",
     portExplicit: false,
     noToken: false,
-    ...(env.GHOSTRAIL_BOARD_TOKEN === undefined ? {} : { token: env.GHOSTRAIL_BOARD_TOKEN }),
+    ...(envToken === undefined ? {} : { token: envToken }),
   });
 
   // A --port that failed validation leaves the default in place. Say so, rather
@@ -1212,10 +1223,15 @@ export async function cmdBoard(
 
   // A token wins over --no-token: given a contradictory command line, serving
   // authenticated is the safer reading and almost certainly what was meant.
-  const unauthenticated = flags.noToken && flags.token === undefined;
+  const token = normalizeToken(flags.token);
+  const unauthenticated = flags.noToken && token === undefined;
   if (unauthenticated && !isLoopback(flags.bind)) {
     streams.err(
-      `serving the board unauthenticated on ${flags.bind}: anyone who can reach this host can read your run history, issue titles, branch names, and gate output\n`,
+      `serving the board unauthenticated (read-only) on ${flags.bind}: anyone who can reach this host can read your run history, issue titles, branch names, and gate output; write routes are refused without a token\n`,
+    );
+  } else if (!isLoopback(flags.bind) && token !== undefined) {
+    streams.err(
+      `warning: serving the board over plain HTTP on ${flags.bind}; prefer SSH port-forwarding or a TLS reverse proxy on untrusted networks\n`,
     );
   }
 
@@ -1393,7 +1409,12 @@ export async function cmdDashboard(
   env: CommandEnv = process.env,
   manager: ServiceManager = systemdManager(env as NodeJS.ProcessEnv),
 ): Promise<number> {
+  const preExistingBoardToken = normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
   await applyGlobalSecrets(env);
+  const envToken = preExistingBoardToken ?? normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
+  if (envToken !== undefined) {
+    env.GHOSTRAIL_BOARD_TOKEN = envToken;
+  }
 
   const flags = parseBoardFlags(argv, {
     repo: ".",
@@ -1401,17 +1422,22 @@ export async function cmdDashboard(
     bind: "127.0.0.1",
     portExplicit: false,
     noToken: false,
-    ...(env.GHOSTRAIL_BOARD_TOKEN === undefined ? {} : { token: env.GHOSTRAIL_BOARD_TOKEN }),
+    ...(envToken === undefined ? {} : { token: envToken }),
   });
 
   if (!flags.portExplicit && (argv.includes("--port") || argv.includes("-p"))) {
     streams.err("ignoring --port: must be a whole number from 1 to 65535\n");
   }
 
-  const unauthenticated = flags.noToken && flags.token === undefined;
+  const token = normalizeToken(flags.token);
+  const unauthenticated = flags.noToken && token === undefined;
   if (unauthenticated && !isLoopback(flags.bind)) {
     streams.err(
-      `serving the dashboard unauthenticated on ${flags.bind}: anyone who can reach this host can read your run history and change which ghostrails run\n`,
+      `serving the dashboard unauthenticated (read-only) on ${flags.bind}: anyone who can reach this host can read your run history and fleet status; write routes are refused without a token\n`,
+    );
+  } else if (!isLoopback(flags.bind) && token !== undefined) {
+    streams.err(
+      `warning: serving the dashboard over plain HTTP on ${flags.bind}; prefer SSH port-forwarding or a TLS reverse proxy on untrusted networks\n`,
     );
   }
 
@@ -1812,10 +1838,24 @@ export async function cmdStart(
   // The dashboard is how you see what any of this is doing, so it comes up with
   // the ghostrails rather than being a command to remember.
   if (!flags.noDashboard) {
-    const token = normalizeToken(flags.dashboardToken) ?? env.GHOSTRAIL_BOARD_TOKEN;
-    // Refuse here rather than writing a unit that will crash-loop on startup.
-    // The server refuses the same combination; catching it now means the
-    // operator reads one clear sentence instead of hunting through journalctl.
+    const preExistingBoardToken = normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
+    const secretsEnv: CommandEnv = { ...env };
+    await applyGlobalSecrets(secretsEnv);
+    const explicitToken =
+      normalizeToken(flags.dashboardToken) ??
+      preExistingBoardToken ??
+      normalizeToken(secretsEnv.GHOSTRAIL_BOARD_TOKEN);
+    // A token wins over --dashboard-no-token, matching `dashboard` itself:
+    // given a contradictory command line, serve the authenticated reading.
+    // When neither an explicit token nor --dashboard-no-token is supplied,
+    // persist an auto-generated token in the global config dir so the
+    // long-lived dashboard service is authenticated by default.
+    const globalDir = resolveGlobalDir(
+      { GHOSTRAIL_HOME: env.GHOSTRAIL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
+      homedir(),
+    );
+    const token =
+      explicitToken ?? (flags.dashboardNoToken ? undefined : await ensureDashboardToken(globalDir));
     // Quoting in a unit file only goes so far. Rather than half-escaping, refuse
     // a token that cannot be written cleanly and say which characters are out.
     if (token !== undefined && /["'\\\n\r]/.test(token)) {
@@ -1824,28 +1864,24 @@ export async function cmdStart(
       );
       return 1;
     }
-    // A token wins over --dashboard-no-token, matching `dashboard` itself:
-    // given a contradictory command line, serve the authenticated reading.
     // Non-loopback is part of the condition, so a loopback unit never carries
     // `--no-token`. On loopback the flag changes nothing today, but it would sit
     // in the unit waiting for someone to hand-edit the bind, and then quietly
     // mean "serve this to the network unauthenticated".
     const unauthenticated =
-      flags.dashboardNoToken &&
-      normalizeToken(token) === undefined &&
-      !isLoopback(flags.dashboardBind);
-    if (!isLoopback(flags.dashboardBind) && normalizeToken(token) === undefined) {
-      if (!unauthenticated) {
+      flags.dashboardNoToken && token === undefined && !isLoopback(flags.dashboardBind);
+    if (!isLoopback(flags.dashboardBind)) {
+      if (unauthenticated) {
+        // Loud, because it is not a footgun anyone should hit silently: the unit
+        // outlives the command, and nothing later in its life says it is open.
         streams.err(
-          `  skipped  dashboard: --dashboard-bind ${flags.dashboardBind} needs --dashboard-token or --dashboard-no-token, since this surface can change which ghostrails run\n`,
+          `  warning  dashboard: serving ${flags.dashboardBind} unauthenticated (read-only); anyone who can reach this host can read your run history and fleet status; write routes are refused without a token\n`,
         );
-        return 1;
+      } else if (token !== undefined) {
+        streams.err(
+          `  warning  dashboard: serving over plain HTTP on ${flags.dashboardBind}; prefer SSH port-forwarding or a TLS reverse proxy on untrusted networks\n`,
+        );
       }
-      // Loud, because it is not a footgun anyone should hit silently: the unit
-      // outlives the command, and nothing later in its life says it is open.
-      streams.err(
-        `  warning  dashboard: serving ${flags.dashboardBind} unauthenticated; anyone who can reach this host can change which ghostrails run\n`,
-      );
     }
     const outcome = await manager.installRaw(
       DASHBOARD_UNIT,
@@ -1853,7 +1889,7 @@ export async function cmdStart(
         ghostrailExecPath(),
         flags.dashboardPort,
         flags.dashboardBind,
-        normalizeToken(token),
+        token,
         unauthenticated,
       ),
     );
@@ -1863,9 +1899,11 @@ export async function cmdStart(
     } else {
       const error = await manager.enable(DASHBOARD_UNIT);
       if (error === undefined) {
-        streams.out(
-          `  started  dashboard  http://${flags.dashboardBind}:${flags.dashboardPort}/\n`,
-        );
+        const url =
+          token === undefined
+            ? `http://${flags.dashboardBind}:${flags.dashboardPort}/`
+            : `http://${flags.dashboardBind}:${flags.dashboardPort}/?token=${encodeURIComponent(token)}`;
+        streams.out(`  started  dashboard  ${url}\n`);
       } else {
         streams.err(`  failed   dashboard: ${error}\n`);
         failed = true;
@@ -2010,13 +2048,68 @@ export async function cmdStatus(
   if (kind === "systemd") {
     // Listed with the ghostrails so "what is running" has one answer, not two.
     const dash = (await manager.states([DASHBOARD_UNIT])).get(DASHBOARD_UNIT) ?? "unknown";
-    streams.out(
-      `\n        ${dash.padEnd(8)}  dashboard  http://127.0.0.1:${DEFAULT_DASHBOARD_PORT}/\n`,
-    );
+    const token = await resolveStatusDashboardToken(env);
+    const dashUrl =
+      token === undefined
+        ? `http://127.0.0.1:${DEFAULT_DASHBOARD_PORT}/`
+        : `http://127.0.0.1:${DEFAULT_DASHBOARD_PORT}/?token=${encodeURIComponent(token)}`;
+    streams.out(`\n        ${dash.padEnd(8)}  dashboard  ${dashUrl}\n`);
   } else {
     streams.out("\nno supported service manager here, so nothing is reported as running\n");
   }
   return 0;
+}
+
+/** Parse GHOSTRAIL_BOARD_TOKEN from a systemd dashboard unit file. */
+function parseDashboardUnitToken(unitContent: string): string | undefined {
+  const match =
+    /^Environment=(?:"GHOSTRAIL_BOARD_TOKEN=([^"\r\n]*)"|GHOSTRAIL_BOARD_TOKEN="([^"\r\n]*)"|GHOSTRAIL_BOARD_TOKEN=([^\s\r\n]*))$/m.exec(
+      unitContent,
+    );
+  const raw = match?.[1] ?? match?.[2] ?? match?.[3];
+  return raw === undefined ? undefined : normalizeToken(raw.replace(/%%/g, "%"));
+}
+
+/**
+ * Resolve the active dashboard token for `ghostrail status` without mutating
+ * the filesystem (never creates `<globalDir>/dashboard-token`).
+ */
+async function resolveStatusDashboardToken(env: CommandEnv): Promise<string | undefined> {
+  const unitPath = join(systemdUnitDir(env as NodeJS.ProcessEnv), DASHBOARD_UNIT);
+  const unitContent = await readIfPresent(unitPath);
+  if (unitContent !== undefined) {
+    const unitToken = parseDashboardUnitToken(unitContent);
+    if (unitToken !== undefined) return unitToken;
+    // Unit exists without Environment=GHOSTRAIL_BOARD_TOKEN: systemd never
+    // inherits the caller's interactive shell env, so only secrets.env applies
+    // at runtime (even when ExecStart passes --no-token). Never fall back to a
+    // potentially stale dashboard-token file.
+    const secretsEnv: CommandEnv = {
+      GHOSTRAIL_HOME: env.GHOSTRAIL_HOME,
+      XDG_CONFIG_HOME: env.XDG_CONFIG_HOME,
+    };
+    await applyGlobalSecrets(secretsEnv);
+    return normalizeToken(secretsEnv.GHOSTRAIL_BOARD_TOKEN);
+  }
+
+  // No unit file on disk: resolve read-only using the same precedence as
+  // `cmdStart` (env, then secrets.env, then an existing dashboard-token file).
+  const preExisting = normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
+  if (preExisting !== undefined) return preExisting;
+  const secretsEnv: CommandEnv = {
+    GHOSTRAIL_HOME: env.GHOSTRAIL_HOME,
+    XDG_CONFIG_HOME: env.XDG_CONFIG_HOME,
+  };
+  await applyGlobalSecrets(secretsEnv);
+  const secretsToken = normalizeToken(secretsEnv.GHOSTRAIL_BOARD_TOKEN);
+  if (secretsToken !== undefined) return secretsToken;
+
+  const globalDir = resolveGlobalDir(
+    { GHOSTRAIL_HOME: env.GHOSTRAIL_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME },
+    homedir(),
+  );
+  const persisted = await readIfPresent(join(globalDir, DASHBOARD_TOKEN_FILE));
+  return normalizeToken(persisted?.trim());
 }
 
 /** The quickstart templates bundled with the package. */
@@ -2100,21 +2193,28 @@ async function reportTemplateDiff(
 ): Promise<number> {
   const manifest = await readManifest(repo);
   const rels = await scaffoldFiles(srcDir);
+  const { templatePrompts, optionalTemplatePrompts, repoPrompts } = await loadPromptPathMaps(
+    srcDir,
+    repo,
+  );
 
-  const rows: { rel: string; status: FileStatus }[] = [];
+  const rows: { templateRel: string; repoRel: string; status: FileStatus }[] = [];
   let known = 0;
   for (const rel of rels) {
     const key = manifestKey(rel);
+    const repoRel = repoPathFor(key, templatePrompts, repoPrompts, optionalTemplatePrompts);
+    if (repoRel === undefined) continue;
     const templateContent = renderTemplateFile(
       key,
       await readFile(join(srcDir, rel), "utf8"),
       repo,
     );
-    const current = await readIfPresent(join(repo, rel));
+    const current = await readIfPresent(join(repo, repoRel));
     const baseline = manifest?.files[key];
     if (baseline !== undefined) known++;
     rows.push({
-      rel: key,
+      templateRel: key,
+      repoRel,
       status: classify(
         current === undefined ? undefined : hashContent(current),
         hashContent(templateContent),
@@ -2131,9 +2231,9 @@ async function reportTemplateDiff(
       : `scaffolded from ${manifest.template} @ ${manifest.version}`;
   streams.out(`${template} vs ${repo} (${from})\n\n`);
 
-  const width = Math.max(...rows.map((row) => row.rel.length));
+  const width = rows.length === 0 ? 0 : Math.max(...rows.map((row) => row.repoRel.length));
   for (const row of rows) {
-    streams.out(`  ${row.rel.padEnd(width)}  ${STATUS_LABEL[row.status]}\n`);
+    streams.out(`  ${row.repoRel.padEnd(width)}  ${STATUS_LABEL[row.status]}\n`);
   }
 
   const review = rows.filter((row) => row.status !== "up-to-date");
@@ -2143,7 +2243,7 @@ async function reportTemplateDiff(
   }
   streams.out("\ndiff against the shipped template to see what changed:\n");
   for (const row of review) {
-    streams.out(`  diff -u ${join(repo, row.rel)} ${join(srcDir, row.rel)}\n`);
+    streams.out(`  diff -u ${join(repo, row.repoRel)} ${join(srcDir, row.templateRel)}\n`);
   }
   if (known === 0) {
     streams.out(
@@ -2360,12 +2460,68 @@ async function promptPathsAt(configPath: string): Promise<PromptPaths | undefine
   if (raw === undefined) return undefined;
   const parsed = parseConfig(raw);
   if (!parsed.ok) return undefined;
-  const { agent, respond, triage } = parsed.value;
+  const { agent, respond, triage, release } = parsed.value;
   return {
     agent: agent.prompt,
     ...(respond === undefined ? {} : { respond: respond.prompt }),
     ...(triage === undefined ? {} : { triage: triage.prompt }),
+    ...(release === undefined ? {} : { release: release.prompt }),
   };
+}
+
+/**
+ * Template prompt files that a template ships for users to opt into even when
+ * the template's own `ghostrail.toml` leaves the section commented out.
+ */
+const OPTIONAL_TEMPLATE_PROMPTS: Partial<Record<PromptRole, string>> = {
+  release: "prompts/release.md",
+};
+
+/**
+ * Load prompt-path maps for both the shipped template and the target config
+ * root (`repo`, or the greenroom directory). Shared by `init`, `init --diff`,
+ * and `init --update` so all three resolve relocated prompts identically.
+ */
+async function loadPromptPathMaps(
+  srcDir: string,
+  configRoot: string,
+): Promise<{
+  templatePrompts: PromptPaths;
+  optionalTemplatePrompts: PromptPaths;
+  repoPrompts: PromptPaths | undefined;
+}> {
+  const templatePrompts = (await promptPathsAt(join(srcDir, "ghostrail.toml"))) ?? {};
+  const optionalTemplatePrompts: PromptPaths = {};
+  for (const [role, rel] of Object.entries(OPTIONAL_TEMPLATE_PROMPTS) as [PromptRole, string][]) {
+    if (templatePrompts[role] === undefined && (await pathExists(join(srcDir, rel)))) {
+      optionalTemplatePrompts[role] = rel;
+    }
+  }
+  const repoPrompts = await promptPathsAt(join(configRoot, "ghostrail.toml"));
+  return { templatePrompts, optionalTemplatePrompts, repoPrompts };
+}
+
+/**
+ * Every prompt path configured in `configPath`, keyed by its TOML location
+ * (for example `"[agent].prompt"` or `"[agent].retry_prompt"`). Returns
+ * `undefined` when the file is missing or cannot be parsed.
+ */
+async function allConfiguredPromptPaths(
+  configPath: string,
+): Promise<Record<string, string> | undefined> {
+  const raw = await readIfPresent(configPath);
+  if (raw === undefined) return undefined;
+  const parsed = parseConfig(raw);
+  if (!parsed.ok) return undefined;
+  const { agent, respond, triage, release } = parsed.value;
+  const paths: Record<string, string> = {
+    "[agent].prompt": agent.prompt,
+  };
+  if (agent.retryPrompt !== undefined) paths["[agent].retry_prompt"] = agent.retryPrompt;
+  if (respond !== undefined) paths["[respond].prompt"] = respond.prompt;
+  if (triage !== undefined) paths["[triage].prompt"] = triage.prompt;
+  if (release !== undefined) paths["[release].prompt"] = release.prompt;
+  return paths;
 }
 
 /**
@@ -2396,8 +2552,10 @@ async function applyTemplateUpdate(
 ): Promise<number> {
   const manifest = await readManifest(repo);
   const rels = await scaffoldFiles(srcDir);
-  const templatePrompts = (await promptPathsAt(join(srcDir, "ghostrail.toml"))) ?? {};
-  const repoPrompts = await promptPathsAt(join(repo, "ghostrail.toml"));
+  const { templatePrompts, optionalTemplatePrompts, repoPrompts } = await loadPromptPathMaps(
+    srcDir,
+    repo,
+  );
 
   // The installed template is the last PUBLISHED release, so say what was
   // compared against: a repo can be current with the release and behind main.
@@ -2412,7 +2570,7 @@ async function applyTemplateUpdate(
 
   for (const rel of rels) {
     const key = manifestKey(rel);
-    const repoRel = repoPathFor(key, templatePrompts, repoPrompts);
+    const repoRel = repoPathFor(key, templatePrompts, repoPrompts, optionalTemplatePrompts);
     if (repoRel === undefined) {
       // A stage this repo has not enabled. Nothing to carry into it.
       streams.out(`  ${key}\n    not configured in this repo, skipped\n`);
@@ -2736,18 +2894,29 @@ export async function cmdInit(
   };
 
   const rels = await scaffoldFiles(srcDir);
+  const {
+    templatePrompts,
+    optionalTemplatePrompts,
+    repoPrompts: existingRepoPrompts,
+  } = await loadPromptPathMaps(srcDir, configRoot);
+  const repoPrompts = force ? undefined : existingRepoPrompts;
+  const existingAllPrompts = force
+    ? undefined
+    : await allConfiguredPromptPaths(join(configRoot, "ghostrail.toml"));
   try {
     const existing = await readManifest(configRoot);
     for (const rel of rels) {
       const key = manifestKey(rel);
-      const to = join(configRoot, rel);
+      const repoRel = repoPathFor(key, templatePrompts, repoPrompts, optionalTemplatePrompts);
+      if (repoRel === undefined) continue;
+      const to = join(configRoot, repoRel);
       const rawContent = await readFile(join(srcDir, rel), "utf8");
       const content = renderTemplateFile(key, rawContent, repo);
       const templateHash = hashContent(content);
       const rawHash = hashContent(rawContent);
 
       if (!force && (await pathExists(to))) {
-        skipped.push(rel);
+        skipped.push(repoRel);
         // One case where a skipped file's baseline is not a guess: it already
         // matches the template byte for byte (either the rendered config or the
         // pre-TJ-1577 raw template), so it provably is what init writes. That
@@ -2767,7 +2936,7 @@ export async function cmdInit(
       }
       await mkdir(dirname(to), { recursive: true });
       await writeFile(to, content, "utf8");
-      written.push(rel);
+      written.push(repoRel);
       baselines[key] = templateHash;
       recordRegions(key, content);
     }
@@ -2787,6 +2956,17 @@ export async function cmdInit(
     );
   }
   streams.out("\n");
+
+  if (!force && existingAllPrompts !== undefined) {
+    const unreferenced = findUnreferencedWrittenPrompts(
+      written,
+      existingAllPrompts,
+      templatePrompts,
+      optionalTemplatePrompts,
+    );
+    const notes = formatUnreferencedPromptNotes(unreferenced);
+    if (notes.length > 0) streams.out(notes);
+  }
 
   if (greenroom) {
     // A repo set up before switching to a greenroom (or by a plain `init`
@@ -3394,6 +3574,11 @@ export async function cmdClaudeSetup(
 export interface InstallDeps extends SecretsSetupDeps {
   /** Runs docker; defaults to spawning it and streaming its output. */
   runDocker?: (args: readonly string[]) => Promise<number>;
+  /**
+   * Inspects installed toolchain versions inside a built image; defaults to
+   * running `docker` with `dockerInspectVersionsArgs` when `runDocker` is not mocked.
+   */
+  inspectImage?: (tag: string) => Promise<string | undefined>;
   /** Overrides TTY detection for the prompts. */
   isTty?: boolean;
   /** Answers a yes/no prompt; defaults to reading the terminal. */
@@ -3409,11 +3594,9 @@ export interface InstallDeps extends SecretsSetupDeps {
 }
 
 /**
- * `ghostrail image build`: build the factory toolchain image from the
- * Dockerfile inside the installed package, so no repo checkout is needed.
- *
- * Only `build` is supported today; the noun is a subcommand so `image push` or
- * `image check` can join it later without another top-level verb.
+ * `ghostrail image build` / `ghostrail image update`: build or refresh the
+ * factory toolchain image from the Dockerfile inside the installed package, so
+ * no repo checkout is needed.
  */
 export async function cmdImage(
   argv: readonly string[],
@@ -3421,29 +3604,50 @@ export async function cmdImage(
   deps: InstallDeps = {},
 ): Promise<number> {
   const [subcommand, ...rest] = argv;
-  if (subcommand !== "build") {
+  if (subcommand !== "build" && subcommand !== "update") {
     streams.err(
-      `ghostrail image: unknown subcommand '${subcommand ?? ""}'\n\nUsage: ghostrail image build [--tag <tag>]\n`,
+      `ghostrail image: unknown subcommand '${subcommand ?? ""}'\n\nUsage: ghostrail image build|update [--tag <tag>] [--cached]\n`,
     );
     return 1;
   }
 
-  const { tag } = parseImageFlags(rest);
+  const { tag, cached } = parseImageFlags(rest);
   const context = dockerDir();
   const dockerfile = join(context, "factory.Dockerfile");
-  const args = dockerBuildArgs(dockerfile, context, tag);
+  const args = dockerBuildArgs(dockerfile, context, tag, { cached });
 
   streams.out(`building ${tag} from ${dockerfile}\n`);
   const run = deps.runDocker ?? streamDocker;
   const code = await run(args);
   if (code === 0) {
     streams.out(`built ${tag}\n`);
+    const inspect = deps.inspectImage ?? (deps.runDocker ? undefined : inspectImageVersions);
+    if (inspect) {
+      try {
+        const versions = await inspect(tag);
+        if (versions !== undefined && versions.trim().length > 0) {
+          streams.out(`${versions.trim()}\n`);
+        }
+      } catch {
+        // Inspection is informational; failure does not fail the build.
+      }
+    }
     return 0;
   }
   streams.err(
     `docker exited ${code}. Is Docker installed and running? \`docker version\` should succeed.\n`,
   );
   return code;
+}
+
+/** Inspect installed toolchain versions in a built image; returns undefined on failure. */
+async function inspectImageVersions(tag: string): Promise<string | undefined> {
+  const result = await spawnCollect(["docker", ...dockerInspectVersionsArgs(tag)], {
+    timeoutMs: 15_000,
+  });
+  if (result.exitCode !== 0) return undefined;
+  const text = result.stdout.trim();
+  return text.length > 0 ? text : undefined;
 }
 
 /** Spawn docker inheriting the terminal, so a long build shows progress. */

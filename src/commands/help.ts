@@ -80,11 +80,14 @@ export const COMMANDS: readonly CommandHelp[] = [
   },
   {
     name: "image",
-    summary: "Build the factory container image (container backend only)",
+    summary: "Build or refresh the factory container image (container backend only)",
     detail:
-      "Builds the toolchain image the container backend runs in, from the Dockerfile that ships inside the installed package. No repo checkout is needed. Only the container backend uses an image; a local-worktree factory needs none. Point [backend].image at whatever tag you build.",
-    usage: "ghostrail image build [options]",
-    options: ["  -t, --tag <tag>       Image tag (default: ghostrail-factory:local)"],
+      "Builds the toolchain image the container backend runs in, from the Dockerfile that ships inside the installed package. No repo checkout is needed. Passes --pull and --no-cache by default so the base image and toolchain (node, gh, claude) refresh on every rebuild, then reports the installed toolchain versions. Use --cached when iterating on the Dockerfile itself. `image update` is an alias for `image build`. Only the container backend uses an image; a local-worktree factory needs none. Point [backend].image at whatever tag you build.",
+    usage: "ghostrail image build|update [options]",
+    options: [
+      "  -t, --tag <tag>       Image tag (default: ghostrail-factory:local)",
+      "      --cached          Reuse Docker layer cache (skip --pull and --no-cache)",
+    ],
   },
   {
     name: "secrets-setup",
@@ -154,7 +157,7 @@ export const COMMANDS: readonly CommandHelp[] = [
       "  -p, --port <n>        Port to bind (default: 5050, falling back upward)",
       "      --bind <addr>     Address to bind (default: 127.0.0.1; use 0.0.0.0 for LAN)",
       "      --token <token>   Require this token on every request",
-      "      --no-token        Serve unauthenticated off loopback (trusted networks only)",
+      "      --no-token        Serve read-only off loopback without a token (write routes refused)",
     ],
   },
   {
@@ -167,6 +170,7 @@ export const COMMANDS: readonly CommandHelp[] = [
       "  -p, --port <n>        Port to bind (default: 5051, falling back upward)",
       "      --bind <addr>     Address to bind (default: 127.0.0.1)",
       "      --token <token>   Require this token on every request",
+      "      --no-token        Serve read-only off loopback without a token (write routes refused)",
     ],
   },
   {
@@ -183,8 +187,8 @@ export const COMMANDS: readonly CommandHelp[] = [
       "      --no-dashboard    Do not start the cross-ghostrail dashboard",
       "      --dashboard-bind <addr>   Address the dashboard binds (default: 127.0.0.1)",
       "      --dashboard-port <n>      Port the dashboard binds (default: 5051)",
-      "      --dashboard-token <tok>   Required to bind the dashboard off loopback",
-      "      --dashboard-no-token      Serve it off loopback unauthenticated (a token wins)",
+      "      --dashboard-token <tok>   Token for the dashboard (default: auto-generated in config dir)",
+      "      --dashboard-no-token      Serve unauthenticated (read-only off loopback; write routes refused)",
     ],
   },
   {

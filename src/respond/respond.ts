@@ -812,6 +812,24 @@ async function runGreenGateForPr(
 
   let workspace: Workspace | undefined;
   try {
+    if (existingRunId === undefined) {
+      await emitEvent(deps.events, {
+        type: "claimed",
+        runId,
+        ts: Date.now(),
+        itemId: item.id,
+        title: item.title,
+        url: item.url,
+      });
+      await emitEvent(deps.events, {
+        type: "pr_opened",
+        runId,
+        ts: Date.now(),
+        prNumber: pr.number,
+        prUrl: pr.url,
+      });
+    }
+
     workspace = await deps.backend.provision({
       repoPath: deps.repoSource ?? deps.repoPath,
       baseBranch: pr.headBranch,
@@ -851,6 +869,7 @@ async function runGreenGateForPr(
     });
 
     const nextAttempts = currentState.fixAttempts + 1;
+    let result: RespondResult | undefined;
     if (outcome.status === "done") {
       if (deps.gate !== undefined && (config.gateCommands?.length ?? 0) > 0) {
         const gateResult = await deps.gate.run({
@@ -866,7 +885,7 @@ async function runGreenGateForPr(
             fixAttempts: nextAttempts,
           });
           logger.warn(`respond #${pr.number}: green-gate fix failed local gate`);
-          return {
+          result = {
             prNumber: pr.number,
             state: "failed",
             summary: "green-gate fix failed local gate",
@@ -874,44 +893,75 @@ async function runGreenGateForPr(
         }
       }
 
-      let committed: boolean;
-      try {
-        committed = await commitAndPush(
-          deps.backend,
-          workspace,
-          "respond: fix CI and automated review findings",
-        );
-      } catch (error) {
-        if (error instanceof GitCommitError || error instanceof UnresolvedConflictError) {
-          const message = redact(error.message, deps.secrets);
-          await deps.greenGateStore?.set(pr.number, {
-            ...currentState,
-            fixAttempts: nextAttempts,
-          });
-          logger.warn(`respond #${pr.number}: green-gate fix could not commit: ${message}`);
-          return { prNumber: pr.number, state: "failed", summary: message };
+      if (result === undefined) {
+        let committed = false;
+        let commitError: string | undefined;
+        try {
+          committed = await commitAndPush(
+            deps.backend,
+            workspace,
+            "respond: fix CI and automated review findings",
+          );
+        } catch (error) {
+          if (error instanceof GitCommitError || error instanceof UnresolvedConflictError) {
+            commitError = redact(error.message, deps.secrets);
+            await deps.greenGateStore?.set(pr.number, {
+              ...currentState,
+              fixAttempts: nextAttempts,
+            });
+            logger.warn(`respond #${pr.number}: green-gate fix could not commit: ${commitError}`);
+          } else {
+            throw error;
+          }
         }
-        throw error;
+        if (commitError !== undefined) {
+          result = { prNumber: pr.number, state: "failed", summary: commitError };
+        } else {
+          await deps.greenGateStore?.set(pr.number, {
+            fixAttempts: nextAttempts,
+            lastPushAt: (deps.now ?? (() => new Date().toISOString()))(),
+            notifiedGreen: false,
+            notifiedEscalated: false,
+          });
+          if (!committed) {
+            result = { prNumber: pr.number, state: "noop" };
+          } else {
+            const summary = redact(outcome.summary, deps.secrets);
+            logger.info(`respond #${pr.number}: pushed green-gate fix attempt ${nextAttempts}`);
+            result = { prNumber: pr.number, state: "responded", summary };
+          }
+        }
       }
+    } else {
       await deps.greenGateStore?.set(pr.number, {
+        ...currentState,
         fixAttempts: nextAttempts,
-        lastPushAt: (deps.now ?? (() => new Date().toISOString()))(),
-        notifiedGreen: false,
-        notifiedEscalated: false,
       });
-      if (!committed) {
-        return { prNumber: pr.number, state: "noop" };
-      }
-      const summary = redact(outcome.summary, deps.secrets);
-      logger.info(`respond #${pr.number}: pushed green-gate fix attempt ${nextAttempts}`);
-      return { prNumber: pr.number, state: "responded", summary };
+      result = await routeRespond(deps, config, pr, workspace, outcome, logger);
     }
 
-    await deps.greenGateStore?.set(pr.number, {
-      ...currentState,
-      fixAttempts: nextAttempts,
+    const summary = result.summary === undefined ? undefined : redact(result.summary, deps.secrets);
+    await emitEvent(deps.events, {
+      type: "outcome",
+      runId,
+      ts: Date.now(),
+      state: result.state,
+      ...(result.state === "failed" && summary !== undefined ? { error: summary } : {}),
+      ...(result.state !== "failed" && summary !== undefined ? { summary } : {}),
     });
-    return routeRespond(deps, config, pr, workspace, outcome, logger);
+    return result;
+  } catch (error) {
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = redact(rawMessage, deps.secrets);
+    logger.warn(`respond #${pr.number}: green-gate fix errored: ${message}`);
+    await emitEvent(deps.events, {
+      type: "outcome",
+      runId,
+      ts: Date.now(),
+      state: "failed",
+      error: message,
+    });
+    return { prNumber: pr.number, state: "failed", summary: message };
   } finally {
     if (workspace !== undefined) {
       try {

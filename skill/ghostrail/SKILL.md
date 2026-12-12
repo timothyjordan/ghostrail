@@ -1,11 +1,11 @@
 ---
 name: ghostrail
-description: Drive ghostrail (the software factory) from inside this repo. Use when the user types /ghostrail, or asks to set up, customize, check, or run a ghostrail factory: scaffolding ghostrail.toml and prompts, tailoring the scaffolded prompts and gate commands to this codebase, carrying a later template improvement into prompts you have customized, diagnosing a broken setup, or kicking off a run/respond/triage tick.
+description: Drive ghostrail (the software factory) from inside this repo. Use when the user types /ghostrail, or asks to install, set up, customize, check, or run a ghostrail factory: running a guided first-time setup wizard, scaffolding ghostrail.toml and prompts, tailoring the scaffolded prompts and gate commands to this codebase, carrying a later template improvement into prompts you have customized, diagnosing a broken setup, or kicking off a run/respond/triage tick.
 user-invocable: true
-argument-hint: "[customize | init | update | doctor | status | run | respond | triage | release]"
+argument-hint: "[setup | customize | init | update | doctor | status | run | respond | triage | release]"
 license: Apache-2.0
 metadata:
-  version: 0.8.0
+  version: 0.9.0
 allowed-tools:
   - Read
   - Write
@@ -27,8 +27,7 @@ Ghostrail turns this repo into a software factory: it finds eligible tracker
 work, isolates it, runs a sandboxed coding agent that only writes files, gates
 the result against a mirror of CI, and opens a pull request. It never merges.
 
-Dispatch on the argument. With no argument, run **doctor** and then say what the
-useful next step is.
+Dispatch on the argument. With no argument: if neither `ghostrail.toml` nor `.ghostrail-config` exists in this repo, run **setup**; otherwise run **doctor** and say what the useful next step is.
 
 ## Resolving the CLI (do this first, every time)
 
@@ -38,8 +37,36 @@ Pick the first that works and reuse it for the whole session:
 2. `npx ghostrail --help` (published package)
 3. A local dev checkout, if this *is* the ghostrail repo: `node dist/bin.js --help`
 
-Refer to the chosen form as `<GR>` below. If none work, say so and stop; do not
-hand-roll the factory's behavior.
+Refer to the chosen form as `<GR>` below. If `ghostrail` is not installed yet during **setup**, run `npx ghostrail install` first (it installs the CLI globally and installs this skill without blocking on stdin). If none work outside **setup**, say so and stop; do not hand-roll the factory's behavior.
+
+## setup
+
+Guided end-to-end onboarding wizard for a new repository. Walk the user through every step concisely, inferring defaults from the repo so you only ask what cannot be detected.
+
+1. **Ensure the CLI is installed.** Check `ghostrail --version`. If missing, run `npx ghostrail install` so the CLI is on PATH and `/ghostrail` is installed for detected coding agents.
+2. **Survey the repository before asking questions.** Inspect:
+   - Whether this is a `code` repo (source files, tests, CI workflows) or a `content` repo (writing/docs, no code gate).
+   - `git remote get-url origin` (to infer `owner/repo` if using GitHub Issues) and the default branch (`git symbolic-ref refs/remotes/origin/HEAD` or `git branch`).
+   - `.github/workflows/*.yml`, manifest files (`package.json`, `pyproject.toml`, `Cargo.toml`, etc.), test conventions, and `AGENTS.md` / `CLAUDE.md`.
+3. **Ask the user to confirm the few choices you cannot infer** (in one short, structured prompt):
+   - **Template:** confirm `code` or `content` (propose your inferred choice).
+   - **Config location:** in-repo (`ghostrail.toml` + `prompts/` committed) or `--greenroom <dir>` (kept outside a public repo via a gitignored `.ghostrail-config` pointer).
+   - **Issue tracker (`[source]`):** `github-issues` (propose inferred `owner/repo`) or `linear` (ask for team key and optional project), plus eligibility style (a label such as `factory`, or a dedicated bot user with `assignee = "me"`).
+   - **Coding agent (`[agent].kind`):** `claude-code` (default), `codex`, `antigravity`, or `muse`.
+   - **Isolation backend (`[backend].kind`):** `local-worktree` (zero-infra default, fastest start) or `container` (fresh disposable Docker container per run).
+4. **Scaffold and customize.**
+   - Run `<GR> init <template>` (adding `--greenroom <dir>` if chosen).
+   - Immediately run the **customize** workflow below: propose concrete diffs for `ghostrail.toml` (`[source]`, `[agent]`, `[backend]`, `[gate].commands` mirroring real CI) and `prompts/*.md` (editing only outside `<!-- ghostrail:managed -->` markers), then apply on approval.
+5. **Set up credentials safely (never ask for secrets in chat).**
+   - Run `<GR> secrets-setup --write --no-edit` to create or top up `~/.config/ghostrail/secrets.env` (mode `600`). Never read, print, or ask the user to paste secret values into chat.
+   - Run `<GR> doctor --quick` to see which credentials are still unset, then tell the user the exact keys to uncomment in `~/.config/ghostrail/secrets.env` (or a gitignored `.ghostrail.env` in this repo) and where to get each:
+     - `GH_TOKEN`: `github.com/settings/tokens` (classic token with `repo` scope; required for code factories).
+     - `LINEAR_API_KEY`: `linear.app/settings/account/security` (personal API key with Write access; required for Linear).
+     - Agent auth for the chosen connector: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token` for Pro/Max) or `ANTHROPIC_API_KEY` (API billing, wins if both are set), or `OPENAI_API_KEY` (`codex`), `ANTIGRAVITY_API_KEY` (`antigravity`), or `MUSE_API_KEY` (`muse`).
+   - Pause and ask the user to confirm once they have saved their credentials.
+6. **Build container image (only if `backend.kind = "container"`).** Check `docker images` and offer to run `<GR> image build` if `ghostrail-factory:local` is not built yet.
+7. **Verify with `doctor`.** Run `<GR> doctor` (full live probe of agent, tracker, gate, and backend) and work through any "fix first" item until every check passes.
+8. **Hand off (confirm-first).** Confirm `[output].auto_merge` is `false`, summarize the ready setup, and suggest next steps: label one small test issue and run `<GR> run` (or `<GR> start --interval 5m` + `<GR> board`). Never run `run`, `respond`, `triage`, or `release` until the user explicitly confirms.
 
 ## customize
 

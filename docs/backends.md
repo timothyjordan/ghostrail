@@ -52,11 +52,13 @@ configurable via a `ghostrail.toml` key. Teardown force-removes it.
 Two things to know before you pick it:
 
 - **The agent and the gate run inside the workspace**, so the image needs the real
-  toolchain (node, pnpm, git, gh, the Claude CLI), not a bare shell. Build the
-  factory image once with `ghostrail image build` (or
-  `scripts/build-factory-image.sh` from a repo checkout) and point
-  `[backend].image` at it. The conformance default, `alpine:3`, is only enough for
-  the test suite.
+  toolchain (node, pnpm, git, gh, the Claude CLI), not a bare shell. Build or
+  refresh the factory image with `ghostrail image build` (or its alias
+  `ghostrail image update`, or `scripts/build-factory-image.sh` from a repo
+  checkout) and point `[backend].image` at it. Rebuilds pass `--pull --no-cache`
+  by default and report the installed toolchain versions; pass `--cached` when
+  iterating on the Dockerfile itself. The conformance default, `alpine:3`, is
+  only enough for the test suite.
 - **A composed Claude profile does cross into the container.** It is copied in at
   provision, outside the repo directory so it is never committed, and the agent's
   `HOME` points at the in-container copy. Agent *authentication* is still an env
@@ -88,11 +90,4 @@ details.
 
 ## Not implemented yet
 
-`firecracker`, `e2b`, and `remote` are reserved in the config schema for Phase 1.
-Selecting one today fails with a clear error rather than falling back, so a typo
-or an early adopter never gets silently downgraded isolation.
-
-The intent: `firecracker` for hardware-level isolation on your own machine, `e2b`
-and `remote` for pushing runs off your machine entirely. Each will join the same
-conformance suite the two shipping backends already pass, which is the point of
-the five-verb contract.
+`firecracker`, `e2b`, and `remote` are reserved for future use.

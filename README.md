@@ -1,10 +1,10 @@
 # Ghostrail: open source software factory for coding agents
 
-Keep your coding agent but put it on rails. One config file turns any repo into a guardrail-bound software factory: isolated runs, CI-mirrored gates, hard spend caps, and a human merge gate. One light left on, on rails that hold.
+Keep your coding agent but put it on rails. One config file turns any repo into a guardrail-bound software factory: isolated runs, CI-mirrored gates, hard spend caps, and a human merge gate.
 
 Ghostrail finds eligible work in your tracker, isolates each item, runs a sandboxed headless coding agent that only writes files, gates the result against a mirror of your CI, and opens a pull request. It never merges automatically. That stays your call.
 
-> **Status: pre-alpha.** Phase 0 is complete: the config-driven loop, GitHub Issues and Linear sources, headless coding agent connectors (`claude-code`, `codex`, `antigravity`, `muse`), `local-worktree` and `container` backends, the CI gate, the `[review]` green-gate loop, the git publisher, `respond`, `triage`, `release`, the run store, and the local board all ship. See [`SPEC.md`](./SPEC.md) for the design.
+> **Status: pre-alpha.** The config-driven loop, GitHub Issues and Linear sources, headless coding agent connectors (`claude-code`, `codex`, `antigravity`, `muse`), `local-worktree` and `container` backends, the CI gate, the `[review]` green-gate loop, the git publisher, `respond`, `triage`, `release`, the run store, and the local board all ship today. See [`SPEC.md`](./SPEC.md) for the design.
 
 ## Why
 
@@ -206,14 +206,18 @@ needs node and pnpm for the gate, git and `gh` to publish, and the Claude CLI fo
 the agent. The default `alpine:3` has none of them.
 
 ```bash
-ghostrail image build                  # -> ghostrail-factory:local
+ghostrail image build                  # -> ghostrail-factory:local (fresh --pull --no-cache)
+ghostrail image update                 # alias for `ghostrail image build`
 ghostrail image build --tag mine:v2    # or your own tag
+ghostrail image build --cached         # reuse Docker cache when iterating on the Dockerfile
 ```
 
-The Dockerfile ships inside the npm package, so this needs no checkout. From a
-repo checkout, `scripts/build-factory-image.sh` does the same thing. `ghostrail
-install` offers to run the build for you, defaulting to no since most people
-start on `local-worktree`.
+Every build passes `--pull --no-cache` by default so re-running it picks up the
+latest base image, `gh`, and `@anthropic-ai/claude-code`, then prints the
+installed toolchain versions. The Dockerfile ships inside the npm package, so
+this needs no checkout. From a repo checkout, `scripts/build-factory-image.sh`
+does the same thing. `ghostrail install` offers to run the build for you,
+defaulting to no since most people start on `local-worktree`.
 
 Point the config at whatever you built:
 

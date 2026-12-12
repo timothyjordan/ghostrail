@@ -347,3 +347,87 @@ describe("LinearSource uuid guard", () => {
     await expect(source.reset(unknownItem)).rejects.toThrow();
   });
 });
+
+describe("LinearSource explicit workflow state validation", () => {
+  it("throws a clear error listing available states when explicit inProgressState is unknown on listEligible bootstrap", async () => {
+    const fake = makeFakeRequester({
+      states: [
+        { id: "s-inprog", name: "In Progress" },
+        { id: "s-todo", name: "Todo" },
+      ],
+    });
+    const source = new LinearSource(fake.requester, {
+      team: "TJ",
+      eligible: { labels: [], assignee: "me" },
+      inProgressState: "In Progres",
+    });
+
+    await expect(source.listEligible()).rejects.toThrow(
+      /source\.in_progress_state "In Progres" does not exist in team "TJ" workflow states\. Available states: In Progress, Todo/,
+    );
+    expect(fake.ops()).toEqual(["Bootstrap"]);
+  });
+
+  it("throws a clear error listing available states when explicit inProgressState is unknown on claim", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      states: [
+        { id: "s-inprog", name: "In Progress" },
+        { id: "s-todo", name: "Todo" },
+      ],
+    });
+    const source = new LinearSource(fake.requester, {
+      team: "TJ",
+      eligible: baseEligible,
+      inProgressState: "Wroking",
+    });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    await expect(source.claim(item)).rejects.toThrow(
+      /source\.in_progress_state "Wroking" does not exist in team "TJ" workflow states\. Available states: In Progress, Todo/,
+    );
+    expect(fake.callFor("IssueUpdate")).toBeUndefined();
+  });
+
+  it("throws a clear error listing available states when explicit resetState is unknown on bootstrap", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      states: [
+        { id: "s-inprog", name: "In Progress" },
+        { id: "s-todo", name: "Todo" },
+        { id: "s-attn", name: "Needs Attention" },
+      ],
+    });
+    const source = new LinearSource(fake.requester, {
+      team: "TJ",
+      eligible: baseEligible,
+      resetState: "Needs Atention",
+    });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    await expect(source.reset(item)).rejects.toThrow(
+      /source\.reset_state "Needs Atention" does not exist in team "TJ" workflow states\. Available states: In Progress, Todo, Needs Attention/,
+    );
+    expect(fake.callFor("IssueUpdate")).toBeUndefined();
+  });
+
+  it("keeps silent fallback for omitted inProgressState and resetState defaults when those states are absent", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [{ id: "uuid-a", identifier: "TJ-12", title: "t", url: "u" }],
+      states: [{ id: "s-backlog", name: "Backlog" }],
+    });
+    const source = new LinearSource(fake.requester, {
+      team: "TJ",
+      eligible: baseEligible,
+    });
+
+    const item = (await source.listEligible())[0] as WorkItem;
+    await expect(source.claim(item)).resolves.toBe(true);
+    await expect(source.reset(item)).resolves.toBeUndefined();
+
+    const updates = fake.calls.filter((c) => c.query.includes("IssueUpdate"));
+    expect(updates).toHaveLength(2);
+    expect(updates[0]?.variables.input).toEqual({ assigneeId: "bot-1" });
+    expect(updates[1]?.variables.input).toEqual({ assigneeId: null });
+  });
+});

@@ -19,13 +19,14 @@ import { DEFAULT_FACTORY_IMAGE, parseImageFlags } from "../../src/image/build.js
  */
 describe("parseImageFlags", () => {
   describe("the default", () => {
-    it("returns the default tag for an empty argv", () => {
-      expect(parseImageFlags([])).toEqual({ tag: DEFAULT_FACTORY_IMAGE });
+    it("returns the default tag and cached: false for an empty argv", () => {
+      expect(parseImageFlags([])).toEqual({ tag: DEFAULT_FACTORY_IMAGE, cached: false });
     });
 
-    it("returns the default tag when no tag flag is present", () => {
+    it("returns the default tag and cached: false when no tag flag is present", () => {
       expect(parseImageFlags(["build", "--verbose", "somewhere"])).toEqual({
         tag: DEFAULT_FACTORY_IMAGE,
+        cached: false,
       });
     });
 
@@ -70,18 +71,46 @@ describe("parseImageFlags", () => {
     });
   });
 
+  describe("`--cached`", () => {
+    it("sets cached: true when present", () => {
+      expect(parseImageFlags(["--cached"])).toEqual({
+        tag: DEFAULT_FACTORY_IMAGE,
+        cached: true,
+      });
+    });
+
+    it("combines with --tag regardless of order", () => {
+      expect(parseImageFlags(["--cached", "--tag", "my:v1"])).toEqual({
+        tag: "my:v1",
+        cached: true,
+      });
+      expect(parseImageFlags(["--tag", "my:v1", "--cached"])).toEqual({
+        tag: "my:v1",
+        cached: true,
+      });
+    });
+
+    it("does not set cached when `--cached` is consumed as a tag value", () => {
+      expect(parseImageFlags(["--tag", "--cached"])).toEqual({
+        tag: "--cached",
+        cached: false,
+      });
+    });
+  });
+
   describe("a value-less flag is ignored", () => {
     it("ignores `--tag` as the final argument", () => {
-      expect(parseImageFlags(["--tag"])).toEqual({ tag: DEFAULT_FACTORY_IMAGE });
+      expect(parseImageFlags(["--tag"])).toEqual({ tag: DEFAULT_FACTORY_IMAGE, cached: false });
     });
 
     it("ignores `-t` as the final argument", () => {
-      expect(parseImageFlags(["-t"])).toEqual({ tag: DEFAULT_FACTORY_IMAGE });
+      expect(parseImageFlags(["-t"])).toEqual({ tag: DEFAULT_FACTORY_IMAGE, cached: false });
     });
 
     it("ignores a trailing `--tag` that follows other tokens", () => {
       expect(parseImageFlags(["build", "--tag"])).toEqual({
         tag: DEFAULT_FACTORY_IMAGE,
+        cached: false,
       });
     });
 
@@ -93,34 +122,39 @@ describe("parseImageFlags", () => {
 
   describe("an empty-string value is ignored", () => {
     it("ignores `--tag ''` and leaves the default", () => {
-      expect(parseImageFlags(["--tag", ""])).toEqual({ tag: DEFAULT_FACTORY_IMAGE });
+      expect(parseImageFlags(["--tag", ""])).toEqual({ tag: DEFAULT_FACTORY_IMAGE, cached: false });
     });
 
     it("ignores `-t ''` and leaves the default", () => {
-      expect(parseImageFlags(["-t", ""])).toEqual({ tag: DEFAULT_FACTORY_IMAGE });
+      expect(parseImageFlags(["-t", ""])).toEqual({ tag: DEFAULT_FACTORY_IMAGE, cached: false });
     });
 
     it("ignores an empty value even when more tokens follow", () => {
       expect(parseImageFlags(["--tag", "", "trailing"])).toEqual({
         tag: DEFAULT_FACTORY_IMAGE,
+        cached: false,
       });
     });
   });
 
   describe("unknown tokens are ignored", () => {
-    it("ignores tokens that are not tag flags", () => {
+    it("ignores tokens that are not tag or cache flags", () => {
       expect(parseImageFlags(["--no-cache", "-q", "--platform", "linux/amd64"])).toEqual({
         tag: DEFAULT_FACTORY_IMAGE,
+        cached: false,
       });
     });
 
     it("ignores a bare empty-string token", () => {
-      expect(parseImageFlags(["", "", ""])).toEqual({ tag: DEFAULT_FACTORY_IMAGE });
+      expect(parseImageFlags(["", "", ""])).toEqual({ tag: DEFAULT_FACTORY_IMAGE, cached: false });
     });
 
     it("ignores a bare positional that looks like a tag", () => {
       // Only `--tag`/`-t` set the tag; a loose positional is an unknown token.
-      expect(parseImageFlags(["my-image:v1"])).toEqual({ tag: DEFAULT_FACTORY_IMAGE });
+      expect(parseImageFlags(["my-image:v1"])).toEqual({
+        tag: DEFAULT_FACTORY_IMAGE,
+        cached: false,
+      });
     });
 
     it("ignores near-miss flag spellings", () => {
@@ -136,9 +170,11 @@ describe("parseImageFlags", () => {
       // note in the report if the intended surface includes `=` syntax.
       expect(parseImageFlags(["--tag=my-image:v1"])).toEqual({
         tag: DEFAULT_FACTORY_IMAGE,
+        cached: false,
       });
       expect(parseImageFlags(["-t=my-image:v1"])).toEqual({
         tag: DEFAULT_FACTORY_IMAGE,
+        cached: false,
       });
     });
   });
@@ -204,6 +240,7 @@ describe("parseImageFlags", () => {
     it("falls back to the default when every occurrence is invalid", () => {
       expect(parseImageFlags(["--tag", "", "-t", "", "--tag"])).toEqual({
         tag: DEFAULT_FACTORY_IMAGE,
+        cached: false,
       });
     });
   });

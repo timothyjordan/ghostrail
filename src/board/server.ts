@@ -136,13 +136,18 @@ function sendJson(res: ServerResponse, status: number, data: unknown): void {
   res.end(body);
 }
 
+/** Error message returned when a write route is called off loopback with --no-token. */
+export const READ_ONLY_WRITE_ERROR =
+  "write routes require a token when serving off loopback without authentication";
+
 /**
  * Build the board's HTTP server over the store: a static page plus a small
  * read API (`/api/runs`, `/api/runs/:id`, `/api/runs/:id/events`,
- * `/api/stats`, `/api/artifacts/:hash`) and one read/write route,
- * `/api/control`, that starts/stops the ghostrail this board serves. When a
- * token is configured (required whenever the bind is not loopback), every
- * request must present it.
+ * `/api/stats`, `/api/artifacts/:hash`) and mutating routes (`/api/control`,
+ * `/api/runs/:id/queue-ci-fix`). When a token is configured (required whenever
+ * the bind is not loopback unless `--no-token` is set), every request must
+ * present it. Off loopback with `--no-token`, read routes remain available and
+ * write routes are refused with 403.
  */
 export function createBoardServer(store: RunStore, options: BoardOptions = {}): Server {
   const bind = options.bind ?? "127.0.0.1";
@@ -160,8 +165,11 @@ export function createBoardServer(store: RunStore, options: BoardOptions = {}): 
     );
   }
 
+  const readOnlyUnauthenticated =
+    !isLoopback(bind) && token === undefined && options.allowNoToken === true;
+
   return createServer((req, res) => {
-    handle(store, effective, req, res).catch(() => {
+    handle(store, effective, readOnlyUnauthenticated, req, res).catch(() => {
       if (!res.headersSent) sendJson(res, 500, { error: "internal error" });
     });
   });
@@ -183,6 +191,7 @@ export function normalizeToken(token: string | undefined): string | undefined {
 async function handle(
   store: RunStore,
   options: BoardOptions,
+  readOnlyUnauthenticated: boolean,
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
@@ -262,6 +271,10 @@ async function handle(
         sendJson(res, 405, { error: "use POST" });
         return;
       }
+      if (readOnlyUnauthenticated) {
+        sendJson(res, 403, { error: READ_ONLY_WRITE_ERROR });
+        return;
+      }
       if (isCrossOriginWrite(req.headers)) {
         sendJson(res, 403, { error: "cross-origin writes are refused" });
         return;
@@ -292,6 +305,10 @@ async function handle(
       // global at compile time and threw at runtime.
       const control = options.control;
       if (req.method === "POST") {
+        if (readOnlyUnauthenticated) {
+          sendJson(res, 403, { error: READ_ONLY_WRITE_ERROR });
+          return;
+        }
         if (isCrossOriginWrite(req.headers)) {
           sendJson(res, 403, { error: "cross-origin writes are refused" });
           return;
