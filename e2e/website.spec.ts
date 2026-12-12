@@ -130,20 +130,25 @@ test("landing page renders Lantern Signal Station, animated viaduct train, brass
   await expect(ticketBtn).toHaveAttribute("data-mode", "cli");
   await expect(ticketBtn).toContainText("ghostrail init code && ghostrail doctor");
 
-  // Animated 3D viaduct train toggles pause/resume when clicked directly
+  // Animated 3D viaduct train toggles pause/resume when clicked directly, and via the keyboard-only toggle
   const trainRunner = page.locator("#viaduct-train-runner");
+  const a11yToggle = page.locator("#a11y-toggle-train");
   await expect(trainRunner).toBeVisible();
   await expect(trainRunner).toHaveAttribute("data-running", "true");
+  await expect(trainRunner).toHaveAttribute("tabindex", "-1");
 
-  // Dispatch click while the train may already be moving (avoids Playwright bounding-box stability wait on animated transform)
+  // Dispatch click on the train (timing-independent of animation frame and position)
   await trainRunner.dispatchEvent("click");
   await expect(trainRunner).toHaveAttribute("data-running", "false");
   await expect(trainRunner).toHaveAttribute("aria-label", "Resume train");
+  await expect(a11yToggle).toHaveAttribute("aria-pressed", "true");
 
-  // Once paused and stationary, a regular click resumes the train
-  await trainRunner.click();
+  // Resume through the stationary focus-visible keyboard control
+  await a11yToggle.focus();
+  await page.keyboard.press("Enter");
   await expect(trainRunner).toHaveAttribute("data-running", "true");
   await expect(trainRunner).toHaveAttribute("aria-label", "Pause train");
+  await expect(a11yToggle).toHaveAttribute("aria-pressed", "false");
 
   // Core flows board
   await expect(page.getByRole("heading", { name: "ghostrail run" })).toBeVisible();
