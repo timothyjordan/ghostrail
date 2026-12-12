@@ -39,13 +39,19 @@ describe("matchesGlob and checkStagedPaths", () => {
     expect(matchesGlob("reports/q1.yaml", "reports/*.{md,json}")).toBe(false);
 
     expect(matchesGlob(".github/workflows/ci.yml", ".github/**")).toBe(true);
+    expect(matchesGlob(".github/workflows/ci.yml", "/.github/**")).toBe(true);
     expect(matchesGlob(".github/workflows/ci.yml", ".github")).toBe(true);
+    expect(matchesGlob(".github/workflows/ci.yml", "/.github")).toBe(true);
     expect(matchesGlob(".github/workflows/ci.yml", ".github/")).toBe(true);
+    expect(matchesGlob(".github/workflows/ci.yml", "/.github/")).toBe(true);
+    expect(matchesGlob("secrets/key.json", "/secrets")).toBe(true);
     expect(matchesGlob(".github2/workflows/ci.yml", ".github")).toBe(false);
     expect(matchesGlob(".github2/workflows/ci.yml", ".github/")).toBe(false);
     expect(matchesGlob("ghostrail.toml", "ghostrail.toml")).toBe(true);
+    expect(matchesGlob("ghostrail.toml", "/ghostrail.toml")).toBe(true);
     expect(matchesGlob("ghostrail.toml.bak", "ghostrail.toml")).toBe(false);
     expect(matchesGlob("reports/2026/weekly.md", "reports/")).toBe(true);
+    expect(matchesGlob("reports/2026/weekly.md", "/reports/")).toBe(true);
     expect(matchesGlob("a1.md", "a?.md")).toBe(true);
     expect(matchesGlob("a12.md", "a?.md")).toBe(false);
   });

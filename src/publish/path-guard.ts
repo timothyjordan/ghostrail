@@ -55,9 +55,9 @@ export class PathGuardrailError extends Error {
   }
 }
 
-/** Normalize a workspace-relative path or pattern to POSIX forward slashes with no leading `./`. */
+/** Normalize a workspace-relative path or pattern to POSIX forward slashes with no leading `./` or `/`. */
 function normalizeRelPath(value: string): string {
-  return value.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "");
+  return value.replaceAll("\\", "/").replace(/^(?:\.\/|\/)+/, "");
 }
 
 /**
