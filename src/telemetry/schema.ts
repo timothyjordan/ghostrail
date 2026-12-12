@@ -19,6 +19,7 @@ export type TelemetryEventName = (typeof TELEMETRY_EVENT_NAMES)[number];
 export const ALLOWED_COMMANDS = [
   "init",
   "install",
+  "uninstall",
   "skill",
   "self-update",
   "image",

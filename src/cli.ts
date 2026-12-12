@@ -23,6 +23,7 @@ import {
   cmdStop,
   cmdTelemetry,
   cmdTriage,
+  cmdUninstall,
   cmdWatch,
   parseCommandFlags,
   readProjectTelemetryConfig,
@@ -110,6 +111,7 @@ async function dispatch(
   if (first === "init") return cmdInit(rest, streams, cwd, env, telemetry);
   if (first === "skill") return cmdSkill(rest, streams);
   if (first === "install") return cmdInstall(rest, streams);
+  if (first === "uninstall") return cmdUninstall(rest, streams, env, cwd);
   if (first === "image") return cmdImage(rest, streams);
   if (first === "self-update") return cmdSelfUpdate(rest, streams);
   if (first === "artifacts") return cmdArtifacts(rest, streams);
@@ -158,10 +160,11 @@ export async function run(
   const cwd = options.cwd ?? process.cwd();
   const isTty = options.isTty ?? Boolean(process.stderr.isTTY);
   const [first, ...rest] = argv;
-  const isOptingOut = first === "telemetry" && rest[0] === "disable";
+  // Never create or write telemetry.json when opting out or uninstalling.
+  const skipTelemetry = (first === "telemetry" && rest[0] === "disable") || first === "uninstall";
 
   let telemetry: TelemetryClient = options.telemetry ?? new NoopTelemetryClient();
-  if (options.telemetry === undefined && !isOptingOut) {
+  if (options.telemetry === undefined && !skipTelemetry) {
     try {
       const repoFlag = parseCommandFlags(rest, { config: "ghostrail.toml", repo: cwd }).repo;
       const projectConfig = await readProjectTelemetryConfig(repoFlag, env);
@@ -185,7 +188,7 @@ export async function run(
     exitCode = await dispatch(argv, streams, env, cwd, telemetry);
     return exitCode;
   } finally {
-    if (!isOptingOut) {
+    if (!skipTelemetry) {
       try {
         telemetry.track({
           event: "cli_command_completed",
