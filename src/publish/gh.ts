@@ -135,16 +135,21 @@ export function ghOpenPrArgs(spec: PrSpec): string[] {
   return args;
 }
 
-/** Parse `gh pr list --json number,url,headRefName` output into open PRs. */
+/** Parse `gh pr list --json number,url,headRefName,headRefOid` output into open PRs. */
 export function parseOpenPrList(stdout: string): OpenPr[] {
   const rows = safeJsonArray(stdout);
   const prs: OpenPr[] = [];
   for (const row of rows) {
     if (row === null || typeof row !== "object") continue;
     const record = row as Record<string, unknown>;
-    const { number, url, headRefName } = record;
+    const { number, url, headRefName, headRefOid } = record;
     if (typeof number === "number" && typeof url === "string" && typeof headRefName === "string") {
-      prs.push({ number, url, headBranch: headRefName });
+      prs.push({
+        number,
+        url,
+        headBranch: headRefName,
+        ...(typeof headRefOid === "string" && headRefOid.length > 0 ? { headRefOid } : {}),
+      });
     }
   }
   return prs;
@@ -575,7 +580,7 @@ export class GhHost implements GitHost {
       "--state",
       "open",
       "--json",
-      "number,url,headRefName",
+      "number,url,headRefName,headRefOid",
     ]);
     return parseOpenPrList(result.stdout);
   }
@@ -589,7 +594,7 @@ export class GhHost implements GitHost {
       "--state",
       "open",
       "--json",
-      "number,url,headRefName",
+      "number,url,headRefName,headRefOid",
     ]);
     return parseOpenPrList(result.stdout)[0];
   }

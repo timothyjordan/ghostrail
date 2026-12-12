@@ -70,6 +70,8 @@ export interface OpenPr {
   number: number;
   url: string;
   headBranch: string;
+  /** Current remote tip commit SHA on GitHub, when reported by the host. */
+  headRefOid?: string;
 }
 
 /** A comment on a PR (conversation, inline diff review, or tracker). */

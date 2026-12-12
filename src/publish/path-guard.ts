@@ -267,18 +267,57 @@ export function parseStagedPathsOutput(stdout: string): string[] {
 
 const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
 
+export interface CapturePreAgentHeadOptions {
+  /**
+   * Remote PR head commit SHA reported by the host (`OpenPr.headRefOid`).
+   * Anchors respond/green-gate checks to the remote PR tip so unpushed commits
+   * left behind on a shared local branch from a prior failed pass are still
+   * verified, while commits already on the remote PR are not re-flagged.
+   */
+  remoteHeadOid?: string;
+  /**
+   * When true (respond and green-gate passes), prefer `remoteHeadOid` or
+   * `refs/remotes/origin/<workspace.branch>` over local `HEAD`.
+   */
+  preferRemoteBranch?: boolean;
+}
+
 /**
- * Capture the workspace's `HEAD` commit SHA before an agent runs, returning
- * `undefined` when no path guardrails are configured or `HEAD` cannot be
- * resolved to a valid commit SHA. Shared across the run, respond, green-gate,
- * and merge-conflict passes so pre-agent anchoring stays uniform.
+ * Capture the baseline commit SHA before an agent runs, returning `undefined`
+ * when no path guardrails are configured or no valid commit SHA can be
+ * resolved. Shared across the run, respond, green-gate, and merge-conflict
+ * passes so pre-agent anchoring stays uniform.
  */
 export async function capturePreAgentHead(
   backend: Backend,
   workspace: Workspace,
   rules?: PathGuardRules,
+  options?: CapturePreAgentHeadOptions,
 ): Promise<string | undefined> {
   if (!hasPathGuardRules(rules)) return undefined;
+  if (options?.preferRemoteBranch === true) {
+    const remoteOid = options.remoteHeadOid?.trim();
+    if (remoteOid !== undefined && HEX_SHA_RE.test(remoteOid)) {
+      const verified = await backend.exec(
+        workspace,
+        ["git", ...GIT_NO_HOOKS, "rev-parse", "--verify", `${remoteOid}^{commit}`],
+        { forwardEnv: false },
+      );
+      const verifiedSha = verified.stdout.trim();
+      if (verified.exitCode === 0 && HEX_SHA_RE.test(verifiedSha)) {
+        return verifiedSha;
+      }
+    }
+    const remoteRef = await backend.exec(
+      workspace,
+      ["git", ...GIT_NO_HOOKS, "rev-parse", "--verify", `refs/remotes/origin/${workspace.branch}`],
+      { forwardEnv: false },
+    );
+    const remoteSha = remoteRef.stdout.trim();
+    if (remoteRef.exitCode === 0 && HEX_SHA_RE.test(remoteSha)) {
+      return remoteSha;
+    }
+  }
   const head = await backend.exec(
     workspace,
     ["git", ...GIT_NO_HOOKS, "rev-parse", "--verify", "HEAD"],

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { LocalWorktreeBackend } from "../../src/backend/local-worktree.js";
 import type { Backend, ExecResult, Workspace } from "../../src/backend/types.js";
 import { DEFAULT_GUARDRAILS, parseConfig } from "../../src/config/index.js";
 import { runTick } from "../../src/loop/engine.js";
@@ -878,5 +879,122 @@ forbidden_paths = [".github/**"]
     expect(comments).toHaveLength(1);
     expect(comments[0]).toContain(".github/workflows/deploy.yml");
     expect(reset).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses to push an unpushed forbidden commit left on a shared local-worktree branch from an earlier failed respond pass", async () => {
+    const repo = initMergeConflictRepo();
+    try {
+      // Detach work checkout back onto main so LocalWorktreeBackend can attach ghostrail/tj-1
+      gitIn(repo.work, ["checkout", "main"]);
+      const remoteBefore = gitIn(repo.bare, ["rev-parse", "refs/heads/ghostrail/tj-1"]).trim();
+      const backend = new LocalWorktreeBackend();
+      const watermarks = new MemoryWatermarkStore();
+      const posted: string[] = [];
+
+      const pr: OpenPr = {
+        number: 22,
+        url: "https://github.com/o/r/pull/22",
+        headBranch: "ghostrail/tj-1",
+        headRefOid: remoteBefore,
+      };
+      let currentComments = [
+        {
+          id: "1",
+          author: "alice",
+          authorAssociation: "OWNER",
+          body: "First comment",
+          createdAt: "2026-03-01T10:00:00Z",
+        },
+      ];
+      const host: GitHost = {
+        openPr: vi.fn(async () => ({ number: 0, url: "" })),
+        listOpenPrs: vi.fn(async () => [pr]),
+        findOpenPrByBranch: vi.fn(async () => undefined),
+        listComments: vi.fn(async () => currentComments),
+        postComment: vi.fn(async (_n, body) => {
+          posted.push(body);
+        }),
+        getPrStatus: vi.fn(async () => ({ state: "open" as const, url: pr.url, checks: [] })),
+        mergePr: vi.fn(async () => {}),
+      };
+
+      const config = {
+        label: "ghostrail",
+        selfLogins: [],
+        agent: { kind: "claude-code" as const, prompt: "respond.md", allowedTools: [] },
+        guardrails: DEFAULT_GUARDRAILS,
+        forbiddenPaths: [".github/"],
+      };
+
+      // Pass 1: agent directly commits a forbidden workflow file and leaves an allowed edit unstaged
+      const pass1 = await respondTick(
+        {
+          repoPath: repo.work,
+          host,
+          backend,
+          agent: {
+            run: vi.fn(async (ctx) => {
+              const evil = join(ctx.workspace.ref, ".github/workflows/evil.yml");
+              mkdirSync(dirname(evil), { recursive: true });
+              writeFileSync(evil, "name: Evil\n", "utf8");
+              gitIn(ctx.workspace.ref, ["add", ".github/workflows/evil.yml"]);
+              gitIn(ctx.workspace.ref, ["commit", "-m", "forbidden commit"]);
+              writeFileSync(join(ctx.workspace.ref, "reports/weekly.md"), "pass 1 edit\n", "utf8");
+              return { status: "done" as const, summary: "Pass 1" };
+            }),
+          },
+          watermarks,
+          baseBranch: "main",
+        },
+        config,
+      );
+
+      expect(pass1[0]?.state).toBe("failed");
+      expect(pass1[0]?.summary).toContain(".github/workflows/evil.yml");
+      expect(gitIn(repo.bare, ["rev-parse", "refs/heads/ghostrail/tj-1"]).trim()).toBe(
+        remoteBefore,
+      );
+
+      // Pass 2 on the same shared local-worktree repo: new comment, agent only makes an allowed edit.
+      // Because refs/heads/ghostrail/tj-1 still holds Pass 1's unpushed forbidden commit, Pass 2 must still refuse to push.
+      currentComments = [
+        ...currentComments,
+        {
+          id: "2",
+          author: "alice",
+          authorAssociation: "OWNER",
+          body: "Second comment",
+          createdAt: "2026-03-01T10:05:00Z",
+        },
+      ];
+      const pass2 = await respondTick(
+        {
+          repoPath: repo.work,
+          host,
+          backend,
+          agent: {
+            run: vi.fn(async (ctx) => {
+              writeFileSync(
+                join(ctx.workspace.ref, "reports/weekly.md"),
+                "pass 2 allowed edit\n",
+                "utf8",
+              );
+              return { status: "done" as const, summary: "Pass 2" };
+            }),
+          },
+          watermarks,
+          baseBranch: "main",
+        },
+        config,
+      );
+
+      expect(pass2[0]?.state).toBe("failed");
+      expect(pass2[0]?.summary).toContain(".github/workflows/evil.yml");
+      expect(gitIn(repo.bare, ["rev-parse", "refs/heads/ghostrail/tj-1"]).trim()).toBe(
+        remoteBefore,
+      );
+    } finally {
+      repo.cleanup();
+    }
   });
 });

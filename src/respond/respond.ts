@@ -612,7 +612,15 @@ async function respondToPr(
     if (ci.actionable && ci.status !== undefined) sections.push(renderCiFailureFeedback(ci.status));
     await writeWorkspaceFile(deps.backend, workspace, FEEDBACK_PATH, sections.join("\n"));
 
-    const preAgentHead = await capturePreAgentHead(deps.backend, workspace, buildPathGuard(config));
+    const preAgentHead = await capturePreAgentHead(
+      deps.backend,
+      workspace,
+      buildPathGuard(config),
+      {
+        preferRemoteBranch: true,
+        ...(pr.headRefOid === undefined ? {} : { remoteHeadOid: pr.headRefOid }),
+      },
+    );
 
     const outcome = await deps.agent.run({
       backend: deps.backend,
@@ -898,7 +906,15 @@ async function runGreenGateForPr(
     const feedback = renderGreenGateFeedback(decision.failingChecks, decision.reviewFindings);
     await writeWorkspaceFile(deps.backend, workspace, FEEDBACK_PATH, feedback);
 
-    const preAgentHead = await capturePreAgentHead(deps.backend, workspace, buildPathGuard(config));
+    const preAgentHead = await capturePreAgentHead(
+      deps.backend,
+      workspace,
+      buildPathGuard(config),
+      {
+        preferRemoteBranch: true,
+        ...(pr.headRefOid === undefined ? {} : { remoteHeadOid: pr.headRefOid }),
+      },
+    );
 
     const outcome = await deps.agent.run({
       backend: deps.backend,
