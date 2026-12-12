@@ -502,6 +502,7 @@ export class GitHubIssuesSource implements Source, TriageSource {
     };
 
     const parentLabelsCache = new Map<string, string[]>();
+    const blockerCommentCache = new Map<number, boolean>();
     const workable: WorkItem[] = [];
     let skippedUntrusted = 0;
 
@@ -545,6 +546,7 @@ export class GitHubIssuesSource implements Source, TriageSource {
           normalizedEligible,
           resolvedAssignee,
           parentLabelsCache,
+          blockerCommentCache,
         );
         if (root === undefined) continue;
 
@@ -584,6 +586,7 @@ export class GitHubIssuesSource implements Source, TriageSource {
     normalizedEligible: EligibleFilter,
     resolvedAssignee: string | undefined,
     parentLabelsCache: Map<string, string[]>,
+    blockerCommentCache: Map<number, boolean>,
   ): Promise<DependencyRoot | undefined> {
     const hasSubIssues = root.subIssuesTotal !== undefined && root.subIssuesTotal > 0;
     if (hasSubIssues) {
@@ -601,7 +604,12 @@ export class GitHubIssuesSource implements Source, TriageSource {
         const childRepoSlug = child.repoSlug ?? root.repoSlug ?? this.opts.repo;
         const childBlockers =
           isOpen && child.blockedByCount !== undefined && child.blockedByCount > 0
-            ? await this.fetchBlockers(child.number, parentLabelsCache, childRepoSlug)
+            ? await this.fetchBlockers(
+                child.number,
+                parentLabelsCache,
+                blockerCommentCache,
+                childRepoSlug,
+              )
             : [];
         children.push({
           id: String(child.databaseId ?? child.number),
@@ -635,7 +643,12 @@ export class GitHubIssuesSource implements Source, TriageSource {
     const rootRepoSlug = root.repoSlug ?? this.opts.repo;
     const rootBlockers =
       root.blockedByCount !== undefined && root.blockedByCount > 0
-        ? await this.fetchBlockers(root.number, parentLabelsCache, rootRepoSlug)
+        ? await this.fetchBlockers(
+            root.number,
+            parentLabelsCache,
+            blockerCommentCache,
+            rootRepoSlug,
+          )
         : [];
     return {
       id: String(root.databaseId ?? root.number),
@@ -1074,6 +1087,7 @@ export class GitHubIssuesSource implements Source, TriageSource {
   private async fetchBlockers(
     issueNumber: number,
     parentLabelsCache: Map<string, string[]>,
+    blockerCommentCache: Map<number, boolean>,
     targetRepoSlug?: string,
   ): Promise<BlockerRef[]> {
     const repoPath = this.opts.repo ?? "{owner}/{repo}";
@@ -1129,6 +1143,13 @@ export class GitHubIssuesSource implements Source, TriageSource {
           );
           inScope = hasAllLabels(parentLabels, required);
         }
+        if (!inScope) {
+          // A blocker previously handed back on a label-only or unowned queue
+          // had its eligible labels stripped after Ghostrail posted a marked
+          // comment; keep treating it as in scope so dependent issues wait
+          // quietly instead of cascading out-of-scope escalations.
+          inScope = await this.hasGhostrailComment(blocker.number, blockerCommentCache);
+        }
         blockers.push({
           identifier: formatIssueId(blocker.number),
           done,
@@ -1140,6 +1161,26 @@ export class GitHubIssuesSource implements Source, TriageSource {
     }
 
     return blockers;
+  }
+
+  private async hasGhostrailComment(
+    issueNumber: number,
+    cache: Map<number, boolean>,
+  ): Promise<boolean> {
+    const cached = cache.get(issueNumber);
+    if (cached !== undefined) return cached;
+    try {
+      const comments = await this.listComments({ id: formatIssueId(issueNumber), title: "" });
+      const marked = comments.some((comment) => comment.body.includes(GHOSTRAIL_MARKER));
+      cache.set(issueNumber, marked);
+      return marked;
+    } catch (error) {
+      if (isNotFoundOrGoneError(error)) {
+        cache.set(issueNumber, false);
+        return false;
+      }
+      throw error;
+    }
   }
 
   private async fetchParentLabels(

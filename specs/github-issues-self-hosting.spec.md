@@ -61,6 +61,7 @@ Update `GitHubIssuesSource.reassignToHuman(item)` in `src/source/github.ts`:
       - If `presentQueueLabels.length > 0`: remove `viewer` from assignees, remove `inProgressLabel` (if configured), and remove each label in `presentQueueLabels` (deduped case-insensitively against `inProgressLabel`).
       - Else if `requireUnassigned`: keep `viewer` assigned (adding `viewer` if absent) and remove `inProgressLabel` when configured.
       - Else: remove `viewer` from assignees and remove `inProgressLabel` when configured.
+- In `fetchBlockers()`, when an open same-repo blocker does not carry all `eligible.labels` directly or via its parent, treat it as in scope if it carries a trusted comment containing `GHOSTRAIL_MARKER` (for example, a blocker previously handed back on a label-only or unowned queue where queue labels were stripped). Dependent issues therefore continue waiting quietly instead of cascading out-of-scope escalations.
 - Retain the existing `GHOSTRAIL_MARKER` comment deduplication guard in `flagOutOfScopeDependency` as defense-in-depth if a human re-labels an item before closing its out-of-scope blocker.
 
 ### 3. Exclude `in_progress_label` issues in `GitHubIssuesSource.listEligible()`
