@@ -17,7 +17,8 @@ it does not, so the cutover runbook tells people to clone the repo just to reach
 a file they already have installed.
 
 Three changes: ship `scripts/`, add a `ghostrail image build` command, and let
-`install` offer both the image and the secrets file.
+`install` offer the secrets file interactively (while still supporting an
+explicit `--image` flag for operators opting into the container backend).
 
 ## Public surface
 
@@ -48,8 +49,8 @@ export function parseImageFlags(argv: readonly string[]): ImageFlags;
 export function interpretAnswer(input: string, defaultYes: boolean): boolean;
 
 export interface InstallOffers {
-  image: boolean | undefined;   // undefined means "ask, if we can"
-  secrets: boolean | undefined;
+  image: boolean | undefined;   // opt-in only: explicit `--image` builds; undefined skips without prompting
+  secrets: boolean | undefined; // undefined means "ask on a TTY"
 }
 export function parseInstallOffers(argv: readonly string[]): InstallOffers;
 ```
@@ -121,7 +122,7 @@ Reads one line of a yes/no prompt.
   `[y/N]` and `[Y/n]` behave the way their capitalized letter advertises.
 - Any other input takes `defaultYes` as well, rather than throwing or looping.
   A prompt during an install must never become a trap the user cannot escape,
-  and both offers are safe in either direction.
+  and each interactive offer (secrets, start) is safe in either direction.
 
 ## `parseInstallOffers`
 
@@ -129,9 +130,11 @@ Parses the offer flags for `ghostrail install`.
 
 - `--image` sets `image` to true; `--no-image` sets it to false.
 - `--secrets` sets `secrets` to true; `--no-secrets` sets it to false.
-- A field left unset by any flag is `undefined`, meaning the command should ask
-  when it can. `undefined` is meaningfully different from `false`: `false` is an
-  explicit refusal, `undefined` is "no preference stated".
+- A field left unset by any flag is `undefined`, meaning "no preference stated"
+  rather than an explicit refusal (`false`). For `secrets` (and `start`),
+  `undefined` tells `install` to ask on a TTY; for `image`, `undefined` skips
+  without prompting so only an explicit `--image` builds the optional container
+  image.
 - A negative flag wins over a positive one regardless of order, so a scripted
   `--no-image` cannot be undone by a stray `--image` earlier in the arguments.
 - Unknown tokens are ignored, and flags for other parts of `install` (the skill
