@@ -278,7 +278,7 @@ export const COMMANDS: readonly CommandHelp[] = [
     usage: "ghostrail prune [options]",
     options: [
       "  -c, --config <path>   Path to ghostrail.toml (default: ghostrail.toml)",
-      "  -r, --repo <path>     Target repository (default: current directory)",
+      "  -C, --repo <path>     Target repository (default: current directory)",
       "      --dry-run         List branches that would be deleted without deleting them",
       "      --include-closed  Also delete branches whose PR was closed without merging",
       "      --json            Machine-readable JSON report",
@@ -292,7 +292,7 @@ export const COMMANDS: readonly CommandHelp[] = [
     usage: "ghostrail maintain [options]",
     options: [
       "  -c, --config <path>   Path to ghostrail.toml (default: ghostrail.toml)",
-      "  -r, --repo <path>     Target repository (default: current directory)",
+      "  -C, --repo <path>     Target repository (default: current directory)",
       "      --dry-run         Preview branches and store items that would be pruned without deleting them",
       "      --json            Machine-readable JSON report",
     ],

@@ -76,6 +76,13 @@ describe("matchesGlob and checkStagedPaths", () => {
     const violation = checkStagedPaths(paths, { allowedPaths: ["docs/**"] });
     expect(violation.notAllowed).toEqual([" docs/evil.sh"]);
   });
+
+  it("does not rewrite literal backslashes in git-reported filenames to slashes", () => {
+    const violation = checkStagedPaths(["reports\\x.sh", "reports/x.sh"], {
+      allowedPaths: ["reports/**"],
+    });
+    expect(violation.notAllowed).toEqual(["reports\\x.sh"]);
+  });
 });
 
 describe("[output].allowed_paths and [output].forbidden_paths config parsing", () => {

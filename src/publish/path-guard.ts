@@ -195,8 +195,7 @@ function compileSingleGlob(pattern: string): RegExp {
  * directory prefixes (plain path or trailing `/`).
  */
 export function matchesGlob(filePath: string, pattern: string): boolean {
-  const normalizedPath = normalizeRelPath(filePath);
-  return expandBraces(pattern).some((p) => compileSingleGlob(p).test(normalizedPath));
+  return expandBraces(pattern).some((p) => compileSingleGlob(p).test(filePath));
 }
 
 /**
@@ -241,8 +240,7 @@ export function checkStagedPaths(
   const notAllowed: string[] = [];
   const matchedForbidden: string[] = [];
 
-  for (const rawPath of stagedPaths) {
-    const filePath = normalizeRelPath(rawPath);
+  for (const filePath of stagedPaths) {
     if (filePath.length === 0) continue;
     if (allowed.length > 0 && !allowed.some((pattern) => matchesGlob(filePath, pattern))) {
       notAllowed.push(filePath);
