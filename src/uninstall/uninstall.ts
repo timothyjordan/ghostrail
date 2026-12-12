@@ -1,6 +1,6 @@
 import { readdir, rm } from "node:fs/promises";
 import { homedir as osHomedir, tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, parse, relative, resolve } from "node:path";
 import process from "node:process";
 import { spawnCollect } from "../backend/proc.js";
 import type { ExecOptions, ExecResult } from "../backend/types.js";
@@ -113,7 +113,27 @@ export interface UninstallDeps {
   askMultiSelect?: MultiSelectAsker;
 }
 
-const GHOSTRAIL_UNIT_RE = /^ghostrail-.*\.service$/;
+const GHOSTRAIL_UNIT_RE = /^ghostrail-[A-Za-z0-9._-]+\.service$/;
+
+/**
+ * True if `target` is safe to recursively delete as a ghostrail config or
+ * state directory. Refuses filesystem roots, the home directory itself, and
+ * standard XDG parent directories (`~/.config`, `~/.local`, `~/.local/state`)
+ * so a misconfigured `GHOSTRAIL_HOME` or `XDG_*` cannot wipe user files.
+ */
+export function isSafeToRemoveDir(target: string, home: string): boolean {
+  const resolved = resolve(target);
+  const root = parse(resolved).root;
+  if (resolved === root) return false;
+  const resolvedHome = resolve(home);
+  const protectedDirs = new Set([
+    resolvedHome,
+    resolve(resolvedHome, ".config"),
+    resolve(resolvedHome, ".local"),
+    resolve(resolvedHome, ".local", "state"),
+  ]);
+  return !protectedDirs.has(resolved);
+}
 
 /**
  * Parse flags for `ghostrail uninstall`.
@@ -363,7 +383,7 @@ export async function inspectUninstall(
     if (manager.listUnits !== undefined) {
       try {
         for (const listed of await manager.listUnits()) {
-          if (GHOSTRAIL_UNIT_RE.test(listed)) {
+          if (GHOSTRAIL_UNIT_RE.test(listed) && !listed.includes("..")) {
             candidateNames.add(listed);
             listedSet.add(listed);
           }
@@ -690,6 +710,9 @@ export async function executeUninstall(
   if (selected.has("config")) {
     if (!inventory.configPresent) {
       streams.out(`  skipped  ${inventory.globalDir} (not found)\n`);
+    } else if (!isSafeToRemoveDir(inventory.globalDir, home)) {
+      streams.err(`  failed   refusing to delete unsafe config directory ${inventory.globalDir}\n`);
+      failed = true;
     } else if (inventory.stateNestedInConfig && !selected.has("state")) {
       try {
         const entries = await readdir(inventory.globalDir);
@@ -723,6 +746,9 @@ export async function executeUninstall(
   if (selected.has("state")) {
     if (!inventory.statePresent) {
       streams.out(`  skipped  ${inventory.stateDir} (not found)\n`);
+    } else if (!isSafeToRemoveDir(inventory.stateDir, home)) {
+      streams.err(`  failed   refusing to delete unsafe state directory ${inventory.stateDir}\n`);
+      failed = true;
     } else {
       try {
         await rm(inventory.stateDir, { recursive: true, force: true });
@@ -749,12 +775,18 @@ export async function executeUninstall(
       );
       failed = true;
     } else {
-      streams.out("  removed  global CLI (ghostrail)\n");
       const remaining = await probeCliOnPath(runCommand, platform);
-      if (remaining !== undefined) {
+      if (!inventory.npmGlobalInstalled && remaining !== undefined) {
         streams.out(
-          `  note     ghostrail is still on PATH at ${remaining} (installed via another package manager or Node version)\n`,
+          `  skipped  global CLI (not installed via npm; ghostrail is still on PATH at ${remaining}, remove it with the package manager that installed it)\n`,
         );
+      } else {
+        streams.out("  removed  global CLI (ghostrail)\n");
+        if (remaining !== undefined) {
+          streams.out(
+            `  note     ghostrail is still on PATH at ${remaining} (installed via another package manager or Node version)\n`,
+          );
+        }
       }
     }
   }

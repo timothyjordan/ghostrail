@@ -183,8 +183,13 @@ export const askMultiSelectOnTerminal: MultiSelectAsker = async <K extends strin
   draw();
 
   return new Promise<K[] | undefined>((resolve) => {
-    const cleanup = (): void => {
+    let settled = false;
+    const finish = (value: K[] | undefined): void => {
+      if (settled) return;
+      settled = true;
       process.stdin.off("keypress", onKeypress);
+      process.stdin.off("end", onClose);
+      process.stdin.off("close", onClose);
       try {
         process.stdin.setRawMode(wasRaw ?? false);
       } catch {
@@ -192,6 +197,11 @@ export const askMultiSelectOnTerminal: MultiSelectAsker = async <K extends strin
       }
       process.stdin.pause();
       process.stdout.write("\x1b[?25h");
+      resolve(value);
+    };
+
+    const onClose = (): void => {
+      finish(undefined);
     };
 
     const onKeypress = (str: string | undefined, key: Key | undefined): void => {
@@ -200,15 +210,15 @@ export const askMultiSelectOnTerminal: MultiSelectAsker = async <K extends strin
       state = reduceMultiSelect(state, action);
       draw();
       if (state.status === "confirmed") {
-        cleanup();
-        resolve(state.items.filter((item) => item.selected).map((item) => item.id));
+        finish(state.items.filter((item) => item.selected).map((item) => item.id));
       } else if (state.status === "cancelled") {
-        cleanup();
-        resolve(undefined);
+        finish(undefined);
       }
     };
 
     process.stdin.on("keypress", onKeypress);
+    process.stdin.once("end", onClose);
+    process.stdin.once("close", onClose);
   });
 };
 

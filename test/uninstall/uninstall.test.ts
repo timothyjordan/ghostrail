@@ -610,4 +610,33 @@ describe("ghostrail uninstall end-to-end orchestration", () => {
     expect(items.map((i) => i.id)).toEqual(["image"]);
     expect(items[0]?.selected).toBe(true);
   });
+
+  it("refuses to recursively delete unsafe root or home directories when GHOSTRAIL_HOME is misconfigured", async () => {
+    await writeFile(join(fakeHome, "important.txt"), "keep", "utf8");
+    const serviceState: FakeServiceState = {
+      kind: "none",
+      units: new Map(),
+      disabled: [],
+      removed: [],
+      reloaded: 0,
+    };
+    const cap = capture();
+    const code = await runUninstall(
+      ["--config", "--no-services", "--no-skill", "--no-cli", "--yes"],
+      cap.streams,
+      { GHOSTRAIL_HOME: fakeHome },
+      cwd,
+      {
+        manager: makeFakeManager(serviceState),
+        runCommand: async () => fail(1),
+        homedir: fakeHome,
+        platform: "linux",
+        isTty: false,
+      },
+    );
+
+    expect(code).toBe(1);
+    expect(cap.stderr()).toContain("refusing to delete unsafe config directory");
+    expect(await exists(join(fakeHome, "important.txt"))).toBe(true);
+  });
 });

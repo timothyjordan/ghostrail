@@ -11,6 +11,7 @@ export {
   buildMultiSelectItems,
   executeUninstall,
   inspectUninstall,
+  isSafeToRemoveDir,
   parseUninstallFlags,
   renderDryRunPlan,
   resolveInitialSelection,
