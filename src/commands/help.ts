@@ -56,6 +56,26 @@ export const COMMANDS: readonly CommandHelp[] = [
     ],
   },
   {
+    name: "uninstall",
+    summary: "Remove ghostrail services, skill, CLI, and optionally data/image",
+    detail:
+      "Machine-level inverse of `ghostrail install`. Inspects what Ghostrail has installed and presents an interactive multiselect checklist on a terminal, with background services, the global /ghostrail skill, and the global npm CLI selected by default, and optional items (factory Docker image, global config/secrets dir, global run state dir) unselected. Stops hand-edited systemd units without deleting their files, never deletes foreign skills or per-repo files, and lists any registered repositories left untouched.",
+    usage: "ghostrail uninstall [options]",
+    options: [
+      "      --services / --no-services  Stop and remove generated systemd user units (default: on)",
+      "      --skill / --no-skill        Remove the global /ghostrail skill (default: on)",
+      "      --cli / --no-cli            Uninstall the global npm package (default: on)",
+      "      --image / --no-image        Remove the factory Docker image (default: off)",
+      "      --config / --no-config      Remove ~/.config/ghostrail (default: off)",
+      "      --state / --no-state        Remove ~/.local/state/ghostrail (default: off)",
+      "      --data / --no-data          Shorthand for both --config and --state",
+      "      --all, --purge              Select all components including image, config, and state",
+      "  -t, --tag <tag>                 Factory image tag to remove (default: ghostrail-factory:local)",
+      "  -y, --yes                       Skip the interactive multiselect prompt",
+      "      --dry-run                   Show what would be removed without changing anything",
+    ],
+  },
+  {
     name: "skill",
     summary: "Install/update the /ghostrail skill for your coding agents",
     detail:

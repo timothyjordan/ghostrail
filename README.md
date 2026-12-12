@@ -247,6 +247,7 @@ ghostrail skill --project    # commit it with this repo instead of your user con
 ghostrail skill --check      # is my copy out of date?
 ghostrail skill uninstall    # remove it (never touches another product's skill)
 ghostrail self-update        # update the CLI, then its skill
+ghostrail uninstall          # interactive removal of services, skill, CLI (+ optional image/data)
 ```
 
 ## Keeping up with template changes

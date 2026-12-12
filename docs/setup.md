@@ -207,3 +207,19 @@ ghostrail init code --greenroom ../myproject-private/ghostrail
 ## Global artifacts
 
 Shared references (writing guidelines, formats, strategy) live once in `~/.config/ghostrail/artifacts/` and are staged into every run that lists them in top-level `artifacts` in `ghostrail.toml`. List available global artifacts with `ghostrail artifacts`.
+
+## Uninstalling Ghostrail
+
+`ghostrail uninstall` is the machine-level inverse of `ghostrail install`. On a terminal it inspects what is installed and shows a multiselect checklist with safe defaults pre-selected and optional user data unselected:
+
+- **Selected by default:** background systemd user units (`services`), the global `/ghostrail` agent skill (`skill`), and the global npm package (`cli`).
+- **Unselected by default:** the factory container image (`image`, default `ghostrail-factory:local`), the global config and secrets directory (`config`, `~/.config/ghostrail`), and the global run state directory (`state`, `~/.local/state/ghostrail`).
+
+```bash
+ghostrail uninstall                 # interactive multiselect on a TTY
+ghostrail uninstall --dry-run       # preview without modifying anything
+ghostrail uninstall --yes           # non-interactive safe default (services, skill, CLI)
+ghostrail uninstall --purge --yes   # remove everything including image, config, and state
+```
+
+Individual flags (`--services`/`--no-services`, `--skill`/`--no-skill`, `--cli`/`--no-cli`, `--image`/`--no-image`, `--config`/`--no-config`, `--state`/`--no-state`, `--data`/`--no-data`, `-t`/`--tag`) override defaults, with negative flags always winning. Hand-edited systemd units are stopped without deleting their files, foreign skills are never touched, and per-repo files (`ghostrail.toml`, `prompts/`, `.ghostrail.env`, `.ghostrail-config`) are left untouched and listed at the end.

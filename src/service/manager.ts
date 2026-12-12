@@ -148,6 +148,20 @@ export async function listUserUnits(env: NodeJS.ProcessEnv = process.env): Promi
   }
 }
 
+/** Read an installed user unit file and its path, or undefined if absent. */
+export async function readUnitFile(
+  unit: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{ file: string; content: string } | undefined> {
+  const file = join(systemdUnitDir(env), unit);
+  try {
+    const content = await readFile(file, "utf8");
+    return { file, content };
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The service manager, behind a seam.
  *
@@ -174,6 +188,10 @@ export interface ServiceManager {
   states(units: readonly string[]): Promise<Map<string, string>>;
   /** Optional: list unit file names currently installed, so renamed units can be retired. */
   listUnits?(): Promise<string[]>;
+  /** Optional: read an installed unit file and its path, for provenance checks before deletion. */
+  readUnit?(unit: string): Promise<{ file: string; content: string } | undefined>;
+  /** Optional: reload the service manager daemon after unit file changes. */
+  reload?(): Promise<void>;
 }
 
 /** The real one: systemd through `systemctl --user`. */
@@ -190,5 +208,7 @@ export function systemdManager(env: NodeJS.ProcessEnv = process.env): ServiceMan
     remove: (unit) => removeUnit(unit, env),
     states: unitStates,
     listUnits: () => listUserUnits(env),
+    readUnit: (unit) => readUnitFile(unit, env),
+    reload,
   };
 }
