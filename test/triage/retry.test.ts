@@ -413,4 +413,53 @@ describe("triageTick retry backoff and give-up", () => {
     expect(recorder.reset).toEqual(["TJ-1"]);
     expect(recorder.agentRuns).toEqual(["TJ-2"]);
   });
+
+  it("does not call reset or emit orphan events when claim() throws during giveUp", async () => {
+    const items = [
+      { id: "TJ-1", title: "exhausted" },
+      { id: "TJ-2", title: "healthy" },
+    ];
+    const recorder = makeRecorder();
+    const now = Date.now();
+    const rows = [
+      failedRow("TJ-1", now - 30_000, "persistent", TRIAGE_RUN_KIND),
+      failedRow("TJ-1", now - 10_000, "persistent", TRIAGE_RUN_KIND),
+    ];
+    const deps: TriageDeps = {
+      repoPath: "/repo",
+      source: makeSource(items, recorder, {
+        claim: async (item) => {
+          if (item.id === "TJ-1") throw new Error("claim 500");
+          recorder.claimed.push(item.id);
+          return true;
+        },
+      }),
+      backend: fakeBackend(),
+      agent: {
+        run: async ({ item }) => {
+          recorder.agentRuns.push(item.id);
+          return { status: "blocked", questions: "Need details." };
+        },
+      },
+      lock: { acquire: async () => true, release: async () => {} },
+      events: { emit: async (e) => void recorder.events.push(e) },
+      history: { listRuns: async () => rows },
+    };
+
+    const out = await triageTick(deps, makeConfig({ maxFailures: 2 }));
+    expect(out.lockAcquired).toBe(true);
+    expect(out.results[0]).toMatchObject({ itemId: "TJ-1", state: "failed", error: "claim 500" });
+    expect(out.results[1]).toEqual({ itemId: "TJ-2", state: "noop" });
+    expect(recorder.reset).toEqual([]);
+    expect(recorder.agentRuns).toEqual(["TJ-2"]);
+
+    // Every emitted event belongs to TJ-2's claimed runId; no orphan outcome for TJ-1.
+    const claimedIds = new Set(
+      recorder.events.filter((e) => e.type === "claimed").map((e) => e.runId),
+    );
+    expect(claimedIds.size).toBe(1);
+    for (const event of recorder.events) {
+      expect(claimedIds.has(event.runId)).toBe(true);
+    }
+  });
 });

@@ -193,10 +193,10 @@ describe("buildLoopDeps", () => {
 });
 
 describe("buildTriageDeps", () => {
-  it("forwards inProgressState and resetState to LinearSource and wires shared history", async () => {
+  it("forwards inProgressState, keeps triage resetState tied to triage.eligible.state, and wires shared history", async () => {
     const { fetchImpl, calls } = makeLinearFetch([
       { id: "s-triaging", name: "Triaging" },
-      { id: "s-attention", name: "Needs Attention" },
+      { id: "s-todo", name: "Todo" },
       { id: "s-backlog", name: "Backlog" },
     ]);
     const deps = buildTriageDeps(
@@ -205,7 +205,7 @@ describe("buildTriageDeps", () => {
           kind: "linear",
           team: "TJ",
           inProgressState: "Triaging",
-          resetState: "Needs Attention",
+          resetState: "Todo",
           eligible: { state: "Todo", labels: ["factory"] },
         },
         triage: {
@@ -228,7 +228,7 @@ describe("buildTriageDeps", () => {
     const updates = calls.filter((c) => c.query.includes("IssueUpdate"));
     expect(updates).toHaveLength(2);
     expect(updates[0]?.variables.input).toEqual({ stateId: "s-triaging", assigneeId: "bot-1" });
-    expect(updates[1]?.variables.input).toEqual({ stateId: "s-attention", assigneeId: null });
+    expect(updates[1]?.variables.input).toEqual({ stateId: "s-backlog", assigneeId: null });
   });
 });
 

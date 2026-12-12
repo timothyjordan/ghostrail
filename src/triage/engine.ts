@@ -231,9 +231,10 @@ async function giveUp(
 ): Promise<TriageResult> {
   const runId = randomUUID();
   const reason = giveUpReason(decision, retryGuardrails);
+  let claimed = false;
   try {
-    const claimed = await deps.source.claim(item);
-    if (!claimed) {
+    const didClaim = await deps.source.claim(item);
+    if (!didClaim) {
       logger.info(`${item.id}: claim lost while giving up, skipping`);
       return { itemId: item.id, state: "noop" };
     }
@@ -246,6 +247,7 @@ async function giveUp(
       kind: TRIAGE_RUN_KIND,
       ...(item.url === undefined ? {} : { url: item.url }),
     });
+    claimed = true;
     logger.info(`${item.id}: ${reason}`);
     await deps.source.comment(item, reason);
     await deps.source.reassignToHuman(item);
@@ -260,16 +262,20 @@ async function giveUp(
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : String(error);
     const message = redact(rawMessage, deps.secrets);
-    logger.warn(`${item.id}: triage errored while giving up, resetting: ${message}`);
-    await ignoreErrors(() => deps.source.reset(item));
-    await emitEvent(deps.events, {
-      type: "outcome",
-      runId,
-      ts: Date.now(),
-      state: "failed",
-      error: message,
-      failureKind: "transient",
-    });
+    if (claimed) {
+      logger.warn(`${item.id}: triage errored while giving up, resetting: ${message}`);
+      await ignoreErrors(() => deps.source.reset(item));
+      await emitEvent(deps.events, {
+        type: "outcome",
+        runId,
+        ts: Date.now(),
+        state: "failed",
+        error: message,
+        failureKind: "transient",
+      });
+    } else {
+      logger.warn(`${item.id}: triage errored while claiming to give up: ${message}`);
+    }
     return { itemId: item.id, state: "failed", error: message };
   }
 }

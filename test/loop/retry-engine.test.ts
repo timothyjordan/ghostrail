@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Backend, ExecResult, ProvisionSpec, Workspace } from "../../src/backend/types.js";
 import type { GhostrailConfig } from "../../src/config/index.js";
-import { type LoopDeps, type WorkItem, runTick } from "../../src/loop/index.js";
-import type { RunEvent, RunRow } from "../../src/store/events.js";
+import { type LoopDeps, type RetryContext, type WorkItem, runTick } from "../../src/loop/index.js";
+import { type RunEvent, type RunRow, TRIAGE_RUN_KIND } from "../../src/store/events.js";
 
 // Written from specs/failing-item-backoff.spec.md's discovery-time behavior:
 // waiting items are left untouched, give-ups are cheap and unconditional, and
@@ -359,5 +359,148 @@ describe("runTick — backoff and give-up at discovery time", () => {
     await runTick(deps, makeConfig());
     const outcomeEvent = recorder.events.find((e) => e.type === "outcome");
     expect(outcomeEvent).toMatchObject({ state: "failed", failureKind: "transient" });
+  });
+
+  it("ignores TRIAGE_RUN_KIND rows for failure streaks and retryContext", async () => {
+    const items = [{ id: "TJ-1", title: "one" }];
+    const recorder = makeRecorder();
+    const now = Date.now();
+    // Two failed triage rows would exhaust maxFailures = 2 if not excluded,
+    // and would also leak into retryContext.
+    const rows: RunRow[] = [
+      {
+        ...failedRow("TJ-1", now - 20_000, "persistent"),
+        runId: "triage-1",
+        kind: TRIAGE_RUN_KIND,
+        error: "triage failure 1",
+      },
+      {
+        ...failedRow("TJ-1", now - 1000, "persistent"),
+        runId: "triage-2",
+        kind: TRIAGE_RUN_KIND,
+        error: "triage failure 2",
+      },
+    ];
+    let seenRetryContext: RetryContext | undefined = { attemptNumber: 99, priorAttempts: [] };
+    const deps: LoopDeps = {
+      repoPath: "/repo",
+      source: makeSource(items, recorder),
+      backend: fakeBackend(),
+      agent: {
+        run: async ({ retryContext }) => {
+          seenRetryContext = retryContext;
+          return { status: "noop" };
+        },
+      },
+      gate: { run: async () => ({ passed: true, steps: [] }) },
+      publisher: { openPullRequest: async () => ({ number: 1, url: "https://x/pull/1" }) },
+      lock: { acquire: async () => true, release: async () => {} },
+      history: { listRuns: async () => rows },
+    };
+
+    const out = await runTick(deps, makeConfig({ maxFailures: 2 }));
+    expect(out.results).toEqual([{ itemId: "TJ-1", state: "noop" }]);
+    expect(recorder.claimed).toEqual(["TJ-1"]);
+    expect(seenRetryContext).toBeUndefined();
+  });
+
+  it("does not let a newer TRIAGE_RUN_KIND noop row reset a fix-loop failure streak", async () => {
+    const items = [{ id: "TJ-1", title: "one" }];
+    const recorder = makeRecorder();
+    const now = Date.now();
+    const rows: RunRow[] = [
+      failedRow("TJ-1", now - 2000, "persistent"),
+      failedRow("TJ-1", now - 1000, "persistent"),
+      {
+        schemaVersion: 1,
+        runId: "triage-noop",
+        itemId: "TJ-1",
+        kind: TRIAGE_RUN_KIND,
+        gate: [],
+        artifacts: [],
+        events: 1,
+        state: "noop",
+        startedAt: now - 510,
+        finishedAt: now - 500,
+      },
+    ];
+    let agentRan = false;
+    const deps: LoopDeps = {
+      repoPath: "/repo",
+      source: makeSource(items, recorder),
+      backend: fakeBackend(),
+      agent: {
+        run: async () => {
+          agentRan = true;
+          return { status: "noop" };
+        },
+      },
+      gate: { run: async () => ({ passed: true, steps: [] }) },
+      publisher: { openPullRequest: async () => ({ number: 1, url: "https://x/pull/1" }) },
+      lock: { acquire: async () => true, release: async () => {} },
+      history: { listRuns: async () => rows },
+    };
+
+    const out = await runTick(deps, makeConfig({ maxFailures: 2 }));
+    expect(agentRan).toBe(false);
+    expect(out.results).toHaveLength(1);
+    expect(out.results[0]?.state).toBe("abandoned");
+  });
+
+  it("does not call reset or emit orphan events when claim() throws during giveUp", async () => {
+    const items = [
+      { id: "TJ-1", title: "exhausted" },
+      { id: "TJ-2", title: "healthy" },
+    ];
+    const recorder = makeRecorder();
+    const now = Date.now();
+    const rows = [
+      failedRow("TJ-1", now - 200, "persistent"),
+      failedRow("TJ-1", now - 100, "persistent"),
+    ];
+    const baseSource = makeSource(items, recorder);
+    const deps: LoopDeps = {
+      repoPath: "/repo",
+      source: {
+        ...baseSource,
+        claim: async (item) => {
+          if (item.id === "TJ-1") throw new Error("claim 500");
+          return baseSource.claim(item);
+        },
+      },
+      backend: fakeBackend(),
+      agent: {
+        run: async ({ item }) => {
+          recorder.agentRuns.push(item.id);
+          return { status: "noop" };
+        },
+      },
+      gate: { run: async () => ({ passed: true, steps: [] }) },
+      publisher: { openPullRequest: async () => ({ number: 1, url: "https://x/pull/1" }) },
+      lock: { acquire: async () => true, release: async () => {} },
+      history: { listRuns: async () => rows },
+      events: { emit: async (e) => void recorder.events.push(e) },
+    };
+
+    const out = await runTick(deps, makeConfig({ maxFailures: 2 }));
+    expect(out.lockAcquired).toBe(true);
+    expect(out.results[0]).toMatchObject({
+      itemId: "TJ-1",
+      state: "failed",
+      error: "claim 500",
+      failureKind: "transient",
+    });
+    expect(out.results[1]).toEqual({ itemId: "TJ-2", state: "noop" });
+    expect(recorder.reset).toEqual([]);
+    expect(recorder.agentRuns).toEqual(["TJ-2"]);
+
+    // Every emitted event belongs to TJ-2's claimed runId; no orphan outcome for TJ-1.
+    const claimedIds = new Set(
+      recorder.events.filter((e) => e.type === "claimed").map((e) => e.runId),
+    );
+    expect(claimedIds.size).toBe(1);
+    for (const event of recorder.events) {
+      expect(claimedIds.has(event.runId)).toBe(true);
+    }
   });
 });

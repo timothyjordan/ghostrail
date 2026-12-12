@@ -234,11 +234,12 @@ export function buildTriageDeps(config: GhostrailConfig, ctx: BuildContext): Tri
     team: config.source.team,
     ...(config.source.project === undefined ? {} : { project: config.source.project }),
     // The triage queue is its own eligibility filter, separate from the fix queue.
+    // Do not forward source.resetState here: triage resets to triage.eligible.state
+    // so a failed triage item stays in the triage queue instead of moving to the fix queue.
     eligible: config.triage.eligible,
     ...(config.source.inProgressState === undefined
       ? {}
       : { inProgressState: config.source.inProgressState }),
-    ...(config.source.resetState === undefined ? {} : { resetState: config.source.resetState }),
     maxItems: config.guardrails.maxItemsPerRun,
   });
   // Same store the fix loop writes to, shared across events and history so a
