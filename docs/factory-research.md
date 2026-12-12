@@ -9,7 +9,7 @@ Ghostrail makes strong default choices so a repository can run a software factor
 This log keeps Ghostrail's guidance current on a weekly cadence:
 
 - **Scope:** Six core areas (coding agent headless modes, sandboxing and isolation, CI gates and verification oracles, automated PR review loops, `AGENTS.md` and skill/harness workflows, and actionable recommendations mapped to Ghostrail defaults and docs).
-- **Cadence:** Refreshed once per week via a pull request that appends a new dated entry at the top of the log.
+- **Cadence:** Refreshed once per week via a pull request that prepends a new dated entry at the top of the log.
 - **Follow-through:** Recommendations that require code changes, default adjustments, or new docs graduate into focused Linear issues or separate pull requests. Every change goes through the normal human merge gate.
 - **Evidence standard:** Every claim in this log must cite shipped Ghostrail files, config keys, or verified upstream behavior. Do not record unverified benchmarks or speculative numbers.
 
@@ -21,19 +21,19 @@ Two supported ways to run the weekly pass without touching CI/CD workflows:
 
 ### Option A: Ghostrail native `#weekly` recurring issue
 
-Ghostrail natively supports recurring issues via `#weekly` in an issue's title or description (`src/loop/recurrence.ts`, see [Recurring issues](index.md#recurring-issues)). No extra config is required.
+Ghostrail natively supports recurring issues via `#weekly` in an issue's title or description (`src/loop/recurrence.ts`, see [Recurring issues](index.md#recurring-issues)).
 
 1. Create a tracker issue (Linear or GitHub Issues) that matches your factory's `[source].eligible` filter, with `#weekly` in the title or description (for example: `Weekly software factory research refresh #weekly`).
-2. In the issue description, instruct the agent to follow `prompts/weekly-research.md`, prepend a dated entry to `docs/factory-research.md`, and emit `.ghostrail/result.json` with `"type": "docs"`.
-3. Run `ghostrail watch` or `ghostrail run` on your normal schedule. On each `done` outcome, Ghostrail opens a pull request on a cycle-tagged branch (`YYYYMMDD-HHMM`), comments when the issue is next eligible (7 days later), and returns the issue to the queue automatically.
+2. Wire the prompt in one of two ways: set `[agent].prompt = "prompts/weekly-research.md"` in a dedicated factory config so Ghostrail renders the `{{id}}`, `{{title}}`, `{{url}}`, and `{{description}}` placeholders automatically, or if your repo's default `[agent].prompt` is `prompts/resolve-issue.md`, reference `prompts/weekly-research.md` in the issue description and instruct the agent to follow its research workflow, prepend a dated entry to `docs/factory-research.md`, and emit `.ghostrail/result.json` with `"type": "docs"`.
+3. Run `ghostrail watch` or `ghostrail run` on your normal schedule. On each `done` outcome (including quiet weeks that record a brief verification entry), Ghostrail opens a pull request on a cycle-tagged branch (`YYYYMMDD-HHMM`), comments when the issue is next eligible (7 days later), and returns the issue to the queue automatically.
 
 ### Option B: Antigravity `/schedule` trigger
 
-If you drive maintenance from Antigravity, create a recurring cron schedule (for example, Mondays at 09:00 UTC: `0 9 * * 1`) that runs the refresh workflow:
+If you drive maintenance interactively from Antigravity, create a recurring cron schedule (for example, Mondays at 09:00 UTC: `0 9 * * 1`) that runs the refresh workflow directly:
 
 1. Sync `main` and create a dated feature branch (for example, `docs/factory-research-YYYY-MM-DD`).
-2. Execute the checklist in `prompts/weekly-research.md` to inspect current Ghostrail defaults and ecosystem changes across all six areas.
-3. Prepend the new dated entry to `docs/factory-research.md`, run `pnpm lint`, `pnpm typecheck`, and `pnpm build`, and open a pull request against `main` for human review.
+2. Follow only the `What to do`, `Writing style`, and `Leave alone` sections of `prompts/weekly-research.md` to inspect current Ghostrail defaults and ecosystem changes across all six areas. Skip the unattended Ghostrail-only instructions in that file (the no-git rule, the `{{id}}`/`{{title}}`/`{{url}}`/`{{description}}` issue placeholders, and the `.ghostrail/result.json` output contract; do not create `.ghostrail/result.json` in `/schedule` runs).
+3. Prepend the new dated entry to `docs/factory-research.md`, run `pnpm lint`, `pnpm typecheck`, and `pnpm build`, commit the change, and open a pull request against `main` for human review.
 
 ### Autonomy and merge gate
 
@@ -78,7 +78,7 @@ Ghostrail isolates each item behind a five-verb backend seam (`provision`, `exec
 Observed gaps:
 
 - `dockerRunArgs` (`src/backend/docker.ts`) launches containers as `root` with default Linux capabilities (`docker run -d --name <name> -w /work <image> sleep infinity`), no `--cap-drop=ALL`, no `--security-opt=no-new-privileges`, no `--memory`/`--cpus`/`--pids-limit` caps, and unrestricted outbound network egress.
-- The container environment forwarding allowlist is fixed in code (`DEFAULT_FORWARD_ENV` plus the active connector's `authEnvVars`) rather than configurable per repository.
+- The container environment forwarding allowlist is fixed in code (`CONTAINER_DEFAULT_FORWARD_ENV`, which is `DEFAULT_FORWARD_ENV` minus `LINEAR_API_KEY` in `src/factory/build.ts`, plus the active connector's `authEnvVars`) rather than configurable per repository.
 - MicroVM (`firecracker`) and cloud sandbox (`e2b`, `remote`) backends are not yet shipped for untrusted or multi-tenant workloads.
 
 ### 3. CI gates and verification oracles

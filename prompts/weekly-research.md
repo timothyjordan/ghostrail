@@ -56,8 +56,12 @@ settled and act on the answer; do not ask it again.
      Do not invent benchmark numbers, dates, or unverified claims.
    - Keep entries concise and diff-friendly. Mark any previously recommended
      item that has since shipped.
-   - If nothing material changed since the previous entry, return
-     `{"status":"noop","reason":"..."}` instead of writing filler.
+   - If nothing material changed since the previous entry, still prepend a
+     brief dated verification entry confirming the audit ran across all six
+     areas with no changes needed, and return `"status": "done"` with
+     `"type": "docs"`. Because `#weekly` recurring issues only reschedule on
+     `"done"`, reserve `"noop"` for cases where a human explicitly wants to
+     pause the cadence and hand the issue back.
 4. **Surface PR-ready follow-ups without overreaching.** Keep this weekly pass
    focused on `docs/factory-research.md` (and direct factual doc corrections if
    a cited doc is stale). Record code changes, default-config changes, or
