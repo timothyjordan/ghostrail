@@ -1,6 +1,6 @@
 # AGENTS.md
 
-> Precedence: inside an unattended `ghostrail` factory run (driven by `prompts/*.md` via `ghostrail.toml`), the factory prompt takes precedence over the interactive workflow rules below: do not run `git pull`, create branches, commit, push, open PRs, or wait for human approval; follow the factory prompt and write `result.json` as instructed. In interactive sessions, closer subdirectory `AGENTS.md` files override root rules for their subtree, and direct user instructions in chat override file rules. Keep this root file as a concise Tier 1 map; place deep domain docs and runbooks in `.agents/references/` or `docs/`. Content outside `<!-- reporig:start -->` and `<!-- reporig:end -->` is owned by maintainers.
+> Precedence: inside an unattended `ghostrail` factory run, the factory prompt takes precedence over the interactive workflow rules below: do not run `git pull`, create branches, commit, push, open PRs, or wait for human approval; follow the factory prompt and write `result.json` as instructed. In interactive sessions, closer subdirectory `AGENTS.md` files override root rules for their subtree, and direct user instructions in chat override file rules. Keep this root file as a concise Tier 1 map; place deep domain docs and runbooks in `.agents/references/` or `docs/`. Content outside `<!-- reporig:start -->` and `<!-- reporig:end -->` is owned by maintainers.
 
 ## This project
 
@@ -18,7 +18,7 @@
 ## Context map
 
 - **Architecture spec:** `SPEC.md`
-- **Feature specs:** `specs/` (`specs/<slug>.spec.md`, used by `prompts/resolve-issue.md` and test oracles)
+- **Feature specs:** `specs/` (`specs/<slug>.spec.md`, used by factory prompts and test oracles)
 - **Implementation plans:** `docs/superpowers/plans/`
 - **Backends:** `docs/backends.md`
 - **Setup:** `docs/setup.md`
