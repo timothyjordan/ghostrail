@@ -361,4 +361,19 @@ describe("start: dashboard authentication (TJ-1554)", () => {
     expect(cap.errText()).toContain("serving over plain HTTP on 0.0.0.0");
     expect(cap.text()).toContain("http://0.0.0.0:5051/?token=explicit-secret");
   });
+
+  it("uses GHOSTRAIL_BOARD_TOKEN from global secrets.env without creating dashboard-token", async () => {
+    await writeRegistryFile([{ name: "alpha", path: repoA, added: "2026-01-01", watch: true }]);
+    await writeFile(join(home, "secrets.env"), "GHOSTRAIL_BOARD_TOKEN=from-secrets-env\n", "utf8");
+    const cap = capture();
+    const mgr = fakeManager();
+
+    const code = await cmdStart(["--all"], cap.streams, env(), undefined, false, mgr.manager);
+    expect(code).toBe(0);
+
+    await expect(access(join(home, DASHBOARD_TOKEN_FILE))).rejects.toThrow();
+    const unit = mgr.calls.rawUnits.get(DASHBOARD_UNIT) ?? "";
+    expect(unit).toContain('Environment=GHOSTRAIL_BOARD_TOKEN="from-secrets-env"');
+    expect(cap.text()).toContain("http://127.0.0.1:5051/?token=from-secrets-env");
+  });
 });

@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -53,12 +53,33 @@ describe("ensureDashboardToken", () => {
     expect((await stat(tokenPath)).mode & 0o777).toBe(0o600);
   });
 
-  it("converges on one persisted token under concurrent calls", async () => {
-    const dir = join(root, "concurrent");
-    const [a, b] = await Promise.all([ensureDashboardToken(dir), ensureDashboardToken(dir)]);
+  it("converges on one persisted token under concurrent calls on a fresh dir", async () => {
+    const dir = join(root, "concurrent-fresh");
+    const results = await Promise.all(Array.from({ length: 10 }, () => ensureDashboardToken(dir)));
+    const unique = new Set(results);
 
-    expect(a).toMatch(/^[0-9a-f]{48}$/);
-    expect(b).toBe(a);
-    expect((await readFile(join(dir, DASHBOARD_TOKEN_FILE), "utf8")).trim()).toBe(a);
+    expect(unique.size).toBe(1);
+    const [winner] = unique;
+    expect(winner).toMatch(/^[0-9a-f]{48}$/);
+    const tokenPath = join(dir, DASHBOARD_TOKEN_FILE);
+    expect((await readFile(tokenPath, "utf8")).trim()).toBe(winner);
+    expect((await stat(tokenPath)).mode & 0o777).toBe(0o600);
+    expect(await readdir(dir)).toEqual([DASHBOARD_TOKEN_FILE]);
+  });
+
+  it("converges on one persisted token under concurrent calls on an empty file", async () => {
+    const tokenPath = join(root, DASHBOARD_TOKEN_FILE);
+    await writeFile(tokenPath, "", "utf8");
+    await chmod(tokenPath, 0o644);
+
+    const results = await Promise.all(Array.from({ length: 10 }, () => ensureDashboardToken(root)));
+    const unique = new Set(results);
+
+    expect(unique.size).toBe(1);
+    const [winner] = unique;
+    expect(winner).toMatch(/^[0-9a-f]{48}$/);
+    expect((await readFile(tokenPath, "utf8")).trim()).toBe(winner);
+    expect((await stat(tokenPath)).mode & 0o777).toBe(0o600);
+    expect(await readdir(root)).toEqual([DASHBOARD_TOKEN_FILE]);
   });
 });

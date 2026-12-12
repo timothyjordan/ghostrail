@@ -1823,8 +1823,10 @@ export async function cmdStart(
   // The dashboard is how you see what any of this is doing, so it comes up with
   // the ghostrails rather than being a command to remember.
   if (!flags.noDashboard) {
+    const secretsEnv: CommandEnv = { ...env };
+    await applyGlobalSecrets(secretsEnv);
     const explicitToken =
-      normalizeToken(flags.dashboardToken) ?? normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
+      normalizeToken(flags.dashboardToken) ?? normalizeToken(secretsEnv.GHOSTRAIL_BOARD_TOKEN);
     // A token wins over --dashboard-no-token, matching `dashboard` itself:
     // given a contradictory command line, serve the authenticated reading.
     // When neither an explicit token nor --dashboard-no-token is supplied,
