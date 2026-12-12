@@ -86,31 +86,31 @@ behavior was inappropriate. A public apology may be requested.
 actions.
 
 **Consequence**: A warning with consequences for continued behavior. No
-interaction with the people involved, including unsolicited contact with those
-community leaders who are enforcing the Code of Conduct, for a specified period
-of time. This includes avoiding interactions in community spaces, as well as
-avoiding interactions through external channels such as social media. Violating
-these terms may lead to a temporary or permanent ban.
+interaction with the people involved, including unsolicited interaction with
+those enforcing the Code of Conduct, for a specified period of time. This
+includes avoiding interactions in community spaces as well as external channels
+like social media. Violating these terms may lead to a temporary or permanent
+ban.
 
 ### 3. Temporary Ban
 
 **Community Impact**: A serious violation of community standards, including
-behavior that sustained a inappropriate or offensive environment.
+sustained inappropriate behavior.
 
 **Consequence**: A temporary ban from any sort of interaction or public
 communication with the community for a specified period of time. No public or
-private interaction with the community during this period is allowed. Violating
-these terms may lead to a temporary or permanent ban.
+private interaction with the people involved, including unsolicited interaction
+with those enforcing the Code of Conduct, is allowed during this period.
+Violating these terms may lead to a permanent ban.
 
 ### 4. Permanent Ban
 
-**Community Impact**: Demonstrating a pattern of behavior demonstrating
-systemic violation of community standards, including sustained inappropriate
-behavior, harassment, or assault of individuals, or aggressive or derogatory
-department of community standards.
+**Community Impact**: Demonstrating a pattern of violation of community
+standards, including sustained inappropriate behavior, harassment of an
+individual, or aggression toward or disparagement of classes of individuals.
 
-**Consequence**: A permanent ban from any sort of interaction or public
-communication with the community.
+**Consequence**: A permanent ban from any sort of public interaction within the
+community.
 
 ## Attribution
 
@@ -118,8 +118,8 @@ This Code of Conduct is adapted from the [Contributor Covenant][homepage],
 version 2.1, available at
 [https://www.contributor-covenant.org/version/2/1/code_of_conduct.html][v2.1].
 
-Community Impact Guidelines were adapted from
-[Mozilla's Contributor Covenant][mozilla].
+Community Impact Guidelines were inspired by
+[Mozilla's code of conduct enforcement ladder][mozilla].
 
 For answers to common questions about this Code of Conduct, see the FAQ at
 [https://www.contributor-covenant.org/faq][faq]. Translations are available at
