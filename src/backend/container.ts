@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
+import { isReservedContainerEnvName } from "../config/load.js";
 import type { BackendMount } from "../config/schema.js";
 import {
   assertNotGitOption,
@@ -114,7 +115,7 @@ export interface ContainerBackendOptions {
  * child process environment.
  */
 function isHostDockerEnvKey(key: string): boolean {
-  return key === "HOME" || key === "PATH" || key.startsWith("DOCKER_");
+  return isReservedContainerEnvName(key);
 }
 
 export class ContainerBackend implements Backend {

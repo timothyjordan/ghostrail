@@ -33,6 +33,7 @@ export {
   type PathGuardRules,
   type PathGuardViolation,
   assertStagedPathsAllowed,
+  capturePreAgentHead,
   checkStagedPaths,
   hasPathGuardRules,
   matchesGlob,

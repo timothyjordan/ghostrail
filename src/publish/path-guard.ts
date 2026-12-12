@@ -268,6 +268,29 @@ export function parseStagedPathsOutput(stdout: string): string[] {
 const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
 
 /**
+ * Capture the workspace's `HEAD` commit SHA before an agent runs, returning
+ * `undefined` when no path guardrails are configured or `HEAD` cannot be
+ * resolved to a valid commit SHA. Shared across the run, respond, green-gate,
+ * and merge-conflict passes so pre-agent anchoring stays uniform.
+ */
+export async function capturePreAgentHead(
+  backend: Backend,
+  workspace: Workspace,
+  rules?: PathGuardRules,
+): Promise<string | undefined> {
+  if (!hasPathGuardRules(rules)) return undefined;
+  const head = await backend.exec(
+    workspace,
+    ["git", ...GIT_NO_HOOKS, "rev-parse", "--verify", "HEAD"],
+    {
+      forwardEnv: false,
+    },
+  );
+  const sha = head.stdout.trim();
+  return head.exitCode === 0 && HEX_SHA_RE.test(sha) ? sha : undefined;
+}
+
+/**
  * Resolve the base commit SHA to compare `HEAD` against for detecting any
  * commits the agent made directly via `git commit` inside the workspace.
  */

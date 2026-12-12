@@ -385,6 +385,15 @@ export function isValidEnvVarName(name: string): boolean {
   return ENV_VAR_NAME_RE.test(name);
 }
 
+/**
+ * Env var names reserved for the container/host Docker runtime (`HOME`, `PATH`,
+ * `DOCKER_*`). Forwarding these would either inline secret values into `docker`
+ * argv or overwrite container runtime paths.
+ */
+export function isReservedContainerEnvName(name: string): boolean {
+  return name === "HOME" || name === "PATH" || name.startsWith("DOCKER_");
+}
+
 /** True when `host` is a safe absolute (or `~/...`) host mount path with no traversal or docker-flag separators. */
 export function isSafeMountHostPath(host: string): boolean {
   if (host.length === 0) return false;
@@ -514,6 +523,11 @@ function validateBackend(ctx: Ctx, root: Record<string, unknown>): BackendConfig
           ctx.add(
             `backend.forward_env[${i}]`,
             "must be a valid environment variable name (names only, never KEY=VALUE)",
+          );
+        } else if (isReservedContainerEnvName(entry)) {
+          ctx.add(
+            `backend.forward_env[${i}]`,
+            "reserved container/Docker env var name (HOME, PATH, and DOCKER_* cannot be forwarded)",
           );
         } else if (!valid.includes(entry)) {
           valid.push(entry);

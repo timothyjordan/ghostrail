@@ -15,7 +15,11 @@ import {
   type PrStatus,
   hasFailingCheck,
 } from "../publish/githost.js";
-import { type PathGuardRules, PathGuardrailError } from "../publish/path-guard.js";
+import {
+  type PathGuardRules,
+  PathGuardrailError,
+  capturePreAgentHead,
+} from "../publish/path-guard.js";
 import { redactSecrets } from "../secrets/redact.js";
 import { emitEvent } from "../store/events.js";
 import type { CiFixQueueStore } from "./ci-fix-queue.js";
@@ -608,7 +612,7 @@ async function respondToPr(
     if (ci.actionable && ci.status !== undefined) sections.push(renderCiFailureFeedback(ci.status));
     await writeWorkspaceFile(deps.backend, workspace, FEEDBACK_PATH, sections.join("\n"));
 
-    const preAgentHead = await capturePreAgentHead(deps.backend, workspace, config);
+    const preAgentHead = await capturePreAgentHead(deps.backend, workspace, buildPathGuard(config));
 
     const outcome = await deps.agent.run({
       backend: deps.backend,
@@ -894,7 +898,7 @@ async function runGreenGateForPr(
     const feedback = renderGreenGateFeedback(decision.failingChecks, decision.reviewFindings);
     await writeWorkspaceFile(deps.backend, workspace, FEEDBACK_PATH, feedback);
 
-    const preAgentHead = await capturePreAgentHead(deps.backend, workspace, config);
+    const preAgentHead = await capturePreAgentHead(deps.backend, workspace, buildPathGuard(config));
 
     const outcome = await deps.agent.run({
       backend: deps.backend,
@@ -1024,26 +1028,6 @@ async function runGreenGateForPr(
       }
     }
   }
-}
-
-async function capturePreAgentHead(
-  backend: RespondDeps["backend"],
-  workspace: Workspace,
-  config: RespondConfig,
-): Promise<string | undefined> {
-  if (
-    (config.allowedPaths === undefined || config.allowedPaths.length === 0) &&
-    (config.forbiddenPaths === undefined || config.forbiddenPaths.length === 0)
-  ) {
-    return undefined;
-  }
-  const head = await backend.exec(
-    workspace,
-    ["git", "-c", "core.hooksPath=/dev/null", "rev-parse", "--verify", "HEAD"],
-    { forwardEnv: false },
-  );
-  const sha = head.stdout.trim();
-  return head.exitCode === 0 && /^[0-9a-f]{7,40}$/i.test(sha) ? sha : undefined;
 }
 
 function buildPathGuard(config: RespondConfig, preAgentHead?: string): PathGuardRules | undefined {

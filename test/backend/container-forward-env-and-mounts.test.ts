@@ -79,6 +79,17 @@ container = "/secrets/ga.json"
     expect(parsed.errors.some((e) => e.path === "backend.forward_env[1]")).toBe(true);
   });
 
+  it("rejects reserved container/Docker env var names (HOME, PATH, DOCKER_*) in forward_env", () => {
+    const parsed = parseConfig(
+      `${BASE}\n[backend]\nforward_env = ["HOME", "PATH", "DOCKER_REGISTRY_TOKEN"]\n`,
+    );
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.errors.some((e) => e.path === "backend.forward_env[0]")).toBe(true);
+    expect(parsed.errors.some((e) => e.path === "backend.forward_env[1]")).toBe(true);
+    expect(parsed.errors.some((e) => e.path === "backend.forward_env[2]")).toBe(true);
+  });
+
   it.each([
     ["/workspace target", '"/host/a:/workspace:ro"'],
     ["/workspace nested target", '"/host/a:/workspace/sub:ro"'],

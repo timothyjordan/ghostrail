@@ -4,7 +4,7 @@ import type { GhostrailConfig } from "../config/schema.js";
 import { formatGateStepOutput } from "../gate/gate.js";
 import { stageArtifacts } from "../global/stage.js";
 import type { GlobalStore } from "../global/store.js";
-import { PathGuardrailError } from "../publish/path-guard.js";
+import { PathGuardrailError, capturePreAgentHead } from "../publish/path-guard.js";
 import { redactSecrets } from "../secrets/redact.js";
 import {
   type EventSink,
@@ -484,7 +484,14 @@ async function runItem(
     await writeCommentThread(deps.source, deps.backend, workspace, item, logger);
     await writeRetryContext(deps.backend, workspace, retryContext, deps.secrets);
 
-    const preAgentHead = await capturePreAgentHead(deps.backend, workspace, config);
+    const preAgentHead = await capturePreAgentHead(deps.backend, workspace, {
+      ...(config.output.allowedPaths === undefined
+        ? {}
+        : { allowedPaths: config.output.allowedPaths }),
+      ...(config.output.forbiddenPaths === undefined
+        ? {}
+        : { forbiddenPaths: config.output.forbiddenPaths }),
+    });
 
     const outcome = await deps.agent.run({
       backend: deps.backend,
@@ -549,29 +556,6 @@ function noopComment(reason: string | undefined): string {
   return reason === undefined
     ? `${opening} The agent gave no reason, so this one needs a human look.`
     : `${opening}\n\n${reason}`;
-}
-
-/**
- * Capture the provisioned workspace HEAD commit SHA before the agent runs, so
- * path-guardrail checks stay anchored to an immutable commit even if the agent
- * deletes or moves branch/remote refs inside the workspace.
- */
-async function capturePreAgentHead(
-  backend: Backend,
-  workspace: Workspace,
-  config: GhostrailConfig,
-): Promise<string | undefined> {
-  const hasPathGuard =
-    (config.output.allowedPaths !== undefined && config.output.allowedPaths.length > 0) ||
-    (config.output.forbiddenPaths !== undefined && config.output.forbiddenPaths.length > 0);
-  if (!hasPathGuard) return undefined;
-  const head = await backend.exec(
-    workspace,
-    ["git", "-c", "core.hooksPath=/dev/null", "rev-parse", "--verify", "HEAD"],
-    { forwardEnv: false },
-  );
-  const sha = head.stdout.trim();
-  return head.exitCode === 0 && /^[0-9a-f]{7,40}$/i.test(sha) ? sha : undefined;
 }
 
 async function route(

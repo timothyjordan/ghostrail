@@ -4,7 +4,12 @@ import type { Backend, Workspace } from "../backend/types.js";
 import { stageArtifacts } from "../global/stage.js";
 import type { AgentOutcome, Logger, WorkItem } from "../loop/ports.js";
 import type { OpenPr, PrComment } from "../publish/githost.js";
-import { type PathGuardRules, PathGuardrailError } from "../publish/path-guard.js";
+import {
+  type PathGuardRules,
+  PathGuardrailError,
+  capturePreAgentHead,
+  hasPathGuardRules,
+} from "../publish/path-guard.js";
 import { redactSecrets } from "../secrets/redact.js";
 import { emitEvent } from "../store/events.js";
 import { findExistingRunId } from "./run-id.js";
@@ -275,9 +280,11 @@ async function runMerge(
   const merge = await mergeBaseIntoBranch(deps.backend, workspace, deps.baseBranch);
 
   if (merge.status === "conflict") {
-    const hasPathGuard =
-      (config.allowedPaths !== undefined && config.allowedPaths.length > 0) ||
-      (config.forbiddenPaths !== undefined && config.forbiddenPaths.length > 0);
+    const baseGuardRules: PathGuardRules = {
+      ...(config.allowedPaths === undefined ? {} : { allowedPaths: config.allowedPaths }),
+      ...(config.forbiddenPaths === undefined ? {} : { forbiddenPaths: config.forbiddenPaths }),
+    };
+    const hasPathGuard = hasPathGuardRules(baseGuardRules);
     let mergeTargetRef: string | undefined;
     let preAgentHead: string | undefined;
     if (hasPathGuard) {
@@ -291,7 +298,7 @@ async function runMerge(
         mergeHead.exitCode === 0 && /^[0-9a-f]{7,40}$/i.test(mergeHeadSha)
           ? mergeHeadSha
           : `origin/${deps.baseBranch}`;
-      preAgentHead = await headSha(deps.backend, workspace);
+      preAgentHead = await capturePreAgentHead(deps.backend, workspace, baseGuardRules);
     }
 
     const outcome = await resolveWithAgent(
