@@ -482,6 +482,8 @@ async function runItem(
     await writeCommentThread(deps.source, deps.backend, workspace, item, logger);
     await writeRetryContext(deps.backend, workspace, retryContext, deps.secrets);
 
+    const preAgentHead = await capturePreAgentHead(deps.backend, workspace, config);
+
     const outcome = await deps.agent.run({
       backend: deps.backend,
       workspace,
@@ -499,7 +501,7 @@ async function runItem(
       ...(outcome.costUsd === undefined ? {} : { costUsd: outcome.costUsd }),
     });
 
-    const result = await route(deps, config, item, workspace, outcome, logger);
+    const result = await route(deps, config, item, workspace, outcome, logger, preAgentHead);
     await recordResult(deps.events, runId, result, deps.secrets);
     if (result.state === "done") {
       try {
@@ -547,6 +549,29 @@ function noopComment(reason: string | undefined): string {
     : `${opening}\n\n${reason}`;
 }
 
+/**
+ * Capture the provisioned workspace HEAD commit SHA before the agent runs, so
+ * path-guardrail checks stay anchored to an immutable commit even if the agent
+ * deletes or moves branch/remote refs inside the workspace.
+ */
+async function capturePreAgentHead(
+  backend: Backend,
+  workspace: Workspace,
+  config: GhostrailConfig,
+): Promise<string | undefined> {
+  const hasPathGuard =
+    (config.output.allowedPaths !== undefined && config.output.allowedPaths.length > 0) ||
+    (config.output.forbiddenPaths !== undefined && config.output.forbiddenPaths.length > 0);
+  if (!hasPathGuard) return undefined;
+  const head = await backend.exec(
+    workspace,
+    ["git", "-c", "core.hooksPath=/dev/null", "rev-parse", "--verify", "HEAD"],
+    { forwardEnv: false },
+  );
+  const sha = head.stdout.trim();
+  return head.exitCode === 0 && /^[0-9a-f]{7,40}$/i.test(sha) ? sha : undefined;
+}
+
 async function route(
   deps: LoopDeps,
   config: GhostrailConfig,
@@ -554,6 +579,7 @@ async function route(
   workspace: Workspace,
   outcome: AgentOutcome,
   logger: Logger,
+  preAgentHead?: string,
 ): Promise<RunResult> {
   switch (outcome.status) {
     case "noop": {
@@ -598,15 +624,27 @@ async function route(
     }
 
     case "done":
-      return routeDone(deps, config, item, workspace, outcome.summary, prContent(outcome), logger);
+      return routeDone(
+        deps,
+        config,
+        item,
+        workspace,
+        outcome.summary,
+        prContent(outcome, preAgentHead),
+        logger,
+      );
   }
 }
 
 /** The optional PR parts of a done outcome, dropping the fields the agent omitted. */
-function prContent(outcome: Extract<AgentOutcome, { status: "done" }>): PullRequestContent {
+function prContent(
+  outcome: Extract<AgentOutcome, { status: "done" }>,
+  baseRef?: string,
+): PullRequestContent {
   return {
     ...(outcome.type === undefined ? {} : { commitType: outcome.type }),
     ...(outcome.testPlan === undefined ? {} : { testPlan: outcome.testPlan }),
+    ...(baseRef === undefined ? {} : { baseRef }),
   };
 }
 
@@ -625,6 +663,7 @@ async function routeDone(
     ...(rawContent.testPlan === undefined
       ? {}
       : { testPlan: redact(rawContent.testPlan, deps.secrets) }),
+    ...(rawContent.baseRef === undefined ? {} : { baseRef: rawContent.baseRef }),
   };
   if (config.gate.commands.length > 0) {
     const gate = await deps.gate.run({

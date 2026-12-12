@@ -234,6 +234,12 @@ export interface PullRequestContent {
   commitType?: string;
   /** How a reviewer checks the change by hand. Omitted from the body when absent. */
   testPlan?: string;
+  /**
+   * Commit SHA captured right after provisioning and before the agent ran.
+   * Anchors path-guardrail checks to an immutable commit the agent cannot move
+   * or delete by mutating refs inside the workspace.
+   */
+  baseRef?: string;
 }
 
 /** Opens the pull request for a green run. Never merges. */

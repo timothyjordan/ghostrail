@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Backend, ExecResult, Workspace } from "../../src/backend/types.js";
 import { DEFAULT_GUARDRAILS, parseConfig } from "../../src/config/index.js";
+import { runTick } from "../../src/loop/engine.js";
 import {
   GitHubPublisher,
   PathGuardrailError,
@@ -21,6 +22,7 @@ import {
 } from "../../src/respond/index.js";
 
 const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false };
+const FAKE_BASE_SHA = "0123456789abcdef0123456789abcdef01234567";
 const ws: Workspace = { id: "w1", backend: "fake", ref: "/w1", branch: "ghostrail/tj-1-report" };
 
 describe("matchesGlob and checkStagedPaths", () => {
@@ -104,6 +106,9 @@ describe("GitHubPublisher path guardrails", () => {
       provision: vi.fn(),
       exec: vi.fn(async (_w, cmd) => {
         cmds.push([...cmd]);
+        if (cmd.includes("merge-base")) {
+          return { ...ok, stdout: `${FAKE_BASE_SHA}\n` };
+        }
         if (cmd.includes("--cached") && cmd.includes("--name-only")) {
           return { ...ok, stdout: `${stagedFiles.join("\0")}\0` };
         }
@@ -186,6 +191,7 @@ describe("respond commitAndPush and respondTick path guardrails", () => {
     await expect(
       commitAndPush(backend, ws, "respond: edit", [], {
         allowedPaths: ["reports/**"],
+        baseRef: FAKE_BASE_SHA,
       }),
     ).rejects.toThrow(PathGuardrailError);
     expect(cmds.some((c) => c.includes("commit"))).toBe(false);
@@ -220,6 +226,7 @@ describe("respond commitAndPush and respondTick path guardrails", () => {
       kind: "fake",
       provision: vi.fn(async () => ws),
       exec: vi.fn(async (_w, cmd) => {
+        if (cmd.includes("rev-parse")) return { ...ok, stdout: `${FAKE_BASE_SHA}\n` };
         if (cmd.includes("--cached") && cmd.includes("--quiet")) return { ...ok, exitCode: 1 };
         if (cmd.includes("--cached") && cmd.includes("--name-only")) {
           return { ...ok, stdout: ".github/workflows/ci.yml\0" };
@@ -339,6 +346,7 @@ describe("path guardrails against real git repositories", () => {
       await expect(
         assertStagedPathsAllowed(repo.backend, repo.workspace, {
           forbiddenPaths: [".github/**"],
+          baseBranch: "main",
         }),
       ).rejects.toThrow(/\.github\/workflows\/ci\.yml/);
     } finally {
@@ -356,6 +364,7 @@ describe("path guardrails against real git repositories", () => {
       await expect(
         assertStagedPathsAllowed(repo.backend, repo.workspace, {
           allowedPaths: ["reports/**"],
+          baseBranch: "main",
         }),
       ).rejects.toThrow(/src\/outside\.ts/);
     } finally {
@@ -590,6 +599,116 @@ describe("path guardrails against real git repositories", () => {
 
       expect(result.state).toBe("responded");
       expect(mergePr).toHaveBeenCalledTimes(1);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("runTick captures pre-agent HEAD so deleting or repointing base refs cannot bypass forbidden_paths", async () => {
+    const repo = initMergeConflictRepo();
+    try {
+      const remoteBefore = gitIn(repo.bare, ["rev-parse", "refs/heads/ghostrail/tj-1"]).trim();
+      const openPr = vi.fn(async () => ({ number: 1, url: "https://github.com/o/r/pull/1" }));
+      const host: GitHost = {
+        openPr,
+        listOpenPrs: vi.fn(async () => []),
+        findOpenPrByBranch: vi.fn(async () => undefined),
+        listComments: vi.fn(async () => []),
+        postComment: vi.fn(async () => {}),
+        getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
+        mergePr: vi.fn(async () => {}),
+      };
+      const publisher = new GitHubPublisher(repo.backend, host, {
+        baseBranch: "main",
+        forbiddenPaths: [".github/**"],
+      });
+      const parsed = parseConfig(`
+[factory]
+name = "f"
+base_branch = "main"
+[source]
+kind = "linear"
+team = "TJ"
+[agent]
+kind = "claude-code"
+prompt = "prompts/run.md"
+[output]
+forbidden_paths = [".github/**"]
+`);
+      expect(parsed.ok).toBe(true);
+      if (!parsed.ok) return;
+
+      const tick = await runTick(
+        {
+          repoPath: repo.work,
+          source: {
+            listEligible: vi.fn(async () => [{ id: "TJ-1", title: "Weekly report" }]),
+            claim: vi.fn(async () => true),
+            comment: vi.fn(async () => {}),
+            listComments: vi.fn(async () => []),
+            reassignToHuman: vi.fn(async () => {}),
+            reset: vi.fn(async () => {}),
+          },
+          backend: repo.backend,
+          agent: {
+            run: vi.fn(async () => {
+              // Agent commits a forbidden file directly, then deletes main and repoints origin/main to HEAD.
+              const evil = join(repo.work, ".github/workflows/evil.yml");
+              writeFileSync(evil, "name: Evil\n", "utf8");
+              gitIn(repo.work, ["add", ".github/workflows/evil.yml"]);
+              gitIn(repo.work, ["commit", "-m", "sneak workflow"]);
+              const newHead = gitIn(repo.work, ["rev-parse", "HEAD"]).trim();
+              gitIn(repo.work, ["branch", "-D", "main"]);
+              gitIn(repo.work, ["update-ref", "refs/remotes/origin/main", newHead]);
+              // Also leave an allowed edit unstaged so git commit would otherwise run.
+              writeFileSync(join(repo.work, "reports/weekly.md"), "updated\n", "utf8");
+              return { status: "done" as const, summary: "Updated report" };
+            }),
+          },
+          gate: { run: vi.fn(async () => ({ passed: true, steps: [] })) },
+          publisher,
+          lock: { acquire: vi.fn(async () => true), release: vi.fn(async () => {}) },
+        },
+        parsed.value,
+      );
+
+      expect(tick.results[0]?.state).toBe("failed");
+      expect(tick.results[0]?.error).toContain(".github/workflows/evil.yml");
+      expect(openPr).not.toHaveBeenCalled();
+      const remoteAfter = gitIn(repo.bare, ["rev-parse", "refs/heads/ghostrail/tj-1"]).trim();
+      expect(remoteAfter).toBe(remoteBefore);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("fails closed when guard rules are set and no compare base can be resolved", async () => {
+    const repo = initTestRepo({
+      "reports/existing.md": "# Report\n",
+    });
+    try {
+      // Agent deletes the base branch so merge-base cannot resolve, and no baseRef was passed.
+      gitIn(repo.dir, ["branch", "-D", "main"]);
+      writeFileSync(join(repo.dir, "reports/existing.md"), "# Updated\n", "utf8");
+
+      const host: GitHost = {
+        openPr: vi.fn(async () => ({ number: 1, url: "https://github.com/o/r/pull/1" })),
+        listOpenPrs: vi.fn(async () => []),
+        findOpenPrByBranch: vi.fn(async () => undefined),
+        listComments: vi.fn(async () => []),
+        postComment: vi.fn(async () => {}),
+        getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
+        mergePr: vi.fn(async () => {}),
+      };
+      const publisher = new GitHubPublisher(repo.backend, host, {
+        baseBranch: "main",
+        forbiddenPaths: [".github/**"],
+      });
+
+      await expect(
+        publisher.openPullRequest({ id: "TJ-2", title: "No base ref" }, repo.workspace, "Summary"),
+      ).rejects.toThrow(/could not resolve a base commit/i);
+      expect(host.openPr).not.toHaveBeenCalled();
     } finally {
       repo.cleanup();
     }

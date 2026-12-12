@@ -290,54 +290,56 @@ export async function assertStagedPathsAllowed(
     // Only compare HEAD against mergeTarget if the agent moved HEAD itself
     // via `git commit`; otherwise HEAD is still the pre-merge branch tip.
     const preAgentHead = rules.baseRef?.trim();
-    if (preAgentHead !== undefined && HEX_SHA_RE.test(preAgentHead)) {
-      const currentHead = await backend.exec(
-        workspace,
-        ["git", ...GIT_NO_HOOKS, "rev-parse", "--verify", "HEAD"],
-        { forwardEnv: false },
+    if (preAgentHead === undefined || !HEX_SHA_RE.test(preAgentHead)) {
+      throw new Error(
+        "refusing to commit: path guardrails are enabled, but no valid pre-agent HEAD commit was available to verify merge changes",
       );
-      const headSha = currentHead.stdout.trim();
-      if (currentHead.exitCode === 0 && HEX_SHA_RE.test(headSha) && headSha !== preAgentHead) {
-        const committedDiff = await backend.exec(
-          workspace,
-          [
-            "git",
-            ...GIT_NO_HOOKS,
-            "diff",
-            "-z",
-            "--no-renames",
-            "--name-only",
-            mergeTarget,
-            "HEAD",
-          ],
-          { forwardEnv: false },
-        );
-        if (committedDiff.exitCode !== 0) {
-          throw new Error(
-            `git diff -z --no-renames --name-only ${mergeTarget} HEAD failed: ${committedDiff.stderr.trim() || committedDiff.stdout.trim()}`,
-          );
-        }
-        for (const p of parseStagedPathsOutput(committedDiff.stdout)) {
-          touchedPaths.add(p);
-        }
-      }
     }
-  } else {
-    const compareBase = await resolveCompareBase(backend, workspace, rules);
-    if (compareBase !== undefined) {
+    const currentHead = await backend.exec(
+      workspace,
+      ["git", ...GIT_NO_HOOKS, "rev-parse", "--verify", "HEAD"],
+      { forwardEnv: false },
+    );
+    const headSha = currentHead.stdout.trim();
+    if (currentHead.exitCode !== 0 || !HEX_SHA_RE.test(headSha)) {
+      throw new Error(
+        `refusing to commit: path guardrails could not resolve HEAD: ${currentHead.stderr.trim() || currentHead.stdout.trim()}`,
+      );
+    }
+    if (headSha !== preAgentHead) {
       const committedDiff = await backend.exec(
         workspace,
-        ["git", ...GIT_NO_HOOKS, "diff", "-z", "--no-renames", "--name-only", compareBase, "HEAD"],
+        ["git", ...GIT_NO_HOOKS, "diff", "-z", "--no-renames", "--name-only", mergeTarget, "HEAD"],
         { forwardEnv: false },
       );
       if (committedDiff.exitCode !== 0) {
         throw new Error(
-          `git diff -z --no-renames --name-only ${compareBase} HEAD failed: ${committedDiff.stderr.trim() || committedDiff.stdout.trim()}`,
+          `git diff -z --no-renames --name-only ${mergeTarget} HEAD failed: ${committedDiff.stderr.trim() || committedDiff.stdout.trim()}`,
         );
       }
       for (const p of parseStagedPathsOutput(committedDiff.stdout)) {
         touchedPaths.add(p);
       }
+    }
+  } else {
+    const compareBase = await resolveCompareBase(backend, workspace, rules);
+    if (compareBase === undefined) {
+      throw new Error(
+        "refusing to commit: path guardrails are enabled, but could not resolve a base commit to verify committed changes",
+      );
+    }
+    const committedDiff = await backend.exec(
+      workspace,
+      ["git", ...GIT_NO_HOOKS, "diff", "-z", "--no-renames", "--name-only", compareBase, "HEAD"],
+      { forwardEnv: false },
+    );
+    if (committedDiff.exitCode !== 0) {
+      throw new Error(
+        `git diff -z --no-renames --name-only ${compareBase} HEAD failed: ${committedDiff.stderr.trim() || committedDiff.stdout.trim()}`,
+      );
+    }
+    for (const p of parseStagedPathsOutput(committedDiff.stdout)) {
+      touchedPaths.add(p);
     }
   }
 

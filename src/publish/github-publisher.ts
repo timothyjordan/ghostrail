@@ -72,7 +72,14 @@ export class GitHubPublisher implements Publisher {
   ): Promise<PullRequest> {
     const type = content.commitType ?? this.commitType;
     for (const args of gitStageAllArgs()) await this.git(workspace, args);
-    await assertStagedPathsAllowed(this.backend, workspace, this.pathGuard);
+    const guardRules =
+      this.pathGuard === undefined
+        ? undefined
+        : {
+            ...this.pathGuard,
+            ...(content.baseRef === undefined ? {} : { baseRef: content.baseRef }),
+          };
+    await assertStagedPathsAllowed(this.backend, workspace, guardRules);
     const commit = await this.backend.exec(
       workspace,
       ["git", ...GIT_NO_HOOKS, "commit", "-m", commitMessage(item.id, item.title, type)],
