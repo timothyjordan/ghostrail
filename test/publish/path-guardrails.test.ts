@@ -12,6 +12,7 @@ import {
   assertStagedPathsAllowed,
   checkStagedPaths,
   matchesGlob,
+  parseStagedPathsOutput,
 } from "../../src/publish/index.js";
 import type { GitHost, OpenPr } from "../../src/publish/index.js";
 import {
@@ -44,6 +45,10 @@ describe("matchesGlob and checkStagedPaths", () => {
     expect(matchesGlob(".github/workflows/ci.yml", "/.github")).toBe(true);
     expect(matchesGlob(".github/workflows/ci.yml", ".github/")).toBe(true);
     expect(matchesGlob(".github/workflows/ci.yml", "/.github/")).toBe(true);
+    expect(matchesGlob(".github/CODEOWNERS", ".github/**/")).toBe(true);
+    expect(matchesGlob("secrets/key.pem", "secrets/**/")).toBe(true);
+    expect(matchesGlob("secrets/a/b.pem", "secrets/**/")).toBe(true);
+    expect(matchesGlob("secretsX/a", "secrets/**/")).toBe(false);
     expect(matchesGlob("secrets/key.json", "/secrets")).toBe(true);
     expect(matchesGlob(".github2/workflows/ci.yml", ".github")).toBe(false);
     expect(matchesGlob(".github2/workflows/ci.yml", ".github/")).toBe(false);
@@ -63,6 +68,13 @@ describe("matchesGlob and checkStagedPaths", () => {
     });
     expect(result.notAllowed).toEqual(["package.json"]);
     expect(result.forbidden).toEqual(["reports/secret.env"]);
+  });
+
+  it("preserves leading and trailing whitespace in NUL-delimited git diff -z output", () => {
+    const paths = parseStagedPathsOutput(" docs/evil.sh\0docs/ok.md\0");
+    expect(paths).toEqual([" docs/evil.sh", "docs/ok.md"]);
+    const violation = checkStagedPaths(paths, { allowedPaths: ["docs/**"] });
+    expect(violation.notAllowed).toEqual([" docs/evil.sh"]);
   });
 });
 

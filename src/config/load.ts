@@ -374,6 +374,7 @@ const UNSAFE_CONTAINER_MOUNT_PREFIXES: readonly string[] = [
   "/work",
   "/workspace",
   "/ghostrail-profile",
+  "/tmp",
   "/proc",
   "/sys",
   "/dev",
@@ -436,7 +437,7 @@ function validateMountEntry(ctx: Ctx, entry: unknown, path: string): BackendMoun
     if (!isSafeMountContainerPath(container)) {
       ctx.add(
         path,
-        'container path must be an absolute path without "..", ":", or "," and outside reserved targets (/work, /workspace, /ghostrail-profile, /proc, /sys, /dev)',
+        'container path must be an absolute path without "..", ":", or "," and outside reserved targets (/work, /workspace, /ghostrail-profile, /tmp, /proc, /sys, /dev)',
       );
       valid = false;
     }
@@ -458,7 +459,7 @@ function validateMountEntry(ctx: Ctx, entry: unknown, path: string): BackendMoun
     if (container !== undefined && !isSafeMountContainerPath(container)) {
       ctx.add(
         join(path, "container"),
-        'must be an absolute path without "..", ":", or "," and outside reserved targets (/work, /workspace, /ghostrail-profile, /proc, /sys, /dev)',
+        'must be an absolute path without "..", ":", or "," and outside reserved targets (/work, /workspace, /ghostrail-profile, /tmp, /proc, /sys, /dev)',
       );
       valid = false;
     }

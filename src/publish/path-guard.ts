@@ -174,7 +174,11 @@ function compileSingleGlob(pattern: string): RegExp {
   }
   if (trailingSlash) {
     // Trailing `/` explicitly denotes a directory prefix (e.g. `.github/` -> `.github/**`).
-    regex += "/.*";
+    // Skip appending an extra `/.*` when the pattern already ends in a `**` segment
+    // (e.g. `secrets/**/`), so direct children like `secrets/key.pem` still match.
+    if (!/(?:^|\/)\*{2,}$/.test(p)) {
+      regex += "/.*";
+    }
   } else if (!hasGlobMeta) {
     // Plain path with no glob characters matches either that exact file or any
     // file nested inside it as a directory (e.g. `.github` -> `.github/...`),
@@ -254,8 +258,13 @@ export function checkStagedPaths(
 /** Parse staged file paths from `git diff -z --cached --name-only` (or newline-separated fallback). */
 export function parseStagedPathsOutput(stdout: string): string[] {
   if (stdout.length === 0) return [];
-  const parts = stdout.includes("\0") ? stdout.split("\0") : stdout.split(/\r?\n/);
-  return parts.map((p) => p.trim()).filter((p) => p.length > 0);
+  if (stdout.includes("\0")) {
+    return stdout.split("\0").filter((p) => p.length > 0);
+  }
+  return stdout
+    .split(/\r?\n/)
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
 }
 
 const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;

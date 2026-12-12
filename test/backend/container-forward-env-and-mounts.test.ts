@@ -85,6 +85,8 @@ container = "/secrets/ga.json"
     ["/work target", '"/host/a:/work:ro"'],
     ["/work nested target", '"/host/a:/work/keys:ro"'],
     ["/ghostrail-profile target", '"/host/a:/ghostrail-profile/x:ro"'],
+    ["/tmp target", '"/host/a:/tmp:ro"'],
+    ["/tmp nested target", '"/host/a:/tmp/sub:ro"'],
     ["root target", '"/host/a:/:ro"'],
     ["parent traversal in container", '"/host/a:/secrets/../etc/passwd:ro"'],
     ["parent traversal in host", '"/host/../etc/shadow:/secrets/shadow:ro"'],

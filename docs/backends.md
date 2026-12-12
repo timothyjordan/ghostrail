@@ -71,7 +71,7 @@ Forwarded env var values are inherited by name (`-e KEY`) through the host
 `docker` child process environment (never passed inline in `docker` argv) and
 are registered with Ghostrail's secret redactor. Mounts default to read-only
 (`readonly = true`) and reject unsafe container targets such as `/`, `/work`,
-`/workspace`, `/ghostrail-profile`, `/proc`, `/sys`, `/dev`, or paths containing
+`/workspace`, `/ghostrail-profile`, `/tmp`, `/proc`, `/sys`, `/dev`, or paths containing
 `..`.
 
 Two things to know before you pick it:
