@@ -3,6 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cmdInit } from "../../src/cli/commands.js";
+import {
+  findUnreferencedWrittenPrompts,
+  formatUnreferencedPromptNotes,
+} from "../../src/init/drift.js";
 import { readManifest } from "../../src/init/template.js";
 
 function capture() {
@@ -66,7 +70,7 @@ function relocatedConfig(options?: {
 
 async function writeRelocatedPrompts(
   root: string,
-  which: readonly ("resolve-issue.md" | "respond.md" | "triage.md")[],
+  which: readonly ("resolve-issue.md" | "respond.md" | "triage.md" | "release.md")[],
 ): Promise<void> {
   await mkdir(join(root, "ghostrail", "prompts"), { recursive: true });
   for (const name of which) {
@@ -89,9 +93,18 @@ describe("cmdInit prompt path resolution (TJ-1634, TJ-1635, TJ-1636)", () => {
   });
 
   describe("TJ-1634: plain init respects custom prompt paths", () => {
-    it("keeps existing relocated prompts and writes nothing to prompts/ for configured roles", async () => {
-      await writeFile(join(repo, "ghostrail.toml"), relocatedConfig(), "utf8");
-      await writeRelocatedPrompts(repo, ["resolve-issue.md", "respond.md", "triage.md"]);
+    it("keeps existing relocated prompts including [release].prompt and writes no stray prompts/", async () => {
+      await writeFile(
+        join(repo, "ghostrail.toml"),
+        relocatedConfig({ includeRelease: "ghostrail/prompts/release.md" }),
+        "utf8",
+      );
+      await writeRelocatedPrompts(repo, [
+        "resolve-issue.md",
+        "respond.md",
+        "triage.md",
+        "release.md",
+      ]);
 
       const cap = capture();
       const code = await cmdInit(["code", "--repo", repo], cap.streams, repo);
@@ -100,17 +113,27 @@ describe("cmdInit prompt path resolution (TJ-1634, TJ-1635, TJ-1636)", () => {
       expect(await exists(join(repo, "prompts", "resolve-issue.md"))).toBe(false);
       expect(await exists(join(repo, "prompts", "respond.md"))).toBe(false);
       expect(await exists(join(repo, "prompts", "triage.md"))).toBe(false);
+      expect(await exists(join(repo, "prompts", "release.md"))).toBe(false);
       expect(await readFile(join(repo, "ghostrail", "prompts", "resolve-issue.md"), "utf8")).toBe(
         "# custom resolve-issue.md\n",
+      );
+      expect(await readFile(join(repo, "ghostrail", "prompts", "release.md"), "utf8")).toBe(
+        "# custom release.md\n",
       );
       expect(cap.text()).toContain("ghostrail/prompts/resolve-issue.md");
       expect(cap.text()).toContain("ghostrail/prompts/respond.md");
       expect(cap.text()).toContain("ghostrail/prompts/triage.md");
-      expect(cap.text()).toContain("kept 4 existing");
+      expect(cap.text()).toContain("ghostrail/prompts/release.md");
+      expect(cap.text()).toContain("kept 5 existing");
+      expect(cap.text()).not.toContain("note:");
     });
 
-    it("writes a missing relocated prompt to its configured path instead of prompts/", async () => {
-      await writeFile(join(repo, "ghostrail.toml"), relocatedConfig(), "utf8");
+    it("writes missing relocated prompts including [release].prompt to their configured paths", async () => {
+      await writeFile(
+        join(repo, "ghostrail.toml"),
+        relocatedConfig({ includeRelease: "ghostrail/prompts/release.md" }),
+        "utf8",
+      );
       await writeRelocatedPrompts(repo, ["resolve-issue.md", "respond.md"]);
 
       const cap = capture();
@@ -118,11 +141,37 @@ describe("cmdInit prompt path resolution (TJ-1634, TJ-1635, TJ-1636)", () => {
 
       expect(code).toBe(0);
       expect(await exists(join(repo, "ghostrail", "prompts", "triage.md"))).toBe(true);
+      expect(await exists(join(repo, "ghostrail", "prompts", "release.md"))).toBe(true);
       expect(await exists(join(repo, "prompts", "triage.md"))).toBe(false);
+      expect(await exists(join(repo, "prompts", "release.md"))).toBe(false);
+      expect(cap.text()).not.toContain("note:");
 
       // Manifest keys remain template-relative so `--update` and `--diff` stay aligned.
       const manifest = await readManifest(repo);
       expect(manifest?.files["prompts/triage.md"]).toBeDefined();
+      expect(manifest?.files["prompts/release.md"]).toBeDefined();
+    });
+
+    it("resolves relocated [release].prompt during init --update", async () => {
+      await writeFile(
+        join(repo, "ghostrail.toml"),
+        relocatedConfig({ includeRelease: "ghostrail/prompts/release.md" }),
+        "utf8",
+      );
+      await writeRelocatedPrompts(repo, [
+        "resolve-issue.md",
+        "respond.md",
+        "triage.md",
+        "release.md",
+      ]);
+
+      const cap = capture();
+      const code = await cmdInit(["code", "--repo", repo, "--update"], cap.streams, repo);
+
+      expect(code).toBe(0);
+      const output = cap.text();
+      expect(output).toContain("ghostrail/prompts/release.md");
+      expect(output).not.toContain("  prompts/release.md\n");
     });
 
     it("ignores pre-existing relocated paths when --force overwrites ghostrail.toml", async () => {
@@ -181,14 +230,24 @@ describe("cmdInit prompt path resolution (TJ-1634, TJ-1635, TJ-1636)", () => {
       expect(await exists(join(repo, "prompts", "resolve-issue.md"))).toBe(true);
       expect(await exists(join(repo, "prompts", "respond.md"))).toBe(true);
       expect(await exists(join(repo, "prompts", "triage.md"))).toBe(true);
+      expect(await exists(join(repo, "prompts", "release.md"))).toBe(true);
       expect(cap.text()).not.toContain("note:");
     });
   });
 
   describe("TJ-1635: init --diff resolves relocated prompt paths", () => {
-    it("reports real status at configured paths (never missing) and emits existing diff -u paths", async () => {
-      await writeFile(join(repo, "ghostrail.toml"), relocatedConfig(), "utf8");
-      await writeRelocatedPrompts(repo, ["resolve-issue.md", "respond.md", "triage.md"]);
+    it("reports real status at configured paths including [release].prompt and emits only existing diff -u paths", async () => {
+      await writeFile(
+        join(repo, "ghostrail.toml"),
+        relocatedConfig({ includeRelease: "ghostrail/prompts/release.md" }),
+        "utf8",
+      );
+      await writeRelocatedPrompts(repo, [
+        "resolve-issue.md",
+        "respond.md",
+        "triage.md",
+        "release.md",
+      ]);
 
       const cap = capture();
       const code = await cmdInit(["code", "--repo", repo, "--diff"], cap.streams, repo);
@@ -198,18 +257,19 @@ describe("cmdInit prompt path resolution (TJ-1634, TJ-1635, TJ-1636)", () => {
       expect(output).toContain("ghostrail/prompts/resolve-issue.md");
       expect(output).toContain("ghostrail/prompts/respond.md");
       expect(output).toContain("ghostrail/prompts/triage.md");
+      expect(output).toContain("ghostrail/prompts/release.md");
       expect(output).not.toContain("prompts/resolve-issue.md  missing");
       expect(output).not.toContain("prompts/respond.md  missing");
       expect(output).not.toContain("prompts/triage.md  missing");
+      expect(output).not.toContain("prompts/release.md  missing");
 
-      // Every suggested `diff -u` command for relocated files must reference paths that exist.
+      // Every suggested `diff -u` command (without filtering) must reference paths that exist.
       const diffLines = output
         .split("\n")
         .map((line) => line.trim())
         .filter((line) => line.startsWith("diff -u "));
-      const relocatedDiffLines = diffLines.filter((line) => line.includes("ghostrail/prompts/"));
-      expect(relocatedDiffLines).toHaveLength(3);
-      for (const line of relocatedDiffLines) {
+      expect(diffLines).toHaveLength(5);
+      for (const line of diffLines) {
         const [, , left, right] = line.split(/\s+/);
         expect(left).toBeDefined();
         expect(right).toBeDefined();
@@ -243,11 +303,26 @@ describe("cmdInit prompt path resolution (TJ-1634, TJ-1635, TJ-1636)", () => {
     });
   });
 
-  describe("TJ-1636: init warns when it writes a prompt unreferenced by existing config", () => {
-    it("warns on stdout naming the unreferenced file and diverging config key", async () => {
+  describe("TJ-1636: init unreferenced prompt warning behavior", () => {
+    it("does not emit a false-positive note for opt-in prompts/release.md on a default-layout repo", async () => {
+      const firstCap = capture();
+      expect(await cmdInit(["code", "--repo", repo], firstCap.streams, repo)).toBe(0);
+
+      // Remove opt-in prompts/release.md (as on a repo scaffolded before release.md shipped).
+      await rm(join(repo, "prompts", "release.md"));
+
+      const rerunCap = capture();
+      const code = await cmdInit(["code", "--repo", repo], rerunCap.streams, repo);
+
+      expect(code).toBe(0);
+      expect(await exists(join(repo, "prompts", "release.md"))).toBe(true);
+      expect(rerunCap.text()).not.toContain("note:");
+    });
+
+    it("does not emit a false-positive note when [release].prompt uses non-canonical relative syntax", async () => {
       await writeFile(
         join(repo, "ghostrail.toml"),
-        relocatedConfig({ includeRelease: "ghostrail/prompts/release.md" }),
+        relocatedConfig({ includeRelease: "prompts//release.md" }),
         "utf8",
       );
       await writeRelocatedPrompts(repo, ["resolve-issue.md", "respond.md", "triage.md"]);
@@ -256,23 +331,30 @@ describe("cmdInit prompt path resolution (TJ-1634, TJ-1635, TJ-1636)", () => {
       const code = await cmdInit(["code", "--repo", repo], cap.streams, repo);
 
       expect(code).toBe(0);
-      const output = cap.text();
-      expect(output).toContain("note: prompts/release.md is not referenced by ghostrail.toml");
-      expect(output).toContain("[release].prompt points at ghostrail/prompts/release.md");
-      expect(output).toContain("the file just written will not be read by the factory");
+      expect(await exists(join(repo, "prompts", "release.md"))).toBe(true);
+      expect(cap.text()).not.toContain("note:");
     });
 
-    it("warns on stdout when an unreferenced prompt has no matching key in existing config", async () => {
-      await writeFile(join(repo, "ghostrail.toml"), relocatedConfig(), "utf8");
-      await writeRelocatedPrompts(repo, ["resolve-issue.md", "respond.md", "triage.md"]);
+    it("formats notes for genuine unreferenced written prompts with and without diverging keys", () => {
+      const unreferenced = findUnreferencedWrittenPrompts(
+        ["prompts/retry.md", "prompts/extra.md"],
+        {
+          "[agent].prompt": "ghostrail/prompts/resolve-issue.md",
+          "[agent].retry_prompt": "ghostrail/prompts/retry.md",
+        },
+        {
+          agent: "prompts/resolve-issue.md",
+          respond: "prompts/respond.md",
+          triage: "prompts/triage.md",
+        },
+        { release: "prompts/release.md" },
+      );
 
-      const cap = capture();
-      const code = await cmdInit(["code", "--repo", repo], cap.streams, repo);
-
-      expect(code).toBe(0);
-      const output = cap.text();
-      expect(output).toContain("note: prompts/release.md is not referenced by ghostrail.toml");
-      expect(output).toContain("the file just written will not be read by the factory");
+      const notes = formatUnreferencedPromptNotes(unreferenced);
+      expect(notes).toContain("note: prompts/retry.md is not referenced by ghostrail.toml");
+      expect(notes).toContain("[agent].retry_prompt points at ghostrail/prompts/retry.md");
+      expect(notes).toContain("note: prompts/extra.md is not referenced by ghostrail.toml");
+      expect(notes).toContain("the file just written will not be read by the factory");
     });
 
     it("produces no extra warning when every written prompt is referenced by the existing config", async () => {

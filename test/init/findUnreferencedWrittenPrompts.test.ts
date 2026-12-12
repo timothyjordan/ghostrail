@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   type PromptPaths,
   findUnreferencedWrittenPrompts,
+  formatUnreferencedPromptNotes,
   repoPathFor,
 } from "../../src/init/drift.js";
 
@@ -9,6 +10,10 @@ const TEMPLATE_PROMPTS: PromptPaths = {
   agent: "prompts/resolve-issue.md",
   respond: "prompts/respond.md",
   triage: "prompts/triage.md",
+};
+
+const OPTIONAL_TEMPLATE_PROMPTS: PromptPaths = {
+  release: "prompts/release.md",
 };
 
 describe("findUnreferencedWrittenPrompts", () => {
@@ -21,9 +26,9 @@ describe("findUnreferencedWrittenPrompts", () => {
     expect(result).toEqual([]);
   });
 
-  it("ignores ghostrail.toml even though it is not listed in configPrompts", () => {
+  it("ignores ghostrail.toml including non-canonical path variants", () => {
     const result = findUnreferencedWrittenPrompts(
-      ["ghostrail.toml", "./ghostrail.toml"],
+      ["ghostrail.toml", "./ghostrail.toml", "././ghostrail.toml", "prompts/../ghostrail.toml"],
       { "[agent].prompt": "prompts/resolve-issue.md" },
       TEMPLATE_PROMPTS,
     );
@@ -48,17 +53,33 @@ describe("findUnreferencedWrittenPrompts", () => {
     expect(findUnreferencedWrittenPrompts(written, configPrompts, TEMPLATE_PROMPTS)).toEqual([]);
   });
 
-  it("normalizes leading ./ and backslashes when matching configured paths", () => {
+  it("normalizes leading ./, repeated ././, duplicate slashes, internal /./, .., and backslashes", () => {
     const configPrompts = {
-      "[agent].prompt": "./prompts/resolve-issue.md",
+      "[agent].prompt": "././prompts/resolve-issue.md",
       "[respond].prompt": "prompts\\respond.md",
+      "[triage].prompt": "prompts//triage.md",
+      "[release].prompt": "prompts/./sub/../release.md",
     };
     const result = findUnreferencedWrittenPrompts(
-      ["prompts/resolve-issue.md", "./prompts/respond.md"],
+      [
+        "prompts/resolve-issue.md",
+        "./prompts/respond.md",
+        "prompts/triage.md",
+        "prompts/release.md",
+      ],
       configPrompts,
       TEMPLATE_PROMPTS,
     );
     expect(result).toEqual([]);
+  });
+
+  it("handles empty path strings without collapsing them to dot", () => {
+    const result = findUnreferencedWrittenPrompts(
+      [""],
+      { "[agent].prompt": "prompts/resolve-issue.md" },
+      TEMPLATE_PROMPTS,
+    );
+    expect(result).toEqual([{ writtenPath: "" }]);
   });
 
   it("identifies diverging keys for agent, respond, triage, and release roles via templatePrompts", () => {
@@ -101,6 +122,59 @@ describe("findUnreferencedWrittenPrompts", () => {
         configuredPath: "ghostrail/prompts/release.md",
       },
     ]);
+  });
+
+  it("suppresses opt-in optionalTemplatePrompts when the repo omits that role", () => {
+    const configPrompts = {
+      "[agent].prompt": "prompts/resolve-issue.md",
+      "[respond].prompt": "prompts/respond.md",
+      "[triage].prompt": "prompts/triage.md",
+    };
+
+    const result = findUnreferencedWrittenPrompts(
+      ["prompts/release.md"],
+      configPrompts,
+      TEMPLATE_PROMPTS,
+      OPTIONAL_TEMPLATE_PROMPTS,
+    );
+
+    expect(result).toEqual([]);
+  });
+
+  it("reports opt-in optionalTemplatePrompts when the repo configures that role to another path", () => {
+    const configPrompts = {
+      "[agent].prompt": "ghostrail/prompts/resolve-issue.md",
+      "[release].prompt": "ghostrail/prompts/release.md",
+    };
+
+    const result = findUnreferencedWrittenPrompts(
+      ["prompts/release.md"],
+      configPrompts,
+      TEMPLATE_PROMPTS,
+      OPTIONAL_TEMPLATE_PROMPTS,
+    );
+
+    expect(result).toEqual([
+      {
+        writtenPath: "prompts/release.md",
+        divergingKey: "[release].prompt",
+        configuredPath: "ghostrail/prompts/release.md",
+      },
+    ]);
+  });
+
+  it("does not misattribute a matched-but-unconfigured role to an unrelated key sharing the same basename", () => {
+    const configPrompts = {
+      "[agent].prompt": "custom/triage.md",
+    };
+
+    const result = findUnreferencedWrittenPrompts(
+      ["prompts/triage.md"],
+      configPrompts,
+      TEMPLATE_PROMPTS,
+    );
+
+    expect(result).toEqual([{ writtenPath: "prompts/triage.md" }]);
   });
 
   it("identifies diverging [release].prompt and [agent].retry_prompt via unique basename match when absent from templatePrompts", () => {
@@ -155,6 +229,30 @@ describe("findUnreferencedWrittenPrompts", () => {
   });
 });
 
+describe("formatUnreferencedPromptNotes", () => {
+  it("returns empty string when there are no unreferenced prompts", () => {
+    expect(formatUnreferencedPromptNotes([])).toBe("");
+  });
+
+  it("formats notes both with and without diverging keys", () => {
+    const formatted = formatUnreferencedPromptNotes([
+      {
+        writtenPath: "prompts/retry.md",
+        divergingKey: "[agent].retry_prompt",
+        configuredPath: "ghostrail/prompts/retry.md",
+      },
+      {
+        writtenPath: "prompts/extra.md",
+      },
+    ]);
+
+    expect(formatted).toContain("note: prompts/retry.md is not referenced by ghostrail.toml");
+    expect(formatted).toContain("[agent].retry_prompt points at ghostrail/prompts/retry.md");
+    expect(formatted).toContain("note: prompts/extra.md is not referenced by ghostrail.toml");
+    expect(formatted).toContain("the file just written will not be read by the factory");
+  });
+});
+
 describe("repoPathFor: release role", () => {
   it("maps release prompt when both template and repo configure release", () => {
     const template: PromptPaths = { ...TEMPLATE_PROMPTS, release: "prompts/release.md" };
@@ -165,5 +263,26 @@ describe("repoPathFor: release role", () => {
   it("returns undefined when template configures release and repo omits it", () => {
     const template: PromptPaths = { ...TEMPLATE_PROMPTS, release: "prompts/release.md" };
     expect(repoPathFor("prompts/release.md", template, TEMPLATE_PROMPTS)).toBeUndefined();
+  });
+
+  it("maps optional template release prompt to repo path when repo configures release", () => {
+    const repo: PromptPaths = { ...TEMPLATE_PROMPTS, release: "ghostrail/prompts/release.md" };
+    expect(
+      repoPathFor("prompts/release.md", TEMPLATE_PROMPTS, repo, OPTIONAL_TEMPLATE_PROMPTS),
+    ).toBe("ghostrail/prompts/release.md");
+  });
+
+  it("keeps template path for optional template release prompt when repo omits release or has no config", () => {
+    expect(
+      repoPathFor(
+        "prompts/release.md",
+        TEMPLATE_PROMPTS,
+        TEMPLATE_PROMPTS,
+        OPTIONAL_TEMPLATE_PROMPTS,
+      ),
+    ).toBe("prompts/release.md");
+    expect(
+      repoPathFor("prompts/release.md", TEMPLATE_PROMPTS, undefined, OPTIONAL_TEMPLATE_PROMPTS),
+    ).toBe("prompts/release.md");
   });
 });

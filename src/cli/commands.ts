@@ -78,9 +78,11 @@ import {
 } from "../image/build.js";
 import {
   type PromptPaths,
+  type PromptRole,
   type Signals,
   extractPlaceholders,
   findUnreferencedWrittenPrompts,
+  formatUnreferencedPromptNotes,
   isClean,
   missingSignals,
   repoPathFor,
@@ -2101,13 +2103,16 @@ async function reportTemplateDiff(
 ): Promise<number> {
   const manifest = await readManifest(repo);
   const rels = await scaffoldFiles(srcDir);
-  const { templatePrompts, repoPrompts } = await loadPromptPathMaps(srcDir, repo);
+  const { templatePrompts, optionalTemplatePrompts, repoPrompts } = await loadPromptPathMaps(
+    srcDir,
+    repo,
+  );
 
   const rows: { templateRel: string; repoRel: string; status: FileStatus }[] = [];
   let known = 0;
   for (const rel of rels) {
     const key = manifestKey(rel);
-    const repoRel = repoPathFor(key, templatePrompts, repoPrompts);
+    const repoRel = repoPathFor(key, templatePrompts, repoPrompts, optionalTemplatePrompts);
     if (repoRel === undefined) continue;
     const templateContent = renderTemplateFile(
       key,
@@ -2375,6 +2380,14 @@ async function promptPathsAt(configPath: string): Promise<PromptPaths | undefine
 }
 
 /**
+ * Template prompt files that a template ships for users to opt into even when
+ * the template's own `ghostrail.toml` leaves the section commented out.
+ */
+const OPTIONAL_TEMPLATE_PROMPTS: Partial<Record<PromptRole, string>> = {
+  release: "prompts/release.md",
+};
+
+/**
  * Load prompt-path maps for both the shipped template and the target config
  * root (`repo`, or the greenroom directory). Shared by `init`, `init --diff`,
  * and `init --update` so all three resolve relocated prompts identically.
@@ -2382,10 +2395,20 @@ async function promptPathsAt(configPath: string): Promise<PromptPaths | undefine
 async function loadPromptPathMaps(
   srcDir: string,
   configRoot: string,
-): Promise<{ templatePrompts: PromptPaths; repoPrompts: PromptPaths | undefined }> {
+): Promise<{
+  templatePrompts: PromptPaths;
+  optionalTemplatePrompts: PromptPaths;
+  repoPrompts: PromptPaths | undefined;
+}> {
   const templatePrompts = (await promptPathsAt(join(srcDir, "ghostrail.toml"))) ?? {};
+  const optionalTemplatePrompts: PromptPaths = {};
+  for (const [role, rel] of Object.entries(OPTIONAL_TEMPLATE_PROMPTS) as [PromptRole, string][]) {
+    if (templatePrompts[role] === undefined && (await pathExists(join(srcDir, rel)))) {
+      optionalTemplatePrompts[role] = rel;
+    }
+  }
   const repoPrompts = await promptPathsAt(join(configRoot, "ghostrail.toml"));
-  return { templatePrompts, repoPrompts };
+  return { templatePrompts, optionalTemplatePrompts, repoPrompts };
 }
 
 /**
@@ -2439,7 +2462,10 @@ async function applyTemplateUpdate(
 ): Promise<number> {
   const manifest = await readManifest(repo);
   const rels = await scaffoldFiles(srcDir);
-  const { templatePrompts, repoPrompts } = await loadPromptPathMaps(srcDir, repo);
+  const { templatePrompts, optionalTemplatePrompts, repoPrompts } = await loadPromptPathMaps(
+    srcDir,
+    repo,
+  );
 
   // The installed template is the last PUBLISHED release, so say what was
   // compared against: a repo can be current with the release and behind main.
@@ -2454,7 +2480,7 @@ async function applyTemplateUpdate(
 
   for (const rel of rels) {
     const key = manifestKey(rel);
-    const repoRel = repoPathFor(key, templatePrompts, repoPrompts);
+    const repoRel = repoPathFor(key, templatePrompts, repoPrompts, optionalTemplatePrompts);
     if (repoRel === undefined) {
       // A stage this repo has not enabled. Nothing to carry into it.
       streams.out(`  ${key}\n    not configured in this repo, skipped\n`);
@@ -2778,10 +2804,11 @@ export async function cmdInit(
   };
 
   const rels = await scaffoldFiles(srcDir);
-  const { templatePrompts, repoPrompts: existingRepoPrompts } = await loadPromptPathMaps(
-    srcDir,
-    configRoot,
-  );
+  const {
+    templatePrompts,
+    optionalTemplatePrompts,
+    repoPrompts: existingRepoPrompts,
+  } = await loadPromptPathMaps(srcDir, configRoot);
   const repoPrompts = force ? undefined : existingRepoPrompts;
   const existingAllPrompts = force
     ? undefined
@@ -2790,7 +2817,7 @@ export async function cmdInit(
     const existing = await readManifest(configRoot);
     for (const rel of rels) {
       const key = manifestKey(rel);
-      const repoRel = repoPathFor(key, templatePrompts, repoPrompts);
+      const repoRel = repoPathFor(key, templatePrompts, repoPrompts, optionalTemplatePrompts);
       if (repoRel === undefined) continue;
       const to = join(configRoot, repoRel);
       const rawContent = await readFile(join(srcDir, rel), "utf8");
@@ -2845,14 +2872,10 @@ export async function cmdInit(
       written,
       existingAllPrompts,
       templatePrompts,
+      optionalTemplatePrompts,
     );
-    for (const item of unreferenced) {
-      streams.out(`\nnote: ${item.writtenPath} is not referenced by ghostrail.toml\n`);
-      if (item.divergingKey !== undefined && item.configuredPath !== undefined) {
-        streams.out(`      ${item.divergingKey} points at ${item.configuredPath}\n`);
-      }
-      streams.out("      the file just written will not be read by the factory\n");
-    }
+    const notes = formatUnreferencedPromptNotes(unreferenced);
+    if (notes.length > 0) streams.out(notes);
   }
 
   if (greenroom) {

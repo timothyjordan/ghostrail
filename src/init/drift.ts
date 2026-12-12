@@ -7,6 +7,8 @@
  * substitutes, and a field the result parser reads.
  */
 
+import { posix } from "node:path";
+
 /** Placeholders and result-document fields a file is missing. */
 export interface Signals {
   /** `{{name}}` placeholders the template renders and this file never mentions. */
@@ -123,10 +125,17 @@ export function repoPathFor(
   templateRel: string,
   templatePrompts: PromptPaths,
   repoPrompts: PromptPaths | undefined,
+  optionalTemplatePrompts?: PromptPaths,
 ): string | undefined {
   for (const role of PROMPT_ROLES) {
     if (templatePrompts[role] !== templateRel) continue;
     return repoPrompts === undefined ? templateRel : repoPrompts[role];
+  }
+  if (optionalTemplatePrompts !== undefined) {
+    for (const role of PROMPT_ROLES) {
+      if (optionalTemplatePrompts[role] !== templateRel) continue;
+      return repoPrompts?.[role] ?? templateRel;
+    }
   }
   return templateRel;
 }
@@ -142,7 +151,8 @@ export interface UnreferencedPrompt {
 }
 
 function normalizePromptPath(path: string): string {
-  return path.replaceAll("\\", "/").replace(/^\.\//, "");
+  if (path === "") return "";
+  return posix.normalize(path.replaceAll("\\", "/")).replace(/^\.\//, "");
 }
 
 function pathBasename(path: string): string {
@@ -156,14 +166,18 @@ function pathBasename(path: string): string {
  * referenced by the repo's existing `ghostrail.toml`.
  *
  * Any written file other than `ghostrail.toml` whose path does not appear in
- * `configPrompts` is reported as unreferenced. When the written path matches a
- * role in `templatePrompts` (or uniquely matches the filename of a configured
- * prompt key), the diverging config key and its configured path are included.
+ * `configPrompts` is reported as unreferenced. Opt-in template prompts listed
+ * in `optionalTemplatePrompts` (whose role the template itself leaves disabled)
+ * are suppressed unless the repo's config points that role at another path.
+ * When the written path matches a role in `templatePrompts` (or uniquely
+ * matches the filename of a configured prompt key when no role matched), the
+ * diverging config key and its configured path are included.
  */
 export function findUnreferencedWrittenPrompts(
   written: readonly string[],
   configPrompts: Readonly<Record<string, string>>,
   templatePrompts: PromptPaths,
+  optionalTemplatePrompts?: PromptPaths,
 ): UnreferencedPrompt[] {
   const referenced = new Set(Object.values(configPrompts).map(normalizePromptPath));
   const configEntries = Object.entries(configPrompts);
@@ -176,12 +190,15 @@ export function findUnreferencedWrittenPrompts(
 
     let divergingKey: string | undefined;
     let configuredPath: string | undefined;
+    let matchedRole = false;
+    let matchedOptionalRole = false;
 
     for (const role of PROMPT_ROLES) {
       const templateRel = templatePrompts[role];
       if (templateRel === undefined || normalizePromptPath(templateRel) !== normalized) {
         continue;
       }
+      matchedRole = true;
       const key = ROLE_CONFIG_KEY[role];
       const configured = configPrompts[key];
       if (configured !== undefined) {
@@ -191,7 +208,27 @@ export function findUnreferencedWrittenPrompts(
       break;
     }
 
-    if (divergingKey === undefined) {
+    if (!matchedRole && optionalTemplatePrompts !== undefined) {
+      for (const role of PROMPT_ROLES) {
+        const optionalRel = optionalTemplatePrompts[role];
+        if (optionalRel === undefined || normalizePromptPath(optionalRel) !== normalized) {
+          continue;
+        }
+        matchedRole = true;
+        matchedOptionalRole = true;
+        const key = ROLE_CONFIG_KEY[role];
+        const configured = configPrompts[key];
+        if (configured !== undefined) {
+          divergingKey = key;
+          configuredPath = configured;
+        }
+        break;
+      }
+    }
+
+    if (matchedOptionalRole && divergingKey === undefined) continue;
+
+    if (!matchedRole) {
       const base = pathBasename(normalized);
       const matches = configEntries.filter(([, value]) => pathBasename(value) === base);
       if (matches.length === 1) {
@@ -209,4 +246,20 @@ export function findUnreferencedWrittenPrompts(
   }
 
   return result;
+}
+
+/**
+ * Format stdout notes for prompt files written by `init` that are not
+ * referenced by the repo's existing `ghostrail.toml`.
+ */
+export function formatUnreferencedPromptNotes(unreferenced: readonly UnreferencedPrompt[]): string {
+  const chunks: string[] = [];
+  for (const item of unreferenced) {
+    chunks.push(`\nnote: ${item.writtenPath} is not referenced by ghostrail.toml\n`);
+    if (item.divergingKey !== undefined && item.configuredPath !== undefined) {
+      chunks.push(`      ${item.divergingKey} points at ${item.configuredPath}\n`);
+    }
+    chunks.push("      the file just written will not be read by the factory\n");
+  }
+  return chunks.join("");
 }
