@@ -566,7 +566,22 @@ describe("status: dashboard authentication URL (TJ-1554)", () => {
     await expect(access(join(home, DASHBOARD_TOKEN_FILE))).rejects.toThrow();
   });
 
-  it("prints the bare URL when the dashboard unit runs with --no-token", async () => {
+  it("prints the bare URL for a --no-token unit when secrets.env has no token, even with a stale dashboard-token file", async () => {
+    await writeRegistryFile([{ name: "alpha", path: repoA, added: "2026-01-01", watch: true }]);
+    await writeFile(join(home, DASHBOARD_TOKEN_FILE), "stale-token\n", "utf8");
+    await writeDashboardUnit(
+      renderDashboardUnit("/usr/bin/ghostrail", 5051, "0.0.0.0", undefined, true),
+    );
+    const cap = capture();
+
+    const code = await cmdStatus([], cap.streams, env(), fakeManager().manager);
+
+    expect(code).toBe(0);
+    expect(cap.text()).toContain("http://127.0.0.1:5051/\n");
+    expect(cap.text()).not.toContain("?token=");
+  });
+
+  it("prints ?token= from secrets.env for a --no-token unit because cmdDashboard enforces secrets.env over --no-token", async () => {
     await writeRegistryFile([{ name: "alpha", path: repoA, added: "2026-01-01", watch: true }]);
     await writeFile(join(home, DASHBOARD_TOKEN_FILE), "stale-token\n", "utf8");
     await writeFile(join(home, "secrets.env"), "GHOSTRAIL_BOARD_TOKEN=secrets-token\n", "utf8");
@@ -578,8 +593,39 @@ describe("status: dashboard authentication URL (TJ-1554)", () => {
     const code = await cmdStatus([], cap.streams, env(), fakeManager().manager);
 
     expect(code).toBe(0);
-    expect(cap.text()).toContain("http://127.0.0.1:5051/\n");
-    expect(cap.text()).not.toContain("?token=");
+    expect(cap.text()).toContain("http://127.0.0.1:5051/?token=secrets-token\n");
+  });
+
+  it("ignores interactive shell GHOSTRAIL_BOARD_TOKEN when a unit exists without Environment=GHOSTRAIL_BOARD_TOKEN", async () => {
+    await writeRegistryFile([{ name: "alpha", path: repoA, added: "2026-01-01", watch: true }]);
+    await writeDashboardUnit(
+      renderDashboardUnit("/usr/bin/ghostrail", 5051, "127.0.0.1", undefined, false),
+    );
+
+    // Without secrets.env: shell env must not leak into the printed URL.
+    const bareCap = capture();
+    const bareCode = await cmdStatus(
+      [],
+      bareCap.streams,
+      { ...env(), GHOSTRAIL_BOARD_TOKEN: "from-shell" },
+      fakeManager().manager,
+    );
+    expect(bareCode).toBe(0);
+    expect(bareCap.text()).toContain("http://127.0.0.1:5051/\n");
+    expect(bareCap.text()).not.toContain("?token=");
+
+    // With secrets.env: prints secrets.env token instead of shell env token.
+    await writeFile(join(home, "secrets.env"), "GHOSTRAIL_BOARD_TOKEN=from-secrets\n", "utf8");
+    const secretsCap = capture();
+    const secretsCode = await cmdStatus(
+      [],
+      secretsCap.streams,
+      { ...env(), GHOSTRAIL_BOARD_TOKEN: "from-shell" },
+      fakeManager().manager,
+    );
+    expect(secretsCode).toBe(0);
+    expect(secretsCap.text()).toContain("http://127.0.0.1:5051/?token=from-secrets\n");
+    await expect(access(join(home, DASHBOARD_TOKEN_FILE))).rejects.toThrow();
   });
 
   it("prints the bare URL when a loopback unit omits GHOSTRAIL_BOARD_TOKEN even if a stale dashboard-token file exists", async () => {

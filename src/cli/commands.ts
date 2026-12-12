@@ -2056,20 +2056,14 @@ export async function cmdStatus(
   return 0;
 }
 
-/** Parse GHOSTRAIL_BOARD_TOKEN and --no-token from a systemd dashboard unit file. */
-function parseDashboardUnitToken(unitContent: string): {
-  readonly noToken: boolean;
-  readonly token: string | undefined;
-} {
-  const noToken = /^ExecStart=.*(?:\s)--no-token(?:\s|$)/m.test(unitContent);
-  if (noToken) return { noToken: true, token: undefined };
+/** Parse GHOSTRAIL_BOARD_TOKEN from a systemd dashboard unit file. */
+function parseDashboardUnitToken(unitContent: string): string | undefined {
   const match =
     /^Environment=(?:"GHOSTRAIL_BOARD_TOKEN=([^"\r\n]*)"|GHOSTRAIL_BOARD_TOKEN="([^"\r\n]*)"|GHOSTRAIL_BOARD_TOKEN=([^\s\r\n]*))$/m.exec(
       unitContent,
     );
   const raw = match?.[1] ?? match?.[2] ?? match?.[3];
-  const token = raw === undefined ? undefined : normalizeToken(raw.replace(/%%/g, "%"));
-  return { noToken: false, token };
+  return raw === undefined ? undefined : normalizeToken(raw.replace(/%%/g, "%"));
 }
 
 /**
@@ -2080,14 +2074,16 @@ async function resolveStatusDashboardToken(env: CommandEnv): Promise<string | un
   const unitPath = join(systemdUnitDir(env as NodeJS.ProcessEnv), DASHBOARD_UNIT);
   const unitContent = await readIfPresent(unitPath);
   if (unitContent !== undefined) {
-    const parsed = parseDashboardUnitToken(unitContent);
-    if (parsed.noToken) return undefined;
-    if (parsed.token !== undefined) return parsed.token;
-    // Unit exists without GHOSTRAIL_BOARD_TOKEN: fall back to env or secrets.env
-    // only, without reading a potentially stale dashboard-token file.
-    const preExisting = normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
-    if (preExisting !== undefined) return preExisting;
-    const secretsEnv: CommandEnv = { ...env };
+    const unitToken = parseDashboardUnitToken(unitContent);
+    if (unitToken !== undefined) return unitToken;
+    // Unit exists without Environment=GHOSTRAIL_BOARD_TOKEN: systemd never
+    // inherits the caller's interactive shell env, so only secrets.env applies
+    // at runtime (even when ExecStart passes --no-token). Never fall back to a
+    // potentially stale dashboard-token file.
+    const secretsEnv: CommandEnv = {
+      GHOSTRAIL_HOME: env.GHOSTRAIL_HOME,
+      XDG_CONFIG_HOME: env.XDG_CONFIG_HOME,
+    };
     await applyGlobalSecrets(secretsEnv);
     return normalizeToken(secretsEnv.GHOSTRAIL_BOARD_TOKEN);
   }
@@ -2096,7 +2092,10 @@ async function resolveStatusDashboardToken(env: CommandEnv): Promise<string | un
   // `cmdStart` (env, then secrets.env, then an existing dashboard-token file).
   const preExisting = normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
   if (preExisting !== undefined) return preExisting;
-  const secretsEnv: CommandEnv = { ...env };
+  const secretsEnv: CommandEnv = {
+    GHOSTRAIL_HOME: env.GHOSTRAIL_HOME,
+    XDG_CONFIG_HOME: env.XDG_CONFIG_HOME,
+  };
   await applyGlobalSecrets(secretsEnv);
   const secretsToken = normalizeToken(secretsEnv.GHOSTRAIL_BOARD_TOKEN);
   if (secretsToken !== undefined) return secretsToken;
