@@ -55,8 +55,9 @@ describe("parseRecurrence", () => {
     expect(parseRecurrence("#weeklyish")).toBeUndefined();
   });
 
-  it("rejects a non-positive every-<n><unit> amount", () => {
+  it("rejects a non-positive or overflowingly large every-<n><unit> amount", () => {
     expect(parseRecurrence("#every-0d")).toBeUndefined();
+    expect(parseRecurrence("#every-999999999999999w")).toBeUndefined();
   });
 
   it("returns undefined for text with no recurrence tag", () => {
@@ -83,6 +84,13 @@ describe("nextDueAt / isDue", () => {
     const recurrence = { label: "weekly", intervalMs: 7 * 24 * 3_600_000 };
     const from = new Date("2026-01-01T00:00:00.000Z");
     expect(nextDueAt(recurrence, from).toISOString()).toBe("2026-01-08T00:00:00.000Z");
+  });
+
+  it("clamps extreme intervals in nextDueAt so toISOString never throws RangeError", () => {
+    const huge = { label: "every-huge", intervalMs: 1e20 };
+    const next = nextDueAt(huge, new Date("2026-01-01T00:00:00.000Z"));
+    expect(() => next.toISOString()).not.toThrow();
+    expect(Number.isNaN(next.getTime())).toBe(false);
   });
 
   it("is due when never scheduled", () => {
@@ -131,5 +139,63 @@ describe("recurrenceMarker / lastScheduledAt", () => {
     const body = recurrenceComment(recurrence, scheduledAt);
     expect(body).toContain("weekly");
     expect(lastScheduledAt([comment(body)])?.toISOString()).toBe(scheduledAt.toISOString());
+  });
+
+  it("ignores untrusted far-future markers when trustedAuthors is provided", () => {
+    const trustedDate = new Date("2026-01-15T00:00:00.000Z");
+    const spoofedFarFuture = new Date("9999-12-31T23:59:59.000Z");
+    const comments: Comment[] = [
+      {
+        author: "Ghostrail-Bot@Example.com",
+        body: recurrenceMarker(trustedDate),
+        createdAt: "2026-01-08T00:00:00.000Z",
+      },
+      {
+        author: "attacker@external.test",
+        body: recurrenceMarker(spoofedFarFuture),
+        createdAt: "2026-01-09T00:00:00.000Z",
+      },
+    ];
+
+    const found = lastScheduledAt(comments, new Set(["ghostrail-bot@example.com"]));
+    expect(found?.toISOString()).toBe(trustedDate.toISOString());
+  });
+
+  it("returns undefined when only untrusted authors posted markers", () => {
+    const comments: Comment[] = [
+      {
+        author: "attacker@external.test",
+        body: recurrenceMarker(new Date("9999-12-31T00:00:00.000Z")),
+        createdAt: "2026-01-09T00:00:00.000Z",
+      },
+    ];
+
+    expect(lastScheduledAt(comments, new Set(["ghostrail-bot@example.com"]))).toBeUndefined();
+  });
+
+  it("matches trustedAuthors against authorId and ignores a spoofed displayName with an untrusted authorId", () => {
+    const trustedDate = new Date("2026-01-15T00:00:00.000Z");
+    const spoofedFarFuture = new Date("9999-12-31T23:59:59.000Z");
+    const comments: Comment[] = [
+      {
+        author: "Ghostrail Bot",
+        authorId: "Ghostrail-Bot@Example.com",
+        body: recurrenceMarker(trustedDate),
+        createdAt: "2026-01-08T00:00:00.000Z",
+      },
+      {
+        author: "Ghostrail Bot",
+        authorId: "attacker@example.com",
+        body: recurrenceMarker(spoofedFarFuture),
+        createdAt: "2026-01-09T00:00:00.000Z",
+      },
+    ];
+
+    // Even if displayName were listed, a comment carrying an untrusted authorId must be ignored.
+    const found = lastScheduledAt(
+      comments,
+      new Set(["ghostrail-bot@example.com", "Ghostrail Bot"]),
+    );
+    expect(found?.toISOString()).toBe(trustedDate.toISOString());
   });
 });

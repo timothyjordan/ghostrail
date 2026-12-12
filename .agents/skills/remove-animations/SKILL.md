@@ -1,19 +1,21 @@
 ---
 name: remove-animations
 description: Find the animations an interface doesn't need and remove them — motion on keyboard actions, high-frequency surfaces, functional data, and decoration with no purpose — then clean up what they leave behind. Edits code, but only to subtract; it never adds or retunes motion. Use when the user says the app "feels slow", "has too much animation", "feels over-animated", wants to "tone down the motion", or asks what animations to remove. For finding places that should animate, use find-animation-opportunities; for fixing animations that should stay, use improve-animations or review-animations.
+metadata:
+  internal: true
 ---
 
 # Removing Animations
 
 ## Initial Response
 
-When this skill is first invoked without a specific question, respond only with:
+If the user runs this skill on its own, with no request attached, reply only with:
 
 > I'm ready to remove the animations your interface doesn't need, my knowledge comes from Emil Kowalski's animation philosophy.
 
-Do not provide any other information until the user asks a question.
+Otherwise, start on the request.
 
-A subtraction skill. It does ONE thing: put every existing animation on trial, then delete or reduce the ones that can't defend themselves. It is the counterpart to `find-animation-opportunities`. It does not add motion, and it does not fix easing, origin, or interruptibility on animations that stay (that's `improve-animations` and `review-animations`).
+A subtraction skill. It does one thing: put every existing animation on trial, then delete or reduce the ones that can't defend themselves. It is the counterpart to `find-animation-opportunities`. It does not add motion, and it does not fix easing, origin, or interruptibility on animations that stay (that's `improve-animations` and `review-animations`).
 
 ## Operating Posture
 
@@ -146,7 +148,7 @@ One row per change, ordered by how often the user hits it:
 | 2 | `ProjectCard.tsx:31` | `hover:scale-105` with shadow growth | Reduced → border color, 150ms, same curve | Tens/day hover |
 | 3 | `sections/*.tsx` | `whileInView` fade-up on 9 sections | Deleted, `initial` opacity removed | No purpose |
 
-### Part 2 — Kept (REQUIRED)
+### Part 2 — Kept
 
 List up to 5 animations you considered and deliberately kept, each with the purpose that saved it. If none survived the gate, say so:
 

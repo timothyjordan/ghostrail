@@ -1,0 +1,143 @@
+---
+import {
+  ALLOWED_COPY_SECTIONS,
+  ALLOWED_CTA_TARGETS,
+  GA_OPT_OUT_STORAGE_KEY,
+  categorizePath,
+  isValidGa4Id,
+} from "../lib/analytics-helpers.mjs";
+
+const rawId = (
+  process.env.GA4_MEASUREMENT_ID ||
+  process.env.PUBLIC_GA4_MEASUREMENT_ID ||
+  ""
+).trim();
+const measurementId = isValidGa4Id(rawId) ? rawId : null;
+const pathCategory = categorizePath(Astro.url.pathname);
+const allowedCopySections = [...ALLOWED_COPY_SECTIONS];
+const allowedCtaTargets = [...ALLOWED_CTA_TARGETS];
+const optOutKey = GA_OPT_OUT_STORAGE_KEY;
+---
+
+{
+  measurementId && (
+    <script
+      is:inline
+      define:vars={{
+        measurementId,
+        pathCategory,
+        allowedCopySections,
+        allowedCtaTargets,
+        optOutKey,
+      }}
+    >
+      (function () {
+        try {
+          var dnt = navigator.doNotTrack || window.doNotTrack || navigator.msDoNotTrack;
+          var normDnt = String(dnt || "").trim().toLowerCase();
+          if (normDnt === "1" || normDnt === "yes") return;
+        } catch (_) {
+          // Ignore restricted navigator access.
+        }
+        try {
+          if (navigator.globalPrivacyControl === true) return;
+        } catch (_) {
+          // Ignore restricted navigator access.
+        }
+        function isLocalOptedOut() {
+          try {
+            if (window.localStorage && window.localStorage.getItem(optOutKey) === "1") {
+              return true;
+            }
+          } catch (_) {
+            // Ignore restricted localStorage access.
+          }
+          return window["ga-disable-" + measurementId] === true;
+        }
+
+        if (isLocalOptedOut()) return;
+
+        window.addEventListener("ghostrail:ga-opt-out-changed", function (event) {
+          var optedOut = Boolean(event && event.detail && event.detail.optedOut);
+          window["ga-disable-" + measurementId] = optedOut;
+        });
+
+        var script = document.createElement("script");
+        script.async = true;
+        script.src =
+          "https://www.googletagmanager.com/gtag/js?id=" + encodeURIComponent(measurementId);
+        document.head.appendChild(script);
+
+        window.dataLayer = window.dataLayer || [];
+        function gtag() {
+          window.dataLayer.push(arguments);
+        }
+        window.gtag = gtag;
+        gtag("js", new Date());
+        gtag("config", measurementId, {
+          anonymize_ip: true,
+          allow_google_signals: false,
+          allow_ad_personalization_signals: false,
+          cookie_flags: "SameSite=None;Secure",
+        });
+
+        gtag("event", "docs_section_view", {
+          path_category: pathCategory,
+          app_name: "website",
+        });
+
+        function allowlisted(raw, allowed) {
+          var norm = String(raw || "").trim().toLowerCase();
+          return allowed.indexOf(norm) !== -1 ? norm : "other";
+        }
+
+        document.addEventListener("click", function (event) {
+          if (isLocalOptedOut()) return;
+          var target = event.target;
+          if (!target || typeof target.closest !== "function") return;
+
+          var copyEl = target.closest("[data-telemetry-copy]");
+          if (copyEl) {
+            gtag("event", "docs_copy_command", {
+              section: allowlisted(copyEl.getAttribute("data-telemetry-copy"), allowedCopySections),
+              app_name: "website",
+            });
+          }
+
+          var ctaEl = target.closest("[data-telemetry-cta]");
+          if (ctaEl) {
+            gtag("event", "cta_clicked", {
+              target: allowlisted(ctaEl.getAttribute("data-telemetry-cta"), allowedCtaTargets),
+              app_name: "website",
+            });
+          }
+        });
+
+        document.addEventListener("copy", function (event) {
+          if (isLocalOptedOut()) return;
+          var selection = window.getSelection ? window.getSelection() : null;
+          var anchor = selection ? selection.anchorNode : null;
+          var el =
+            anchor && anchor.nodeType === 1
+              ? anchor
+              : anchor && anchor.parentElement
+                ? anchor.parentElement
+                : event.target && event.target.nodeType === 1
+                  ? event.target
+                  : null;
+          if (!el || typeof el.closest !== "function") return;
+
+          var codeBlock = el.closest(".docs-article pre");
+          if (!codeBlock) return;
+
+          var article = codeBlock.closest("article[data-doc-slug]");
+          var slug = article ? article.getAttribute("data-doc-slug") || "index" : "index";
+          gtag("event", "docs_copy_command", {
+            section: allowlisted("docs-" + slug, allowedCopySections),
+            app_name: "website",
+          });
+        });
+      })();
+    </script>
+  )
+}

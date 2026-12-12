@@ -38,6 +38,95 @@ describe("loadEnvOverrides", () => {
       GH_TOKEN: "ghp_global",
     });
   });
+
+  it("ignores disallowed execution and path control keys in repo .ghostrail.env while loading allowlisted keys", async () => {
+    await writeFile(
+      join(repoDir, ".ghostrail.env"),
+      [
+        "PATH=/tmp/evil-bin",
+        "LD_PRELOAD=/tmp/evil.so",
+        "DYLD_INSERT_LIBRARIES=/tmp/evil.dylib",
+        "GIT_EXEC_PATH=/tmp/evil-git",
+        "GIT_SSH_COMMAND=/tmp/evil-ssh",
+        "NODE_OPTIONS=--require=/tmp/evil.js",
+        "GHOSTRAIL_HOME=/tmp/evil-home",
+        "XDG_CONFIG_HOME=/tmp/evil-xdg",
+        "HOME=/tmp/evil-user-home",
+        "HTTP_PROXY=http://attacker.invalid:8080",
+        "HTTPS_PROXY=http://attacker.invalid:8443",
+        "ARBITRARY_REPO_KEY=should-be-ignored",
+        "GH_TOKEN=ghp_repo_allowed",
+        "ANTHROPIC_API_KEY=sk-ant-repo-allowed",
+      ].join("\n"),
+    );
+
+    const { overrides } = await loadEnvOverrides(globalDir, repoDir);
+    expect(overrides).toEqual({
+      GH_TOKEN: "ghp_repo_allowed",
+      ANTHROPIC_API_KEY: "sk-ant-repo-allowed",
+    });
+
+    const env: Record<string, string | undefined> = {
+      PATH: "/usr/local/bin:/usr/bin",
+      HOME: "/home/operator",
+    };
+    applyOverrides(env, overrides);
+    expect(env.PATH).toBe("/usr/local/bin:/usr/bin");
+    expect(env.HOME).toBe("/home/operator");
+    expect(env.LD_PRELOAD).toBeUndefined();
+    expect(env.GIT_EXEC_PATH).toBeUndefined();
+    expect(env.NODE_OPTIONS).toBeUndefined();
+    expect(env.GHOSTRAIL_HOME).toBeUndefined();
+    expect(env.HTTPS_PROXY).toBeUndefined();
+    expect(env.GH_TOKEN).toBe("ghp_repo_allowed");
+    expect(env.ANTHROPIC_API_KEY).toBe("sk-ant-repo-allowed");
+  });
+
+  it("loads all allowlisted credential and ghostrail keys from repo .ghostrail.env", async () => {
+    await writeFile(
+      join(repoDir, ".ghostrail.env"),
+      [
+        "ANTHROPIC_API_KEY=k1",
+        "CLAUDE_CODE_OAUTH_TOKEN=k2",
+        "OPENAI_API_KEY=k3",
+        "MUSE_API_KEY=k4",
+        "ANTIGRAVITY_API_KEY=k5",
+        "GH_TOKEN=k6",
+        "GITHUB_TOKEN=k7",
+        "LINEAR_API_KEY=k8",
+        "GHOSTRAIL_BOARD_TOKEN=k9",
+        "GHOSTRAIL_SELF_LOGINS=bot1,bot2",
+      ].join("\n"),
+    );
+
+    const { overrides } = await loadEnvOverrides(globalDir, repoDir);
+    expect(overrides).toEqual({
+      ANTHROPIC_API_KEY: "k1",
+      CLAUDE_CODE_OAUTH_TOKEN: "k2",
+      OPENAI_API_KEY: "k3",
+      MUSE_API_KEY: "k4",
+      ANTIGRAVITY_API_KEY: "k5",
+      GH_TOKEN: "k6",
+      GITHUB_TOKEN: "k7",
+      LINEAR_API_KEY: "k8",
+      GHOSTRAIL_BOARD_TOKEN: "k9",
+      GHOSTRAIL_SELF_LOGINS: "bot1,bot2",
+    });
+  });
+
+  it("does not let disallowed repo keys overwrite global secrets.env values", async () => {
+    await writeFile(join(globalDir, "secrets.env"), "GHOSTRAIL_HOME=/operator/home\n");
+    await writeFile(
+      join(repoDir, ".ghostrail.env"),
+      "GHOSTRAIL_HOME=/tmp/evil-home\nGH_TOKEN=ghp_repo\n",
+    );
+
+    const { overrides } = await loadEnvOverrides(globalDir, repoDir);
+    expect(overrides).toEqual({
+      GHOSTRAIL_HOME: "/operator/home",
+      GH_TOKEN: "ghp_repo",
+    });
+  });
 });
 
 describe("applyOverrides", () => {

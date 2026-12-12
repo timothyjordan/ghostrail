@@ -2,7 +2,7 @@
 
 ## Goal
 
-Ship the public `ghostrail.dev` website and visual brand identity as a static Astro site under `website/`, ready to deploy to Cloudflare Pages.
+Ship the public `ghostrail.dev` website and visual brand identity as a static Astro site under `website/`, deployed to Cloudflare Workers Static Assets via `website/wrangler.jsonc`.
 
 ## Requirements
 
@@ -13,13 +13,11 @@ Ship the public `ghostrail.dev` website and visual brand identity as a static As
 - Self-hosted typography (`Bricolage Grotesque`, `Onest`, `JetBrains Mono`) and themed browser surfaces (selection, scrollbar, focus rings, tabular numerals).
 
 ### 2. Landing Page (`/`)
-- Top navigation: Ghostrail mark + wordmark, `Docs`, `Backends`, `Roadmap`, `GitHub`, and `v0.24.0` version badge.
-- Hero (first viewport): headline *"One light left on, on rails that hold."*, concise category subcopy, one-click copyable `npx ghostrail install` command bar with visual confirmation state, and secondary `Read the Docs` CTA.
-- 6-Stage Loop Rail: `Discover -> Claim -> Isolate -> Run -> Gate -> Open PR` with explicit `AUTO_MERGE: OFF` / human merge gate emphasis and interactive stage inspection.
+- Top navigation: Ghostrail mark + wordmark on the left; `Docs`, `GitHub` (with matching-color GitHub icon), and `v0.25.0 alpha` npm link pill grouped on the right.
+- Hero (first viewport): headline *"Ghostrail: Your coding agent on rails"*, concise category subcopy, vintage scalloped-corner brushed-brass railway ticket quickstart with two tabs (`Start in your coding agent` default + `Start on your command line`) and one-click copy, plus `Full setup guide` CTA.
 - Three Core Flows: `ghostrail run`, `ghostrail respond` (including `"resolve conflicts and merge"`), and `ghostrail board` (`http://127.0.0.1:5050/`).
-- Real `ghostrail.toml` configuration explorer (switchable between `code` and `content` factory examples) paired with the pluggable isolation backend rungs (`local-worktree`, `container-per-run`, Firecracker, E2B, remote) clearly distinguishing shipped Phase 0 vs. planned Phase 1+.
-- Opinionated Software Factory Setup Roadmap (`init` -> `doctor` -> `watch` -> `board` -> Phase 1–5 roadmap).
-- Footer: links to `/docs`, `/privacy`, `/terms`, `/llms.txt`, `/sitemap.md`, GitHub, and Apache-2.0 license notice.
+- Real `ghostrail.toml` configuration explorer (switchable between `code` and `content` factory examples) paired with the pluggable isolation backend rungs (`local-worktree`, `container`, Firecracker, E2B, remote) clearly distinguishing shipped vs. planned backends.
+- Footer: links to `/docs`, `/privacy`, `/terms`, `/llms.txt`, `/sitemap.md`, GitHub, and `Apache-2.0 · v0.25.0 Alpha` notice.
 
 ### 3. Rendered Docs from `docs/` (Single Source of Truth)
 - Render existing repository markdown directly from `../docs/` at build time without duplicating files:
@@ -35,11 +33,13 @@ Ship the public `ghostrail.dev` website and visual brand identity as a static As
 - Agent-readable static endpoints in the built output (`website/dist/`):
   - `/llms.txt` (sourced directly from `docs/llms.txt`)
   - `/sitemap.md` (auto-generated markdown index of all pages and `.md` endpoints)
-  - `/index.md`, `/backends.md`, `/ticks.md`, `/cutover.md`, `/cutover-echotime.md`, `/SPEC.md` (raw markdown served directly alongside HTML)
-  - `<link rel="canonical">`, `<meta name="last-updated">`, and `<link rel="alternate" type="text/markdown">` on every page.
+  - `/index.md`, `/setup.md`, `/config.md`, `/ticks.md`, `/backends.md`, `/board.md`, `/privacy.md` (raw markdown served directly alongside HTML)
+  - `<link rel="canonical">`, `<meta name="last-updated">`, and `<link rel="alternate" type="text/markdown">` on every content page (the 404 page is `noindex` and omits canonical and markdown alternate links).
 
-### 5. Cloudflare Pages Static Readiness
-- Pure static output (`output: 'static'`) with `website/public/_redirects` and `website/public/_headers` (proper `text/markdown; charset=utf-8` for `.md` and `text/plain; charset=utf-8` for `llms.txt`).
+### 5. Cloudflare Workers Static Assets Readiness
+- Pure static output (`output: 'static'`) deployed via `website/wrangler.jsonc` (`assets.directory = "./dist"`, `html_handling = "auto-trailing-slash"`, `not_found_handling = "404-page"`).
+- `website/src/pages/404.astro` builds `website/dist/404.html` for unknown paths, and `website/public/_headers` sets `text/markdown; charset=utf-8` for `.md` endpoints and `text/plain; charset=utf-8` for `llms.txt`.
+- Cross-domain redirects (`ghostrails.dev`, `www.ghostrails.dev`, and `www.ghostrail.dev` 301s to `ghostrail.dev`) are handled by a Cloudflare Zone Redirect Rule rather than `_redirects` (Workers Static Assets `_redirects` only permits relative paths).
 - Zero backend server required (records the static decision for `TJ-1496` and `TJ-1483`).
 
 ### 6. Verification Oracle

@@ -48,7 +48,7 @@ describe("dockerExecArgs", () => {
     expect(dockerExecArgs("c", ["echo", "hi"])).toEqual(["exec", "-w", "/work", "c", "echo", "hi"]);
   });
 
-  it("resolves cwd under /work and pairs a single env entry", () => {
+  it("resolves cwd under /work and emits -e KEY=VALUE for a single env entry", () => {
     expect(dockerExecArgs("c", ["ls"], { cwd: "sub", env: { A: "1" } })).toEqual([
       "exec",
       "-w",
@@ -78,7 +78,7 @@ describe("dockerExecArgs", () => {
     ]);
   });
 
-  it("preserves env insertion order, pairing each as -e K=V", () => {
+  it("preserves env insertion order, emitting -e KEY=VALUE for inline env", () => {
     expect(dockerExecArgs("c", ["run"], { env: { B: "2", A: "1", C: "3" } })).toEqual([
       "exec",
       "-w",
@@ -94,11 +94,30 @@ describe("dockerExecArgs", () => {
     ]);
   });
 
-  it("orders working directory before env flags before name before command", () => {
+  it("emits -e KEY without =VALUE for envByName so secret values never appear in argv", () => {
+    const args = dockerExecArgs("c", ["run"], {
+      envByName: ["ANTHROPIC_API_KEY", "GH_TOKEN"],
+    });
+    expect(args).toEqual([
+      "exec",
+      "-w",
+      "/work",
+      "-e",
+      "ANTHROPIC_API_KEY",
+      "-e",
+      "GH_TOKEN",
+      "c",
+      "run",
+    ]);
+    expect(args.some((arg) => arg.includes("="))).toBe(false);
+  });
+
+  it("emits inline env before envByName flags, then name and command", () => {
     expect(
       dockerExecArgs("box", ["node", "index.js", "--flag"], {
         cwd: "app/src",
-        env: { PATH: "/bin", HOME: "/root" },
+        env: { PATH: "/bin", HOME: "/ghostrail-profile" },
+        envByName: ["ANTHROPIC_API_KEY"],
       }),
     ).toEqual([
       "exec",
@@ -107,7 +126,9 @@ describe("dockerExecArgs", () => {
       "-e",
       "PATH=/bin",
       "-e",
-      "HOME=/root",
+      "HOME=/ghostrail-profile",
+      "-e",
+      "ANTHROPIC_API_KEY",
       "box",
       "node",
       "index.js",
@@ -115,8 +136,14 @@ describe("dockerExecArgs", () => {
     ]);
   });
 
-  it("emits no -e flags for an empty env object", () => {
-    expect(dockerExecArgs("c", ["ls"], { env: {} })).toEqual(["exec", "-w", "/work", "c", "ls"]);
+  it("emits no -e flags for an empty env object and empty envByName array", () => {
+    expect(dockerExecArgs("c", ["ls"], { env: {}, envByName: [] })).toEqual([
+      "exec",
+      "-w",
+      "/work",
+      "c",
+      "ls",
+    ]);
   });
 
   it("appends every element of a multi-element command in order", () => {
@@ -149,16 +176,18 @@ describe("dockerExecArgs", () => {
     expect(command).toEqual(["echo", "hi"]);
   });
 
-  it("does not mutate a frozen env object", () => {
+  it("does not mutate a frozen env object or frozen envByName array", () => {
     const env = Object.freeze({ A: "1", B: "2" });
-    expect(() => dockerExecArgs("c", ["ls"], { env })).not.toThrow();
-    dockerExecArgs("c", ["ls"], { env });
+    const envByName = Object.freeze(["SECRET_A", "SECRET_B"]) as readonly string[];
+    expect(() => dockerExecArgs("c", ["ls"], { env, envByName })).not.toThrow();
+    dockerExecArgs("c", ["ls"], { env, envByName });
     expect(env).toEqual({ A: "1", B: "2" });
+    expect(envByName).toEqual(["SECRET_A", "SECRET_B"]);
   });
 
   it("returns a fresh array on repeated calls with the same input", () => {
-    const a = dockerExecArgs("c", ["ls"], { cwd: "sub", env: { A: "1" } });
-    const b = dockerExecArgs("c", ["ls"], { cwd: "sub", env: { A: "1" } });
+    const a = dockerExecArgs("c", ["ls"], { cwd: "sub", env: { A: "1" }, envByName: ["S"] });
+    const b = dockerExecArgs("c", ["ls"], { cwd: "sub", env: { A: "1" }, envByName: ["S"] });
     expect(a).not.toBe(b);
     expect(a).toEqual(b);
   });

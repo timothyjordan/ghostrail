@@ -3,6 +3,8 @@ import type { Backend, ExecResult, ProvisionSpec, Workspace } from "../../src/ba
 import type { GhostrailConfig } from "../../src/config/index.js";
 import { COMMENTS_PATH } from "../../src/loop/comments.js";
 import type { Agent, AgentOutcome, Lock, TriageSource } from "../../src/loop/ports.js";
+import { REDACTION } from "../../src/secrets/redact.js";
+import type { RunEvent } from "../../src/store/index.js";
 import type { TriageResult } from "../../src/triage/apply.js";
 import { TRIAGE_PLAN_PATH, type TriageDeps, triageTick } from "../../src/triage/engine.js";
 
@@ -44,13 +46,16 @@ function makeConfigNoTriage(): GhostrailConfig {
 }
 
 /**
- * A backend whose exec returns the given plan text for `cat TRIAGE_PLAN_PATH`
+ * A backend whose exec returns the given plan text for reads of TRIAGE_PLAN_PATH
  * and a generic ok result otherwise. provision returns a Workspace; stream and
  * teardown are stubs. All are vi.fn so callers can assert on them.
  */
 function makeBackend(planStdout: string): Backend {
   const exec = vi.fn(async (_ws: Workspace, command: readonly string[]): Promise<ExecResult> => {
-    if (command.length === 2 && command[0] === "cat" && command[1] === TRIAGE_PLAN_PATH) {
+    if (
+      (command.length === 2 && command[0] === "cat" && command[1] === TRIAGE_PLAN_PATH) ||
+      (command[0] === "sh" && command[1] === "-c" && command[4] === TRIAGE_PLAN_PATH)
+    ) {
       return { exitCode: 0, stdout: planStdout, stderr: "", durationMs: 1, timedOut: false };
     }
     return ok;
@@ -272,5 +277,164 @@ describe("triageTick", () => {
         Array.isArray(call[1]) && (call[1] as string[]).join(" ").includes(COMMENTS_PATH),
     );
     expect(writeCall).toBeUndefined();
+  });
+
+  it("reads the triage plan with symlink rejection, 1 MiB byte cap, forwardEnv: false, and explicit timeout", async () => {
+    const source = makeSource();
+    const backend = makeBackend(JSON.stringify({ status: "noop" }));
+    const deps = makeDeps({ source, backend });
+
+    await triageTick(deps, makeConfig());
+
+    const exec = backend.exec as unknown as ReturnType<typeof vi.fn>;
+    const readCall = exec.mock.calls.find(
+      (call: unknown[]) =>
+        Array.isArray(call[1]) &&
+        call[1][0] === "sh" &&
+        call[1][1] === "-c" &&
+        call[1][4] === TRIAGE_PLAN_PATH,
+    );
+    expect(readCall).toBeDefined();
+    const script = (readCall?.[1] as string[])[2] ?? "";
+    expect(script).toContain("[ ! -L");
+    expect(script).toContain("[ -f");
+    expect(script).toContain("head -c 1048576");
+    expect(readCall?.[2]).toEqual({ timeoutMs: 10_000, forwardEnv: false });
+  });
+
+  it("stops starting new triage items once maxCostUsdPerRun is exhausted", async () => {
+    const source = makeSource();
+    source.listEligible = vi.fn(async () => [
+      { id: "TJ-1", title: "First" },
+      { id: "TJ-2", title: "Second" },
+      { id: "TJ-3", title: "Third" },
+    ]);
+    const backend = makeBackend(JSON.stringify({ status: "noop" }));
+    const agentRun = vi
+      .fn<Agent["run"]>()
+      .mockResolvedValueOnce({ status: "done", summary: "first", costUsd: 3 })
+      .mockResolvedValueOnce({ status: "done", summary: "second", costUsd: 2.5 })
+      .mockResolvedValueOnce({ status: "done", summary: "third", costUsd: 1 });
+    const deps = makeDeps({ source, backend, agent: { run: agentRun } });
+    const config = makeConfig();
+    config.guardrails.maxItemsPerRun = 3;
+    config.guardrails.maxCostUsdPerRun = 5;
+    config.guardrails.concurrency = 1;
+
+    const result = await triageTick(deps, config);
+
+    expect(result.lockAcquired).toBe(true);
+    expect(result.results).toEqual([
+      { itemId: "TJ-1", state: "noop" },
+      { itemId: "TJ-2", state: "noop" },
+      { itemId: "TJ-3", state: "noop" },
+    ]);
+    expect(agentRun).toHaveBeenCalledTimes(2);
+    expect(source.claim).toHaveBeenCalledTimes(2);
+  });
+
+  it("redacts secrets from blocked questions, failed errors, caught errors, and triage plans", async () => {
+    const SECRET = "lin_api_superSecretTriageKey12345";
+
+    // 1. Blocked agent questions
+    {
+      const source = makeSource();
+      const events: RunEvent[] = [];
+      const deps = makeDeps({
+        source,
+        agent: makeAgent({ status: "blocked", questions: `Need ${SECRET} to clarify` }),
+        events: { emit: async (e) => void events.push(e) },
+        secrets: [SECRET],
+      });
+
+      await triageTick(deps, makeConfig());
+
+      const commentCall = (source.comment as ReturnType<typeof vi.fn>).mock.calls[0];
+      expect(commentCall?.[1]).not.toContain(SECRET);
+      expect(commentCall?.[1]).toContain(REDACTION);
+      expect(JSON.stringify(events)).not.toContain(SECRET);
+    }
+
+    // 2. Failed agent error
+    {
+      const source = makeSource();
+      const events: RunEvent[] = [];
+      const deps = makeDeps({
+        source,
+        agent: makeAgent({ status: "failed", error: `crashed with ${SECRET}` }),
+        events: { emit: async (e) => void events.push(e) },
+        secrets: [SECRET],
+      });
+
+      const tick = await triageTick(deps, makeConfig());
+
+      const commentCall = (source.comment as ReturnType<typeof vi.fn>).mock.calls[0];
+      expect(commentCall?.[1]).not.toContain(SECRET);
+      expect(commentCall?.[1]).toContain(REDACTION);
+      expect(tick.results[0]?.error).not.toContain(SECRET);
+      expect(tick.results[0]?.error).toContain(REDACTION);
+
+      const outcome = events.find((e) => e.type === "outcome");
+      expect(outcome).toBeDefined();
+      expect(JSON.stringify(outcome)).not.toContain(SECRET);
+      expect(JSON.stringify(outcome)).toContain(REDACTION);
+    }
+
+    // 3. Thrown exception during triage
+    {
+      const source = makeSource();
+      const events: RunEvent[] = [];
+      const deps = makeDeps({
+        source,
+        agent: {
+          run: vi.fn(async () => {
+            throw new Error(`boom with ${SECRET}`);
+          }),
+        },
+        events: { emit: async (e) => void events.push(e) },
+        secrets: [SECRET],
+      });
+
+      const tick = await triageTick(deps, makeConfig());
+
+      expect(tick.results[0]?.error).not.toContain(SECRET);
+      expect(tick.results[0]?.error).toContain(REDACTION);
+      const outcome = events.find((e) => e.type === "outcome");
+      expect(outcome).toBeDefined();
+      expect(JSON.stringify(outcome)).not.toContain(SECRET);
+      expect(JSON.stringify(outcome)).toContain(REDACTION);
+    }
+
+    // 4. Split plan with secret in reason, title, and description
+    {
+      const source = makeSource();
+      const planJson = JSON.stringify({
+        status: "split",
+        reason: `split note with ${SECRET}`,
+        subIssues: [
+          {
+            title: `Fix leak of ${SECRET}`,
+            description: `Details containing ${SECRET}`,
+          },
+        ],
+      });
+      const deps = makeDeps({
+        source,
+        backend: makeBackend(planJson),
+        secrets: [SECRET],
+      });
+
+      await triageTick(deps, makeConfig());
+
+      const createCall = (source.createSubIssue as ReturnType<typeof vi.fn>).mock.calls[0];
+      expect(createCall?.[1]?.title).not.toContain(SECRET);
+      expect(createCall?.[1]?.title).toContain(REDACTION);
+      expect(createCall?.[1]?.description).not.toContain(SECRET);
+      expect(createCall?.[1]?.description).toContain(REDACTION);
+
+      const commentCall = (source.comment as ReturnType<typeof vi.fn>).mock.calls[0];
+      expect(commentCall?.[1]).not.toContain(SECRET);
+      expect(commentCall?.[1]).toContain(REDACTION);
+    }
   });
 });

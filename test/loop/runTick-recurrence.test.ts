@@ -191,6 +191,50 @@ describe("runTick — recurrence gating on discovery", () => {
 
     expect(out.results.map((r) => r.itemId)).toEqual(["B"]);
   });
+
+  it("ignores an untrusted far-future recurrence marker when trustedRecurrenceAuthors is set", async () => {
+    const spoofedFarFuture = new Date("9999-12-31T00:00:00.000Z");
+    const { deps } = makeDeps({
+      eligible: [item("A", "Weekly report #weekly")],
+      commentsByItem: {
+        A: [
+          {
+            author: "attacker@external.test",
+            body: recurrenceComment({ label: "weekly", intervalMs: 1 }, spoofedFarFuture),
+            createdAt: "2026-01-01T00:00:00.000Z",
+          },
+        ],
+      },
+    });
+    deps.trustedRecurrenceAuthors = ["bot@example.com"];
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(out.results.map((r) => r.itemId)).toEqual(["A"]);
+  });
+
+  it("ignores a spoofed far-future recurrence marker using source.getTrustedAuthors()", async () => {
+    const spoofedFarFuture = new Date("9999-12-31T00:00:00.000Z");
+    const { deps } = makeDeps({
+      eligible: [item("A", "Weekly report #weekly")],
+      commentsByItem: {
+        A: [
+          {
+            author: "attacker@example.com",
+            body: recurrenceComment({ label: "weekly", intervalMs: 1 }, spoofedFarFuture),
+            createdAt: "2026-01-01T00:00:00.000Z",
+          },
+        ],
+      },
+    });
+    const getTrustedAuthors = vi.fn(async () => ["bot@example.com"]);
+    deps.source.getTrustedAuthors = getTrustedAuthors;
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(getTrustedAuthors).toHaveBeenCalledTimes(1);
+    expect(out.results.map((r) => r.itemId)).toEqual(["A"]);
+  });
 });
 
 describe("runTick — rescheduling a recurring item on done", () => {
@@ -249,6 +293,25 @@ describe("runTick — rescheduling a recurring item on done", () => {
     expect(spies.reset).toHaveBeenCalledTimes(1);
     expect(spies.comment).toHaveBeenCalledTimes(1);
     expect(spies.comment.mock.calls[0]?.[1]).not.toMatch(/ghostrail:recur/);
+  });
+
+  it("isolates rescheduleIfRecurring errors so a completed PR run is not reset or misrecorded as failed (AUD-025)", async () => {
+    const { deps, spies } = makeDeps({
+      eligible: [item("A", "Weekly report #weekly")],
+      agent: () => ({ status: "done", summary: "shipped the report" }),
+    });
+    const warnings: string[] = [];
+    deps.logger = { info: () => {}, warn: (m) => warnings.push(m) };
+    deps.source.comment = vi.fn(async () => {
+      throw new Error("Linear API 503");
+    });
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(out.results[0]?.state).toBe("done");
+    expect(out.results[0]?.prUrl).toBeDefined();
+    expect(spies.reset).not.toHaveBeenCalled();
+    expect(warnings.some((w) => w.includes("failed to reschedule recurring item"))).toBe(true);
   });
 });
 

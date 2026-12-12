@@ -1,0 +1,275 @@
+# Configuration reference
+
+`ghostrail.toml` defines the whole factory: one file, one table per adapter seam. Every key below is read and validated in [`src/config/load.ts`](../src/config/load.ts), with defaults from [`src/config/schema.ts`](../src/config/schema.ts).
+
+## Layer precedence and validation
+
+Ghostrail merges configuration from four layers, lowest to highest precedence:
+
+```text
+built-in defaults < ~/.config/ghostrail/settings.toml < ghostrail.toml < ~/.config/ghostrail/repos/<repo-key>/config.toml
+```
+
+Run `ghostrail config --effective` (or `--json`) to inspect the merged values and see which layer supplied each key. See the [setup guide](setup.md#layered-configuration-and-fork-overrides) for per-repo deployment overrides on forks.
+
+Four rules apply across every table:
+
+- **Most-restrictive telemetry opt-out:** Setting `[telemetry].enabled = false` in any layer wins and cannot be re-enabled by another layer.
+- **Durations are strings:** Keys such as `timeout`, `claim_ttl`, `every`, `settle_window`, `retry_backoff`, and `retry_backoff_cap` require a whole positive number plus `s`, `m`, or `h` (`"90s"`, `"30m"`, `"2h"`). Day units (`"7d"`, `"30d"`) are accepted only by `[retention]` windows and `[output].retain_merged_branches`. A bare number (`30`) is a validation error.
+- **Independent key validation:** Every key is checked independently so one typo does not hide errors elsewhere. If any error is recorded, `ghostrail run` and `ghostrail watch` refuse to start and print `config error at <path>: ...` lines to `stderr`.
+- **Optional tables use defaults:** `[backend]`, `[gate]`, `[guardrails]`, and `[output]` can be omitted entirely.
+
+## Top-level keys
+
+Place top-level keys before the first `[table]` header in `ghostrail.toml`. In TOML, any key written below a table header belongs to that table instead of the document root.
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `artifacts` | array of strings | single-segment names of shared files under `~/.config/ghostrail/artifacts/` | `[]` | no |
+
+## `[factory]`
+
+`[factory]` identifies the factory, sets the target base branch, and optionally points at a remote clone URL for ephemeral runs.
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `name` | string | any non-empty string | none | yes |
+| `base_branch` | string | any non-empty string not starting with `-` | `"main"` | no |
+| `source` | string | git URL or local path not starting with `-` | none (uses `--repo` in place) | no |
+
+## `[source]`
+
+`[source]` selects the issue tracker and scopes which team, project, or repository the factory queries.
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `kind` | string | `"linear"` \| `"github-issues"` \| `"beads"` (`beads` is planned) | `"linear"`* | yes |
+| `team` | string | Linear team key (for example `"TJ"`) | `""` | yes for `linear`, no otherwise |
+| `project` | string | Linear project name within the team | none | no |
+| `repo` | string | `owner/repo` slug for `github-issues` when issues live in another repo | origin remote slug | no |
+| `in_progress_state` | string | Linear workflow state name set when claiming an item (`kind = "linear"` only; ignored by `github-issues`; shared with triage) | `"In Progress"` | no |
+| `reset_state` | string | Linear workflow state name set when resetting a failed fix-loop item (`kind = "linear"` only; ignored by `github-issues`; triage always resets to `triage.eligible.state`) | `eligible.state`, else `"Todo"` | no |
+
+\* A missing or invalid `kind` records a validation error and falls back to `"linear"` while the rest of the file continues validating.
+
+### `[source.eligible]`
+
+`[source.eligible]` filters which tracker items qualify for work. All set filters combine with logical AND. `[triage.eligible]` uses the exact same shape.
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `state` | string | tracker workflow state name | none (not filtered) | no |
+| `label` | string or array of strings | one or more label names (AND'd) | `[]` (not filtered) | no |
+| `assignee` | string | `"unassigned"` \| `"me"` \| user email or ID | none (not filtered) | no |
+
+Note: when an item exhausts its failure allowance and gives up, Ghostrail claims it (moving it to `in_progress_state`) and reassigns it to a human without removing labels. Pure label-only filters without `state` or `assignee` will therefore still match the item on later ticks; include `state` or `assignee` in `eligible` if you want give-up to take an item out of the eligible pool automatically.
+
+## `[agent]`
+
+`[agent]` selects the headless coding agent connector, prompt file, tool allowlist, and optional binary or model overrides.
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `kind` | string | `"claude-code"` \| `"codex"` \| `"antigravity"` \| `"muse"` | `"claude-code"`* | yes |
+| `prompt` | string | relative path to prompt file (no `..` segments) | none | yes |
+| `retry_prompt` | string | relative path to prompt file used on retries after a prior failure | none | no |
+| `allowed_tools` | array of strings | tool names forwarded to connectors that support allowlists | `["Read", "Edit", "Write", "Bash", "Grep", "Glob"]` | no |
+| `model` | string | model identifier forwarded to the connector | connector default | no |
+| `binary` | string | CLI binary name or absolute path (operator layers only) | connector default | no |
+| `extra_args` | array of strings | extra CLI flags appended verbatim (operator layers only) | none | no |
+
+\* A missing or invalid `kind` records a validation error and falls back to `"claude-code"` while validation finishes.
+
+For security, Ghostrail strips `agent.binary` and `agent.extra_args` from repository-committed `ghostrail.toml` files so untrusted repositories cannot override host executables or inject flags. Set those two keys in `~/.config/ghostrail/settings.toml`, a per-repo deployment override (`~/.config/ghostrail/repos/<repo-key>/config.toml`), or an external greenroom config.
+
+### Shipped agent connectors
+
+Each connector runs headless inside the isolated workspace and forwards its own authentication environment variables into container runs:
+
+| `kind` | Default binary | Auth env vars | Per-item USD cap | `allowed_tools` | `model` |
+| --- | --- | --- | --- | --- | --- |
+| `claude-code` | `claude` | `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` | yes | yes | yes |
+| `codex` | `codex` | `OPENAI_API_KEY` | no | no | yes |
+| `antigravity` | `agy` | `ANTIGRAVITY_API_KEY` | no | no | yes |
+| `muse` | `muse` | `MUSE_API_KEY` | no | no | yes |
+
+## `[backend]`
+
+`[backend]` controls where each run executes. See [choosing a backend](backends.md) for isolation trade-offs and container env forwarding rules.
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `kind` | string | `"local-worktree"` \| `"container"` \| `"firecracker"` \| `"e2b"` \| `"remote"` | `"local-worktree"` | no |
+| `image` | string | container image reference (for example `"ghostrail-factory:local"`) | none | needed for `container` |
+| `managed_checkout` | boolean | `true` \| `false` | `true` | no |
+
+`managed_checkout` applies only to `local-worktree`: `true` creates worktrees from a bare clone under Ghostrail's state directory, while `false` borrows your working checkout directly. `firecracker`, `e2b`, and `remote` are reserved in the schema and fail with a clear error until implemented.
+
+## `[gate]`
+
+`[gate]` runs shell commands in order inside the workspace to verify the agent's changes before Ghostrail opens a pull request.
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `commands` | array of strings | shell commands run in order inside the workspace | `[]` | no |
+
+## `[guardrails]`
+
+`[guardrails]` bounds batch size, spend, runtime, concurrency, and failure retries. See [how a tick works](ticks.md) for how these levers interact.
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `max_items_per_run` | number | `> 0` | `3` | no |
+| `budget_usd_per_item` | number or string | `> 0`, or `"unlimited"` | `3` | no |
+| `max_cost_usd_per_run` | number or string | `> 0`, or `"unlimited"` | `5` | no |
+| `timeout` | duration string | e.g. `"30m"` | `"30m"` | no |
+| `claim_ttl` | duration string | e.g. `"2h"` | `"2h"` | no |
+| `concurrency` | number | `> 0` | `1` | no |
+| `max_failures` | number | `> 0` | `3` | no |
+| `max_transient_failures` | number | `> 0` | `5` | no |
+| `retry_backoff` | duration string | e.g. `"10m"` | `"10m"` | no |
+| `retry_backoff_cap` | duration string | e.g. `"4h"` | `"4h"` | no |
+
+`budget_usd_per_item` acts as both the per-item ceiling and the assumed charge when an agent run reports no cost. Setting either budget key to `"unlimited"` disables that cap; when `budget_usd_per_item = "unlimited"`, an unmeasured run is charged `$0` instead of a per-item ceiling.
+
+## `[output]`
+
+`[output]` controls pull request creation, branch naming, conventional commit types, and post-merge branch cleanup.
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `open_pr` | boolean | `true` \| `false` | `true` | no |
+| `draft` | boolean | `true` \| `false` | `false` | no |
+| `auto_merge` | boolean | `true` \| `false` | `false` | no |
+| `branch_prefix` | string | any non-empty string | `"ghostrail"` | no |
+| `commit_type` | string | conventional-commit type (e.g. `"feat"`, `"fix"`, `"chore"`) | `"chore"` | no |
+| `retain_merged_branches` | duration string | non-negative duration (`s`, `m`, `h`, `d`; e.g. `"0h"`, `"24h"`, `"7d"`) | none (prune immediately) | no |
+
+`auto_merge` hard-defaults to `false` because a human owns every merge. Local branches under `branch_prefix` are pruned automatically once their PR merges (after each `ghostrail run` tick, and after non-idle ticks or every 15 minutes during `ghostrail watch`). Run `ghostrail prune` (with `--dry-run`, `--include-closed`, or `--json`) to preview or clean up branches manually.
+
+## `[review]` (optional)
+
+`[review]` enables the green-gate pull request loop: Ghostrail waits for CI and any listed automated reviewers to pass, attempts automatic fixes on failures up to `max_fix_attempts`, and only then marks the PR ready and alerts a human.
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `wait_for_ci` | boolean | `true` \| `false` | `true` | no |
+| `reviewers` | array of strings | check names or GitHub bot logins (e.g. `["roborev"]`) | `[]` | no |
+| `max_fix_attempts` | integer | `>= 1` | `3` | no |
+| `open_as_draft_until_green` | boolean | `true` \| `false` | `true` | no |
+| `notify_assignee` | string | GitHub username requested for review once green or escalated | none | no |
+| `settle_window` | duration string | wait window after push before concluding no checks will appear | `"60s"` | no |
+
+## `[respond]` (optional)
+
+`[respond]` enables `ghostrail respond`, folding new human PR and tracker comments back into existing factory branches. Omit the section to leave it disabled.
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `prompt` | string | relative path to prompt file | none | yes, if `[respond]` is present |
+| `ignore_authors` | array of strings | comment authors respond never acts on | `[]` | no |
+| `allowed_authors` | array of strings | GitHub logins always trusted to trigger respond and merge commands | `[]` | no |
+| `allowed_associations` | array of strings | GitHub `authorAssociation` values trusted to trigger respond and merge commands | `["OWNER", "MEMBER", "COLLABORATOR"]` | no |
+| `every` | string | duration, or `"off"` | `"5m"` | no |
+
+Respond skips comments carrying Ghostrail's hidden marker, comments from ignored authors, and GitHub comments whose author is neither in `allowed_authors` nor holds an association in `allowed_associations`. The effective ignore list is the case-insensitive union of built-in source defaults (`linear` for a Linear source), `ignore_authors`, and the comma-separated `GHOSTRAIL_SELF_LOGINS` environment variable.
+
+## `[triage]` (optional)
+
+`[triage]` enables `ghostrail triage`, which decomposes large issues into ordered sub-issues.
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `prompt` | string | relative path to prompt file | none | yes, if `[triage]` is present |
+| `eligible` | inline table | same shape as [`[source.eligible]`](#sourceeligible) | `{ labels: [] }` | no |
+| `every` | string | duration, or `"off"` | `"30m"` | no |
+
+`every` controls how often `ghostrail watch` runs `respond` or `triage` alongside the fix queue, one pass at a time under the global lock. Set `every = "off"` to leave a pass out of `watch` while keeping the manual command usable.
+
+## `[release]` (optional)
+
+`[release]` enables `ghostrail release` and adds a **release** button on the dashboard. Unlike `respond` and `triage`, `[release]` has no `every` key and never runs on a schedule.
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `prompt` | string | relative path to release prompt file | none | yes, if `[release]` is present |
+
+## `[retention]` (optional)
+
+`[retention]` controls automatic pruning of the local run store during `ghostrail watch` maintenance.
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `enabled` | boolean | `true` \| `false` | `true` | no |
+| `runs` | string | positive duration (e.g. `"90d"`), `"off"`, or `"unlimited"` | `"30d"` | no |
+| `events` | string | positive duration, `"off"`, or `"unlimited"` | `"30d"` | no |
+| `artifacts` | string | positive duration, `"off"`, or `"unlimited"` | `"30d"` | no |
+| `max_artifact_bytes` | integer or string | positive integer, `0`, `"off"`, or `"unlimited"` | `268435456` (256 MiB) | no |
+
+## `[telemetry]` (optional)
+
+`[telemetry]` lets a repository disable anonymous CLI usage telemetry. See [telemetry and privacy](privacy.md) for all opt-out controls.
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `enabled` | boolean | `true` \| `false` | `true` | no |
+
+## Complete working example
+
+This core `ghostrail.toml` configures a code factory with top-level `artifacts`, a Linear queue, `claude-code`, and CI gate commands:
+
+```toml
+artifacts = ["style-guide"]     # top-level keys must come before any [table] header
+
+[factory]
+name = "fix-bugs"
+base_branch = "main"
+
+[source]
+kind = "linear"                 # linear | github-issues
+team = "ENG"
+project = "myproject"
+eligible = { state = "Todo", label = "factory", assignee = "unassigned" }
+
+[agent]
+kind = "claude-code"            # claude-code | codex | antigravity | muse
+prompt = "prompts/resolve-issue.md"
+
+[backend]
+kind = "local-worktree"         # local-worktree | container
+
+[gate]
+commands = ["pnpm install --frozen-lockfile", "pnpm lint", "pnpm typecheck", "pnpm test:unit"]
+
+[output]
+open_pr = true
+auto_merge = false
+```
+
+Add optional stage and policy tables below `[output]` as needed:
+
+```toml
+[guardrails]
+max_items_per_run = 3
+budget_usd_per_item = 3
+max_cost_usd_per_run = 5
+timeout = "30m"
+claim_ttl = "2h"
+concurrency = 1
+
+[review]
+wait_for_ci = true
+reviewers = []
+max_fix_attempts = 3
+open_as_draft_until_green = true
+
+[respond]
+prompt = "prompts/respond.md"
+ignore_authors = ["linear"]
+every = "5m"
+
+[triage]
+prompt = "prompts/triage.md"
+eligible = { state = "Todo", label = "triage", assignee = "unassigned" }
+every = "30m"
+```

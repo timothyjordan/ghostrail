@@ -1,0 +1,46 @@
+name: Bug report
+description: Report a bug in the Ghostrail CLI, adapters, isolation backends, or board.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Please never paste real API keys, tokens, or `.ghostrail.env` contents here.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A concise description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Commands, minimal `ghostrail.toml` (with secrets redacted), or steps to reproduce.
+      placeholder: |
+        1. Run `ghostrail doctor`
+        2. Run `ghostrail run`
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Ghostrail version
+      description: Output of `ghostrail version`.
+      placeholder: "0.25.0"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Node.js version, agent connector, source adapter, and backend kind.
+      placeholder: "macOS 15, Node 22.14, claude-code, github-issues, local-worktree"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or output
+      description: Paste redacted CLI output or `ghostrail doctor` output.
+      render: text

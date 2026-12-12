@@ -43,6 +43,14 @@ const ALL_DOC_DEFINITIONS: DocDefinition[] = [
     mdEndpoint: "/setup.md",
   },
   {
+    slug: "config",
+    navTitle: "Configuration Reference",
+    description:
+      "Every ghostrail.toml table, key, type, default, merge layer, and shipped agent connector capability.",
+    relativePath: "docs/config.md",
+    mdEndpoint: "/config.md",
+  },
+  {
     slug: "ticks",
     navTitle: "How a Tick Works",
     description:
@@ -54,9 +62,17 @@ const ALL_DOC_DEFINITIONS: DocDefinition[] = [
     slug: "backends",
     navTitle: "Isolation Backends",
     description:
-      "Choosing between local-worktree, container-per-run, Firecracker, E2B, and remote isolation backends.",
+      "Choosing between local-worktree, container, Firecracker, E2B, and remote isolation backends.",
     relativePath: "docs/backends.md",
     mdEndpoint: "/backends.md",
+  },
+  {
+    slug: "board",
+    navTitle: "Board & Dashboard",
+    description:
+      "Using ghostrail board and ghostrail dashboard for live run detail, PR CI state, review mode, pausing, releases, and remote access.",
+    relativePath: "docs/board.md",
+    mdEndpoint: "/board.md",
   },
   {
     slug: "privacy",
@@ -92,14 +108,18 @@ function rewriteDocHref(href: string): string {
     "docs/index.md": "/docs",
     "setup.md": "/docs/setup",
     "docs/setup.md": "/docs/setup",
+    "config.md": "/docs/config",
+    "docs/config.md": "/docs/config",
     "ticks.md": "/docs/ticks",
     "docs/ticks.md": "/docs/ticks",
     "backends.md": "/docs/backends",
     "docs/backends.md": "/docs/backends",
+    "board.md": "/docs/board",
+    "docs/board.md": "/docs/board",
     "privacy.md": "/docs/privacy",
     "docs/privacy.md": "/docs/privacy",
-    "SPEC.md": "/SPEC.md",
-    "../SPEC.md": "/SPEC.md",
+    "SPEC.md": "https://github.com/timothyjordan/ghostrail/blob/main/SPEC.md",
+    "../SPEC.md": "https://github.com/timothyjordan/ghostrail/blob/main/SPEC.md",
     "README.md": "https://github.com/timothyjordan/ghostrail/blob/main/README.md",
     "../README.md": "https://github.com/timothyjordan/ghostrail/blob/main/README.md",
   };
@@ -107,6 +127,11 @@ function rewriteDocHref(href: string): string {
   const [filePart, hashPart] = clean.split("#");
   if (filePart && map[filePart]) {
     return hashPart ? `${map[filePart]}#${hashPart}` : map[filePart];
+  }
+  if (filePart && (filePart.startsWith("../specs/") || filePart.startsWith("../src/"))) {
+    const repoRel = filePart.replace(/^\.\.\//, "");
+    const ghUrl = `https://github.com/timothyjordan/ghostrail/blob/main/${repoRel}`;
+    return hashPart ? `${ghUrl}#${hashPart}` : ghUrl;
   }
   return href;
 }

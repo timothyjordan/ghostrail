@@ -4,7 +4,7 @@ Visual system for **ghostrail.dev** and Ghostrail brand surfaces, derived from t
 
 ## Visual World
 
-Nocturnal haunted wooden railway viaduct inspired by classic 16-bit Ghost Valley courses and luminous station lanterns, elevated to crisp modern indie-game and developer-tool craft. Deep midnight indigo skies frame a 3/4-perspective wooden trestle bridge, timber-framed railway departure boards, a scalloped-corner brushed-brass railway ticket CTA, and a timber-and-slate Station Timetable anchored by the lovable Ghost Conductor mascot.
+Nocturnal haunted wooden railway viaduct inspired by classic 16-bit Ghost Valley courses and luminous station lanterns, elevated to crisp modern indie-game and developer-tool craft. Deep midnight indigo skies frame a 3/4-perspective wooden trestle bridge, timber-framed railway departure boards, a scalloped-corner brushed-brass railway ticket CTA, and a timber-and-slate core-flows board anchored by the lovable Ghost Conductor mascot.
 
 ## Color Tokens
 
@@ -33,7 +33,7 @@ Self-hosted variable `.woff2` fonts under `website/public/fonts/`:
 
 - **Display:** `Bricolage Grotesque` (400–800), tight tracking (`-0.025em` to `-0.03em`), balanced line wraps (`text-wrap: balance`).
 - **Body:** `Onest` (400–700), 16px base, 1.6 line-height, 65–72ch measure on prose.
-- **Mono / Data:** `JetBrains Mono` (400–700), `font-variant-numeric: tabular-nums` on version pills, phase tags, and timetable badges.
+- **Mono / Data:** `JetBrains Mono` (400–700), `font-variant-numeric: tabular-nums` on version pills and flow badges.
 
 ## Mascot & Signature Motion
 

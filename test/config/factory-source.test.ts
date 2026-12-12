@@ -88,4 +88,28 @@ describe("[factory].source clone-source field", () => {
     if (result.ok) return;
     expect(result.errors.some((e) => e.path === "factory.source")).toBe(true);
   });
+
+  it("rejects factory.source values starting with '-'", () => {
+    const result = parseConfig(baselineConfig('source = "--upload-pack=evil"'));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors).toContainEqual({
+      path: "factory.source",
+      message: 'must not start with "-"',
+    });
+  });
+
+  it("rejects factory.base_branch values starting with '-'", () => {
+    const configWithDashBranch = baselineConfig().replace(
+      'base_branch = "main"',
+      'base_branch = "--exec=evil"',
+    );
+    const result = parseConfig(configWithDashBranch);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors).toContainEqual({
+      path: "factory.base_branch",
+      message: 'must not start with "-"',
+    });
+  });
 });

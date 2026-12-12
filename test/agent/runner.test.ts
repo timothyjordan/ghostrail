@@ -82,11 +82,17 @@ function fakeBackend(cfg: FakeBackendConfig = {}) {
       options?: ExecOptions,
     ): Promise<ExecResult> => {
       calls.push({ command, options });
-      if (command[0] === "cat" && command[1] === agentConfig.prompt) {
+      const target =
+        command[0] === "cat"
+          ? command[1]
+          : command[0] === "sh" && command[1] === "-c" && command[3] === "_"
+            ? command[4]
+            : undefined;
+      if (target === agentConfig.prompt) {
         if (cfg.promptContent === undefined) return { ...ok(), exitCode: 1 };
         return ok(cfg.promptContent);
       }
-      if (command[0] === "cat" && command[1] === RESULT_PATH) {
+      if (target === RESULT_PATH) {
         if (cfg.resultContent === undefined) return { ...ok(), exitCode: 1 };
         return ok(cfg.resultContent);
       }
@@ -312,5 +318,36 @@ describe("HeadlessAgentRunner", () => {
     );
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("budget");
+  });
+
+  it("scopes agent forwardEnv to connector authEnvVars on resolve pass and disables it for workspace helpers", async () => {
+    const { backend, calls } = fakeBackend({
+      promptContent: "work on {{id}}",
+      resultContent: '{"status":"done","summary":"ok"}',
+    });
+    await new HeadlessAgentRunner(fakeConnector()).run(makeCtx(backend));
+
+    const agentCall = calls.find((c) => c.command[0] === "fake-agent");
+    expect(agentCall?.options?.forwardEnv).toEqual(["FAKE_KEY"]);
+
+    const helperCalls = calls.filter((c) => c.command[0] !== "fake-agent");
+    expect(helperCalls.length).toBeGreaterThan(0);
+    for (const call of helperCalls) {
+      expect(call.options?.forwardEnv).toBe(false);
+    }
+  });
+
+  it("includes GH_TOKEN and GITHUB_TOKEN in agent forwardEnv only for release pass", async () => {
+    const { backend, calls } = fakeBackend({
+      promptContent: "release {{id}}",
+      resultContent: '{"status":"done","summary":"released"}',
+    });
+    await new HeadlessAgentRunner(fakeConnector()).run({
+      ...makeCtx(backend),
+      passKind: "release",
+    });
+
+    const agentCall = calls.find((c) => c.command[0] === "fake-agent");
+    expect(agentCall?.options?.forwardEnv).toEqual(["FAKE_KEY", "GH_TOKEN", "GITHUB_TOKEN"]);
   });
 });

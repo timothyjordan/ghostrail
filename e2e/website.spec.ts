@@ -6,6 +6,7 @@ import { expect, test } from "@playwright/test";
 
 const WEBSITE_DIR = path.resolve(process.cwd(), "website");
 const DIST_DIR = path.join(WEBSITE_DIR, "dist");
+const TEST_GA4_ID = "G-TEST123456";
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -21,15 +22,36 @@ const MIME_TYPES: Record<string, string> = {
 
 let server: http.Server;
 let baseUrl: string;
+let inertIndexHtml = "";
+
+function cleanGaEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  env.GA4_MEASUREMENT_ID = undefined;
+  env.PUBLIC_GA4_MEASUREMENT_ID = undefined;
+  return env;
+}
 
 test.beforeAll(async () => {
   test.setTimeout(120_000);
-  if (!fs.existsSync(path.join(DIST_DIR, "index.html"))) {
+  if (!fs.existsSync(path.join(WEBSITE_DIR, "node_modules"))) {
     execFileSync("pnpm", ["--dir", WEBSITE_DIR, "install", "--frozen-lockfile"], {
       stdio: "inherit",
     });
-    execFileSync("pnpm", ["--dir", WEBSITE_DIR, "build"], { stdio: "inherit" });
   }
+
+  // First verify an unconfigured build stays inert.
+  execFileSync("pnpm", ["--dir", WEBSITE_DIR, "build"], {
+    stdio: "inherit",
+    env: cleanGaEnv(),
+  });
+  inertIndexHtml = fs.readFileSync(path.join(DIST_DIR, "index.html"), "utf8");
+
+  // Then rebuild with a synthetic GA4 measurement ID for interactive E2E checks.
+  execFileSync("pnpm", ["--dir", WEBSITE_DIR, "build"], {
+    stdio: "inherit",
+    env: { ...cleanGaEnv(), GA4_MEASUREMENT_ID: TEST_GA4_ID },
+  });
+
   server = http.createServer((req, res) => {
     const urlPath = (req.url ?? "/").split("?")[0] ?? "/";
     let filePath = path.join(DIST_DIR, urlPath);
@@ -37,8 +59,14 @@ test.beforeAll(async () => {
       filePath = path.join(filePath, "index.html");
     }
     if (!fs.existsSync(filePath)) {
-      res.writeHead(404);
-      res.end("Not found");
+      const notFoundPage = path.join(DIST_DIR, "404.html");
+      if (fs.existsSync(notFoundPage)) {
+        res.writeHead(404, { "Content-Type": "text/html; charset=utf-8" });
+        fs.createReadStream(notFoundPage).pipe(res);
+      } else {
+        res.writeHead(404);
+        res.end("Not found");
+      }
       return;
     }
     const ext = path.extname(filePath);
@@ -61,33 +89,68 @@ test.afterAll(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
+async function stubGoogleAnalytics(page: import("@playwright/test").Page): Promise<string[]> {
+  const requests: string[] = [];
+  await page.route("https://www.googletagmanager.com/**", async (route) => {
+    requests.push(route.request().url());
+    await route.fulfill({ status: 200, contentType: "application/javascript", body: "" });
+  });
+  await page.route("https://www.google-analytics.com/**", async (route) => {
+    requests.push(route.request().url());
+    await route.fulfill({ status: 204, body: "" });
+  });
+  return requests;
+}
+
+test("unconfigured website build stays inert with zero Google Analytics markup", () => {
+  expect(inertIndexHtml).not.toContain("googletagmanager.com");
+  expect(inertIndexHtml).not.toContain("gtag/js");
+});
+
 test("landing page renders Lantern Signal Station, animated viaduct train, brass ticket, and interactive controls", async ({
   page,
 }) => {
+  await stubGoogleAnalytics(page);
   const errors: string[] = [];
   page.on("pageerror", (err) => errors.push(err.message));
 
   await page.goto(`${baseUrl}/`);
   await expect(page.getByRole("heading", { level: 1 })).toContainText(
-    "Ghostrail: Software Factory on Rails.",
+    "Ghostrail: Your coding agent on rails",
   );
 
-  // Brass railway ticket CTA
+  // Brass railway ticket CTA with agent/CLI quickstart tabs
   const ticketBtn = page.locator("#copy-ticket-btn");
   await expect(ticketBtn).toBeVisible();
+  await expect(ticketBtn).toHaveAttribute("data-mode", "agent");
   await expect(ticketBtn).toContainText("npx ghostrail install");
+  await expect(ticketBtn).toContainText("SKILL.md");
 
-  // Animated 3D viaduct train and pause/resume toggle
+  await page.getByRole("tab", { name: "Start on your command line" }).click();
+  await expect(ticketBtn).toHaveAttribute("data-mode", "cli");
+  await expect(ticketBtn).toContainText("ghostrail init code && ghostrail doctor");
+
+  // Animated 3D viaduct train toggles pause/resume when clicked directly, and via the keyboard-only toggle
   const trainRunner = page.locator("#viaduct-train-runner");
+  const a11yToggle = page.locator("#a11y-toggle-train");
   await expect(trainRunner).toBeVisible();
   await expect(trainRunner).toHaveAttribute("data-running", "true");
+  await expect(trainRunner).toHaveAttribute("tabindex", "-1");
 
-  await page.getByRole("button", { name: "Pause train" }).click();
+  // Dispatch click on the train (timing-independent of animation frame and position)
+  await trainRunner.dispatchEvent("click");
   await expect(trainRunner).toHaveAttribute("data-running", "false");
-  await expect(page.getByRole("button", { name: "Resume train" })).toBeVisible();
+  await expect(trainRunner).toHaveAttribute("aria-label", "Resume train");
+  await expect(a11yToggle).toHaveAttribute("aria-pressed", "true");
 
-  // Station Timetable core flows
-  await expect(page.getByText("Station Timetable")).toBeVisible();
+  // Resume through the stationary focus-visible keyboard control
+  await a11yToggle.focus();
+  await page.keyboard.press("Enter");
+  await expect(trainRunner).toHaveAttribute("data-running", "true");
+  await expect(trainRunner).toHaveAttribute("aria-label", "Pause train");
+  await expect(a11yToggle).toHaveAttribute("aria-pressed", "false");
+
+  // Core flows board
   await expect(page.getByRole("heading", { name: "ghostrail run" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "ghostrail respond" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "ghostrail board" })).toBeVisible();
@@ -96,9 +159,6 @@ test("landing page renders Lantern Signal Station, animated viaduct train, brass
   await page.getByRole("tab", { name: "Content factory" }).click();
   await expect(page.locator("#toml-code-view")).toContainText('name = "draft-queue"');
 
-  // Setup roadmap section
-  await expect(page.locator("#roadmap")).toContainText("Phase 0");
-
   expect(errors).toEqual([]);
 });
 
@@ -106,6 +166,8 @@ test("rendered docs, legal pages, and agent-readable endpoints resolve cleanly",
   page,
   request,
 }) => {
+  await stubGoogleAnalytics(page);
+
   // Rendered docs straight from docs/
   await page.goto(`${baseUrl}/docs/`);
   await expect(page.getByRole("heading", { level: 1 })).toContainText("Ghostrail");
@@ -117,9 +179,25 @@ test("rendered docs, legal pages, and agent-readable endpoints resolve cleanly",
   await page.goto(`${baseUrl}/docs/backends/`);
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 
+  await page.goto(`${baseUrl}/docs/config/`);
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("Configuration reference");
+
+  await page.goto(`${baseUrl}/docs/board/`);
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "Using the board and dashboard",
+  );
+
   // Public legal pages unblocking TJ-1483
   await page.goto(`${baseUrl}/privacy/`);
   await expect(page.getByRole("heading", { level: 1 })).toContainText("Privacy Policy");
+  await expect(page.getByRole("main")).toContainText("Google Analytics 4");
+  await expect(
+    page.getByRole("main").getByRole("link", { name: "Telemetry & Privacy" }),
+  ).toHaveAttribute("href", "/docs/privacy");
+
+  const rawPrivacy = await request.get(`${baseUrl}/privacy.md`);
+  expect(rawPrivacy.status()).toBe(200);
+  expect(await rawPrivacy.text()).toContain("Google Analytics 4");
 
   await page.goto(`${baseUrl}/terms/`);
   await expect(page.getByRole("heading", { level: 1 })).toContainText("Terms of Use");
@@ -127,13 +205,209 @@ test("rendered docs, legal pages, and agent-readable endpoints resolve cleanly",
   // Agent-readable endpoints
   const llms = await request.get(`${baseUrl}/llms.txt`);
   expect(llms.status()).toBe(200);
-  expect(await llms.text()).toContain("# Ghostrail");
+  const llmsText = await llms.text();
+  expect(llmsText).toContain("# Ghostrail");
+  expect(llmsText).toContain("https://ghostrail.dev/config.md");
+  expect(llmsText).not.toContain("/templates/code");
 
   const sitemap = await request.get(`${baseUrl}/sitemap.md`);
   expect(sitemap.status()).toBe(200);
-  expect(await sitemap.text()).toContain("https://ghostrail.dev/ticks.md");
+  const sitemapText = await sitemap.text();
+  expect(sitemapText).toContain("https://ghostrail.dev/ticks.md");
+  expect(sitemapText).toContain("https://ghostrail.dev/config.md");
+  expect(sitemapText).toContain("https://ghostrail.dev/board.md");
 
   const rawIndex = await request.get(`${baseUrl}/index.md`);
   expect(rawIndex.status()).toBe(200);
   expect(await rawIndex.text()).toContain("canonical: https://ghostrail.dev/index.md");
+
+  const rawConfig = await request.get(`${baseUrl}/config.md`);
+  expect(rawConfig.status()).toBe(200);
+  expect(await rawConfig.text()).toContain("canonical: https://ghostrail.dev/config.md");
+
+  const rawBoard = await request.get(`${baseUrl}/board.md`);
+  expect(rawBoard.status()).toBe(200);
+  expect(await rawBoard.text()).toContain("canonical: https://ghostrail.dev/board.md");
+
+  // Branded 404 page emitted for Workers Static Assets `not_found_handling: "404-page"`
+  expect(fs.existsSync(path.join(DIST_DIR, "404.html"))).toBe(true);
+  const notFound = await request.get(`${baseUrl}/docs/does-not-exist/`);
+  expect(notFound.status()).toBe(404);
+  const notFoundHtml = await notFound.text();
+  expect(notFoundHtml).toContain("Off the rails");
+  expect(notFoundHtml).toContain('<meta name="robots" content="noindex">');
+  expect(notFoundHtml).not.toContain('rel="canonical"');
+});
+
+test("GA4 website analytics loads async gtag.js and queues allowlisted events", async ({
+  page,
+}) => {
+  const requests = await stubGoogleAnalytics(page);
+  await page.goto(`${baseUrl}/`);
+
+  await expect.poll(() => requests.some((u) => u.includes(`gtag/js?id=${TEST_GA4_ID}`))).toBe(true);
+
+  const readDataLayer = () =>
+    page.evaluate(() => {
+      const dl = (globalThis as unknown as { dataLayer?: ArrayLike<unknown>[] }).dataLayer ?? [];
+      return dl.map((entry) => Array.from(entry));
+    });
+
+  const initialLayer = await readDataLayer();
+  expect(initialLayer).toContainEqual([
+    "config",
+    TEST_GA4_ID,
+    {
+      anonymize_ip: true,
+      allow_google_signals: false,
+      allow_ad_personalization_signals: false,
+      cookie_flags: "SameSite=None;Secure",
+    },
+  ]);
+  expect(initialLayer).toContainEqual([
+    "event",
+    "docs_section_view",
+    { path_category: "home", app_name: "website" },
+  ]);
+
+  await page.locator("#copy-ticket-btn").click();
+  await expect
+    .poll(async () =>
+      (await readDataLayer()).some(
+        (entry) =>
+          entry[0] === "event" &&
+          entry[1] === "docs_copy_command" &&
+          (entry[2] as Record<string, unknown>)?.section === "hero-install",
+      ),
+    )
+    .toBe(true);
+
+  await page.locator(".quickstart-link").evaluate((el) => {
+    el.addEventListener("click", (ev: { preventDefault(): void }) => ev.preventDefault(), {
+      once: true,
+    });
+  });
+  await page.locator(".quickstart-link").click();
+  await expect
+    .poll(async () =>
+      (await readDataLayer()).some(
+        (entry) =>
+          entry[0] === "event" &&
+          entry[1] === "cta_clicked" &&
+          (entry[2] as Record<string, unknown>)?.target === "hero-quickstart",
+      ),
+    )
+    .toBe(true);
+
+  // Docs code copy event uses allowlisted docs-<slug>
+  await page.goto(`${baseUrl}/docs/setup/`);
+  await page.locator(".docs-article pre").first().dispatchEvent("copy");
+  await expect
+    .poll(async () =>
+      (await readDataLayer()).some(
+        (entry) =>
+          entry[0] === "event" &&
+          entry[1] === "docs_copy_command" &&
+          (entry[2] as Record<string, unknown>)?.section === "docs-setup",
+      ),
+    )
+    .toBe(true);
+});
+
+test("GA4 website analytics honors DNT, GPC, /privacy opt-out toggle, and restricted localStorage", async ({
+  browser,
+}) => {
+  // 1. DNT and GPC suppress gtag.js completely
+  for (const signal of ["doNotTrack", "globalPrivacyControl"] as const) {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    if (signal === "doNotTrack") {
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, "doNotTrack", { value: "1", configurable: true });
+      });
+    } else {
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, "globalPrivacyControl", {
+          value: true,
+          configurable: true,
+        });
+      });
+    }
+    const requests = await stubGoogleAnalytics(page);
+    await page.goto(`${baseUrl}/`);
+    await page.locator("#copy-ticket-btn").click();
+    expect(requests).toEqual([]);
+    await context.close();
+  }
+
+  // 2. /privacy toggle persists opt-out, immediately stops same-page events, and suppresses subsequent loads
+  {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const requests = await stubGoogleAnalytics(page);
+
+    await page.goto(`${baseUrl}/privacy/`);
+    const toggle = page.locator("#ga-opt-out-toggle");
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("#ga-opt-out-status")).toContainText("opted out");
+
+    // Same-page events stop immediately and GA disable flag is set
+    const gaDisabled = await page.evaluate(
+      (id) => (globalThis as unknown as Record<string, unknown>)[`ga-disable-${id}`],
+      TEST_GA4_ID,
+    );
+    expect(gaDisabled).toBe(true);
+
+    const beforeLayerLen = await page.evaluate(
+      () => ((globalThis as unknown as { dataLayer?: unknown[] }).dataLayer ?? []).length,
+    );
+    await page.locator('[data-telemetry-cta="footer-github"]').evaluate((el) => {
+      el.addEventListener("click", (ev: { preventDefault(): void }) => ev.preventDefault(), {
+        once: true,
+      });
+    });
+    await page.locator('[data-telemetry-cta="footer-github"]').click();
+    const afterLayerLen = await page.evaluate(
+      () => ((globalThis as unknown as { dataLayer?: unknown[] }).dataLayer ?? []).length,
+    );
+    expect(afterLayerLen).toBe(beforeLayerLen);
+
+    requests.length = 0;
+    await page.goto(`${baseUrl}/`);
+    expect(requests).toEqual([]);
+    await context.close();
+  }
+
+  // 3. Restricted localStorage throwing SecurityError surfaces fallback guidance with zero page errors
+  {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    await page.addInitScript(() => {
+      Object.defineProperty(globalThis, "localStorage", {
+        get() {
+          throw new DOMException("Storage disabled", "SecurityError");
+        },
+        configurable: true,
+      });
+    });
+    await stubGoogleAnalytics(page);
+    await page.goto(`${baseUrl}/privacy/`);
+    await page.locator("#ga-opt-out-toggle").click();
+    await expect(page.locator("#ga-opt-out-status")).toContainText("could not be saved");
+    await expect(page.locator("#ga-opt-out-status")).toContainText(
+      "Analytics is disabled for this page view",
+    );
+    const fallbackDisabled = await page.evaluate(
+      (id) => (globalThis as unknown as Record<string, unknown>)[`ga-disable-${id}`],
+      TEST_GA4_ID,
+    );
+    expect(fallbackDisabled).toBe(true);
+    await page.goto(`${baseUrl}/`);
+    expect(errors).toEqual([]);
+    await context.close();
+  }
 });

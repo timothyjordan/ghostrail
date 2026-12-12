@@ -6,7 +6,7 @@ name = "code"
 base_branch = "main"
 
 [source]
-kind = "linear"                # linear | github-issues (Phase 2)
+kind = "linear"                # linear | github-issues
 team = "TJ"                 # your Linear team key
 eligible = { state = "Todo", label = "factory", assignee = "unassigned" }
 

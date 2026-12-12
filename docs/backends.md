@@ -20,7 +20,7 @@ selecting one fails loudly rather than silently degrading.
 | **Workspace** | A git worktree (or a full clone with `[factory].source`) in the system temp dir | A fresh container per item, with a clone copied in |
 | **Setup** | None. Git is all you need | Docker, plus a toolchain image you build once |
 | **Isolation** | Process-level only. The agent runs on the host, in a directory | Filesystem and process isolated from the host |
-| **Host environment** | Inherited: the agent sees your env and your Claude profile | Inherited by nothing. Only the env names in `forward_env` cross, plus a Claude profile if configured (copied in) |
+| **Host environment** | Inherited: the agent sees your env and your Claude profile | Inherited by nothing. Only the built-in `DEFAULT_FORWARD_ENV` allowlist (excluding `LINEAR_API_KEY`) plus the active agent's auth env vars cross, along with a Claude profile if configured (copied in) |
 | **Speed** | Fastest. No image pull, no container start | Slower per item: clone, copy, start, tear down |
 | **Blast radius** | Whatever the agent's allowed tools permit on your machine | The container, which is destroyed on teardown |
 | **Concurrency** | N worktrees | N containers |
@@ -44,20 +44,25 @@ Reach for it when you are iterating locally on a repo you trust.
 A clean, disposable container per item. The repo is cloned on the host and copied
 in, so the image only needs the toolchain, not git-over-SSH credentials. The
 container inherits nothing from the host: the only environment that crosses is
-the names in `forward_env` (by default the agent-auth, GitHub, and Linear
-credentials, and only those that are actually set). Teardown force-removes it.
+the built-in `DEFAULT_FORWARD_ENV` allowlist (excluding `LINEAR_API_KEY`, since
+Linear API calls run on the host) plus the active agent's auth env vars, and
+only those that are actually set. Container env forwarding is not currently
+configurable via a `ghostrail.toml` key. Teardown force-removes it.
 
 Two things to know before you pick it:
 
 - **The agent and the gate run inside the workspace**, so the image needs the real
-  toolchain (node, pnpm, git, gh, the Claude CLI), not a bare shell. Build the
-  factory image once (`scripts/build-factory-image.sh`) and point
-  `[backend].image` at it. The conformance default, `alpine:3`, is only enough for
-  the test suite.
+  toolchain (node, pnpm, git, gh, the Claude CLI), not a bare shell. Build or
+  refresh the factory image with `ghostrail image build` (or its alias
+  `ghostrail image update`, or `scripts/build-factory-image.sh` from a repo
+  checkout) and point `[backend].image` at it. Rebuilds pass `--pull --no-cache`
+  by default and report the installed toolchain versions; pass `--cached` when
+  iterating on the Dockerfile itself. The conformance default, `alpine:3`, is
+  only enough for the test suite.
 - **A composed Claude profile does cross into the container.** It is copied in at
   provision, outside the repo directory so it is never committed, and the agent's
   `HOME` points at the in-container copy. Agent *authentication* is still an env
-  var (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`) — the profile carries
+  var (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`); the profile carries
   pinned skills, `CLAUDE.md`, and settings, not credentials.
 
 Reach for it when a run should not be able to touch the host: unattended
@@ -85,16 +90,4 @@ details.
 
 ## Not implemented yet
 
-`firecracker`, `e2b`, and `remote` are reserved in the config schema for Phase 1.
-Selecting one today fails with a clear error rather than falling back, so a typo
-or an early adopter never gets silently downgraded isolation.
-
-The intent: `firecracker` for hardware-level isolation on your own machine, `e2b`
-and `remote` for pushing runs off your machine entirely. Each will join the same
-conformance suite the two shipping backends already pass, which is the point of
-the five-verb contract.
-
-> **Note.** Phase 1 also calls for mapping these backends onto published
-> AI-autonomy levels. That mapping is deliberately not written here yet: it
-> depends on a specific external taxonomy, and this page sticks to what the code
-> actually does rather than paraphrasing a framework from memory.
+`firecracker`, `e2b`, and `remote` are reserved for future use.

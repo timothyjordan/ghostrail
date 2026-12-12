@@ -14,7 +14,7 @@ const canonicalPath = doc.slug ? `/docs/${doc.slug}` : "/docs";
 ---
 
 <BaseLayout
-  title={`${doc.title} — Ghostrail Docs`}
+  title={`${doc.title} | Ghostrail Docs`}
   description={doc.description}
   canonicalPath={canonicalPath}
   lastUpdated={doc.lastUpdated}
@@ -44,7 +44,7 @@ const canonicalPath = doc.slug ? `/docs/${doc.slug}` : "/docs";
       </div>
 
       <div class="sidebar-block agent-block">
-        <h2>Raw Markdown</h2>
+        <h2>Raw Markdown for Agents</h2>
         <a href={doc.mdEndpoint} class="raw-md-link">
           <code>{doc.mdEndpoint}</code>
         </a>
@@ -52,7 +52,7 @@ const canonicalPath = doc.slug ? `/docs/${doc.slug}` : "/docs";
       </div>
     </aside>
 
-    <article class="docs-article prose">
+    <article class="docs-article prose" data-doc-slug={doc.slug || "index"}>
       <Fragment set:html={doc.html} />
     </article>
 

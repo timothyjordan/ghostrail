@@ -79,6 +79,23 @@ export interface BuildContext {
   ghRunner?: GhRunner;
 }
 
+/**
+ * Host credential names forwarded into containers by default.
+ * Deliberately excludes `LINEAR_API_KEY` because Linear API calls run on the
+ * host and containers must never receive tracker credentials.
+ */
+export const CONTAINER_DEFAULT_FORWARD_ENV: readonly string[] = DEFAULT_FORWARD_ENV.filter(
+  (key) => key !== "LINEAR_API_KEY",
+);
+
+/** Resolve the host env var names forwarded into a container for `agentKind`. */
+export function containerForwardEnv(agentKind: GhostrailConfig["agent"]["kind"]): string[] {
+  const connector = getAgentConnector(agentKind);
+  return Array.from(
+    new Set([...CONTAINER_DEFAULT_FORWARD_ENV, ...(connector?.capabilities.authEnvVars ?? [])]),
+  ).filter((key) => key !== "LINEAR_API_KEY");
+}
+
 /** Construct the isolation backend named by the config. */
 export function buildBackend(config: GhostrailConfig, logger?: Logger): Backend {
   const onWarn = logger === undefined ? undefined : (message: string) => logger.warn(message);
@@ -86,10 +103,7 @@ export function buildBackend(config: GhostrailConfig, logger?: Logger): Backend 
     case "local-worktree":
       return new LocalWorktreeBackend(onWarn === undefined ? {} : { onWarn });
     case "container": {
-      const connector = getAgentConnector(config.agent.kind);
-      const forwardEnv = Array.from(
-        new Set([...DEFAULT_FORWARD_ENV, ...(connector?.capabilities.authEnvVars ?? [])]),
-      );
+      const forwardEnv = containerForwardEnv(config.agent.kind);
       return new ContainerBackend({
         forwardEnv,
         ...(onWarn === undefined ? {} : { onWarn }),
@@ -121,6 +135,10 @@ export function buildSource(config: GhostrailConfig, ctx: BuildContext): Source 
       team: config.source.team,
       ...(config.source.project === undefined ? {} : { project: config.source.project }),
       eligible: config.source.eligible,
+      ...(config.source.inProgressState === undefined
+        ? {}
+        : { inProgressState: config.source.inProgressState }),
+      ...(config.source.resetState === undefined ? {} : { resetState: config.source.resetState }),
       maxItems: config.guardrails.maxItemsPerRun,
     });
   }
@@ -130,6 +148,7 @@ export function buildSource(config: GhostrailConfig, ctx: BuildContext): Source 
       ...(repoSlug === undefined ? {} : { repo: repoSlug }),
       eligible: config.source.eligible,
       maxItems: config.guardrails.maxItemsPerRun,
+      ...(ctx.logger === undefined ? {} : { onWarn: (message) => ctx.logger?.warn(message) }),
     });
   }
   throw new Error(
@@ -137,9 +156,15 @@ export function buildSource(config: GhostrailConfig, ctx: BuildContext): Source 
   );
 }
 
+/** Default timeout for `gh` CLI calls run by `repoGhRunner` (60s). */
+export const DEFAULT_GH_TIMEOUT_MS = 60_000;
+
 /** A gh runner that shells out to `gh` in the repo directory. */
-export function repoGhRunner(repoPath: string): GhRunner {
-  return (args) => spawnCollect(["gh", ...args], { cwd: repoPath });
+export function repoGhRunner(
+  repoPath: string,
+  timeoutMs: number = DEFAULT_GH_TIMEOUT_MS,
+): GhRunner {
+  return (args) => spawnCollect(["gh", ...args], { cwd: repoPath, timeoutMs });
 }
 
 /**
@@ -149,10 +174,10 @@ export function repoGhRunner(repoPath: string): GhRunner {
  * case `gh` falls back to inferring the repo from the local checkout.
  */
 export async function resolveRepoSlug(
-  config: GhostrailConfig,
+  config: GhostrailConfig | undefined,
   repoPath: string,
 ): Promise<string | undefined> {
-  const source = config.factory.source;
+  const source = config?.factory.source;
   if (source !== undefined) {
     const fromSource = parseRepoSlug(source);
     if (fromSource !== undefined) return fromSource;
@@ -209,18 +234,26 @@ export function buildTriageDeps(config: GhostrailConfig, ctx: BuildContext): Tri
     team: config.source.team,
     ...(config.source.project === undefined ? {} : { project: config.source.project }),
     // The triage queue is its own eligibility filter, separate from the fix queue.
+    // Do not forward source.resetState here: triage resets to triage.eligible.state
+    // so a failed triage item stays in the triage queue instead of moving to the fix queue.
     eligible: config.triage.eligible,
+    ...(config.source.inProgressState === undefined
+      ? {}
+      : { inProgressState: config.source.inProgressState }),
     maxItems: config.guardrails.maxItemsPerRun,
   });
+  // Same store the fix loop writes to, shared across events and history so a
+  // triage pass appears on the board and its failures feed retry backoff.
+  const store = new FileStore(ctx.stateDir);
   return {
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
     source,
     backend: buildBackend(config, ctx.logger),
     agent: buildAgent(config, ctx),
     lock: ctx.lock,
-    // Same store the fix loop writes to, so a triage pass shows up on the
-    // board and the dashboard alongside the runs (TJ-1666).
-    events: new FileStore(ctx.stateDir),
+    events: store,
+    history: store,
+    ...(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),
     ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
@@ -237,25 +270,30 @@ export function buildRespondDeps(
   const respondStore = new FileStore(ctx.stateDir);
   const deps: RespondDeps = {
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
+    ...(config.factory.source === undefined ? {} : { repoSource: config.factory.source }),
     host,
     backend,
     agent: buildAgent(config, ctx),
     watermarks: new FileWatermarkStore(join(ctx.stateDir, "watermarks.json")),
     ciFixQueue: new FileCiFixQueueStore(join(ctx.stateDir, "ci-fix-queue.json")),
     greenGateStore: new FileGreenGateStore(join(ctx.stateDir, "green-gate.json")),
-    gate: new CommandGate(),
+    gate: new CommandGate(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),
+    lock: ctx.lock,
     baseBranch: config.factory.baseBranch,
     // The same image the fix loop runs in. Omitted, the container backend uses
     // its own default, which carries no git and no agent (TJ-1680).
     ...(config.backend.image === undefined ? {} : { image: config.backend.image }),
     // Fold in tracker (Linear) comments too, not just PR comments.
     source: buildSource(config, ctx),
+    ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
+    ...(config.artifacts.length === 0 ? {} : { artifacts: config.artifacts }),
     // One store, read and written: the sink records the pass, and the lookup
     // finds the row the item already has so the pass continues it (TJ-1665).
     events: respondStore,
     runs: respondStore,
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
+    ...(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),
   };
   const respondConfig: RespondConfig = {
     label: "ghostrail",
@@ -269,6 +307,12 @@ export function buildRespondDeps(
     guardrails: config.guardrails,
     ...(config.review === undefined ? {} : { review: config.review }),
     gateCommands: config.gate.commands,
+    ...(config.respond?.allowedAuthors === undefined
+      ? {}
+      : { allowedAuthors: config.respond.allowedAuthors }),
+    ...(config.respond?.allowedAssociations === undefined
+      ? {}
+      : { allowedAssociations: config.respond.allowedAssociations }),
   };
   return { deps, config: respondConfig };
 }
@@ -283,16 +327,21 @@ export function buildReleaseDeps(
   }
   const deps: ReleaseDeps = {
     repoPath: ctx.workRepoPath ?? ctx.repoPath,
+    ...(config.factory.source === undefined ? {} : { source: config.factory.source }),
     backend: buildBackend(config, ctx.logger),
     agent: buildAgent(config, ctx),
     baseBranch: config.factory.baseBranch,
+    lock: ctx.lock,
     events: new FileStore(ctx.stateDir),
     stateDir: ctx.stateDir,
     // The same image the fix loop runs in. Omitted, the container backend uses
     // its own default, which carries no git and no agent (TJ-1711).
     ...(config.backend.image === undefined ? {} : { image: config.backend.image }),
+    ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
+    ...(config.artifacts.length === 0 ? {} : { artifacts: config.artifacts }),
     ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
     ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
+    ...(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),
   };
   const releaseConfig: ReleaseRunConfig = {
     agent: { ...config.agent, prompt: config.release.prompt },

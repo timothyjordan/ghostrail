@@ -30,9 +30,15 @@ const ok = (stdout = ""): ExecResult => ({
 /** A backend whose `claude` invocation ends however `claudeResult` says. */
 function fakeBackend(claudeResult: ExecResult): Backend {
   const exec = vi.fn(async (_ws: Workspace, command: readonly string[]) => {
-    if (command[0] === "cat" && command[1] === "p.md") return ok("work on {{id}}");
+    const target =
+      command[0] === "cat"
+        ? command[1]
+        : command[0] === "sh" && command[1] === "-c" && command[3] === "_"
+          ? command[4]
+          : undefined;
+    if (target === "p.md") return ok("work on {{id}}");
     // No result document: a killed run never got as far as writing one.
-    if (command[0] === "cat" && (command[1] ?? "").endsWith("result.json")) {
+    if (target?.endsWith("result.json")) {
       return { ...ok(), exitCode: 1 };
     }
     if (command[0] === "claude") return claudeResult;
@@ -121,5 +127,22 @@ describe("a signal-killed agent run", () => {
     expect(outcome.status).toBe("failed");
     if (outcome.status !== "failed") return;
     expect(outcome.transient).toBeUndefined();
+  });
+
+  it("treats POSIX signal exit codes (129..191) without run.signal as transient (AUD-026)", async () => {
+    for (const exitCode of [137, 143]) {
+      const containerKilled: ExecResult = { ...ok(), exitCode, stderr: "" };
+      const outcome = await new ClaudeCodeAgent().run(ctx(fakeBackend(containerKilled)));
+      expect(outcome).toMatchObject({ status: "failed", transient: true });
+    }
+
+    for (const exitCode of [1, 128, 192]) {
+      const nonSignal: ExecResult = { ...ok(), exitCode, stderr: "error" };
+      const outcome = await new ClaudeCodeAgent().run(ctx(fakeBackend(nonSignal)));
+      expect(outcome.status).toBe("failed");
+      if (outcome.status === "failed") {
+        expect(outcome.transient).toBeUndefined();
+      }
+    }
   });
 });

@@ -21,7 +21,7 @@ runs.
 The interval is the gap between ticks, not a deadline for one. `watchLoop`
 sleeps `intervalMs` only after a tick finishes (`watchLoop` in
 `src/loop/watch.ts`), so a
-tick that runs long simply pushes the next one out by however long it took.
+tick that runs long pushes the next one out by however long it took.
 `watch --interval 60s` against items that take 40 minutes still runs one tick
 at a time, 60 seconds apart, measured from each tick's end, not its start.
 
@@ -30,16 +30,33 @@ at a time, 60 seconds apart, measured from each tick's end, not its start.
 Before a tick touches anything, `runTick` takes a `FileLock`
 (`src/loop/engine.ts`),
 held for up to `claim_ttl` (default `2h`). The lock file lives in this repo's
-state directory, keyed by repo identity — `<XDG_STATE_HOME or ~/.local/state>/ghostrail/repos/<repo-key>/lock`
-by default, or under `$GHOSTRAIL_HOME/state` if that's set — so two clones of
+state directory, keyed by repo identity (`<XDG_STATE_HOME or ~/.local/state>/ghostrail/repos/<repo-key>/lock`
+by default, or under `$GHOSTRAIL_HOME/state` if that's set), so two clones of
 the same repo share one lock instead of racing each other. (A `.factory/lock`
-inside the checkout is the pre-TJ-1585 legacy location; it's migrated
+inside the checkout is the legacy location from earlier versions; it's migrated
 automatically the first time a newer ghostrail runs there.)
 
 If another tick already holds the lock, this one logs a warning and returns
 immediately, having claimed nothing and spent nothing. This is what keeps a
 60-second `watch` interval from stacking up overlapping runs when a tick takes
-longer than the interval: the next tick simply finds the lock held and skips.
+longer than the interval: the next tick finds the lock held and skips.
+
+## Store retention
+
+During periodic `watch` maintenance, ghostrail prunes old run rows, event log
+entries, and artifacts from the repo's state directory. By default, runs,
+events, and artifacts older than `30d` are pruned and total artifacts are capped
+at 256 MiB (`268435456` bytes). Configure or disable pruning in `ghostrail.toml`
+with `[retention]`:
+
+```toml
+[retention]
+enabled = true                 # set false to disable automatic pruning
+runs = "30d"                   # duration (e.g. "90d") or "off" / "unlimited"
+events = "30d"                 # duration or "off" / "unlimited"
+artifacts = "30d"              # duration or "off" / "unlimited"
+max_artifact_bytes = 268435456 # positive integer, 0, or "unlimited"
+```
 
 ## How work is picked up
 
@@ -67,8 +84,8 @@ comment above the budget check in `runItem`, `src/loop/engine.ts`): an item
 left in Todo needs no rollback, where one claimed and abandoned has to be
 reset, and a reset that fails leaves the item assigned to a bot that isn't
 working it. The cost of checking
-early is that the cap bounds what is **started**, not what **finishes** — see
-[overrun past the cap](#6-overrun-past-the-cap) below.
+early is that the cap bounds what is **started**, not what **finishes** (see
+[overrun past the cap](#6-overrun-past-the-cap) below).
 
 ## The levers
 
@@ -79,7 +96,7 @@ early is that the cap bounds what is **started**, not what **finishes** — see
 | `budget_usd_per_item` | hard per-item agent spend, and the assumed charge for a run that reports no cost | `3` |
 | `max_cost_usd_per_run` | total spend for the whole tick, shared by every worker | `5` |
 | `timeout` | per-item wall clock | `30m` |
-| `claim_ttl` | lock TTL and claim expiry | `2h` |
+| `claim_ttl` | local `FileLock` TTL (does not expire Linear tracker claims automatically) | `2h` |
 | `[source].eligible` | what qualifies as work at all | n/a |
 
 Both budget keys also accept the string `"unlimited"` instead of a number,
@@ -158,7 +175,7 @@ up](#how-work-is-picked-up)). The first item is charged against a $5
 ceiling; the moment its cost reaches or exceeds $5, the budget is exhausted.
 Every remaining item in the batch is skipped with a log line like:
 
-```
+```text
 item-2: run budget of $5 reached ($5.00 spent), leaving it for the next tick
 ```
 
@@ -191,7 +208,7 @@ the cap honest at the cost of being pessimistic.
 
 When this happens, the tick logs a warning once, after the batch finishes:
 
-```
+```text
 2 run(s) reported no cost and were charged the per-item budget; the $100.00
 total is an upper bound, not a measurement
 ```
@@ -220,7 +237,7 @@ are already in flight when the shared budget crosses the cap mid-run, all 3
 finish anyway; nothing stops them partway through. The worst case for a
 single tick is roughly:
 
-```
+```text
 cap + (concurrency - 1) x budget_usd_per_item
 ```
 
@@ -232,7 +249,7 @@ the number you wrote, by up to `(concurrency - 1) x budget_usd_per_item`.
 
 ### 7. Interval vs tick duration
 
-```
+```bash
 ghostrail watch --interval 60s
 ```
 
@@ -248,7 +265,7 @@ ghostrail checks in again quickly once the current tick is done.
 A tick where `source.listEligible()` returns nothing: no claim happens, no
 budget is spent, and the tick exits clean. This is the common case for a
 `ghostrail start` service running on its default 5-minute interval against a
-tracker that isn't producing new eligible work every 5 minutes — most ticks
+tracker that isn't producing new eligible work every 5 minutes. Most ticks
 do nothing, and that's the expected steady state, not a problem to fix.
 
 ## Summary

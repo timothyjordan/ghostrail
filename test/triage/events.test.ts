@@ -57,7 +57,10 @@ function makeBackend(planStdout: string, overrides: Partial<Backend> = {}): Back
       }),
     ),
     exec: vi.fn(async (_ws: Workspace, command: readonly string[]): Promise<ExecResult> => {
-      if (command.length === 2 && command[0] === "cat" && command[1] === TRIAGE_PLAN_PATH) {
+      if (
+        (command.length === 2 && command[0] === "cat" && command[1] === TRIAGE_PLAN_PATH) ||
+        (command[0] === "sh" && command[1] === "-c" && command[4] === TRIAGE_PLAN_PATH)
+      ) {
         return { ...ok, stdout: planStdout };
       }
       return ok;

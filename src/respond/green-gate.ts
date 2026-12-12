@@ -2,6 +2,7 @@ import type { ReviewGateConfig } from "../config/schema.js";
 import {
   type CheckRun,
   GHOSTRAIL_MARKER,
+  NON_FAILING_CONCLUSIONS,
   type PrReviewFinding,
   type PrStatus,
 } from "../publish/githost.js";
@@ -40,20 +41,40 @@ export interface GreenGateInput {
 }
 
 /**
- * True when a check name or GitHub author login matches any configured
- * automated reviewer entry (case-insensitive, stripping optional `[bot]`).
+ * True when a GitHub author login matches any configured automated reviewer
+ * entry by exact case-insensitive equality (ignoring an optional `[bot]` suffix).
  */
-export function matchesConfiguredReviewer(
-  nameOrLogin: string,
-  reviewers: readonly string[],
-): boolean {
-  const normalized = nameOrLogin.trim().toLowerCase();
+export function matchesConfiguredReviewer(login: string, reviewers: readonly string[]): boolean {
+  const normalized = login.trim().toLowerCase();
+  if (normalized.length === 0) return false;
   const base = normalized.replace(/\[bot\]$/, "");
   for (const raw of reviewers) {
     const target = raw.trim().toLowerCase();
     if (target.length === 0) continue;
     const targetBase = target.replace(/\[bot\]$/, "");
-    if (normalized === target || base === targetBase || normalized.includes(targetBase)) {
+    if (normalized === target || (targetBase.length > 0 && base === targetBase)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * True when a CI check run name matches any configured automated reviewer
+ * entry (exact match or substring match for composite names like "roborev / review").
+ */
+function matchesReviewerCheck(checkName: string, reviewers: readonly string[]): boolean {
+  const normalized = checkName.trim().toLowerCase();
+  if (normalized.length === 0) return false;
+  const base = normalized.replace(/\[bot\]$/, "");
+  for (const raw of reviewers) {
+    const target = raw.trim().toLowerCase();
+    if (target.length === 0) continue;
+    const targetBase = target.replace(/\[bot\]$/, "");
+    if (
+      normalized === target ||
+      (targetBase.length > 0 && (base === targetBase || normalized.includes(targetBase)))
+    ) {
       return true;
     }
   }
@@ -90,21 +111,21 @@ export function evaluateGreenGate(input: GreenGateInput): GreenGateDecision {
   const { config } = input;
   const relevantChecks = config.waitForCi
     ? input.status.checks
-    : input.status.checks.filter((check) =>
-        matchesConfiguredReviewer(check.name, config.reviewers),
-      );
+    : input.status.checks.filter((check) => matchesReviewerCheck(check.name, config.reviewers));
 
   const pendingChecks = relevantChecks.filter((check) => check.conclusion === undefined);
   const failingChecks = relevantChecks.filter(
-    (check) => check.conclusion !== undefined && check.conclusion !== "success",
+    (check) => check.conclusion !== undefined && !NON_FAILING_CONCLUSIONS.has(check.conclusion),
   );
 
-  const recentFindings = input.reviewerFindings.filter(
-    (finding) =>
-      isAfterTimestamp(finding.createdAt, input.lastPushAt) &&
-      (config.reviewers.length === 0 ||
-        matchesConfiguredReviewer(finding.author, config.reviewers)),
-  );
+  const recentFindings =
+    config.reviewers.length === 0
+      ? []
+      : input.reviewerFindings.filter(
+          (finding) =>
+            isAfterTimestamp(finding.createdAt, input.lastPushAt) &&
+            matchesConfiguredReviewer(finding.author, config.reviewers),
+        );
 
   // Keep only the latest state per reviewer if a reviewer later approved,
   // while collecting all actionable findings posted since lastPushAt.
@@ -144,9 +165,7 @@ export function evaluateGreenGate(input: GreenGateInput): GreenGateDecision {
 
   if (config.reviewers.length > 0 && withinSettleWindow) {
     for (const reviewer of config.reviewers) {
-      const hasCheck = relevantChecks.some((check) =>
-        matchesConfiguredReviewer(check.name, [reviewer]),
-      );
+      const hasCheck = relevantChecks.some((check) => matchesReviewerCheck(check.name, [reviewer]));
       const hasReview = recentFindings.some((finding) =>
         matchesConfiguredReviewer(finding.author, [reviewer]),
       );

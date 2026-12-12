@@ -1,3 +1,4 @@
+import type { ExecOptions } from "../backend/types.js";
 import type { Gate, GateContext, GateResult, GateStepResult } from "../loop/ports.js";
 import { redactSecrets } from "../secrets/redact.js";
 
@@ -88,7 +89,10 @@ export class CommandGate implements Gate {
 
   async run(context: GateContext): Promise<GateResult> {
     const steps: GateStepResult[] = [];
-    const execOptions = context.timeoutMs === undefined ? {} : { timeoutMs: context.timeoutMs };
+    const execOptions: ExecOptions = {
+      forwardEnv: false,
+      ...(context.timeoutMs === undefined ? {} : { timeoutMs: context.timeoutMs }),
+    };
     const secrets =
       context.secrets === undefined || context.secrets.length === 0
         ? this.secrets

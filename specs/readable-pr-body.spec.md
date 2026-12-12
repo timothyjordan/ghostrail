@@ -8,7 +8,7 @@ Source of intent: TJ-1537. Written before the implementation.
 but a footer. Agents write that summary as one unbroken paragraph, so the
 reviewer got a wall of text.
 
-Real example, `testbotpro#53`: a single 1,400-character paragraph covering what
+Real example (`example-app#53`): a single 1,400-character paragraph covering what
 had already shipped, the one remaining gap, what was implemented, the files
 wired, the tests added, the docs touched, and a version bump. Every fact true,
 none of it findable.

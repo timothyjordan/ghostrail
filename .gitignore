@@ -17,6 +17,9 @@ coverage/
 !.env.example
 .ghostrail.env
 
+# Generated build-time telemetry config
+src/generated/
+
 .DS_Store
 # macOS AppleDouble sidecars (._foo next to foo)
 ._*
@@ -35,3 +38,7 @@ blob-report/
 .impeccable/questions/
 .impeccable/config.local.json
 
+.env*
+!.env.example
+linear-key.txt
+.linear-key

@@ -384,4 +384,24 @@ describe("the review page's needs-action filter", () => {
     expect(elements.body?.innerHTML).toContain("Ready to merge");
     expect(elements.pos?.textContent).toBe("run 1 of 1");
   });
+
+  it("blocks javascript: and data: URLs in external links", async () => {
+    const { ctx, elements } = loadPage("?path=%2Frepos%2Fdemo", {
+      name: "demo",
+      runs: [
+        row({
+          runId: "run-xss",
+          title: "Click me",
+          url: "javascript:alert(1)",
+          prNumber: 7,
+          prUrl: "data:text/html,<script>alert(2)</script>",
+        }),
+      ],
+    });
+    await ctx.load();
+    const html = elements.body?.innerHTML ?? "";
+    expect(html).not.toContain("href='javascript:");
+    expect(html).not.toContain("href='data:");
+    expect(html).toContain("Click me");
+  });
 });

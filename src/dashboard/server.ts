@@ -1,7 +1,12 @@
 import { type Server, type ServerResponse, createServer } from "node:http";
 import { homedir } from "node:os";
 import process from "node:process";
-import { isLoopback, normalizeToken } from "../board/server.js";
+import {
+  READ_ONLY_WRITE_ERROR,
+  isLoopback,
+  isLoopbackHost,
+  normalizeToken,
+} from "../board/server.js";
 import { resolveStateDir } from "../factory/state.js";
 import type { Ghostrail } from "../global/registry.js";
 import { repoStateDir } from "../global/state-dir.js";
@@ -172,14 +177,20 @@ function sendJson(res: ServerResponse, status: number, data: unknown): void {
   res.end(JSON.stringify(data));
 }
 
-/** Read a request body, bounded so a stray large POST cannot exhaust memory. */
+class PayloadTooLargeError extends Error {
+  constructor() {
+    super("request body too large");
+  }
+}
+
+/** Read a request body, rejecting once it exceeds the byte limit. */
 async function readBody(req: NodeJS.ReadableStream, limit = 64 * 1024): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
     size += buf.length;
-    if (size > limit) break;
+    if (size > limit) throw new PayloadTooLargeError();
     chunks.push(buf);
   }
   return Buffer.concat(chunks).toString("utf8");
@@ -243,8 +254,27 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
     );
   }
 
+  const readOnlyUnauthenticated =
+    !isLoopback(bind) && token === undefined && options.allowNoToken === true;
+
+  // Serializes POST /api/watch read-modify-write cycles so concurrent toggles
+  // cannot read the same stale registry and overwrite each other's updates.
+  let watchQueue: Promise<void> = Promise.resolve();
+  function enqueueWatch<T>(fn: () => Promise<T>): Promise<T> {
+    const run = watchQueue.then(fn, fn);
+    watchQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
   return createServer((req, res) => {
     void (async () => {
+      if (isLoopback(bind) && !isLoopbackHost(req.headers.host)) {
+        return sendJson(res, 403, { error: "forbidden host" });
+      }
+
       const url = new URL(req.url ?? "/", "http://localhost");
 
       if (token !== undefined) {
@@ -255,12 +285,20 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
       const route = parseDashboardRoute(url.pathname);
 
       if (route.kind === "page") {
-        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "x-frame-options": "DENY",
+          "content-security-policy": "frame-ancestors 'none'",
+        });
         return res.end(DASHBOARD_PAGE_HTML);
       }
 
       if (route.kind === "review") {
-        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "x-frame-options": "DENY",
+          "content-security-policy": "frame-ancestors 'none'",
+        });
         return res.end(REVIEW_PAGE_HTML);
       }
 
@@ -328,6 +366,9 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
 
       if (route.kind === "queueCiFix") {
         if (req.method !== "POST") return sendJson(res, 405, { error: "use POST" });
+        if (readOnlyUnauthenticated) {
+          return sendJson(res, 403, { error: READ_ONLY_WRITE_ERROR });
+        }
         // Same hygiene the `watch` write route already applies: a mutating
         // route refuses a request that looks like a cross-origin form post.
         if (isCrossOriginWrite(req.headers)) {
@@ -395,6 +436,9 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
 
       if (route.kind === "merge") {
         if (req.method !== "POST") return sendJson(res, 405, { error: "use POST" });
+        if (readOnlyUnauthenticated) {
+          return sendJson(res, 403, { error: READ_ONLY_WRITE_ERROR });
+        }
         // Same hygiene as the write route below: a form on any site can POST
         // here cross-origin, and by inherited board behaviour there is no
         // token in the way on loopback.
@@ -433,6 +477,9 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
 
       if (route.kind === "release") {
         if (req.method !== "POST") return sendJson(res, 405, { error: "use POST" });
+        if (readOnlyUnauthenticated) {
+          return sendJson(res, 403, { error: READ_ONLY_WRITE_ERROR });
+        }
         // Same hygiene as /api/merge and /api/watch: a form on any site can
         // POST here cross-origin, and by inherited board behaviour there is
         // no token in the way on loopback.
@@ -468,31 +515,63 @@ export function createDashboardServer(deps: DashboardDeps, options: DashboardOpt
 
       if (route.kind === "watch") {
         if (req.method !== "POST") return sendJson(res, 405, { error: "use POST" });
+        if (readOnlyUnauthenticated) {
+          return sendJson(res, 403, { error: READ_ONLY_WRITE_ERROR });
+        }
         // Hygiene for a mutating route, not the token decision (TJ-1554). A
         // form on any site can POST here cross-origin, and by inherited board
         // behaviour there is no token in the way on loopback.
         if (isCrossOriginWrite(req.headers)) {
           return sendJson(res, 403, { error: "cross-origin writes are refused" });
         }
-        const update = parseWatchUpdate(await readBody(req));
+        let rawBody: string;
+        try {
+          rawBody = await readBody(req);
+        } catch (error) {
+          if (error instanceof PayloadTooLargeError) {
+            return sendJson(res, 413, { error: "request body too large" });
+          }
+          throw error;
+        }
+        const update = parseWatchUpdate(rawBody);
         if (update === undefined) {
           return sendJson(res, 400, { error: "expected {path: string, watch: boolean}" });
         }
-        // Must already be registered. Registering an arbitrary filesystem path
-        // over HTTP is a far larger surface than this route wants to be, and
-        // registration is `init`'s job.
-        if (!entries.some((e) => e.path === update.path)) {
-          return sendJson(res, 404, { error: "no registered ghostrail at that path" });
+        const result = await enqueueWatch(async () => {
+          const latestEntries = await deps.readRegistry();
+          if (latestEntries === undefined) {
+            return {
+              kind: "error" as const,
+              status: 500,
+              error: "the ghostrails registry could not be parsed",
+            };
+          }
+          // Must already be registered. Registering an arbitrary filesystem path
+          // over HTTP is a far larger surface than this route wants to be, and
+          // registration is `init`'s job.
+          if (!latestEntries.some((e) => e.path === update.path)) {
+            return {
+              kind: "error" as const,
+              status: 404,
+              error: "no registered ghostrail at that path",
+            };
+          }
+          const next = latestEntries.map((e) =>
+            e.path === update.path ? { ...e, watch: update.watch } : e,
+          );
+          await deps.writeRegistry(next);
+          return { kind: "ok" as const, next };
+        });
+        if (result.kind === "error") {
+          return sendJson(res, result.status, { error: result.error });
         }
-        const next = entries.map((e) =>
-          e.path === update.path ? { ...e, watch: update.watch } : e,
-        );
-        await deps.writeRegistry(next);
-        return sendJson(res, 200, { ghostrails: await collectViews(deps, next) });
+        return sendJson(res, 200, { ghostrails: await collectViews(deps, result.next) });
       }
 
       return sendJson(res, 404, { error: "not found" });
-    })().catch(() => sendJson(res, 500, { error: "internal error" }));
+    })().catch(() => {
+      if (!res.headersSent) sendJson(res, 500, { error: "internal error" });
+    });
   });
 }
 

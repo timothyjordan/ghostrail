@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import process from "node:process";
@@ -84,8 +84,9 @@ async function writeUnitFile(
   // content differs. This is the changed-flag case.
   if (current !== undefined && !isGeneratedUnit(current)) return "hand-edited";
 
-  await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, wanted, "utf8");
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+  await writeFile(file, wanted, { encoding: "utf8", mode: 0o600 });
+  await chmod(file, 0o600);
   return "written";
 }
 

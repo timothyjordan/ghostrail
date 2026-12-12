@@ -46,7 +46,7 @@
 
 6. **Commit and push cadence:** Commit atomically after each completed plan task; push the feature branch once all planned tasks and local checks pass.
 
-7. **PR and merge gate:** Push feature branch when automated checks pass, open a PR, monitor CI and roborev, fix any issues that come up, and provide verification and testing steps once CI and roborev are green. never merge without explicit user approval. Confirm GitHub Actions checks pass.
+7. **PR and merge gate:** Push feature branch when automated checks pass, open a PR, monitor CI and roborev, fix any issues that come up, and provide verification and testing steps once CI and roborev are green. Never merge without explicit user approval. Confirm GitHub Actions checks pass.
 
 8. **Issue tracking:** Track all work in Linear (project: `ghostrail`) through `Todo` -> `In Progress` -> `In Review` -> `Done`. Reference exact issue IDs in commits and PRs only when directly addressed.
 
@@ -70,7 +70,7 @@
 - **Vendored skills:** Load repository skills from `.agents/skills/` (linked at `.claude/skills/`; run `/reporig` to reconfigure workflows or update vendored packs).
 - **Workflow spine:** Follow `obra/superpowers` skills in `.agents/skills/` across discovery, planning, implementation, and review.
 - **Playwright E2E:** Follow `.agents/references/playwright-e2e.md` for selector, fixture, and browser test conventions.
-- **Craft and domain packs:** Apply `cloudflare/security-audit-skill`, `trailofbits/skills#appsec`, `blader/humanizer`, `pbakaus/impeccable`, `emilkowalski/skills` (and 4 more in `.agents/reporig.json`) from `.agents/skills/`.
+- **Craft and domain packs:** Apply `cloudflare/security-audit-skill`, `blader/humanizer`, `pbakaus/impeccable`, `emilkowalski/skills`, `addyosmani/web-quality-skills` (and 3 more in `.agents/reporig.json`) from `.agents/skills/`.
 - **Linear CLI fallback:** Prefer the connected Linear MCP server; when unavailable in remote sessions, read and follow `.agents/references/linear-cli-shim.md` to bootstrap `.agents/references/linear-cli.mjs` (never hardcode keys).
 
 ## Writing style

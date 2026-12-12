@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { claudeCodeConnector } from "../../src/agent/connectors/claude-code.js";
+import { codexConnector } from "../../src/agent/connectors/codex.js";
 import {
+  agentProbeInvocation,
   claudeProbeInvocation,
   interpretClaudeProbe,
+  probeClaudeAuth,
   probeLinearAuth,
 } from "../../src/doctor/probes.js";
 
@@ -22,8 +26,8 @@ describe("claudeProbeInvocation", () => {
     expect(execOptions.env).toEqual({ ANTHROPIC_API_KEY: "sk-real" });
   });
 
-  it("wraps claude in a disposable `docker run --rm` for the container backend", () => {
-    const { command } = claudeProbeInvocation({
+  it("wraps claude in a disposable `docker run --rm` for the container backend without secrets in argv", () => {
+    const { command, execOptions } = claudeProbeInvocation({
       backendKind: "container",
       image: "ghostrail-factory:local",
       env: { CLAUDE_CODE_OAUTH_TOKEN: "oauth-real" },
@@ -33,7 +37,7 @@ describe("claudeProbeInvocation", () => {
       "run",
       "--rm",
       "-e",
-      "CLAUDE_CODE_OAUTH_TOKEN=oauth-real",
+      "CLAUDE_CODE_OAUTH_TOKEN",
       "ghostrail-factory:local",
       "claude",
       "-p",
@@ -41,6 +45,8 @@ describe("claudeProbeInvocation", () => {
       "--output-format",
       "json",
     ]);
+    expect(command.join(" ")).not.toContain("oauth-real");
+    expect(execOptions.env).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "oauth-real" });
   });
 
   it("falls back to the alpine:3 default image when the container backend has none configured", () => {
@@ -60,6 +66,168 @@ describe("claudeProbeInvocation", () => {
       env: { ANTHROPIC_API_KEY: "   " },
     });
     expect(container.command).not.toContain("-e");
+    expect(container.execOptions.env).toEqual({});
+  });
+
+  it("applies claudeProfileDir for local-worktree (HOME, CLAUDE_CONFIG_DIR, --settings)", () => {
+    const { command, execOptions } = claudeProbeInvocation({
+      backendKind: "local-worktree",
+      claudeProfileDir: "/tmp/ghostrail/claude",
+      env: { ANTHROPIC_API_KEY: "sk-real" },
+    });
+    expect(command).toEqual([
+      "claude",
+      "-p",
+      expect.any(String),
+      "--output-format",
+      "json",
+      "--settings",
+      "/tmp/ghostrail/claude/.claude/settings.json",
+    ]);
+    expect(execOptions.env).toEqual({
+      ANTHROPIC_API_KEY: "sk-real",
+      HOME: "/tmp/ghostrail/claude",
+      CLAUDE_CONFIG_DIR: "/tmp/ghostrail/claude/.claude",
+    });
+  });
+
+  it("builds a docker create invocation targeting /ghostrail-profile when claudeProfileDir is set", () => {
+    const { command, execOptions } = claudeProbeInvocation({
+      backendKind: "container",
+      image: "ghostrail-factory:local",
+      claudeProfileDir: "/tmp/ghostrail/claude",
+      containerName: "probe-1",
+      env: { CLAUDE_CODE_OAUTH_TOKEN: "oauth-real" },
+    });
+    expect(command).toEqual([
+      "docker",
+      "create",
+      "--name",
+      "probe-1",
+      "-e",
+      "HOME=/ghostrail-profile",
+      "-e",
+      "CLAUDE_CONFIG_DIR=/ghostrail-profile/.claude",
+      "-e",
+      "CLAUDE_CODE_OAUTH_TOKEN",
+      "ghostrail-factory:local",
+      "claude",
+      "-p",
+      expect.any(String),
+      "--output-format",
+      "json",
+      "--settings",
+      "/ghostrail-profile/.claude/settings.json",
+    ]);
+    expect(command).not.toContain("-v");
+    expect(execOptions.env).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "oauth-real" });
+  });
+});
+
+describe("probeClaudeAuth container profile staging", () => {
+  it("stages claudeProfileDir via docker create + docker cp + docker start -a and cleans up with docker rm -f", async () => {
+    const calls: string[][] = [];
+    const result = await probeClaudeAuth(
+      {
+        backendKind: "container",
+        image: "ghostrail-factory:local",
+        claudeProfileDir: "/host/profile",
+        containerName: "probe-test",
+        env: { ANTHROPIC_API_KEY: "sk-real" },
+      },
+      async (command) => {
+        calls.push([...command]);
+        return {
+          exitCode: 0,
+          stdout: '{"result":"ok"}',
+          stderr: "",
+          durationMs: 5,
+          timedOut: false,
+        };
+      },
+    );
+
+    expect(result).toEqual({ kind: "ok" });
+    expect(calls).toHaveLength(4);
+    expect(calls[0]?.slice(0, 4)).toEqual(["docker", "create", "--name", "probe-test"]);
+    expect(calls[1]).toEqual(["docker", "cp", "/host/profile/.", "probe-test:/ghostrail-profile"]);
+    expect(calls[2]).toEqual(["docker", "start", "-a", "probe-test"]);
+    expect(calls[3]).toEqual(["docker", "rm", "-f", "probe-test"]);
+  });
+
+  it("returns an error result instead of throwing when staging fails, and still removes the container", async () => {
+    const calls: string[][] = [];
+    const result = await probeClaudeAuth(
+      {
+        backendKind: "container",
+        image: "ghostrail-factory:local",
+        claudeProfileDir: "/host/missing",
+        containerName: "probe-err",
+        env: { ANTHROPIC_API_KEY: "sk-real" },
+      },
+      async (command) => {
+        calls.push([...command]);
+        if (command[1] === "cp") {
+          throw new Error("ENOENT: /host/missing");
+        }
+        return {
+          exitCode: 0,
+          stdout: "",
+          stderr: "",
+          durationMs: 1,
+          timedOut: false,
+        };
+      },
+    );
+
+    expect(result.kind).toBe("error");
+    expect(result.kind === "error" && result.message).toContain("could not stage Claude profile");
+    expect(result.kind === "error" && result.message).toContain("ENOENT");
+    expect(calls.map((c) => c[1])).toEqual(["create", "cp", "rm"]);
+  });
+});
+
+describe("agentProbeInvocation", () => {
+  it("passes container secrets via execOptions.env and emits -e KEY without values in argv", () => {
+    const { command, execOptions } = agentProbeInvocation({
+      connector: claudeCodeConnector,
+      agent: { kind: "claude-code", prompt: "p.md", allowedTools: [] },
+      backendKind: "container",
+      image: "ghostrail-factory:local",
+      env: {
+        ANTHROPIC_API_KEY: "sk-ant-secret",
+        CLAUDE_CODE_OAUTH_TOKEN: "oauth-secret",
+        LINEAR_API_KEY: "lin-unrelated",
+      },
+    });
+    expect(command.slice(0, 8)).toEqual([
+      "docker",
+      "run",
+      "--rm",
+      "-e",
+      "ANTHROPIC_API_KEY",
+      "-e",
+      "CLAUDE_CODE_OAUTH_TOKEN",
+      "ghostrail-factory:local",
+    ]);
+    expect(command.join(" ")).not.toContain("sk-ant-secret");
+    expect(command.join(" ")).not.toContain("oauth-secret");
+    expect(execOptions.env).toEqual({
+      ANTHROPIC_API_KEY: "sk-ant-secret",
+      CLAUDE_CODE_OAUTH_TOKEN: "oauth-secret",
+    });
+  });
+
+  it("omits -e and execOptions.env for container probes when no secrets are set", () => {
+    const { command, execOptions } = agentProbeInvocation({
+      connector: codexConnector,
+      agent: { kind: "codex", prompt: "p.md", allowedTools: [] },
+      backendKind: "container",
+      image: "ghostrail-factory:local",
+      env: { OPENAI_API_KEY: "   " },
+    });
+    expect(command).not.toContain("-e");
+    expect(execOptions.env).toBeUndefined();
   });
 });
 
@@ -120,6 +288,43 @@ describe("probeLinearAuth", () => {
       filter: {
         team: { key: { eq: "TJ" } },
         project: { name: { eq: "Factory" } },
+        and: [{ labels: { some: { name: { eq: "ghostrail" } } } }],
+      },
+      first: 1,
+    });
+  });
+
+  it('runs BOOTSTRAP_QUERY to resolve viewerId when eligible.assignee is "me"', async () => {
+    const calls: { query: string; variables: Record<string, unknown> }[] = [];
+    const fetchImpl = (async (_url, init) => {
+      const parsed = JSON.parse((init as { body: string }).body) as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
+      calls.push(parsed);
+      if (parsed.query.includes("query Bootstrap")) {
+        return new Response(
+          JSON.stringify({ data: { viewer: { id: "viewer-42", email: "op@example.com" } } }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ data: { issues: { nodes: [] } } }), { status: 200 });
+    }) as typeof fetch;
+
+    const result = await probeLinearAuth(
+      { ...OPTIONS, eligible: { labels: ["ghostrail"], assignee: "me" } },
+      fetchImpl,
+    );
+
+    expect(result).toEqual({ kind: "ok" });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.query).toContain("query Bootstrap");
+    expect(calls[0]?.variables).toEqual({ teamKey: "TJ" });
+    expect(calls[1]?.query).toContain("query EligibleIssues");
+    expect(calls[1]?.variables).toEqual({
+      filter: {
+        team: { key: { eq: "TJ" } },
+        assignee: { id: { eq: "viewer-42" } },
         and: [{ labels: { some: { name: { eq: "ghostrail" } } } }],
       },
       first: 1,

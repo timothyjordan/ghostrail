@@ -4,18 +4,20 @@
  * fake for tests — nothing here is ever exercised by the test suite for real.
  */
 
+import { randomUUID } from "node:crypto";
 import { constants, access, readFile, readdir } from "node:fs/promises";
 import { join, sep } from "node:path";
 import type { AgentConnector, AuthProbeResult } from "../agent/connector.js";
 import { describeAgentFailure } from "../agent/failure.js";
 import { ContainerBackend } from "../backend/container.js";
-import { DEFAULT_CONTAINER_IMAGE } from "../backend/docker.js";
+import { CONTAINER_PROFILE_DIR, DEFAULT_CONTAINER_IMAGE } from "../backend/docker.js";
 import { spawnCollect } from "../backend/proc.js";
 import type { ExecOptions, ExecResult } from "../backend/types.js";
 import type { AgentConfig, BackendKind, EligibleFilter } from "../config/schema.js";
 import { GhHost } from "../publish/gh.js";
 import { GHOSTRAIL_MARKER } from "../publish/githost.js";
 import {
+  BOOTSTRAP_QUERY,
   ELIGIBLE_ISSUES_QUERY,
   LINEAR_ENDPOINT,
   buildIssueFilter,
@@ -72,6 +74,10 @@ export interface ClaudeAuthProbeOptions {
   image?: string;
   /** The environment to read ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN from. */
   env: Record<string, string | undefined>;
+  /** The ghostrail Claude profile dir, if one is in use. */
+  claudeProfileDir?: string;
+  /** Container name when creating a staged container probe (`docker create --name`). */
+  containerName?: string;
   timeoutMs?: number;
 }
 
@@ -84,19 +90,19 @@ function forwardedClaudeAuth(env: Record<string, string | undefined>): Record<st
   return out;
 }
 
-/** `-e KEY=VALUE` flags for each forwarded env entry, in insertion order. */
+/** `-e KEY` flags for each forwarded env entry, in insertion order (values travel via child env). */
 function dockerEnvFlags(env: Record<string, string>): string[] {
   const flags: string[] = [];
-  for (const [key, value] of Object.entries(env)) flags.push("-e", `${key}=${value}`);
+  for (const key of Object.keys(env)) flags.push("-e", key);
   return flags;
 }
 
 /**
  * The command (and its exec options) a `claude -p` auth probe would run for the
  * given backend: directly on the host for anything other than `container`,
- * inside a disposable `docker run --rm` for `container` — the whole point being
- * that a container only ever receives forwarded env vars, so a host-side login
- * proves nothing about it. Pure: builds the invocation, never runs it.
+ * inside a disposable `docker run --rm` for `container`. A container only ever
+ * receives forwarded env vars, so a host-side login proves nothing about it.
+ * Pure: builds the invocation, never runs it.
  */
 export function claudeProbeInvocation(options: ClaudeAuthProbeOptions): {
   command: string[];
@@ -104,9 +110,36 @@ export function claudeProbeInvocation(options: ClaudeAuthProbeOptions): {
 } {
   const forwarded = forwardedClaudeAuth(options.env);
   const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
-  const claudeArgs = ["claude", "-p", PROBE_PROMPT, "--output-format", "json"];
+  const profileDir = options.claudeProfileDir;
 
   if (options.backendKind === "container") {
+    const claudeArgs = [
+      "claude",
+      "-p",
+      PROBE_PROMPT,
+      "--output-format",
+      "json",
+      ...(profileDir === undefined
+        ? []
+        : ["--settings", `${CONTAINER_PROFILE_DIR}/.claude/settings.json`]),
+    ];
+    if (profileDir !== undefined) {
+      return {
+        command: [
+          "docker",
+          "create",
+          ...(options.containerName === undefined ? [] : ["--name", options.containerName]),
+          "-e",
+          `HOME=${CONTAINER_PROFILE_DIR}`,
+          "-e",
+          `CLAUDE_CONFIG_DIR=${CONTAINER_PROFILE_DIR}/.claude`,
+          ...dockerEnvFlags(forwarded),
+          options.image ?? DEFAULT_CONTAINER_IMAGE,
+          ...claudeArgs,
+        ],
+        execOptions: { env: forwarded, timeoutMs },
+      };
+    }
     return {
       command: [
         "docker",
@@ -116,17 +149,93 @@ export function claudeProbeInvocation(options: ClaudeAuthProbeOptions): {
         options.image ?? DEFAULT_CONTAINER_IMAGE,
         ...claudeArgs,
       ],
-      execOptions: { timeoutMs },
+      execOptions: { env: forwarded, timeoutMs },
     };
   }
-  return { command: claudeArgs, execOptions: { env: forwarded, timeoutMs } };
+
+  const claudeArgs = [
+    "claude",
+    "-p",
+    PROBE_PROMPT,
+    "--output-format",
+    "json",
+    ...(profileDir === undefined
+      ? []
+      : ["--settings", join(profileDir, ".claude", "settings.json")]),
+  ];
+  const localEnv: Record<string, string> =
+    profileDir === undefined
+      ? forwarded
+      : {
+          ...forwarded,
+          HOME: profileDir,
+          CLAUDE_CONFIG_DIR: join(profileDir, ".claude"),
+        };
+  return { command: claudeArgs, execOptions: { env: localEnv, timeoutMs } };
 }
 
 /** Run the probe {@link claudeProbeInvocation} builds, and classify the result. */
-export async function probeClaudeAuth(options: ClaudeAuthProbeOptions): Promise<ClaudeProbeResult> {
+export async function probeClaudeAuth(
+  options: ClaudeAuthProbeOptions,
+  runImpl: typeof spawnCollect = spawnCollect,
+): Promise<ClaudeProbeResult> {
+  if (options.backendKind === "container" && options.claudeProfileDir !== undefined) {
+    const containerName = options.containerName ?? `ghostrail-doctor-probe-${randomUUID()}`;
+    const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+    let created = false;
+    try {
+      const { command, execOptions } = claudeProbeInvocation({ ...options, containerName });
+      const createResult = await runImpl(command, execOptions);
+      if (createResult.exitCode !== 0) {
+        return {
+          kind: "error",
+          message: `could not stage Claude profile: ${describeAgentFailure(
+            createResult.exitCode,
+            createResult.stdout,
+            createResult.stderr,
+          )}`,
+        };
+      }
+      created = true;
+      const cpResult = await runImpl(
+        [
+          "docker",
+          "cp",
+          `${options.claudeProfileDir}/.`,
+          `${containerName}:${CONTAINER_PROFILE_DIR}`,
+        ],
+        { timeoutMs },
+      );
+      if (cpResult.exitCode !== 0) {
+        return {
+          kind: "error",
+          message: `could not stage Claude profile: ${describeAgentFailure(
+            cpResult.exitCode,
+            cpResult.stdout,
+            cpResult.stderr,
+          )}`,
+        };
+      }
+      const startResult = await runImpl(["docker", "start", "-a", containerName], { timeoutMs });
+      return interpretClaudeProbe(startResult);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return { kind: "error", message: `could not stage Claude profile: ${message}` };
+    } finally {
+      if (created) {
+        await runImpl(["docker", "rm", "-f", containerName]).catch(() => {});
+      }
+    }
+  }
+
   const { command, execOptions } = claudeProbeInvocation(options);
-  const result = await spawnCollect(command, execOptions);
-  return interpretClaudeProbe(result);
+  try {
+    const result = await runImpl(command, execOptions);
+    return interpretClaudeProbe(result);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { kind: "error", message };
+  }
 }
 
 /** Classify a `claude -p` probe's raw result into a {@link ClaudeProbeResult}. */
@@ -180,6 +289,7 @@ export function agentProbeInvocation(options: AgentAuthProbeOptions): {
     return {
       command: dockerArgs,
       execOptions: {
+        ...(Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
         timeoutMs,
         ...(inv.stdin === undefined ? {} : { stdin: inv.stdin }),
       },
@@ -229,11 +339,20 @@ export async function probeLinearAuth(
   fetchImpl: typeof fetch = fetch,
 ): Promise<LinearProbeResult> {
   const request = createFetchRequester(options.apiKey, LINEAR_ENDPOINT, fetchImpl);
-  const filter = buildIssueFilter(options.eligible, {
-    teamKey: options.team,
-    ...(options.project === undefined ? {} : { project: options.project }),
-  });
   try {
+    let viewerId: string | undefined;
+    if (options.eligible.assignee === "me") {
+      const boot = await request(BOOTSTRAP_QUERY, { teamKey: options.team });
+      const viewer = boot.viewer as { id?: unknown } | undefined;
+      if (typeof viewer?.id === "string" && viewer.id.length > 0) {
+        viewerId = viewer.id;
+      }
+    }
+    const filter = buildIssueFilter(options.eligible, {
+      teamKey: options.team,
+      ...(options.project === undefined ? {} : { project: options.project }),
+      ...(viewerId === undefined ? {} : { viewerId }),
+    });
     await request(ELIGIBLE_ISSUES_QUERY, { filter, first: LINEAR_PROBE_FIRST });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

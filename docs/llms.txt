@@ -1,19 +1,24 @@
 # Ghostrail
 
-> Open source software factory for coding agents. Config-driven loops, pluggable isolation backends (worktree, container, Firecracker, E2B), and a human merge gate. A repo becomes a factory by dropping in one config file and one prompt.
+> Keep your coding agent but put it on rails. One config file turns any repo into a guardrail-bound software factory: isolated runs, CI-mirrored gates, hard spend caps, and a human merge gate.
 
-Ghostrail finds eligible work in your tracker, isolates it, runs a sandboxed coding agent that only writes files, gates the result against a mirror of your CI, and opens a pull request. It never merges; that stays your call. It runs locally and simply by default, with cloud backends and a hosted board as opt-in.
+Ghostrail pulls eligible work from your tracker, isolates each item, runs a sandboxed headless coding agent that only writes files, gates the result against a mirror of your CI, and opens a pull request. It never merges automatically; that stays your call. It runs locally with zero cloud infrastructure by default.
 
 ## Docs
-- [Overview](https://ghostrail.dev/index.md): what ghostrail is, the loop, and the adapter seams
-- [How a tick works](https://ghostrail.dev/ticks.md): the tick sequence and how every guardrail lever interacts
-- [Spec](https://ghostrail.dev/SPEC.md): the config surface and the loop stages
-- [Quickstart: code](https://ghostrail.dev/templates/code): a code factory on your own hardware
-- [Quickstart: content](https://ghostrail.dev/templates/content): a content factory (agent writes files, draft PRs)
+
+- [Overview and quickstart](https://ghostrail.dev/index.md): what Ghostrail is, `npx ghostrail install` quickstart, the loop stages, and the four adapter seams
+- [Setup guide](https://ghostrail.dev/setup.md): repo setup, layered config and fork overrides, credentials, greenroom, global artifacts, and ephemeral container runs
+- [Configuration reference](https://ghostrail.dev/config.md): every `ghostrail.toml` table, key, default, and shipped connector capability
+- [How a tick works](https://ghostrail.dev/ticks.md): the tick sequence, global lock, guardrail interactions, failure backoff, and store retention
+- [Isolation backends](https://ghostrail.dev/backends.md): `local-worktree` vs. `container`, environment forwarding, and building the factory image
+- [Board and dashboard](https://ghostrail.dev/board.md): local board, cross-ghostrail dashboard, review mode, pausing, release button, and remote access
+- [Telemetry and privacy](https://ghostrail.dev/privacy.md): anonymous usage metrics, opt-out controls, and allowlisted events
+- [Agent sitemap](https://ghostrail.dev/sitemap.md): full list of HTML and raw Markdown URLs with `last_updated` timestamps
 
 ## Concepts
-- Source adapter: where work comes from (Linear today; GitHub Issues, Beads later)
-- Agent adapter: the inner loop (claude-code headless today; Strands, ACP later)
-- Backend adapter: isolation, five verbs (provision, exec, stream, result, teardown) — local-worktree and container today
-- Gate: the oracle, your CI commands run in the workspace
-- Store + board: append-only events, folded run rows, a local dashboard
+
+- **Source adapter:** where work comes from (`linear` and `github-issues` ship today; `beads` planned)
+- **Agent adapter:** the headless inner loop (`claude-code`, `codex`, `antigravity`, and `muse` ship today)
+- **Backend adapter:** workspace isolation across five verbs (`provision`, `exec`, `stream`, `result`, `teardown`): `local-worktree` and `container` ship today; `firecracker`, `e2b`, and `remote` planned
+- **Gate:** your CI commands run in order inside the workspace
+- **Store and board:** append-only events, folded run rows, and a local loopback dashboard

@@ -33,6 +33,26 @@ describe("selectNewComments", () => {
     expect(result).toEqual([human]);
   });
 
+  it("excludes comments whose immutable authorId matches selfLogins, case-insensitively", () => {
+    const bot = comment({
+      author: "Ghostrail Display Name",
+      authorId: "Bot@Example.com",
+      body: "auto reply without marker",
+      createdAt: "2026-01-02T00:00:00Z",
+    });
+    const human = comment({
+      author: "Alice",
+      authorId: "alice@example.com",
+      body: "please fix",
+      createdAt: "2026-01-03T00:00:00Z",
+    });
+    const result = selectNewComments([bot, human], {
+      selfLogins: ["bot@example.com"],
+      marker: "<!-- ghostrail -->",
+    });
+    expect(result).toEqual([human]);
+  });
+
   it("excludes comments whose body contains the marker (substring)", () => {
     const marked = comment({
       author: "bob",
@@ -61,6 +81,33 @@ describe("selectNewComments", () => {
       since: "2026-02-01T00:00:00Z",
     });
     expect(result).toEqual([after]);
+  });
+
+  it("compares ISO-8601 timestamps with mixed offsets and fractional seconds chronologically", () => {
+    // 2026-02-01T01:00:00+02:00 is 2026-01-31T23:00:00Z (before since)
+    const earlierWithOffset = comment({
+      author: "a",
+      body: "before with offset",
+      createdAt: "2026-02-01T01:00:00+02:00",
+    });
+    // Same instant as since, expressed with fractional seconds
+    const equalWithMs = comment({
+      author: "b",
+      body: "equal with ms",
+      createdAt: "2026-02-01T00:00:00.000Z",
+    });
+    // 2026-01-31T20:00:00-05:00 is 2026-02-01T01:00:00Z (after since)
+    const laterWithOffset = comment({
+      author: "c",
+      body: "after with offset",
+      createdAt: "2026-01-31T20:00:00-05:00",
+    });
+    const result = selectNewComments([earlierWithOffset, equalWithMs, laterWithOffset], {
+      selfLogins: ["ghostrail"],
+      marker: "<!-- ghostrail -->",
+      since: "2026-02-01T00:00:00Z",
+    });
+    expect(result).toEqual([laterWithOffset]);
   });
 
   it("applies no time filter when `since` is undefined", () => {
@@ -140,6 +187,18 @@ describe("latestTimestamp", () => {
 
   it("returns undefined for an empty list", () => {
     expect(latestTimestamp([])).toBeUndefined();
+  });
+
+  it("returns the chronologically greatest createdAt across mixed timezone offsets", () => {
+    const c1 = comment({ createdAt: "2026-02-01T01:00:00+02:00" }); // 2026-01-31T23:00:00Z
+    const c2 = comment({ createdAt: "2026-01-31T20:00:00-05:00" }); // 2026-02-01T01:00:00Z
+    expect(latestTimestamp([c1, c2])).toEqual("2026-01-31T20:00:00-05:00");
+  });
+
+  it("falls back to lexicographic comparison for unparseable timestamps", () => {
+    const c1 = comment({ createdAt: "not-a-date-a" });
+    const c2 = comment({ createdAt: "not-a-date-b" });
+    expect(latestTimestamp([c1, c2])).toEqual("not-a-date-b");
   });
 
   it("returns the single element's createdAt", () => {

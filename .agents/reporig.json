@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "reporigVersion": "0.1.3",
-  "updatedAt": "2026-12-04T21:02:25.053Z",
+  "updatedAt": "2026-12-11T23:37:44.243Z",
   "evaluatedUpgrades": [
     "2026-11-13-decouple-testbotpro",
     "2026-11-13-neutral-no-em-dashes",
@@ -37,6 +37,7 @@
   },
   "harnesses": [],
   "customHarnesses": [],
+  "claudeBridge": true,
   "sdlc": {
     "preset": "adversarial-zero-trust",
     "intentPlanning": "spec-and-plan",
@@ -118,7 +119,7 @@
           "writing-skills"
         ],
         "commitSha": "22f0b463e7a5e579904dd6211a520321035526f7",
-        "installedAt": "2026-12-04T20:41:22.907Z"
+        "installedAt": "2026-12-11T23:37:43.589Z"
       },
       {
         "source": "cloudflare/security-audit-skill",
@@ -127,26 +128,8 @@
         "installedDirs": [
           "security-audit"
         ],
-        "commitSha": "c1c8a8c1471069fb0e188eeaff69b8e8db6564a8",
-        "installedAt": "2026-12-04T20:41:22.907Z"
-      },
-      {
-        "source": "trailofbits/skills#appsec",
-        "url": "https://github.com/trailofbits/skills.git",
-        "kind": "verification",
-        "installedDirs": [
-          "codeql",
-          "differential-review",
-          "fp-check",
-          "property-based-testing",
-          "sarif-parsing",
-          "semgrep",
-          "sharp-edges",
-          "spec-to-code-compliance",
-          "supply-chain-risk-auditor"
-        ],
-        "commitSha": "149d7b21f4067765b82e67029730b42d228ef4b4",
-        "installedAt": "2026-12-04T20:41:22.907Z"
+        "commitSha": "b76cf16b6b6b9d386f37ca15dbc8b4d292c9a7f6",
+        "installedAt": "2026-12-11T23:37:43.589Z"
       },
       {
         "source": "blader/humanizer",
@@ -156,7 +139,7 @@
           "humanizer"
         ],
         "commitSha": "a32f24407364c74c812b43c15926d638bee1e072",
-        "installedAt": "2026-12-04T20:41:22.907Z"
+        "installedAt": "2026-12-11T23:37:43.589Z"
       },
       {
         "source": "pbakaus/impeccable",
@@ -165,8 +148,8 @@
         "installedDirs": [
           "impeccable"
         ],
-        "commitSha": "160d91b474822861cdc0613f3d5d65738c2d97ac",
-        "installedAt": "2026-12-04T20:41:22.907Z"
+        "commitSha": "8693e5f8046858886ab24a99ab1051b2ef0797ae",
+        "installedAt": "2026-12-11T23:37:43.589Z"
       },
       {
         "source": "emilkowalski/skills",
@@ -185,6 +168,7 @@
           "fix-layout-shift",
           "gestures",
           "improve-animations",
+          "interrupt-ui",
           "learn-taste",
           "mobile-native",
           "pick-ui-library",
@@ -193,8 +177,8 @@
           "review-animations",
           "write-swift"
         ],
-        "commitSha": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf",
-        "installedAt": "2026-12-04T20:41:22.907Z"
+        "commitSha": "8191efe18fc813cc77854c0b7dc10960d18130fa",
+        "installedAt": "2026-12-11T23:37:43.589Z"
       },
       {
         "source": "addyosmani/web-quality-skills",
@@ -209,7 +193,7 @@
           "web-quality-audit"
         ],
         "commitSha": "afa8da942115f2961fdbfa80807ea0b232ff6c00",
-        "installedAt": "2026-12-04T20:41:22.907Z"
+        "installedAt": "2026-12-11T23:37:43.589Z"
       },
       {
         "source": "timothyjordan/a14y",
@@ -218,8 +202,8 @@
         "installedDirs": [
           "a14y"
         ],
-        "commitSha": "5ef40ec923caa520d39c327a40b5ea871840470c",
-        "installedAt": "2026-12-04T20:41:22.907Z"
+        "commitSha": "77c683f93cea58f7a5c6fd8136c136b1c19886c1",
+        "installedAt": "2026-12-11T23:37:43.589Z"
       },
       {
         "source": "currents-dev/playwright-best-practices-skill",
@@ -229,7 +213,7 @@
           "playwright-best-practices"
         ],
         "commitSha": "0b75b5835a87de1fdd202ba965f3bc5a27738fdf",
-        "installedAt": "2026-12-04T20:41:22.907Z"
+        "installedAt": "2026-12-11T23:37:43.589Z"
       },
       {
         "source": "vercel-labs/agent-skills#writing-guidelines",
@@ -238,8 +222,8 @@
         "installedDirs": [
           "writing-guidelines"
         ],
-        "commitSha": "5a37a6329fbad3666c3207392a6a7c0110e92efb",
-        "installedAt": "2026-12-04T20:41:22.907Z"
+        "commitSha": "18e8440f8e9eebe072fe1617bf19af957e942a97",
+        "installedAt": "2026-12-11T23:37:43.589Z"
       }
     ],
     "spinePrecedence": null

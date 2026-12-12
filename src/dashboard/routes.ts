@@ -193,17 +193,24 @@ function headerValues(headers: IncomingHttpHeaders, name: string): string[] {
 const FORM_TYPES = ["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"];
 
 /**
- * True when a request looks cross-origin, which the write route refuses.
+ * True when a request looks cross-origin, which mutating routes refuse.
  *
  * This is not the token decision (TJ-1554 owns that). It is hygiene for a
- * mutating route: a plain HTML form on any website can POST to a loopback port
- * cross-origin, and by inherited board behaviour there is no token in the way
- * unless the bind is non-loopback. Without this, any page the operator visits
- * could flip their watch flags.
+ * mutating route: a plain HTML form or cross-origin fetch on any website can
+ * POST to a loopback port, and by inherited board behaviour there is no token
+ * in the way unless the bind is non-loopback. Without this, any page the
+ * operator visits could trigger mutating dashboard or board actions.
  *
- * A request with neither signal, such as `curl` sending JSON, is allowed.
- * Locking that out is a token's job: anything able to set arbitrary headers can
- * also read a token, so refusing it would break scripting for no gain.
+ * Rejects when:
+ *   1. `Sec-Fetch-Site` is present and not `same-origin`,
+ *   2. `Origin` is present and either `Host` is missing/empty, any `Origin`
+ *      value is not a valid URL, or its host does not match `Host`, or
+ *   3. `Content-Type` is one of the three form types.
+ *
+ * A request with none of these signals, such as `curl` sending JSON, is
+ * allowed. Locking that out is a token's job: anything able to set arbitrary
+ * headers can also read a token, so refusing it would break scripting for no
+ * gain.
  */
 export function isCrossOriginWrite(headers: IncomingHttpHeaders): boolean {
   // Browsers send this unconditionally and script cannot forge it. Any value
@@ -211,6 +218,22 @@ export function isCrossOriginWrite(headers: IncomingHttpHeaders): boolean {
   // past by leading with the innocent spelling.
   const sites = headerValues(headers, "sec-fetch-site");
   if (sites.some((site) => site.trim().toLowerCase() !== "same-origin")) return true;
+
+  // Reject any cross-origin, unparseable, or host-less Origin header.
+  const origins = headerValues(headers, "origin");
+  if (origins.length > 0) {
+    const host = headerValues(headers, "host")[0]?.trim().toLowerCase();
+    if (!host) return true;
+    for (const origin of origins) {
+      let parsed: URL;
+      try {
+        parsed = new URL(origin);
+      } catch {
+        return true;
+      }
+      if (parsed.host.toLowerCase() !== host) return true;
+    }
+  }
 
   // Requiring a non-form content type forces a preflight a form cannot satisfy.
   return headerValues(headers, "content-type").some((value) => {

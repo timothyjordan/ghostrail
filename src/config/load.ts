@@ -1,4 +1,6 @@
+import { isAbsolute } from "node:path";
 import { TomlError, parse as parseToml } from "smol-toml";
+import { isSafeArtifactName } from "../global/store.js";
 import { parseDuration } from "./duration.js";
 import { type ConfigError, type Result, err, ok } from "./result.js";
 import {
@@ -16,9 +18,12 @@ import {
   DEFAULT_COMMIT_TYPE,
   DEFAULT_GUARDRAILS,
   DEFAULT_MANAGED_CHECKOUT,
+  DEFAULT_MAX_ARTIFACT_BYTES,
   DEFAULT_MAX_FAILURES,
   DEFAULT_MAX_TRANSIENT_FAILURES,
   DEFAULT_RESPOND_EVERY_MS,
+  DEFAULT_RETENTION,
+  DEFAULT_RETENTION_MS,
   DEFAULT_RETRY_BACKOFF_CAP_MS,
   DEFAULT_RETRY_BACKOFF_MS,
   DEFAULT_REVIEW_GATE,
@@ -31,6 +36,7 @@ import {
   type OutputConfig,
   type ReleaseConfig,
   type RespondConfigSection,
+  type RetentionConfig,
   type ReviewGateConfig,
   SOURCE_KINDS,
   type SourceConfig,
@@ -38,6 +44,18 @@ import {
   type TelemetryProjectConfig,
   type TriageConfig,
 } from "./schema.js";
+
+/**
+ * True when `value` is a non-empty relative path with no NUL bytes, no leading
+ * `/` or `\`, and no `..` path segments.
+ */
+export function isSafeRelativePromptPath(value: string): boolean {
+  if (value.length === 0) return false;
+  if (value.includes("\0")) return false;
+  if (isAbsolute(value) || value.startsWith("/") || value.startsWith("\\")) return false;
+  if (value.split(/[\\/]/).includes("..")) return false;
+  return true;
+}
 
 /** True for a plain object (a TOML table), excluding arrays and null. */
 function isTable(value: unknown): value is Record<string, unknown> {
@@ -187,8 +205,16 @@ function validateFactory(ctx: Ctx, root: Record<string, unknown>): FactoryConfig
     return { name: "", baseBranch: DEFAULT_BASE_BRANCH };
   }
   const name = ctx.requiredString(table, "name", "factory") ?? "";
-  const baseBranch = ctx.optionalString(table, "base_branch", "factory") ?? DEFAULT_BASE_BRANCH;
-  const source = ctx.optionalString(table, "source", "factory");
+  let baseBranch = ctx.optionalString(table, "base_branch", "factory") ?? DEFAULT_BASE_BRANCH;
+  if (baseBranch.startsWith("-")) {
+    ctx.add("factory.base_branch", 'must not start with "-"');
+    baseBranch = DEFAULT_BASE_BRANCH;
+  }
+  let source = ctx.optionalString(table, "source", "factory");
+  if (source?.startsWith("-")) {
+    ctx.add("factory.source", 'must not start with "-"');
+    source = undefined;
+  }
   return source === undefined ? { name, baseBranch } : { name, baseBranch, source };
 }
 
@@ -243,6 +269,8 @@ function validateSource(ctx: Ctx, root: Record<string, unknown>): SourceConfig {
       : ctx.optionalString(table, "team", "source")) ?? "";
   const project = ctx.optionalString(table, "project", "source");
   const repo = ctx.optionalString(table, "repo", "source");
+  const inProgressState = ctx.optionalString(table, "in_progress_state", "source");
+  const resetState = ctx.optionalString(table, "reset_state", "source");
   const eligible = validateEligible(ctx, table);
   return {
     kind,
@@ -250,6 +278,8 @@ function validateSource(ctx: Ctx, root: Record<string, unknown>): SourceConfig {
     eligible,
     ...(project === undefined ? {} : { project }),
     ...(repo === undefined ? {} : { repo }),
+    ...(inProgressState === undefined ? {} : { inProgressState }),
+    ...(resetState === undefined ? {} : { resetState }),
   };
 }
 
@@ -268,8 +298,16 @@ function validateAgent(ctx: Ctx, root: Record<string, unknown>): AgentConfig {
       ctx.add("agent.kind", `expected one of ${AGENT_KINDS.join(", ")}`);
     }
   }
-  const prompt = ctx.requiredString(table, "prompt", "agent") ?? "";
-  const retryPrompt = ctx.optionalString(table, "retry_prompt", "agent");
+  let prompt = ctx.requiredString(table, "prompt", "agent") ?? "";
+  if (prompt.length > 0 && !isSafeRelativePromptPath(prompt)) {
+    ctx.add("agent.prompt", 'must be a relative path without ".." segments or NUL bytes');
+    prompt = "";
+  }
+  let retryPrompt = ctx.optionalString(table, "retry_prompt", "agent");
+  if (retryPrompt !== undefined && !isSafeRelativePromptPath(retryPrompt)) {
+    ctx.add("agent.retry_prompt", 'must be a relative path without ".." segments or NUL bytes');
+    retryPrompt = undefined;
+  }
   const allowedTools = ctx.stringArray(table, "allowed_tools", "agent") ?? [
     ...DEFAULT_ALLOWED_TOOLS,
   ];
@@ -437,7 +475,21 @@ function validateOutput(ctx: Ctx, root: Record<string, unknown>): OutputConfig {
 }
 
 function validateArtifacts(ctx: Ctx, root: Record<string, unknown>): string[] {
-  return ctx.stringArray(root, "artifacts", "") ?? [];
+  const raw = ctx.stringArray(root, "artifacts", "");
+  if (raw === undefined) return [];
+  const valid: string[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    if (entry === undefined || !isSafeArtifactName(entry)) {
+      ctx.add(
+        `artifacts[${i}]`,
+        'must be a safe single-segment filename without path separators, NUL bytes, or ".."',
+      );
+    } else {
+      valid.push(entry);
+    }
+  }
+  return valid;
 }
 
 /**
@@ -485,6 +537,8 @@ export function validateConfigObject(root: Record<string, unknown>): Result<Ghos
   if (review !== undefined) config.review = review;
   const telemetry = validateTelemetry(ctx, root);
   if (telemetry !== undefined) config.telemetry = telemetry;
+  const retention = validateRetention(ctx, root);
+  if (retention !== undefined) config.retention = retention;
   return ctx.errors.length > 0 ? err(ctx.errors) : ok(config);
 }
 
@@ -514,10 +568,22 @@ function validateRespond(
     ctx.add("respond", "must be a table");
     return undefined;
   }
-  const prompt = ctx.requiredString(table, "prompt", "respond") ?? "";
+  let prompt = ctx.requiredString(table, "prompt", "respond") ?? "";
+  if (prompt.length > 0 && !isSafeRelativePromptPath(prompt)) {
+    ctx.add("respond.prompt", 'must be a relative path without ".." segments or NUL bytes');
+    prompt = "";
+  }
   const ignoreAuthors = ctx.stringArray(table, "ignore_authors", "respond") ?? [];
+  const allowedAuthors = ctx.stringArray(table, "allowed_authors", "respond");
+  const allowedAssociations = ctx.stringArray(table, "allowed_associations", "respond");
   const everyMs = validateEvery(ctx, table, "respond", DEFAULT_RESPOND_EVERY_MS);
-  return everyMs === undefined ? { prompt, ignoreAuthors } : { prompt, ignoreAuthors, everyMs };
+  return {
+    prompt,
+    ignoreAuthors,
+    ...(allowedAuthors === undefined ? {} : { allowedAuthors }),
+    ...(allowedAssociations === undefined ? {} : { allowedAssociations }),
+    ...(everyMs === undefined ? {} : { everyMs }),
+  };
 }
 
 /** Validate the optional `[triage]` block; undefined when absent. */
@@ -528,7 +594,11 @@ function validateTriage(ctx: Ctx, root: Record<string, unknown>): TriageConfig |
     ctx.add("triage", "must be a table");
     return undefined;
   }
-  const prompt = ctx.requiredString(table, "prompt", "triage") ?? "";
+  let prompt = ctx.requiredString(table, "prompt", "triage") ?? "";
+  if (prompt.length > 0 && !isSafeRelativePromptPath(prompt)) {
+    ctx.add("triage.prompt", 'must be a relative path without ".." segments or NUL bytes');
+    prompt = "";
+  }
   const eligible = validateEligible(ctx, table);
   const everyMs = validateEvery(ctx, table, "triage", DEFAULT_TRIAGE_EVERY_MS);
   return everyMs === undefined ? { prompt, eligible } : { prompt, eligible, everyMs };
@@ -546,7 +616,11 @@ function validateRelease(ctx: Ctx, root: Record<string, unknown>): ReleaseConfig
     ctx.add("release", "must be a table");
     return undefined;
   }
-  const prompt = ctx.requiredString(table, "prompt", "release") ?? "";
+  let prompt = ctx.requiredString(table, "prompt", "release") ?? "";
+  if (prompt.length > 0 && !isSafeRelativePromptPath(prompt)) {
+    ctx.add("release.prompt", 'must be a relative path without ".." segments or NUL bytes');
+    prompt = "";
+  }
   return { prompt };
 }
 
@@ -607,6 +681,75 @@ function validateTelemetry(
 }
 
 /**
+ * Parse an optional retention window duration: a duration string like `"30d"`
+ * or `"24h"`, or `"off"` / `"unlimited"` to disable pruning for that tier.
+ */
+function parseOptionalRetentionWindow(
+  ctx: Ctx,
+  table: Record<string, unknown>,
+  key: string,
+  fallbackMs: number,
+): number | undefined {
+  const value = table[key];
+  if (value === undefined) return fallbackMs;
+  if (value === "off" || value === "unlimited") return undefined;
+  if (typeof value !== "string") {
+    ctx.add(`retention.${key}`, 'must be a duration string like "30d", or "off"/"unlimited"');
+    return fallbackMs;
+  }
+  const ms = parseRetentionDuration(value);
+  if (ms === null || ms === 0) {
+    ctx.add(
+      `retention.${key}`,
+      `is not a valid positive duration: ${JSON.stringify(value)} (use e.g. "30d" or "off")`,
+    );
+    return fallbackMs;
+  }
+  return ms;
+}
+
+/** Validate the optional `[retention]` block; undefined when absent. */
+function validateRetention(ctx: Ctx, root: Record<string, unknown>): RetentionConfig | undefined {
+  const table = root.retention;
+  if (table === undefined) return undefined;
+  if (!isTable(table)) {
+    ctx.add("retention", "must be a table");
+    return undefined;
+  }
+  const enabled = ctx.optionalBool(table, "enabled", "retention", DEFAULT_RETENTION.enabled);
+  const retainRunsMs = parseOptionalRetentionWindow(ctx, table, "runs", DEFAULT_RETENTION_MS);
+  const retainEventsMs = parseOptionalRetentionWindow(ctx, table, "events", DEFAULT_RETENTION_MS);
+  const retainArtifactsMs = parseOptionalRetentionWindow(
+    ctx,
+    table,
+    "artifacts",
+    DEFAULT_RETENTION_MS,
+  );
+  let maxArtifactBytes: number | undefined = DEFAULT_MAX_ARTIFACT_BYTES;
+  const maxBytesRaw = table.max_artifact_bytes;
+  if (maxBytesRaw !== undefined) {
+    if (maxBytesRaw === "off" || maxBytesRaw === "unlimited" || maxBytesRaw === 0) {
+      maxArtifactBytes = undefined;
+    } else if (
+      typeof maxBytesRaw === "number" &&
+      Number.isInteger(maxBytesRaw) &&
+      maxBytesRaw > 0
+    ) {
+      maxArtifactBytes = maxBytesRaw;
+    } else {
+      ctx.add("retention.max_artifact_bytes", 'must be a positive integer, 0, or "unlimited"');
+    }
+  }
+  return {
+    enabled,
+    ...(retainRunsMs === undefined ? {} : { retainRunsMs }),
+    ...(retainEventsMs === undefined ? {} : { retainEventsMs }),
+    ...(retainArtifactsMs === undefined ? {} : { retainArtifactsMs }),
+    ...(maxArtifactBytes === undefined ? {} : { maxArtifactBytes }),
+  };
+}
+
+/**
  * Deep-merge two TOML tables, with `override` winning: nested tables merge
  * recursively; arrays and scalars from `override` replace those in `base`. Used
  * to layer a repo's config over the global account defaults.
@@ -627,12 +770,52 @@ export function deepMerge(
   return result;
 }
 
+export interface StripUntrustedResult {
+  table: Record<string, unknown>;
+  strippedKeys: string[];
+}
+
+/**
+ * Strip host-execution keys (`agent.binary`, `agent.extra_args`) from a
+ * repository-committed config table so untrusted repos cannot override host
+ * executable paths or inject arbitrary CLI flags. Operator-owned `global` and
+ * `deployment` layers (and external operator-owned `--config` / greenroom files)
+ * may still set them.
+ */
+export function stripUntrustedRepoKeys(table: Record<string, unknown>): StripUntrustedResult {
+  if (!isTable(table.agent)) return { table, strippedKeys: [] };
+  const strippedKeys: string[] = [];
+  if ("binary" in table.agent) strippedKeys.push("agent.binary");
+  if ("extra_args" in table.agent) strippedKeys.push("agent.extra_args");
+  if (strippedKeys.length === 0) return { table, strippedKeys };
+  const { binary: _binary, extra_args: _extraArgs, ...safeAgent } = table.agent;
+  if (Object.keys(safeAgent).length === 0) {
+    const { agent: _agent, ...rest } = table;
+    return { table: rest, strippedKeys };
+  }
+  return { table: { ...table, agent: safeAgent }, strippedKeys };
+}
+
+export interface ParseMergedConfigOptions {
+  /**
+   * Whether to strip host-execution keys (`agent.binary`, `agent.extra_args`)
+   * from the repo layer. Defaults to `true` (safe default for repo-committed
+   * configs); pass `false` only for operator-owned config files located outside
+   * the repository checkout.
+   */
+  stripUntrustedRepoKeys?: boolean;
+  /** Optional callback receiving the dotted key names stripped from the repo layer. */
+  onStrippedRepoKeys?: (keys: string[]) => void;
+}
+
 /**
  * Parse a repo config layered over optional global account settings (`repo` wins
  * over `global`) and optional per-repo deployment config (`deployment` wins over
  * `repo`), then validate the merged result.
  *
  * Precedence: built-in defaults < global < repo < deployment.
+ * Security: `agent.binary` and `agent.extra_args` are stripped from the repo
+ * layer by default so only operator-owned layers can set them.
  * Exception: `[telemetry].enabled = false` in any layer disables telemetry
  * (most restrictive wins).
  */
@@ -640,11 +823,19 @@ export function parseMergedConfig(
   repoToml: string,
   globalToml?: string,
   deploymentToml?: string,
+  options?: ParseMergedConfigOptions,
 ): Result<GhostrailConfig> {
   const repo = parseTomlTable(repoToml, "config");
   if (!repo.ok) return repo;
 
-  let merged: Record<string, unknown> = repo.value;
+  const shouldStrip = options?.stripUntrustedRepoKeys ?? true;
+  const stripped = shouldStrip
+    ? stripUntrustedRepoKeys(repo.value)
+    : { table: repo.value, strippedKeys: [] };
+  if (stripped.strippedKeys.length > 0) {
+    options?.onStrippedRepoKeys?.(stripped.strippedKeys);
+  }
+  let merged: Record<string, unknown> = stripped.table;
   const telemetryDisabled = [repo.value];
 
   if (globalToml !== undefined) {

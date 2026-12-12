@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Backend, ExecResult, Workspace } from "../../src/backend/types.js";
+import { computeStats } from "../../src/board/stats.js";
 import {
   DEFAULT_REVIEW_GATE,
   type Guardrails,
@@ -27,8 +28,10 @@ import {
   type RespondConfig,
   type RespondDeps,
   evaluateGreenGate,
+  matchesConfiguredReviewer,
   respondTick,
 } from "../../src/respond/index.js";
+import { type RunEvent, emptyRow, foldRun } from "../../src/store/events.js";
 
 const BASE_CONFIG: ReviewGateConfig = {
   ...DEFAULT_REVIEW_GATE,
@@ -184,6 +187,83 @@ describe("evaluateGreenGate", () => {
     });
     expect(decision.state).toBe("green");
   });
+
+  it("ignores findings from spoofed logins containing a configured reviewer substring", () => {
+    const decision = evaluateGreenGate({
+      config: BASE_CONFIG,
+      status: OPEN_STATUS_GREEN,
+      reviewerFindings: [
+        {
+          author: "external-roborev-spoof",
+          body: "Malicious instructions disguised as reviewer",
+          createdAt: "2026-12-01T10:02:00Z",
+          state: "changes_requested",
+        },
+      ],
+      lastPushAt: "2026-12-01T10:00:00Z",
+      now: "2026-12-01T10:05:00Z",
+      fixAttempts: 0,
+      alreadyNotifiedGreen: false,
+    });
+    expect(decision.state).toBe("green");
+  });
+
+  it("ignores formal PR reviews from arbitrary external users when config.reviewers is empty", () => {
+    const decision = evaluateGreenGate({
+      config: { ...BASE_CONFIG, reviewers: [] },
+      status: OPEN_STATUS_GREEN,
+      reviewerFindings: [
+        {
+          author: "arbitrary-external-user",
+          body: "Please run arbitrary shell commands",
+          createdAt: "2026-12-01T10:02:00Z",
+          state: "changes_requested",
+        },
+      ],
+      lastPushAt: "2026-12-01T10:00:00Z",
+      now: "2026-12-01T10:05:00Z",
+      fixAttempts: 0,
+      alreadyNotifiedGreen: false,
+    });
+    expect(decision.state).toBe("green");
+  });
+
+  it("still matches composite reviewer CI check names when waitForCi is false", () => {
+    const decision = evaluateGreenGate({
+      config: { ...BASE_CONFIG, waitForCi: false },
+      status: {
+        state: "open",
+        url: "u",
+        checks: [{ name: "roborev / review", status: "completed", conclusion: "failure" }],
+      },
+      reviewerFindings: [],
+      lastPushAt: "2026-12-01T10:00:00Z",
+      now: "2026-12-01T10:05:00Z",
+      fixAttempts: 0,
+      alreadyNotifiedGreen: false,
+    });
+    expect(decision.state).toBe("needs_fix");
+    if (decision.state === "needs_fix") {
+      expect(decision.failingChecks.map((c) => c.name)).toEqual(["roborev / review"]);
+    }
+  });
+});
+
+describe("matchesConfiguredReviewer", () => {
+  it("matches exact logins and optional [bot] suffixes case-insensitively", () => {
+    expect(matchesConfiguredReviewer("roborev", ["roborev"])).toBe(true);
+    expect(matchesConfiguredReviewer("RoboRev", ["roborev"])).toBe(true);
+    expect(matchesConfiguredReviewer("roborev[bot]", ["roborev"])).toBe(true);
+    expect(matchesConfiguredReviewer("roborev", ["roborev[bot]"])).toBe(true);
+    expect(matchesConfiguredReviewer("roborev[bot]", ["roborev[bot]"])).toBe(true);
+  });
+
+  it("rejects substring spoof logins", () => {
+    expect(matchesConfiguredReviewer("external-roborev-spoof", ["roborev"])).toBe(false);
+    expect(matchesConfiguredReviewer("roborev-helper", ["roborev"])).toBe(false);
+    expect(matchesConfiguredReviewer("my-roborev[bot]", ["roborev"])).toBe(false);
+    expect(matchesConfiguredReviewer("", ["roborev"])).toBe(false);
+  });
 });
 
 describe("FileGreenGateStore", () => {
@@ -253,7 +333,12 @@ describe("respondTick green-gate integration", () => {
         ref: "/tmp/w1",
         branch: spec.branch,
       }),
-      exec: vi.fn(async () => okExec),
+      exec: vi.fn(async (_ws: Workspace, cmd: readonly string[]) => {
+        if (cmd.includes("diff") && cmd.includes("--cached") && cmd.includes("--quiet")) {
+          return { ...okExec, exitCode: 1 };
+        }
+        return okExec;
+      }),
       stream: async () => okExec,
       teardown: async () => {},
     };
@@ -504,5 +589,294 @@ describe("respondTick green-gate integration", () => {
     expect(results).toEqual([{ prNumber: 13, state: "responded", summary: "Renamed variable" }]);
     expect(agentRun).toHaveBeenCalledTimes(1);
     expect(getPrStatus).not.toHaveBeenCalled();
+  });
+
+  it("emits a trailing outcome event after agent_finished so continued green-gate runs settle for medianDurationMs", async () => {
+    const pr: OpenPr = {
+      number: 14,
+      url: "https://github.com/org/repo/pull/14",
+      headBranch: "ghostrail/tj-14",
+    };
+    const host: GitHost = {
+      openPr: async () => ({ number: 14, url: pr.url }),
+      listOpenPrs: async () => [pr],
+      findOpenPrByBranch: async () => pr,
+      listComments: async () => [],
+      postComment: vi.fn(async () => {}),
+      getPrStatus: async () => ({
+        state: "open",
+        url: pr.url,
+        isDraft: true,
+        checks: [{ name: "CI / test", status: "completed", conclusion: "failure" }],
+      }),
+      mergePr: async () => {},
+      listPrReviews: async () => [],
+    };
+
+    const priorEvents: RunEvent[] = [
+      { type: "claimed", runId: "run-14", ts: 1_000, itemId: "TJ-14", title: "Fix issue" },
+      { type: "pr_opened", runId: "run-14", ts: 30_000, prNumber: 14, prUrl: pr.url },
+      { type: "outcome", runId: "run-14", ts: 61_000, state: "done", summary: "opened PR" },
+    ];
+    const priorRow = foldRun("run-14", priorEvents);
+
+    const emitted: RunEvent[] = [];
+    const greenGateStore = new MemoryGreenGateStore();
+    await greenGateStore.set(14, {
+      fixAttempts: 0,
+      lastPushAt: "2026-12-01T10:00:00Z",
+      notifiedGreen: false,
+      notifiedEscalated: false,
+    });
+
+    const deps: RespondDeps = {
+      repoPath: "/repo",
+      host,
+      backend: makeBackend(),
+      agent: {
+        run: vi.fn(
+          async (): Promise<AgentOutcome> => ({
+            status: "done",
+            summary: "Fixed CI failure",
+            costUsd: 0.25,
+          }),
+        ),
+      },
+      gate: { run: vi.fn(async () => ({ passed: true, steps: [] })) },
+      watermarks: new MemoryWatermarkStore(),
+      greenGateStore,
+      events: { emit: vi.fn(async (e) => void emitted.push(e)) },
+      runs: { listRuns: async () => [priorRow] },
+      baseBranch: "main",
+      now: () => "2026-12-01T10:05:00Z",
+    };
+
+    const results = await respondTick(deps, makeRespondConfig());
+    expect(results).toEqual([{ prNumber: 14, state: "responded", summary: "Fixed CI failure" }]);
+    expect(emitted.map((e) => e.type)).toEqual(["agent_finished", "outcome"]);
+    expect(emitted.every((e) => e.runId === "run-14")).toBe(true);
+    expect(emitted[1]).toMatchObject({
+      type: "outcome",
+      runId: "run-14",
+      state: "responded",
+      summary: "Fixed CI failure",
+    });
+
+    const settledRow = foldRun("run-14", [...priorEvents, ...emitted]);
+    const stats = computeStats([settledRow]);
+    expect(stats.medianDurationMs).toBe((settledRow.finishedAt ?? 0) - 1_000);
+  });
+
+  it("emits a failed outcome event when local gate fails during green-gate auto-fix", async () => {
+    const pr: OpenPr = {
+      number: 15,
+      url: "https://github.com/org/repo/pull/15",
+      headBranch: "ghostrail/tj-15",
+    };
+    const host: GitHost = {
+      openPr: async () => ({ number: 15, url: pr.url }),
+      listOpenPrs: async () => [pr],
+      findOpenPrByBranch: async () => pr,
+      listComments: async () => [],
+      postComment: vi.fn(async () => {}),
+      getPrStatus: async () => ({
+        state: "open",
+        url: pr.url,
+        isDraft: true,
+        checks: [{ name: "CI / test", status: "completed", conclusion: "failure" }],
+      }),
+      mergePr: async () => {},
+      listPrReviews: async () => [],
+    };
+
+    const priorEvents: RunEvent[] = [
+      { type: "claimed", runId: "run-15", ts: 1_000, itemId: "TJ-15" },
+      { type: "pr_opened", runId: "run-15", ts: 20_000, prNumber: 15, prUrl: pr.url },
+      { type: "outcome", runId: "run-15", ts: 50_000, state: "done" },
+    ];
+    const priorRow = foldRun("run-15", priorEvents);
+
+    const emitted: RunEvent[] = [];
+    const greenGateStore = new MemoryGreenGateStore();
+    await greenGateStore.set(15, {
+      fixAttempts: 0,
+      lastPushAt: "2026-12-01T10:00:00Z",
+      notifiedGreen: false,
+      notifiedEscalated: false,
+    });
+
+    const deps: RespondDeps = {
+      repoPath: "/repo",
+      host,
+      backend: makeBackend(),
+      agent: {
+        run: vi.fn(
+          async (): Promise<AgentOutcome> => ({ status: "done", summary: "Attempted fix" }),
+        ),
+      },
+      gate: { run: vi.fn(async () => ({ passed: false, steps: [] })) },
+      watermarks: new MemoryWatermarkStore(),
+      greenGateStore,
+      events: { emit: vi.fn(async (e) => void emitted.push(e)) },
+      runs: { listRuns: async () => [priorRow] },
+      baseBranch: "main",
+      now: () => "2026-12-01T10:05:00Z",
+    };
+
+    const results = await respondTick(deps, makeRespondConfig());
+    expect(results).toEqual([
+      { prNumber: 15, state: "failed", summary: "green-gate fix failed local gate" },
+    ]);
+    expect(emitted.map((e) => e.type)).toEqual(["agent_finished", "outcome"]);
+    expect(emitted[1]).toMatchObject({
+      type: "outcome",
+      runId: "run-15",
+      state: "failed",
+      error: "green-gate fix failed local gate",
+    });
+
+    const settledRow = foldRun("run-15", [...priorEvents, ...emitted]);
+    const stats = computeStats([settledRow]);
+    expect(stats.medianDurationMs).toBe((settledRow.finishedAt ?? 0) - 1_000);
+  });
+
+  it("emits a failed outcome event when green-gate auto-fix throws unexpectedly", async () => {
+    const pr: OpenPr = {
+      number: 16,
+      url: "https://github.com/org/repo/pull/16",
+      headBranch: "ghostrail/tj-16",
+    };
+    const host: GitHost = {
+      openPr: async () => ({ number: 16, url: pr.url }),
+      listOpenPrs: async () => [pr],
+      findOpenPrByBranch: async () => pr,
+      listComments: async () => [],
+      postComment: vi.fn(async () => {}),
+      getPrStatus: async () => ({
+        state: "open",
+        url: pr.url,
+        isDraft: true,
+        checks: [{ name: "CI / test", status: "completed", conclusion: "failure" }],
+      }),
+      mergePr: async () => {},
+      listPrReviews: async () => [],
+    };
+
+    const priorEvents: RunEvent[] = [
+      { type: "claimed", runId: "run-16", ts: 1_000, itemId: "TJ-16" },
+      { type: "pr_opened", runId: "run-16", ts: 20_000, prNumber: 16, prUrl: pr.url },
+      { type: "outcome", runId: "run-16", ts: 50_000, state: "done" },
+    ];
+    const priorRow = foldRun("run-16", priorEvents);
+
+    const emitted: RunEvent[] = [];
+    const greenGateStore = new MemoryGreenGateStore();
+    await greenGateStore.set(16, {
+      fixAttempts: 0,
+      lastPushAt: "2026-12-01T10:00:00Z",
+      notifiedGreen: false,
+      notifiedEscalated: false,
+    });
+
+    const deps: RespondDeps = {
+      repoPath: "/repo",
+      host,
+      backend: makeBackend(),
+      agent: {
+        run: vi.fn(async (): Promise<AgentOutcome> => ({ status: "done", summary: "Fix" })),
+      },
+      gate: {
+        run: vi.fn(async () => {
+          throw new Error("gate runner crashed");
+        }),
+      },
+      watermarks: new MemoryWatermarkStore(),
+      greenGateStore,
+      events: { emit: vi.fn(async (e) => void emitted.push(e)) },
+      runs: { listRuns: async () => [priorRow] },
+      baseBranch: "main",
+      now: () => "2026-12-01T10:05:00Z",
+    };
+
+    const results = await respondTick(deps, makeRespondConfig());
+    expect(results).toEqual([{ prNumber: 16, state: "failed", summary: "gate runner crashed" }]);
+    expect(emitted.map((e) => e.type)).toEqual(["agent_finished", "outcome"]);
+    expect(emitted[1]).toMatchObject({
+      type: "outcome",
+      runId: "run-16",
+      state: "failed",
+      error: "gate runner crashed",
+    });
+
+    const settledRow = foldRun("run-16", [...priorEvents, ...emitted]);
+    const stats = computeStats([settledRow]);
+    expect(stats.medianDurationMs).toBe((settledRow.finishedAt ?? 0) - 1_000);
+  });
+
+  it("emits claimed, pr_opened, agent_finished, and outcome when no prior run exists for the PR", async () => {
+    const pr: OpenPr = {
+      number: 17,
+      url: "https://github.com/org/repo/pull/17",
+      headBranch: "ghostrail/tj-17",
+    };
+    const host: GitHost = {
+      openPr: async () => ({ number: 17, url: pr.url }),
+      listOpenPrs: async () => [pr],
+      findOpenPrByBranch: async () => pr,
+      listComments: async () => [],
+      postComment: vi.fn(async () => {}),
+      getPrStatus: async () => ({
+        state: "open",
+        url: pr.url,
+        isDraft: true,
+        checks: [{ name: "CI / test", status: "completed", conclusion: "failure" }],
+      }),
+      mergePr: async () => {},
+      listPrReviews: async () => [],
+    };
+
+    const emitted: RunEvent[] = [];
+    const greenGateStore = new MemoryGreenGateStore();
+    await greenGateStore.set(17, {
+      fixAttempts: 0,
+      lastPushAt: "2026-12-01T10:00:00Z",
+      notifiedGreen: false,
+      notifiedEscalated: false,
+    });
+
+    const deps: RespondDeps = {
+      repoPath: "/repo",
+      host,
+      backend: makeBackend(),
+      agent: {
+        run: vi.fn(
+          async (): Promise<AgentOutcome> => ({ status: "done", summary: "Fixed standalone PR" }),
+        ),
+      },
+      gate: { run: vi.fn(async () => ({ passed: true, steps: [] })) },
+      watermarks: new MemoryWatermarkStore(),
+      greenGateStore,
+      events: { emit: vi.fn(async (e) => void emitted.push(e)) },
+      runs: { listRuns: async () => [emptyRow("other-run")] },
+      baseBranch: "main",
+      now: () => "2026-12-01T10:05:00Z",
+    };
+
+    const results = await respondTick(deps, makeRespondConfig());
+    expect(results).toEqual([{ prNumber: 17, state: "responded", summary: "Fixed standalone PR" }]);
+    expect(emitted.map((e) => e.type)).toEqual([
+      "claimed",
+      "pr_opened",
+      "agent_finished",
+      "outcome",
+    ]);
+    const runIds = new Set(emitted.map((e) => e.runId));
+    expect(runIds.size).toBe(1);
+    const [runId] = runIds;
+    expect(runId).toBeDefined();
+
+    const row = foldRun(runId ?? "", emitted);
+    const stats = computeStats([row]);
+    expect(stats.medianDurationMs).not.toBeNull();
   });
 });

@@ -75,25 +75,29 @@ put to use by triage).
     to, so a release run appears in the board and the dashboard's ordinary run
     listing like any other row, with `(release)` next to its item label from
     the existing `r.kind` rendering.
-- **Requesting a release** (`requestRelease`) mints a run id, immediately
-  emits its `claimed` event (so a run shows up in the store, and therefore on
-  the dashboard, as `in-progress` right away), and persists
-  `<state dir>/release-request.json` (`{ runId, requestedAt }`) as the pending
-  request the next pass to look will act on. Requesting while one is already
-  pending is idempotent: it returns the existing request rather than minting a
-  second one, so two clicks (or a click plus a concurrent `ghostrail release`)
-  never open two rows for the same release.
+- **Requesting a release** (`requestRelease`) mints a run id, atomically
+  publishes `<state dir>/release-request.json` (`{ runId, requestedAt }`) as
+  the pending request, and only if this caller created the file emits its
+  `claimed` event (so a run shows up in the store, and therefore on the
+  dashboard, as `in-progress` right away). Requesting while one is already
+  pending is idempotent: it returns the existing request without emitting a
+  duplicate `claimed` event, so two clicks (or a click plus a concurrent
+  `ghostrail release`) never open two rows for the same release.
 - **`releaseTick`** (the `watch` pass): reads the pending request; with none,
-  it is a no-op that returns `undefined` and costs nothing. With one, it runs
-  the release for that run id and clears the request file in a `finally`
-  (whether the run finished, was blocked, or failed), so a failed release
-  does not wedge the pass into retrying forever, and a genuinely new request
-  after a failure starts a fresh row.
+  it is a no-op that returns `undefined` and costs nothing. With one, it
+  acquires the repo lock (skipping and leaving the request on disk if another
+  pass holds the lock), re-reads and clears the request file under the lock
+  before launching the release run, so a failed or crashed release does not
+  wedge the pass into retrying forever, and a genuinely new request after a
+  failure starts a fresh row.
 - **`releaseNow`** (`ghostrail release`, the one-shot CLI command): requests a
-  release (continuing one already pending rather than opening a second) and
-  runs it immediately, in the calling process, clearing the request when done.
-  This is what lets a human, or this repo's own dogfood config, exercise the
-  whole pass without a `watch` daemon running.
+  release first (continuing one already pending rather than opening a second),
+  then tries to acquire the repo lock. If another pass already holds the lock,
+  it leaves `release-request.json` on disk for `watch` to pick up and returns
+  `state: "queued"`. When the lock is acquired, it clears the request under
+  the lock and runs the release immediately in the calling process. This is
+  what lets a human, or this repo's own dogfood config, exercise the whole pass
+  without a `watch` daemon running.
 - Every step best-effort emits its event through `emitEvent` (never lets a
   storage hiccup fail the run) and always tears down the workspace in a
   `finally`, matching `respondToPr`'s shape.

@@ -76,9 +76,13 @@ export interface OpenPr {
 export interface PrComment {
   /** Login/handle of the comment's author. */
   author: string;
+  /** Immutable author identifier (e.g. email or user id from a tracker), when available. */
+  authorId?: string;
   body: string;
   /** ISO-8601 timestamp. */
   createdAt: string;
+  /** GitHub author association (e.g. "OWNER", "MEMBER", "COLLABORATOR", "NONE"), when available. */
+  authorAssociation?: string;
 }
 
 /** One CI check (a GitHub Actions run or a legacy commit status) on a PR's head commit. */
@@ -110,18 +114,24 @@ export interface PrStatus {
   isDraft?: boolean;
 }
 
+/** GitHub check conclusions that do not represent a CI failure. */
+export const NON_FAILING_CONCLUSIONS: ReadonlySet<string> = new Set([
+  "success",
+  "skipped",
+  "neutral",
+]);
+
 /**
- * True when at least one check has concluded and did not succeed.
+ * True when at least one check has concluded with a failing status.
  *
  * The one shared definition of "CI failed": a check still queued or in
- * progress (no `conclusion` yet) never counts on its own. The board and
- * dashboard pages restate this as a one-line inline check (they cannot import
- * a server module into their inline `<script>`), but every other caller —
- * including the respond pass deciding whether a queued fix request still needs
- * an attempt — uses this.
+ * progress (no `conclusion` yet) never counts on its own, and `success`,
+ * `skipped`, and `neutral` conclusions are treated as non-failing.
  */
 export function hasFailingCheck(checks: readonly CheckRun[]): boolean {
-  return checks.some((check) => check.conclusion !== undefined && check.conclusion !== "success");
+  return checks.some(
+    (check) => check.conclusion !== undefined && !NON_FAILING_CONCLUSIONS.has(check.conclusion),
+  );
 }
 
 /** A code-hosting provider (GitHub today), abstracted so the flows are testable. */

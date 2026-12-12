@@ -20,10 +20,13 @@ const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "", durationMs: 1, tim
 
 function fakeBackend(execImpl?: (cmd: readonly string[]) => ExecResult) {
   const provisions: ProvisionSpec[] = [];
-  const exec = vi.fn(
-    async (_ws: Workspace, cmd: readonly string[]): Promise<ExecResult> =>
-      execImpl ? execImpl(cmd) : ok,
-  );
+  const exec = vi.fn(async (_ws: Workspace, cmd: readonly string[]): Promise<ExecResult> => {
+    if (execImpl) return execImpl(cmd);
+    if (cmd.includes("diff") && cmd.includes("--cached") && cmd.includes("--quiet")) {
+      return { ...ok, exitCode: 1 };
+    }
+    return ok;
+  });
   const teardown = vi.fn(async () => {});
   const backend: Backend = {
     kind: "fake",
@@ -121,8 +124,12 @@ describe("respondTick", () => {
     expect(provisions[0]).toMatchObject({ branch: "fix/x", baseBranch: "fix/x", mode: "attach" });
     // Committed + pushed via the backend.
     const cmds = exec.mock.calls.map((c) => (c[1] as string[]).join(" "));
-    expect(cmds.some((c) => c.startsWith("git commit"))).toBe(true);
-    expect(cmds.some((c) => c.startsWith("git push origin fix/x"))).toBe(true);
+    expect(cmds.some((c) => c.startsWith("git -c core.hooksPath=/dev/null commit"))).toBe(true);
+    expect(
+      cmds.some((c) =>
+        c.startsWith("git -c core.hooksPath=/dev/null -c credential.helper= push origin fix/x"),
+      ),
+    ).toBe(true);
     // Posted a summary carrying the marker.
     expect(posted[0]?.body).toContain("done tweaking");
     expect(posted[0]?.body).toContain(GHOSTRAIL_MARKER);
@@ -168,9 +175,9 @@ describe("respondTick", () => {
 
   it("treats a done outcome with no committable change as a noop", async () => {
     const { host, posted } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
-    // git commit returns non-zero (nothing to commit); everything else succeeds.
+    // git diff --cached --quiet returns 0 (nothing staged) and no MERGE_HEAD exists.
     const { backend } = fakeBackend((cmd) =>
-      cmd[0] === "git" && cmd[1] === "commit" ? { ...ok, exitCode: 1 } : ok,
+      cmd.includes("MERGE_HEAD") ? { ...ok, exitCode: 1 } : ok,
     );
     const results = await respondTick(
       deps(host, backend, { status: "done", summary: "x" }),
@@ -459,5 +466,39 @@ describe("respond provisions with the configured image", () => {
     await respondTick(deps(host, backend, { status: "done", summary: "ok" }), config);
 
     expect(provisions[0]).not.toHaveProperty("image");
+  });
+});
+
+describe("respondTick locking", () => {
+  it("skips cleanly without querying the host when the lock is already held", async () => {
+    const { host } = fakeHost([human("2026-02-01T00:00:00Z")], [PR]);
+    const { backend } = fakeBackend();
+    const lock = { acquire: vi.fn(async () => false), release: vi.fn(async () => {}) };
+
+    const results = await respondTick(
+      { ...deps(host, backend, { status: "done", summary: "ok" }), lock },
+      config,
+    );
+
+    expect(results).toEqual([]);
+    expect(host.listOpenPrs).not.toHaveBeenCalled();
+    expect(lock.acquire).toHaveBeenCalledOnce();
+    expect(lock.release).not.toHaveBeenCalled();
+  });
+
+  it("releases the lock even when listing open PRs throws", async () => {
+    const { host } = fakeHost([], [PR]);
+    host.listOpenPrs = vi.fn(async () => {
+      throw new Error("gh failed");
+    });
+    const { backend } = fakeBackend();
+    const lock = { acquire: vi.fn(async () => true), release: vi.fn(async () => {}) };
+
+    await expect(
+      respondTick({ ...deps(host, backend, { status: "noop" }), lock }, config),
+    ).rejects.toThrow("gh failed");
+
+    expect(lock.acquire).toHaveBeenCalledOnce();
+    expect(lock.release).toHaveBeenCalledOnce();
   });
 });

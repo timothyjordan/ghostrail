@@ -71,10 +71,20 @@ export interface ExecOptions {
   cwd?: string;
   /** Extra environment variables for the command. */
   env?: Record<string, string>;
+  /**
+   * Control backend-level host secret forwarding for this call.
+   * - `false`: forward zero host secrets.
+   * - `readonly string[]`: forward only the intersection of the backend's
+   *   configured `forwardEnv` and this allowlist.
+   * - `undefined`: use the backend's default `forwardEnv` list.
+   */
+  forwardEnv?: readonly string[] | false;
   /** Kill the command and set `timedOut` after this many milliseconds. */
   timeoutMs?: number;
   /** Optional text written to the child process stdin before closing stdin. */
   stdin?: string;
+  /** Maximum bytes buffered per stream (stdout/stderr) before further output is discarded. */
+  maxBufferBytes?: number;
 }
 
 /** The outcome of running a command in a workspace (the "result" verb). */
@@ -102,6 +112,14 @@ export interface LogLine {
   text: string;
 }
 
+/** Options for {@link Backend.pushBranch}. */
+export interface PushBranchOptions {
+  /** Local branch name (without `refs/heads/`) to push to the trusted `origin`. */
+  branch: string;
+  /** Force-push when true. */
+  force?: boolean;
+}
+
 /** A pluggable isolation backend. */
 export interface Backend {
   readonly kind: string;
@@ -120,6 +138,13 @@ export interface Backend {
     onLog: (line: LogLine) => void,
     options?: ExecOptions,
   ): Promise<ExecResult>;
+  /**
+   * Push `options.branch` from the workspace to its trusted `origin` remote.
+   * Backends that extract commits via a git bundle push from a clean host-side
+   * bare repository so neither untrusted repo config/hooks nor container
+   * binaries ever execute with host git tokens.
+   */
+  pushBranch?(workspace: Workspace, options: PushBranchOptions): Promise<ExecResult>;
   /** Destroy the workspace and its resources. Idempotent: a second call is a no-op. */
   teardown(workspace: Workspace): Promise<void>;
 }

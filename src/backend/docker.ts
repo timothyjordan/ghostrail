@@ -37,15 +37,29 @@ export function dockerRunArgs(name: string, image: string): string[] {
   return ["run", "-d", "--name", name, "-w", CONTAINER_WORKDIR, image, "sleep", "infinity"];
 }
 
+/** Options for {@link dockerExecArgs}. */
+export interface DockerExecOptions extends ExecOptions {
+  /**
+   * Environment variable names whose values are inherited from the host
+   * `docker` CLI's child process environment (`-e KEY`, never `-e KEY=VALUE`),
+   * so secret values never appear in `docker` argv.
+   */
+  envByName?: readonly string[];
+}
+
 /**
  * Build `docker exec` args to run `command` inside container `name`.
  * A relative `options.cwd` is resolved under {@link CONTAINER_WORKDIR}; each
- * `options.env` entry becomes a `-e KEY=VALUE` flag, in insertion order.
+ * `options.env` entry becomes a `-e KEY=VALUE` flag (so non-secret container
+ * overrides like `HOME` never mutate the host `docker` CLI's environment), and
+ * each `options.envByName` key becomes a `-e KEY` flag (name only, so secret
+ * values never appear in the host `docker` CLI argv and are inherited from the
+ * `docker` child process environment instead), in insertion order.
  */
 export function dockerExecArgs(
   name: string,
   command: readonly string[],
-  options: ExecOptions = {},
+  options: DockerExecOptions = {},
 ): string[] {
   const args = ["exec"];
   if (options.stdin !== undefined) {
@@ -57,6 +71,11 @@ export function dockerExecArgs(
   if (options.env) {
     for (const [key, value] of Object.entries(options.env)) {
       args.push("-e", `${key}=${value}`);
+    }
+  }
+  if (options.envByName) {
+    for (const key of options.envByName) {
+      args.push("-e", key);
     }
   }
   args.push(name, ...command);
