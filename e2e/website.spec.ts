@@ -116,25 +116,33 @@ test("landing page renders Lantern Signal Station, animated viaduct train, brass
 
   await page.goto(`${baseUrl}/`);
   await expect(page.getByRole("heading", { level: 1 })).toContainText(
-    "Ghostrail: Software Factory on Rails.",
+    "Ghostrail: Your coding agent on rails",
   );
 
-  // Brass railway ticket CTA
+  // Brass railway ticket CTA with agent/CLI quickstart tabs
   const ticketBtn = page.locator("#copy-ticket-btn");
   await expect(ticketBtn).toBeVisible();
+  await expect(ticketBtn).toHaveAttribute("data-mode", "agent");
   await expect(ticketBtn).toContainText("npx ghostrail install");
+  await expect(ticketBtn).toContainText("SKILL.md");
 
-  // Animated 3D viaduct train and pause/resume toggle
+  await page.getByRole("tab", { name: "Start on your command line" }).click();
+  await expect(ticketBtn).toHaveAttribute("data-mode", "cli");
+  await expect(ticketBtn).toContainText("ghostrail init code && ghostrail doctor");
+
+  // Animated 3D viaduct train toggles pause/resume when clicked directly
   const trainRunner = page.locator("#viaduct-train-runner");
   await expect(trainRunner).toBeVisible();
   await expect(trainRunner).toHaveAttribute("data-running", "true");
 
-  await page.getByRole("button", { name: "Pause train" }).click();
+  await trainRunner.click();
   await expect(trainRunner).toHaveAttribute("data-running", "false");
-  await expect(page.getByRole("button", { name: "Resume train" })).toBeVisible();
+  await expect(trainRunner).toHaveAttribute("aria-label", "Resume train");
 
-  // Station Timetable core flows
-  await expect(page.getByText("Station Timetable")).toBeVisible();
+  await trainRunner.click();
+  await expect(trainRunner).toHaveAttribute("data-running", "true");
+
+  // Core flows board
   await expect(page.getByRole("heading", { name: "ghostrail run" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "ghostrail respond" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "ghostrail board" })).toBeVisible();
@@ -142,9 +150,6 @@ test("landing page renders Lantern Signal Station, animated viaduct train, brass
   // Interactive ghostrail.toml template switcher
   await page.getByRole("tab", { name: "Content factory" }).click();
   await expect(page.locator("#toml-code-view")).toContainText('name = "draft-queue"');
-
-  // Setup roadmap section
-  await expect(page.locator("#roadmap")).toContainText("Phase 0");
 
   expect(errors).toEqual([]);
 });

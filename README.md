@@ -1,10 +1,10 @@
 # Ghostrail: open source software factory for coding agents
 
-Keep your coding agent but put it on rails. One config file turns any repo into a guardrail-bound software factory: isolated runs, CI-mirrored gates, hard spend caps, and a human merge gate. One light left on, on rails that hold.
+Keep your coding agent but put it on rails. One config file turns any repo into a guardrail-bound software factory: isolated runs, CI-mirrored gates, hard spend caps, and a human merge gate.
 
 Ghostrail finds eligible work in your tracker, isolates each item, runs a sandboxed headless coding agent that only writes files, gates the result against a mirror of your CI, and opens a pull request. It never merges automatically. That stays your call.
 
-> **Status: pre-alpha.** Phase 0 is complete: the config-driven loop, GitHub Issues and Linear sources, headless coding agent connectors (`claude-code`, `codex`, `antigravity`, `muse`), `local-worktree` and `container` backends, the CI gate, the `[review]` green-gate loop, the git publisher, `respond`, `triage`, `release`, the run store, and the local board all ship. See [`SPEC.md`](./SPEC.md) for the design.
+> **Status: pre-alpha.** The config-driven loop, GitHub Issues and Linear sources, headless coding agent connectors (`claude-code`, `codex`, `antigravity`, `muse`), `local-worktree` and `container` backends, the CI gate, the `[review]` green-gate loop, the git publisher, `respond`, `triage`, `release`, the run store, and the local board all ship today. See [`SPEC.md`](./SPEC.md) for the design.
 
 ## Why
 

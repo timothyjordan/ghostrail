@@ -62,4 +62,3 @@ The installer is idempotent: `--project` commits the skill into a repo, `--check
 | [Choosing a backend](backends.md) | `local-worktree` vs. `container` isolation, environment forwarding, and building the factory image |
 | [Board and dashboard](board.md) | Live run detail, PR CI state, review mode, pausing, release button, and remote access |
 | [Telemetry and privacy](privacy.md) | Anonymous usage metrics, opt-out controls, and allowlisted events |
-| [Architecture spec](../SPEC.md) | Design rationale and phase roadmap |
