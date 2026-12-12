@@ -1,5 +1,7 @@
 import { IN_PROGRESS_STATE, TRIAGE_RUN_KIND } from "../store/events.js";
 import { renderSharedClientScript } from "../ui/shared-script.js";
+import { FAVICON_DATA_URI, SHARED_THEME_CSS, renderGhostMarkSvg } from "../ui/theme.js";
+import { STABILITY_NOTICE, VERSION } from "../version.js";
 
 /**
  * The review-mode page: one ghostrail's runs, one at a time, with Prev/Next.
@@ -19,42 +21,106 @@ import { renderSharedClientScript } from "../ui/shared-script.js";
  * for the full rule and why each case belongs on its side of it).
  */
 export const REVIEW_PAGE_HTML = `<!doctype html>
-<meta charset="utf-8">
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" type="image/svg+xml" href="${FAVICON_DATA_URI}" />
 <title>ghostrail review</title>
 <style>
-  :root { color-scheme: light dark; }
-  body { font: 15px/1.5 ui-sans-serif, system-ui, sans-serif; margin: 2rem auto; max-width: 56rem; padding: 0 1rem; }
-  h1 { font-size: 1.3rem; margin: 0 0 .25rem; }
-  .sub { opacity: .7; margin: 0 0 1.5rem; }
-  .back { display: inline-block; margin-bottom: 1rem; }
-  .nav { display: flex; align-items: center; gap: .75rem; margin-bottom: 1rem; }
-  .nav button { font: inherit; padding: .3rem .8rem; }
-  .pos { opacity: .7; font-size: .9em; }
-  .panel { border: 1px solid color-mix(in oklab, currentColor 20%, transparent); border-radius: 8px; padding: 1rem 1.25rem; }
-  .panel > div { margin-bottom: .5rem; }
-  .panel pre { white-space: pre-wrap; word-break: break-word; margin: .25rem 0 0; font: inherit; }
-  .panel ul { margin: .25rem 0 0; padding-left: 1.2rem; }
-  .title { font-weight: 600; font-size: 1.1em; }
-  .state { font-weight: 600; }
-  .done { color: #2a9d3a; } .failed { color: #d33; } .blocked, .abandoned { color: #d90; }
-  .noop, .skipped { opacity: .6; } .muted { opacity: .6; }
-  a { color: inherit; }
-  .subtable { border-collapse: collapse; margin-top: .25rem; }
-  .subtable td { padding: .15rem .5rem .15rem 0; border-bottom: none; }
-  .merge-btn { font: inherit; }
-  .merge-status { margin-left: .5rem; font-size: .85em; }
-  .none { opacity: .55; }
-  .err { color: #b00; }
+${SHARED_THEME_CSS}
+  .shell {
+    max-width: 960px;
+  }
+  .back {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.34rem 0.72rem;
+    border-radius: 6px;
+    background: rgba(16, 22, 43, 0.8);
+    border: 1px solid rgba(167, 188, 232, 0.16);
+    color: var(--ink-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    font-weight: 600;
+    text-decoration: none;
+    transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+  }
+  .back:hover {
+    border-color: var(--border-brass);
+    color: var(--lantern-bright);
+    background: var(--bg-timber-elevated);
+  }
+  .nav {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+  }
+  .pos {
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-muted);
+    padding: 0.25rem 0.65rem;
+    background: var(--bg-rail-slot);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-pill);
+  }
+  .panel {
+    background: linear-gradient(180deg, #151b31 0%, #101526 100%);
+    border: 2px solid #463326;
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-deck);
+    padding: 1.35rem 1.5rem;
+  }
+  .title {
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: 1.25rem;
+    letter-spacing: -0.02em;
+    color: var(--ink-primary);
+    padding-bottom: 0.75rem;
+    margin-bottom: 0.85rem;
+    border-bottom: 1px solid var(--border-timber);
+  }
+  .merge-status {
+    margin-left: 0.6rem;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    color: var(--ink-secondary);
+  }
+  .none {
+    color: var(--ink-muted);
+    background: linear-gradient(180deg, #151b31 0%, #101526 100%);
+    border: 1px solid var(--border-timber);
+    border-radius: var(--radius-md);
+    padding: 1.1rem 1.25rem;
+  }
 </style>
-<a class="back" href="./">&larr; back to the dashboard</a>
-<h1 id="heading">review</h1>
+</head>
+<body>
+<div class="shell">
+<header class="departure-bar">
+  <div class="dep-brand">
+    ${renderGhostMarkSvg(30)}
+    <h1 id="heading">review</h1>
+  </div>
+  <div class="dep-actions">
+    <a class="back" href="./">&larr; back to the dashboard</a>
+    <span class="version-pill">v${VERSION}</span>
+  </div>
+</header>
 <p class="sub" id="sub"></p>
 <div class="nav" id="nav" hidden>
   <button id="prev" type="button">&larr; prev</button>
   <span class="pos" id="pos"></span>
   <button id="next" type="button">next &rarr;</button>
 </div>
-<div id="body">loading…</div>
+<div id="body"><span class="muted">loading…</span></div>
+<footer class="notice">${STABILITY_NOTICE}</footer>
+</div>
 <script>
 ${renderSharedClientScript({ quote: "'", includeSummaryHelpers: false })}
 const params = new URLSearchParams(location.search);
@@ -236,4 +302,5 @@ async function load() {
 }
 load();
 </script>
-`;
+</body>
+</html>`;

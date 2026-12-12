@@ -280,6 +280,23 @@ describe("the review page's in-progress label", () => {
   });
 });
 
+/** Contract: specs/dashboard-ghostrail-style.spec.md, Part 1. */
+describe("REVIEW_PAGE_HTML: ghostrail.dev Lantern Signal Station theme", () => {
+  it("includes the dark theme tokens, bundled fonts, inline favicon, and GhostMark", () => {
+    expect(REVIEW_PAGE_HTML).toContain("--bg-sky: #0b1026;");
+    expect(REVIEW_PAGE_HTML).toContain("--lantern: #f5b841;");
+    expect(REVIEW_PAGE_HTML).toContain("data:font/woff2;base64,");
+    expect(REVIEW_PAGE_HTML).toContain('rel="icon" type="image/svg+xml" href="data:image/svg+xml,');
+    expect(REVIEW_PAGE_HTML).toContain('class="ghost-mark"');
+    expect(REVIEW_PAGE_HTML).toContain('class="departure-bar"');
+  });
+
+  it("loads no external stylesheet or font URLs", () => {
+    const style = /<style>([\s\S]*?)<\/style>/.exec(REVIEW_PAGE_HTML)?.[1] ?? "";
+    expect(style).not.toMatch(/https?:\/\//i);
+  });
+});
+
 /**
  * Claims come from specs/review-needs-action.spec.md (TJ-1677): review mode
  * pages through only the runs that need a person, not every run in the

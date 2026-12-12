@@ -81,8 +81,10 @@ async function dispatch(
   // `ghostrail help <command>` and `ghostrail <command> --help` are the same
   // topic page. The second form is checked before dispatch so that typing
   // `ghostrail watch --help` shows help instead of starting a tick.
+  // `board` is a hidden backwards-compatible alias for `dashboard`.
+  const resolveHelpTopic = (name: string): string => (name === "board" ? "dashboard" : name);
   if (first === "help" && rest.length > 0) {
-    const topic = renderCommandHelp(rest[0] ?? "");
+    const topic = renderCommandHelp(resolveHelpTopic(rest[0] ?? ""));
     if (topic === undefined) {
       streams.err(`ghostrail: no help for '${rest[0] ?? ""}'\n\n`);
       streams.out(`${renderHelp()}\n`);
@@ -92,7 +94,7 @@ async function dispatch(
     return 0;
   }
   if (first !== undefined && (rest.includes("--help") || rest.includes("-h"))) {
-    const topic = renderCommandHelp(first);
+    const topic = renderCommandHelp(resolveHelpTopic(first));
     if (topic !== undefined) {
       streams.out(`${topic}\n`);
       return 0;
@@ -104,7 +106,7 @@ async function dispatch(
   if (first === "triage") return cmdTriage(rest, streams, env, cwd, telemetry);
   if (first === "respond") return cmdRespond(rest, streams, env, cwd, telemetry);
   if (first === "release") return cmdRelease(rest, streams, env, cwd);
-  if (first === "board") return cmdBoard(rest, streams);
+  if (first === "board") return cmdBoard(rest, streams, env, cwd);
   if (first === "init") return cmdInit(rest, streams, cwd, env, telemetry);
   if (first === "skill") return cmdSkill(rest, streams);
   if (first === "install") return cmdInstall(rest, streams);
@@ -112,7 +114,7 @@ async function dispatch(
   if (first === "self-update") return cmdSelfUpdate(rest, streams);
   if (first === "artifacts") return cmdArtifacts(rest, streams);
   if (first === "ls") return cmdLs(rest, streams);
-  if (first === "dashboard") return cmdDashboard(rest, streams);
+  if (first === "dashboard") return cmdDashboard(rest, streams, env, undefined, cwd);
   if (first === "start") return cmdStart(rest, streams);
   if (first === "stop") return cmdStop(rest, streams);
   if (first === "status") return cmdStatus(rest, streams);

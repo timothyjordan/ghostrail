@@ -18,7 +18,7 @@ Ghostrail turns any repository into a config-driven software or content factory:
    `artifacts`. They then apply across every content factory without copying.
 4. Run `ghostrail doctor` to verify credentials, tools, and config, then run
    `ghostrail run` on a labeled test issue and inspect the run with
-   `ghostrail board`.
+   `ghostrail dashboard` (or `ghostrail dashboard -C .` for just this repo).
 5. When ready for continuous operation, run `ghostrail start` (or
    `ghostrail watch`) so ticks, PR review responses, and triage run on a
    schedule.

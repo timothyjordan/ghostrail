@@ -147,28 +147,15 @@ export const COMMANDS: readonly CommandHelp[] = [
     options: REPO_FLAGS,
   },
   {
-    name: "board",
-    summary: "Serve the run store as a local dashboard",
-    detail:
-      "Serves the run store as a dashboard and runs until stopped. Binds loopback by default. If the default port is busy it tries the next few and reports the one it bound; a port you name with --port is never moved silently. To reach it from another machine, bind a routable address and either set a token or pass --no-token; a non-loopback bind refuses to start otherwise, since the board exposes run history, issue titles, branch names, and gate output. GHOSTRAIL_BOARD_TOKEN supplies the token from the environment. It serves plain HTTP, so on any network you do not trust, prefer SSH port-forwarding (ssh -L 5050:127.0.0.1:5050 host) over exposing it.",
-    usage: "ghostrail board [options]",
-    options: [
-      "  -C, --repo <path>     The repo checkout to work in (default: cwd)",
-      "  -p, --port <n>        Port to bind (default: 5050, falling back upward)",
-      "      --bind <addr>     Address to bind (default: 127.0.0.1; use 0.0.0.0 for LAN)",
-      "      --token <token>   Require this token on every request",
-      "      --no-token        Serve read-only off loopback without a token (write routes refused)",
-    ],
-  },
-  {
     name: "dashboard",
-    summary: "Serve every registered ghostrail (started for you by `start`)",
+    summary: "Serve the local dashboard (all ghostrails, or one repo with -C)",
     detail:
-      "Serves a cross-ghostrail view: every registered ghostrail with its watch flag, live service state, health, and recent runs. The checkbox writes the watch flag and nothing else, so the dashboard never starts or stops anything itself; `ghostrail start` and the service units act on the flag. This is what the dashboard's service unit invokes, the way `watch` is what a ghostrail's unit invokes, so `ghostrail start` normally launches it for you. `ghostrail board` is the separate per-repo view.",
+      "Serves the local web dashboard and runs until stopped. By default, shows every registered ghostrail with its watch flag, live service state, health, recent runs, logs, and review mode (port 5051, also launched by `ghostrail start`). Pass `-C`/`--repo <path>` to serve a single repository's run store directly without touching the global registry. Binds loopback by default; off loopback, a token (via `--token` or `GHOSTRAIL_BOARD_TOKEN`) is required unless `--no-token` opts into read-only access. On untrusted networks, prefer SSH port-forwarding over plain HTTP. `ghostrail board` remains available as a backwards-compatible alias for single-repo mode.",
     usage: "ghostrail dashboard [options]",
     options: [
+      "  -C, --repo <path>     Serve a single repo's run store instead of all ghostrails",
       "  -p, --port <n>        Port to bind (default: 5051, falling back upward)",
-      "      --bind <addr>     Address to bind (default: 127.0.0.1)",
+      "      --bind <addr>     Address to bind (default: 127.0.0.1; use 0.0.0.0 for LAN)",
       "      --token <token>   Require this token on every request",
       "      --no-token        Serve read-only off loopback without a token (write routes refused)",
     ],

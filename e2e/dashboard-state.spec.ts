@@ -312,3 +312,41 @@ test("a failed run shows why it failed without expanding it (TJ-1676)", async ({
   // detail panel is a click nobody thinks to make.
   await expect(row.getByText(errorText, { exact: true })).toBeVisible();
 });
+
+test("renders with the ghostrail.dev nocturnal theme and bundled offline fonts (TJ-2301)", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(rail(page, "alpha")).toBeVisible();
+
+  const styles = await page.evaluate(async () => {
+    const view = globalThis as unknown as {
+      document: {
+        body: object;
+        fonts: {
+          ready: Promise<unknown>;
+          [Symbol.iterator](): Iterator<{ status: string; family: string }>;
+        };
+        querySelector(sel: string): { getAttribute(name: string): string | null } | null;
+      };
+      getComputedStyle(node: object): { backgroundColor: string; color: string };
+    };
+    await view.document.fonts.ready;
+    const loaded = [...view.document.fonts]
+      .filter((f) => f.status === "loaded")
+      .map((f) => f.family);
+    const bodyBg = view.getComputedStyle(view.document.body).backgroundColor;
+    const itemCell = view.document.querySelector("table.runs tbody tr td:nth-child(3)");
+    const itemColor = itemCell ? view.getComputedStyle(itemCell).color : "";
+    const iconHref = view.document.querySelector('link[rel="icon"]')?.getAttribute("href") ?? "";
+    return { loaded, bodyBg, itemColor, iconHref };
+  });
+
+  expect(styles.bodyBg).toBe("rgb(11, 16, 38)");
+  expect(styles.itemColor).toBe("rgb(244, 241, 234)");
+  expect(styles.iconHref).toMatch(/^data:image\/svg\+xml,/);
+  expect(styles.loaded.join(" ")).toContain("Bricolage Grotesque");
+  expect(styles.loaded.join(" ")).toContain("Onest");
+  expect(styles.loaded.join(" ")).toContain("JetBrains Mono");
+  await expect(page.locator("header.departure-bar svg.ghost-mark")).toBeVisible();
+});

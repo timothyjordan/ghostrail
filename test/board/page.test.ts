@@ -18,6 +18,23 @@ describe("PAGE_HTML: the stability notice", () => {
   });
 });
 
+/** Contract: specs/dashboard-ghostrail-style.spec.md, Part 1. */
+describe("PAGE_HTML: ghostrail.dev Lantern Signal Station theme", () => {
+  it("includes the dark theme tokens, bundled fonts, inline favicon, and GhostMark", () => {
+    expect(PAGE_HTML).toContain("--bg-sky: #0b1026;");
+    expect(PAGE_HTML).toContain("--lantern: #f5b841;");
+    expect(PAGE_HTML).toContain("data:font/woff2;base64,");
+    expect(PAGE_HTML).toContain('rel="icon" type="image/svg+xml" href="data:image/svg+xml,');
+    expect(PAGE_HTML).toContain('class="ghost-mark"');
+    expect(PAGE_HTML).toContain('class="departure-bar"');
+  });
+
+  it("loads no external stylesheet or font URLs", () => {
+    const style = /<style>([\s\S]*?)<\/style>/.exec(PAGE_HTML)?.[1] ?? "";
+    expect(style).not.toMatch(/https?:\/\//i);
+  });
+});
+
 /**
  * The run/pause checkbox's `change` handler, run in a vm over a DOM stub.
  *

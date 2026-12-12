@@ -190,6 +190,32 @@ describe("help dispatch", () => {
       }, 15000);
     }
   }
+
+  it("lists dashboard in the overview and hides board as a compatibility alias", async () => {
+    const c = capture();
+    expect(await run([], c.streams)).toBe(0);
+    expect(COMMANDS.some((cmd) => cmd.name === "dashboard")).toBe(true);
+    expect(COMMANDS.some((cmd) => cmd.name === "board")).toBe(false);
+    expect(c.stdout()).not.toMatch(/^\s+board\s/m);
+  });
+
+  it("routes `help board` and `board --help` to the dashboard topic without running a server", async () => {
+    const dashboardCmd = COMMANDS.find((cmd) => cmd.name === "dashboard");
+    expect(dashboardCmd).toBeDefined();
+
+    for (const argv of [
+      ["help", "board"],
+      ["board", "--help"],
+      ["board", "-h"],
+    ]) {
+      const c = capture();
+      const code = await run(argv, c.streams);
+      expect(code).toBe(0);
+      expect(c.stdout()).toContain(dashboardCmd?.usage.trim() ?? "");
+      expect(c.stdout()).toContain("-C, --repo <path>");
+      expect(c.stderr()).toBe("");
+    }
+  });
 });
 
 describe("board port binding", () => {

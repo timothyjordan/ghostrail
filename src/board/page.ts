@@ -1,6 +1,7 @@
 import { IN_PROGRESS_STATE } from "../store/events.js";
 import { renderSharedClientScript } from "../ui/shared-script.js";
-import { STABILITY_NOTICE } from "../version.js";
+import { FAVICON_DATA_URI, SHARED_THEME_CSS, renderGhostMarkSvg } from "../ui/theme.js";
+import { STABILITY_NOTICE, VERSION } from "../version.js";
 
 /** The self-contained board page: polls the read API and renders runs + stats. */
 export const PAGE_HTML = `<!doctype html>
@@ -8,48 +9,90 @@ export const PAGE_HTML = `<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" type="image/svg+xml" href="${FAVICON_DATA_URI}" />
 <title>ghostrail board</title>
 <style>
-  :root { color-scheme: light dark; }
-  body { font: 14px/1.5 system-ui, sans-serif; margin: 0; padding: 1.5rem; }
-  h1 { font-size: 1.1rem; margin: 0 0 1rem; }
-  .stats { display: flex; gap: 1rem; flex-wrap: wrap; margin-bottom: 1rem; }
-  .stat { border: 1px solid #8884; border-radius: 8px; padding: .5rem .75rem; }
-  .stat b { display: block; font-size: 1.3rem; }
-  table { border-collapse: collapse; width: 100%; }
-  th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #8883; }
-  .state { font-weight: 600; }
-  .hist-entry { margin: 6px 0 0 0; padding-left: 8px; border-left: 2px solid #ddd; }
-  .row-err { font-size: 12px; color: #b3261e; margin-top: 2px; overflow-wrap: anywhere; }
-  .done, .merged, .responded { color: #2a9d3a; } .failed { color: #d33; } .blocked, .abandoned { color: #d90; }
-  .noop, .skipped, .closed { opacity: .6; } .muted { opacity: .6; }
-  .ci-failed { color: #d33; }
-  .fix-ci {
-    font: inherit; font-size: .8em; margin-left: .4rem; padding: .05rem .4rem;
-    border-radius: 4px; border: 1px solid currentColor; background: none; cursor: pointer;
+${SHARED_THEME_CSS}
+  .toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.34rem 0.72rem;
+    border-radius: 6px;
+    background: rgba(16, 22, 43, 0.8);
+    border: 1px solid rgba(167, 188, 232, 0.16);
+    color: var(--ink-primary);
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 140ms ease, background-color 140ms ease;
   }
-  .fix-ci:disabled { cursor: default; opacity: .6; }
-  a { color: inherit; }
-  .twirl {
-    background: none; border: none; cursor: pointer; font: inherit; padding: 0 .3rem;
-    display: inline-block; transition: transform .15s ease;
+  .toggle:hover {
+    border-color: var(--border-brass);
+    background: var(--bg-timber-elevated);
   }
-  .twirl.open { transform: rotate(90deg); }
-  .detail-cell { padding: .75rem 1.5rem; background: #8881; }
-  .detail-cell > div { margin-bottom: .5rem; }
-  .detail-cell pre { white-space: pre-wrap; word-break: break-word; margin: .25rem 0 0; font: inherit; }
-  .subtable { border-collapse: collapse; margin-top: .25rem; }
-  .subtable td { padding: .15rem .5rem .15rem 0; border-bottom: none; }
-  .detail-cell ul { margin: .25rem 0 0; padding-left: 1.2rem; }
-  .toggle { font-size: .8rem; font-weight: normal; margin-left: .75rem; }
-  footer.notice { margin-top: 1.5rem; opacity: .6; font-size: .85em; }
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 0.85rem;
+    margin-bottom: 1.25rem;
+  }
+  .stat {
+    position: relative;
+    background: linear-gradient(180deg, #151b31 0%, #101526 100%);
+    border: 1px solid var(--border-timber);
+    border-top: 2px solid var(--border-brass);
+    border-radius: var(--radius-md);
+    padding: 0.85rem 1.05rem;
+    box-shadow: 0 10px 24px -10px rgba(4, 7, 18, 0.65);
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+  }
+  .stat b {
+    display: block;
+    font-family: var(--font-display);
+    font-size: 1.65rem;
+    font-weight: 800;
+    letter-spacing: -0.025em;
+    line-height: 1.1;
+    color: var(--ink-primary);
+    font-variant-numeric: tabular-nums;
+    text-transform: none;
+    margin-bottom: 0.25rem;
+  }
+  .board-deck {
+    background: linear-gradient(180deg, #151b31 0%, #101526 100%);
+    border: 2px solid #463326;
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-deck);
+    overflow: hidden;
+  }
 </style>
 </head>
 <body>
-<h1>ghostrail board <label class="toggle"><input type="checkbox" id="running" /> running</label></h1>
+<div class="shell">
+<header class="departure-bar">
+  <div class="dep-brand">
+    ${renderGhostMarkSvg(30)}
+    <h1>ghostrail board</h1>
+  </div>
+  <div class="dep-actions">
+    <span class="signal-lamp" aria-hidden="true"></span>
+    <label class="toggle"><input type="checkbox" id="running" /> running</label>
+    <span class="version-pill">v${VERSION}</span>
+  </div>
+</header>
 <div class="stats" id="stats"></div>
-<table><thead><tr><th></th><th>Run</th><th>Item</th><th>State</th><th>Backend</th><th>Gate</th><th>PR</th><th>When</th></tr></thead>
-<tbody id="rows"></tbody></table>
+<div class="board-deck">
+  <div class="table-wrap">
+    <table class="board-table"><thead><tr><th></th><th>Run</th><th>Item</th><th>State</th><th>Backend</th><th>Gate</th><th>PR</th><th>When</th></tr></thead>
+    <tbody id="rows"></tbody></table>
+  </div>
+</div>
 <script>
 ${renderSharedClientScript({ quote: '"', includeSummaryHelpers: true })}
 const expanded = new Set();
@@ -291,5 +334,6 @@ refresh();
 setInterval(refresh, 5000);
 </script>
 <footer class="notice">${STABILITY_NOTICE}</footer>
+</div>
 </body>
 </html>`;

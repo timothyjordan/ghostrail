@@ -15,7 +15,7 @@ PR opens as a draft for you to review. This fits writing and research repos.
 ## Run
 ```bash
 ghostrail run          # draft eligible pieces and open draft PRs
-ghostrail board        # watch runs at http://127.0.0.1:5050/
+ghostrail dashboard    # watch runs at http://127.0.0.1:5051/
 ```
 
 The shared artifacts are staged into each run at `.ghostrail/artifacts/` so the

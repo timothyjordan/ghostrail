@@ -13,7 +13,7 @@ npx ghostrail install         # CLI + skill, then offers credential and image se
 ghostrail init code           # or: ghostrail init content
 ghostrail doctor              # probe config, credentials, agent, and tracker
 ghostrail run                 # one tick: claim, isolate, run, gate, open PRs
-ghostrail board               # inspect runs at http://127.0.0.1:5050/
+ghostrail dashboard           # inspect runs at http://127.0.0.1:5051/
 ```
 
 `ghostrail init` records what it scaffolded in `ghostrail.template.json`. Commit that file so `ghostrail init code --diff` and `--update` can tell your local edits apart from upstream template updates.
