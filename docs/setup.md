@@ -71,9 +71,11 @@ assignee all AND together). Two ways to mark work for the factory:
 
 Both Linear and GitHub Issues support epics and dependency ordering (using native sub-issues and `blocks` / `blocked_by` links). An issue does not have to carry the label itself: if its *parent* issue does (an epic tagged for the factory), each of the epic's sub-issues becomes eligible on its own, in the order their blocking relations allow (matching the sub-issues and dependency links `ghostrail triage` creates when it splits a large issue). The epic itself is never run directly once it has children.
 
+For GitHub Issues, pull requests opened by Ghostrail automatically include a closing keyword (`Closes #<N>` for same-repo issues, or `Closes <owner>/<repo>#<N>` for cross-repo issues) in the PR footer. Merging the PR closes the issue on GitHub and unblocks any dependent sub-issues automatically.
+
 A sub-issue blocked by another sub-issue of the same epic just waits for its turn. A sub-issue blocked by something outside the factory's scope (not tagged, and not under a tagged epic) is not run blind: the factory claims it, comments naming the blocker, and reassigns it to a human, the same way a `blocked` agent outcome is routed.
 
-On a blocked outcome, Linear hands the issue back to whoever held it just before the bot (from issue history), while GitHub Issues hands it to `source.human_assignee` (or `review.notify_assignee`), a prior human assignee, or the issue author, and leaves it there rather than re-queuing it.
+On a `blocked`, `noop`, retry give-up, or out-of-scope outcome, Linear hands the issue back to whoever held it just before the bot (from issue history), while GitHub Issues hands it to `source.human_assignee` (or `review.notify_assignee`), a prior human assignee, or the issue author, and leaves it there rather than re-queuing it. In a single-account GitHub setup (where `GH_TOKEN` belongs to the maintainer rather than a separate bot account), handback strips the eligible queue labels from top-level issues so the next tick does not re-run them (re-add the label to re-enqueue after answering). For epic sub-issues that inherit their label from the parent epic under `assignee = "unassigned"`, handback keeps the maintainer assigned and removes `in_progress_label` so the sub-issue stays out of the queue without changing the parent epic (unassign yourself to re-enqueue).
 
 ## Running fully ephemeral (no local checkout)
 
