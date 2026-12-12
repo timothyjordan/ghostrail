@@ -721,4 +721,20 @@ describe("ghostrail uninstall end-to-end orchestration", () => {
     expect(capDry.stdout()).toContain("skipped (not installed via npm");
     expect(capDry.stdout()).not.toContain("npm uninstall -g ghostrail");
   });
+
+  it("keeps a generated unit file when disable fails, exits 1, and still runs remaining steps", async () => {
+    const fixture = await installSampleMachine();
+    const alphaUnit = unitName("alpha", "github.com/org/alpha");
+    fixture.serviceState.failDisableFor = new Set([alphaUnit]);
+    const cap = capture();
+
+    const code = await runUninstall(["--yes"], cap.streams, baseEnv(), cwd, fixture.deps);
+
+    expect(code).toBe(1);
+    expect(cap.stderr()).toContain(`failed   ${alphaUnit}`);
+    expect(fixture.serviceState.removed).not.toContain(alphaUnit);
+    expect(fixture.serviceState.removed).toContain(DASHBOARD_UNIT);
+    expect(await exists(fixture.ghostrailSkillPath)).toBe(false);
+    expect(fixture.commandLog.some((cmd) => cmd[0] === "npm" && cmd[1] === "uninstall")).toBe(true);
+  });
 });
