@@ -856,6 +856,25 @@ describe("DASHBOARD_PAGE_HTML: the stability notice", () => {
   });
 });
 
+/** Contract: specs/dashboard-ghostrail-style.spec.md, Part 1. */
+describe("DASHBOARD_PAGE_HTML: ghostrail.dev Lantern Signal Station theme", () => {
+  it("includes the dark theme tokens, bundled fonts, inline favicon, and GhostMark", () => {
+    expect(DASHBOARD_PAGE_HTML).toContain("--bg-sky: #0b1026;");
+    expect(DASHBOARD_PAGE_HTML).toContain("--lantern: #f5b841;");
+    expect(DASHBOARD_PAGE_HTML).toContain("data:font/woff2;base64,");
+    expect(DASHBOARD_PAGE_HTML).toContain(
+      'rel="icon" type="image/svg+xml" href="data:image/svg+xml,',
+    );
+    expect(DASHBOARD_PAGE_HTML).toContain('class="ghost-mark"');
+    expect(DASHBOARD_PAGE_HTML).toContain('class="departure-bar"');
+  });
+
+  it("loads no external stylesheet or font URLs", () => {
+    const style = /<style>([\s\S]*?)<\/style>/.exec(DASHBOARD_PAGE_HTML)?.[1] ?? "";
+    expect(style).not.toMatch(/https?:\/\//i);
+  });
+});
+
 describe("DASHBOARD_PAGE_HTML: safeHref and in-flight control state (TJ-2215)", () => {
   it("blocks javascript: and data: URLs in external links", () => {
     const script = /<script>([\s\S]*?)<\/script>/.exec(DASHBOARD_PAGE_HTML)?.[1];

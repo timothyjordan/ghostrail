@@ -1,5 +1,6 @@
 import { IN_PROGRESS_STATE } from "../store/events.js";
 import { renderSharedClientScript } from "../ui/shared-script.js";
+import { FAVICON_DATA_URI, SHARED_THEME_CSS, renderGhostMarkSvg } from "../ui/theme.js";
 import { STABILITY_NOTICE, VERSION } from "../version.js";
 
 /**
@@ -17,71 +18,241 @@ import { STABILITY_NOTICE, VERSION } from "../version.js";
  * `path`, since nothing here is scoped to a single repo.
  */
 export const DASHBOARD_PAGE_HTML = `<!doctype html>
-<meta charset="utf-8">
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" type="image/svg+xml" href="${FAVICON_DATA_URI}" />
 <title>ghostrails</title>
 <style>
-  :root { color-scheme: light dark; }
-  body { font: 15px/1.5 ui-sans-serif, system-ui, sans-serif; margin: 2rem auto; max-width: 72rem; padding: 0 1rem; }
-  h1 { font-size: 1.3rem; margin: 0 0 .25rem; }
-  .sub { opacity: .7; margin: 0 0 1.5rem; }
-  .ver { opacity: .5; font-size: .6em; font-weight: 400; margin-left: .5rem; }
-  .gr { border: 1px solid color-mix(in oklab, currentColor 20%, transparent); border-radius: 8px; padding: .9rem 1rem; margin-bottom: .75rem; }
-  .top { display: flex; align-items: baseline; gap: .6rem; flex-wrap: wrap; }
-  .name { font-weight: 600; }
-  .path { opacity: .6; font-family: ui-monospace, monospace; font-size: .85em; }
-  .pill { font-size: .75em; padding: .1rem .45rem; border-radius: 99px; border: 1px solid currentColor; opacity: .8; }
-  .none { opacity: .55; font-size: .9em; margin: .6rem 0 0; }
-  label { display: inline-flex; align-items: center; gap: .4rem; cursor: pointer; }
-  .err { color: #b00; }
-  footer.notice { margin-top: 2rem; opacity: .55; font-size: .85em; }
-  table.runs { border-collapse: collapse; width: 100%; margin: .6rem 0 0; font-size: .9em; }
-  table.runs th, table.runs td { text-align: left; padding: .3rem .5rem; border-bottom: 1px solid color-mix(in oklab, currentColor 15%, transparent); }
-  table.runs th { font-weight: 600; opacity: .7; font-size: .85em; }
-  a { color: inherit; }
-  .state { font-weight: 600; }
-  .hist-entry { margin: 6px 0 0 0; padding-left: 8px; border-left: 2px solid #ddd; }
-  .row-err { font-size: 12px; color: #b3261e; margin-top: 2px; overflow-wrap: anywhere; }
-  .done, .merged, .responded { color: #2a9d3a; } .failed { color: #d33; } .blocked, .abandoned { color: #d90; }
-  .noop, .skipped, .closed { opacity: .6; } .muted { opacity: .6; }
-  .ci-failed { color: #d33; }
-  .fix-ci {
-    font: inherit; font-size: .8em; margin-left: .4rem; padding: .05rem .4rem;
-    border-radius: 4px; border: 1px solid currentColor; background: none; cursor: pointer;
+${SHARED_THEME_CSS}
+  .gr {
+    background: linear-gradient(180deg, #151b31 0%, #101526 100%);
+    border: 2px solid #463326;
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-deck);
+    margin-bottom: 1.15rem;
+    overflow: hidden;
   }
-  .fix-ci:disabled { cursor: default; opacity: .6; }
-  .twirl {
-    background: none; border: none; cursor: pointer; font: inherit; padding: 0 .3rem;
-    color: inherit; display: inline-block; transition: transform .15s ease;
+  .top {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+    padding: 0.78rem 1.05rem;
+    background: linear-gradient(180deg, #241b15 0%, #1b1512 100%);
+    border-bottom: 1px solid var(--border-timber);
   }
-  .twirl.open { transform: rotate(90deg); }
-  .detail-cell { padding: .75rem 1.5rem; background: color-mix(in oklab, currentColor 6%, transparent); }
-  .detail-cell > div { margin-bottom: .5rem; }
-  .detail-cell pre { white-space: pre-wrap; word-break: break-word; margin: .25rem 0 0; font: inherit; }
-  .detail-cell ul { margin: .25rem 0 0; padding-left: 1.2rem; }
-  .subtable { border-collapse: collapse; margin-top: .25rem; }
-  .subtable td { padding: .15rem .5rem .15rem 0; border-bottom: none; }
-  .review { margin-left: auto; font-size: .85em; }
-  .merge-row { display: flex; align-items: center; gap: .5rem; }
-  .merge-btn { font: inherit; }
-  .merge-status { font-size: .85em; opacity: .8; }
-  .release-btn { font: inherit; font-size: .85em; }
-  .release-status { font-size: .85em; opacity: .8; }
-  .log-section { margin-top: .6rem; }
-  .log-head { display: flex; align-items: center; gap: .5rem; }
-  .countdown { opacity: .7; font-size: .85em; }
-  .log-panel { margin-top: .4rem; max-height: 30rem; overflow-y: auto; border-radius: 6px; padding: .5rem .75rem; background: color-mix(in oklab, currentColor 6%, transparent); }
-  .log-panel pre { white-space: pre-wrap; word-break: break-word; margin: 0; font: .85em/1.4 ui-monospace, monospace; }
-  .load-more { display: inline-block; margin-top: .4rem; font-size: .85em; cursor: pointer; background: none; border: none; color: inherit; text-decoration: underline; padding: 0; }
-  .pager { display: flex; align-items: center; gap: .5rem; margin-top: .5rem; font-size: .85em; }
-  .pager button { font: inherit; padding: .1rem .5rem; background: none; border: 1px solid currentColor; border-radius: 4px; cursor: pointer; color: inherit; }
-  .pager button:disabled { opacity: .4; cursor: default; }
-  .pager .pos { opacity: .7; }
-  .pager select { font: inherit; }
+  .top label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.42rem;
+    padding: 0.25rem 0.6rem;
+    border-radius: 6px;
+    background: rgba(16, 22, 43, 0.78);
+    border: 1px solid rgba(167, 188, 232, 0.14);
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--ink-primary);
+    cursor: pointer;
+    transition: border-color 140ms ease;
+  }
+  .top label:hover {
+    border-color: var(--border-brass);
+  }
+  .name {
+    font-family: var(--font-display);
+    font-size: 1.05rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--ink-primary);
+  }
+  .path {
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    color: var(--ink-muted);
+    background: rgba(16, 22, 44, 0.72);
+    border: 1px solid var(--border-subtle);
+    border-radius: 5px;
+    padding: 0.14rem 0.48rem;
+    overflow-wrap: anywhere;
+  }
+  .pill {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 0.16rem 0.54rem;
+    border-radius: var(--radius-pill);
+    background: rgba(132, 147, 181, 0.14);
+    color: var(--ink-secondary);
+    border: 1px solid var(--border-subtle);
+  }
+  .pill[data-state="active"] {
+    background: rgba(74, 222, 128, 0.14);
+    color: var(--signal-green);
+    border-color: rgba(74, 222, 128, 0.34);
+  }
+  .pill[data-state="failed"] {
+    background: rgba(248, 113, 113, 0.14);
+    color: var(--signal-rose);
+    border-color: rgba(248, 113, 113, 0.36);
+  }
+  .pill[data-state="activating"],
+  .pill[data-state="reloading"],
+  .pill[data-state="deactivating"] {
+    background: rgba(245, 184, 65, 0.14);
+    color: var(--lantern-bright);
+    border-color: rgba(245, 184, 65, 0.36);
+  }
+  .review {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    padding: 0.3rem 0.68rem;
+    border-radius: 6px;
+    background: rgba(16, 22, 43, 0.8);
+    border: 1px solid rgba(167, 188, 232, 0.16);
+    color: var(--ink-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    font-weight: 600;
+    text-decoration: none;
+    transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+  }
+  .review:hover {
+    border-color: var(--border-brass);
+    color: var(--lantern-bright);
+    background: var(--bg-timber-elevated);
+  }
+  .none {
+    color: var(--ink-muted);
+    font-size: 0.9rem;
+    margin: 0;
+    padding: 0.95rem 1.1rem;
+  }
+  #list > .none {
+    background: linear-gradient(180deg, #151b31 0%, #101526 100%);
+    border: 1px solid var(--border-timber);
+    border-radius: var(--radius-md);
+  }
+  label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    cursor: pointer;
+  }
+  .merge-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+    margin-top: 0.3rem;
+  }
+  .merge-status,
+  .release-status {
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    color: var(--ink-secondary);
+  }
+  .pager {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    padding: 0.65rem 1.05rem;
+    border-top: 1px solid rgba(167, 188, 232, 0.1);
+    background: rgba(11, 16, 38, 0.35);
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    color: var(--ink-secondary);
+  }
+  .pager .pos {
+    color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+    padding-inline: 0.25rem;
+  }
+  .pager label {
+    margin-left: auto;
+    color: var(--ink-muted);
+    font-size: 0.76rem;
+  }
+  .pager select {
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    background: var(--bg-rail-slot);
+    color: var(--ink-primary);
+    border: 1px solid var(--border-timber);
+    border-radius: 6px;
+    padding: 0.22rem 0.45rem;
+  }
+  .log-section {
+    padding: 0.65rem 1.05rem 0.8rem;
+    border-top: 1px solid var(--border-timber);
+    background: rgba(7, 11, 25, 0.36);
+  }
+  .log-head {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    color: var(--ink-secondary);
+  }
+  .countdown {
+    color: var(--ink-muted);
+    font-size: 0.76rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .log-panel {
+    margin-top: 0.55rem;
+    max-height: 30rem;
+    overflow-y: auto;
+    border-radius: var(--radius-sm);
+    padding: 0.7rem 0.9rem;
+    background: var(--bg-void);
+    border: 1px solid var(--border-timber);
+  }
+  .log-panel pre {
+    white-space: pre-wrap;
+    word-break: break-word;
+    margin: 0;
+    font: 0.8rem/1.48 var(--font-mono);
+    color: var(--ink-secondary);
+  }
+  .load-more {
+    display: inline-block;
+    margin-top: 0.55rem;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    cursor: pointer;
+    background: none;
+    border: none;
+    color: var(--lantern-bright);
+    text-decoration: underline;
+    text-underline-offset: 0.22em;
+    padding: 0;
+  }
+  .load-more:hover {
+    color: var(--ink-primary);
+  }
 </style>
-<h1>ghostrails <span class="ver">v${VERSION}</span></h1>
+</head>
+<body>
+<div class="shell">
+<header class="departure-bar">
+  <div class="dep-brand">
+    ${renderGhostMarkSvg(30)}
+    <h1>ghostrails <span class="ver">v${VERSION}</span></h1>
+  </div>
+  <div class="dep-actions">
+    <span class="signal-lamp" aria-hidden="true"></span>
+  </div>
+</header>
 <p class="sub">The checkbox is what <code>ghostrail start</code> should bring up. The pill beside it is what is running right now.</p>
-<div id="list">loading…</div>
+<div id="list" class="muted">loading…</div>
 <footer class="notice">${STABILITY_NOTICE}</footer>
+</div>
 <script>
 ${renderSharedClientScript({ quote: "'", includeSummaryHelpers: true })}
 // The item's label, linked to whatever the run's \`url\` points at (the tracker
@@ -286,9 +457,9 @@ function runsHtml(g, gi) {
     if (!open) return main;
     return main + "<tr><td colspan=8 class=detail-cell>" + detailHtml(g.path, r) + "</td></tr>";
   }).join("");
-  return "<table class=runs><thead><tr><th></th><th>Run</th><th>Item</th><th>State</th>" +
+  return "<div class='table-wrap'><table class=runs><thead><tr><th></th><th>Run</th><th>Item</th><th>State</th>" +
     "<th>Backend</th><th>Gate</th><th>PR</th><th>When</th></tr></thead><tbody>" +
-    body + "</tbody></table>" + pagerHtml(g, data);
+    body + "</tbody></table></div>" + pagerHtml(g, data);
 }
 
 // The log section: collapsed by default (\`specs/dashboard-log.spec.md\`). The
@@ -334,7 +505,7 @@ function render(ghostrails) {
       "<label><input type='checkbox'" + (checked ? " checked" : "") +
       (pendingWatch ? " disabled" : "") + " data-path='" + esc(g.path) + "'> watch</label>" +
       "<span class='name'>" + esc(g.name) + "</span>" +
-      "<span class='pill'>" + esc(g.state) + "</span>" +
+      "<span class='pill' data-state='" + esc(g.state) + "'>" + esc(g.state) + "</span>" +
       "<span class='path'>" + esc(g.path) + "</span>" +
       "<a class='review' href='" + esc(api("review?path=" + enc(g.path))) + "'>review</a>" +
       (g.releaseEnabled
@@ -713,4 +884,5 @@ setInterval(() => {
   }
 }, 1000);
 </script>
-`;
+</body>
+</html>`;
