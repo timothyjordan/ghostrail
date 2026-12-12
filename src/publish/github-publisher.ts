@@ -2,6 +2,7 @@ import type { Backend, ExecResult, Workspace } from "../backend/types.js";
 import type { Publisher, PullRequest, PullRequestContent, WorkItem } from "../loop/ports.js";
 import type { GitHost } from "./githost.js";
 import { commitMessage, gitStageAllArgs, isNonFastForward, prBody } from "./githost.js";
+import { type PathGuardRules, assertStagedPathsAllowed } from "./path-guard.js";
 
 export interface PublisherOptions {
   baseBranch: string;
@@ -11,12 +12,24 @@ export interface PublisherOptions {
   commitType?: string;
   /** Open PRs as drafts (the content-factory default). */
   draft?: boolean;
+  /** Open PR as draft then immediately mark ready for review (`gh pr ready`). */
+  openAsDraftThenReady?: boolean;
+  /** Optional glob allowlist enforced against staged files before committing. */
+  allowedPaths?: readonly string[];
+  /** Optional glob denylist enforced against staged files before committing. */
+  forbiddenPaths?: readonly string[];
+  /** Optional warning sink for non-fatal post-creation notices (e.g. failed draft-to-ready transition). */
+  onWarn?: (message: string) => void;
   /** `owner/repo` slug of the target repository, used for same-repo vs cross-repo closing keywords. */
   repoSlug?: string;
 }
 
 const GIT_NO_HOOKS = ["-c", "core.hooksPath=/dev/null"] as const;
 const GIT_NETWORK_ENV = ["GH_TOKEN", "GITHUB_TOKEN"] as const;
+
+function defaultWarn(message: string): void {
+  process.stderr.write(`[warn] ${message}\n`);
+}
 
 /**
  * Opens the pull request for a green run and never merges. It commits the
@@ -31,6 +44,9 @@ export class GitHubPublisher implements Publisher {
   private readonly labels: readonly string[];
   private readonly commitType: string;
   private readonly draft: boolean;
+  private readonly openAsDraftThenReady: boolean;
+  private readonly pathGuard?: PathGuardRules;
+  private readonly onWarn: (message: string) => void;
   private readonly repoSlug?: string;
 
   constructor(backend: Backend, host: GitHost, options: PublisherOptions) {
@@ -40,6 +56,15 @@ export class GitHubPublisher implements Publisher {
     this.labels = options.labels ?? ["ghostrail"];
     this.commitType = options.commitType ?? "fix";
     this.draft = options.draft ?? false;
+    this.openAsDraftThenReady = options.openAsDraftThenReady ?? false;
+    this.onWarn = options.onWarn ?? defaultWarn;
+    if (options.allowedPaths !== undefined || options.forbiddenPaths !== undefined) {
+      this.pathGuard = {
+        baseBranch: options.baseBranch,
+        ...(options.allowedPaths === undefined ? {} : { allowedPaths: options.allowedPaths }),
+        ...(options.forbiddenPaths === undefined ? {} : { forbiddenPaths: options.forbiddenPaths }),
+      };
+    }
     if (options.repoSlug !== undefined) {
       this.repoSlug = options.repoSlug;
     }
@@ -53,6 +78,14 @@ export class GitHubPublisher implements Publisher {
   ): Promise<PullRequest> {
     const type = content.commitType ?? this.commitType;
     for (const args of gitStageAllArgs()) await this.git(workspace, args);
+    const guardRules =
+      this.pathGuard === undefined
+        ? undefined
+        : {
+            ...this.pathGuard,
+            ...(content.baseRef === undefined ? {} : { baseRef: content.baseRef }),
+          };
+    await assertStagedPathsAllowed(this.backend, workspace, guardRules);
     const commit = await this.backend.exec(
       workspace,
       ["git", ...GIT_NO_HOOKS, "commit", "-m", commitMessage(item.id, item.title, type)],
@@ -66,7 +99,7 @@ export class GitHubPublisher implements Publisher {
 
     await this.push(workspace);
 
-    return this.host.openPr({
+    const pr = await this.host.openPr({
       baseBranch: this.baseBranch,
       headBranch: workspace.branch,
       title: commitMessage(item.id, item.title, type),
@@ -77,8 +110,28 @@ export class GitHubPublisher implements Publisher {
         this.repoSlug === undefined ? undefined : { repoSlug: this.repoSlug },
       ),
       labels: this.labels,
-      draft: this.draft,
+      draft: this.draft || this.openAsDraftThenReady,
     });
+    if (this.openAsDraftThenReady && !this.draft && this.host.markPrReady !== undefined) {
+      await this.markReadyBestEffort(pr);
+    }
+    return pr;
+  }
+
+  private async markReadyBestEffort(pr: PullRequest): Promise<void> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await this.host.markPrReady?.(pr.number);
+        return;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    const detail = lastError instanceof Error ? lastError.message : String(lastError);
+    this.onWarn(
+      `PR #${pr.number} (${pr.url}) was opened as a draft, but marking it ready for review failed: ${detail}`,
+    );
   }
 
   /**

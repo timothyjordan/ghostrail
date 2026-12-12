@@ -70,8 +70,11 @@ input BooleanComparator {
 }
 
 type Comment {
+  id: ID!
   createdAt: DateTime!
   body: String!
+  parent: Comment
+  resolvedAt: DateTime
   user: User
 }
 
@@ -104,7 +107,6 @@ type CommentConnection {
 input CommentCreateInput {
   id: String
   body: String
-  bodyData: JSON
   issueId: String
   projectUpdateId: String
   initiativeUpdateId: String
@@ -119,7 +121,6 @@ input CommentCreateInput {
   doNotSubscribeToIssue: Boolean
   createOnSyncedSlackThread: Boolean
   quotedText: String
-  subscriberIds: [String!]
 }
 
 input CommentFilter {
@@ -226,6 +227,7 @@ input CustomerTierFilter {
   id: IDComparator
   createdAt: DateComparator
   updatedAt: DateComparator
+  null: Boolean
   displayName: StringComparator
   description: StringComparator
   position: NumberComparator
@@ -285,6 +287,8 @@ input DateComparator {
   lte: DateTimeOrDuration
   gt: DateTimeOrDuration
   gte: DateTimeOrDuration
+  today: Boolean
+  timezone: String
 }
 
 scalar DateTime
@@ -311,6 +315,10 @@ input DocumentFilter {
   team: NullableTeamFilter
   cycle: CycleFilter
   release: ReleaseFilter
+  parentDocument: NullableDocumentFilter
+  personalUser: NullableUserFilter
+  sharedWith: UserCollectionFilter
+  isWorkspaceLevel: BooleanComparator
   and: [DocumentFilter!]
   or: [DocumentFilter!]
 }
@@ -362,6 +370,7 @@ input InitiativeCollectionFilter {
   name: StringComparator
   slugId: StringComparator
   customIdentifier: NullableStringComparator
+  searchableContent: ContentComparator
   creator: NullableUserFilter
   status: StringComparator
   priority: NullableNumberComparator
@@ -377,6 +386,7 @@ input InitiativeCollectionFilter {
   activityType: StringComparator
   ancestors: InitiativeCollectionFilter
   labels: InitiativeLabelCollectionFilter
+  projects: ProjectCollectionFilter
   initiativeUpdates: InitiativeUpdatesCollectionFilter
   and: [InitiativeCollectionFilter!]
   or: [InitiativeCollectionFilter!]
@@ -392,6 +402,7 @@ input InitiativeFilter {
   name: StringComparator
   slugId: StringComparator
   customIdentifier: NullableStringComparator
+  searchableContent: ContentComparator
   creator: NullableUserFilter
   status: StringComparator
   priority: NullableNumberComparator
@@ -407,6 +418,7 @@ input InitiativeFilter {
   activityType: StringComparator
   ancestors: InitiativeCollectionFilter
   labels: InitiativeLabelCollectionFilter
+  projects: ProjectCollectionFilter
   initiativeUpdates: InitiativeUpdatesCollectionFilter
   and: [InitiativeFilter!]
   or: [InitiativeFilter!]
@@ -493,6 +505,7 @@ input IssueCollectionFilter {
   autoClosedAt: NullableDateComparator
   autoArchivedAt: NullableDateComparator
   addedToCycleAt: NullableDateComparator
+  addedToProjectAt: NullableDateComparator
   addedToCyclePeriod: CyclePeriodComparator
   dueDate: NullableTimelessDateComparator
   accumulatedStateUpdatedAt: NullableDateComparator
@@ -559,7 +572,6 @@ input IssueCreateInput {
   id: String
   title: String
   description: String
-  descriptionData: JSON
   assigneeId: String
   delegateId: String
   parentId: String
@@ -575,7 +587,6 @@ input IssueCreateInput {
   stateId: String
   referenceCommentId: String
   sourceCommentId: String
-  sourcePullRequestCommentId: String
   sortOrder: Float
   prioritySortOrder: Float
   subIssueSortOrder: Float
@@ -591,7 +602,6 @@ input IssueCreateInput {
   slaType: SLADayCountType
   useDefaultTemplate: Boolean
   releaseIds: [String!]
-  inheritsSharedAccess: Boolean
 }
 
 input IssueFilter {
@@ -612,6 +622,7 @@ input IssueFilter {
   autoClosedAt: NullableDateComparator
   autoArchivedAt: NullableDateComparator
   addedToCycleAt: NullableDateComparator
+  addedToProjectAt: NullableDateComparator
   addedToCyclePeriod: CyclePeriodComparator
   dueDate: NullableTimelessDateComparator
   accumulatedStateUpdatedAt: NullableDateComparator
@@ -765,7 +776,6 @@ input IssueSortInput {
   updatedAt: UpdatedAtSort
   completedAt: CompletedAtSort
   dueDate: DueDateSort
-  accumulatedStateUpdatedAt: TimeInStatusSort
   cycle: CycleSort
   milestone: MilestoneSort
   assignee: AssigneeSort
@@ -817,7 +827,6 @@ input IssueSuggestionFilter {
 input IssueUpdateInput {
   title: String
   description: String
-  descriptionData: JSON
   assigneeId: String
   delegateId: String
   parentId: String
@@ -841,7 +850,6 @@ input IssueUpdateInput {
   subIssueSortOrder: Float
   dueDate: TimelessDate
   inheritsSharedAccess: Boolean
-  trusted: Boolean
   trashed: Boolean
   slaBreachesAt: DateTime
   slaStartedAt: DateTime
@@ -850,10 +858,6 @@ input IssueUpdateInput {
   slaType: SLADayCountType
   autoClosedByParentClosing: Boolean
 }
-
-scalar JSON
-
-scalar JSONObject
 
 input LabelGroupSort {
   nulls: PaginationNulls
@@ -883,6 +887,7 @@ input MilestoneSort {
 
 type Mutation {
   commentCreate(input: CommentCreateInput!): CommentPayload!
+  commentResolve(resolvingCommentId: String, id: String!): CommentPayload!
   issueRelationCreate(overrideCreatedAt: DateTime, input: IssueRelationCreateInput!): IssueRelationPayload!
   issueCreate(input: IssueCreateInput!): IssuePayload!
   issueUpdate(input: IssueUpdateInput!, id: String!): IssuePayload!
@@ -960,6 +965,8 @@ input NullableDateComparator {
   lte: DateTimeOrDuration
   gt: DateTimeOrDuration
   gte: DateTimeOrDuration
+  today: Boolean
+  timezone: String
 }
 
 input NullableDocumentContentFilter {
@@ -975,6 +982,30 @@ input NullableDocumentContentFilter {
   null: Boolean
   and: [NullableDocumentContentFilter!]
   or: [NullableDocumentContentFilter!]
+}
+
+input NullableDocumentFilter {
+  id: IDComparator
+  createdAt: DateComparator
+  updatedAt: DateComparator
+  title: StringComparator
+  searchableContent: ContentComparator
+  slugId: StringComparator
+  creator: UserFilter
+  owner: NullableUserFilter
+  project: ProjectFilter
+  issue: IssueFilter
+  initiative: InitiativeFilter
+  team: NullableTeamFilter
+  cycle: CycleFilter
+  release: ReleaseFilter
+  parentDocument: NullableDocumentFilter
+  personalUser: NullableUserFilter
+  sharedWith: UserCollectionFilter
+  isWorkspaceLevel: BooleanComparator
+  null: Boolean
+  and: [NullableDocumentFilter!]
+  or: [NullableDocumentFilter!]
 }
 
 input NullableDurationComparator {
@@ -996,6 +1027,7 @@ input NullableInitiativeFilter {
   name: StringComparator
   slugId: StringComparator
   customIdentifier: NullableStringComparator
+  searchableContent: ContentComparator
   creator: NullableUserFilter
   status: StringComparator
   priority: NullableNumberComparator
@@ -1011,6 +1043,7 @@ input NullableInitiativeFilter {
   activityType: StringComparator
   ancestors: InitiativeCollectionFilter
   labels: InitiativeLabelCollectionFilter
+  projects: ProjectCollectionFilter
   initiativeUpdates: InitiativeUpdatesCollectionFilter
   null: Boolean
   and: [NullableInitiativeFilter!]
@@ -1047,6 +1080,7 @@ input NullableIssueFilter {
   autoClosedAt: NullableDateComparator
   autoArchivedAt: NullableDateComparator
   addedToCycleAt: NullableDateComparator
+  addedToProjectAt: NullableDateComparator
   addedToCyclePeriod: CyclePeriodComparator
   dueDate: NullableTimelessDateComparator
   accumulatedStateUpdatedAt: NullableDateComparator
@@ -1236,6 +1270,7 @@ input NullableTemplateFilter {
   name: StringComparator
   type: StringComparator
   inheritedFromId: IDComparator
+  team: NullableTeamFilter
   null: Boolean
   and: [NullableTemplateFilter!]
   or: [NullableTemplateFilter!]
@@ -1251,6 +1286,8 @@ input NullableTimelessDateComparator {
   lte: TimelessDateOrDuration
   gt: TimelessDateOrDuration
   gte: TimelessDateOrDuration
+  today: Boolean
+  timezone: String
 }
 
 input NullableUserFilter {
@@ -1408,6 +1445,7 @@ input ProjectLabelCollectionFilter {
   name: StringComparator
   isGroup: BooleanComparator
   creator: NullableUserFilter
+  team: NullableTeamFilter
   parent: ProjectLabelFilter
   null: Boolean
   and: [ProjectLabelCollectionFilter!]
@@ -1424,6 +1462,7 @@ input ProjectLabelFilter {
   name: StringComparator
   isGroup: BooleanComparator
   creator: NullableUserFilter
+  team: NullableTeamFilter
   parent: ProjectLabelFilter
   and: [ProjectLabelFilter!]
   or: [ProjectLabelFilter!]
@@ -1467,6 +1506,7 @@ input ProjectStatusFilter {
   description: StringComparator
   position: NumberComparator
   type: StringComparator
+  team: NullableTeamFilter
   projects: ProjectCollectionFilter
   and: [ProjectStatusFilter!]
   or: [ProjectStatusFilter!]
@@ -1666,10 +1706,6 @@ enum SLADayCountType {
   onlyBusinessDays
 }
 
-input SalesforceMetadataIntegrationComparator {
-  caseMetadata: JSONObject
-}
-
 enum SlaStatus {
   Breached
   HighRisk
@@ -1696,7 +1732,6 @@ input SourceMetadataComparator {
   null: Boolean
   subType: SubTypeComparator
   workflowDefinitionId: WorkflowDefinitionIdComparator
-  salesforceMetadata: SalesforceMetadataIntegrationComparator
 }
 
 input SourceTypeComparator {
@@ -1831,11 +1866,6 @@ input TeamVisibilityComparator {
   nin: [TeamVisibility!]
 }
 
-input TimeInStatusSort {
-  nulls: PaginationNulls
-  order: PaginationSortOrder
-}
-
 scalar TimelessDate
 
 scalar TimelessDateOrDuration
@@ -1933,4 +1963,5 @@ input WorkflowStateSort {
   nulls: PaginationNulls
   order: PaginationSortOrder
   closedIssuesOrderedByRecency: Boolean
+  typeOnly: Boolean
 }

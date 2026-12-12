@@ -407,11 +407,20 @@ export function formatEffectiveConfig(effective: EffectiveConfig): string {
   if (c.agent.binary !== undefined) lines.push(fmt("agent.binary", c.agent.binary));
   if (c.agent.extraArgs !== undefined) lines.push(fmt("agent.extra_args", c.agent.extraArgs));
   lines.push(fmt("agent.allowed_tools", c.agent.allowedTools));
+  if (c.agent.disallowedTools !== undefined && c.agent.disallowedTools.length > 0) {
+    lines.push(fmt("agent.disallowed_tools", c.agent.disallowedTools));
+  }
 
   lines.push("", "[backend]");
   lines.push(fmt("backend.kind", c.backend.kind));
   if (c.backend.image !== undefined) lines.push(fmt("backend.image", c.backend.image));
   lines.push(fmt("backend.managed_checkout", c.backend.managedCheckout));
+  if (c.backend.forwardEnv !== undefined && c.backend.forwardEnv.length > 0) {
+    lines.push(fmt("backend.forward_env", c.backend.forwardEnv));
+  }
+  if (c.backend.mounts !== undefined && c.backend.mounts.length > 0) {
+    lines.push(fmt("backend.mounts", c.backend.mounts));
+  }
 
   lines.push("", "[gate]");
   lines.push(fmt("gate.commands", c.gate.commands));
@@ -426,6 +435,9 @@ export function formatEffectiveConfig(effective: EffectiveConfig): string {
   lines.push("", "[output]");
   lines.push(fmt("output.open_pr", c.output.openPr));
   lines.push(fmt("output.draft", c.output.draft));
+  if (c.output.openAsDraftThenReady !== undefined) {
+    lines.push(fmt("output.open_as_draft_then_ready", c.output.openAsDraftThenReady));
+  }
   lines.push(fmt("output.auto_merge", c.output.autoMerge));
   lines.push(fmt("output.branch_prefix", c.output.branchPrefix));
   lines.push(fmt("output.commit_type", c.output.commitType));
@@ -437,6 +449,31 @@ export function formatEffectiveConfig(effective: EffectiveConfig): string {
       ),
     );
   }
+  if (c.output.allowedPaths !== undefined && c.output.allowedPaths.length > 0) {
+    lines.push(fmt("output.allowed_paths", c.output.allowedPaths));
+  }
+  if (c.output.forbiddenPaths !== undefined && c.output.forbiddenPaths.length > 0) {
+    lines.push(fmt("output.forbidden_paths", c.output.forbiddenPaths));
+  }
+
+  if (c.respond !== undefined) {
+    lines.push("", "[respond]");
+    lines.push(fmt("respond.prompt", c.respond.prompt));
+    lines.push(fmt("respond.ignore_authors", c.respond.ignoreAuthors));
+    if (c.respond.allowedAuthors !== undefined) {
+      lines.push(fmt("respond.allowed_authors", c.respond.allowedAuthors));
+    }
+    if (c.respond.allowedAssociations !== undefined) {
+      lines.push(fmt("respond.allowed_associations", c.respond.allowedAssociations));
+    }
+    lines.push(fmt("respond.ack", c.respond.ack ?? false));
+  }
+
+  if (c.triage !== undefined) {
+    lines.push("", "[triage]");
+    lines.push(fmt("triage.prompt", c.triage.prompt));
+    lines.push(fmt("triage.eligible", c.triage.eligible));
+  }
 
   if (c.review !== undefined) {
     lines.push("", "[review]");
@@ -446,6 +483,25 @@ export function formatEffectiveConfig(effective: EffectiveConfig): string {
     lines.push(fmt("review.open_as_draft_until_green", c.review.openAsDraftUntilGreen));
     if (c.review.notifyAssignee !== undefined) {
       lines.push(fmt("review.notify_assignee", c.review.notifyAssignee));
+    }
+  }
+
+  if (c.retention !== undefined) {
+    lines.push("", "[retention]");
+    lines.push(fmt("retention.enabled", c.retention.enabled));
+    if (c.retention.retainRunsMs !== undefined) {
+      lines.push(fmt("retention.runs", `${Math.round(c.retention.retainRunsMs / 1000)}s`));
+    }
+    if (c.retention.retainEventsMs !== undefined) {
+      lines.push(fmt("retention.events", `${Math.round(c.retention.retainEventsMs / 1000)}s`));
+    }
+    if (c.retention.retainArtifactsMs !== undefined) {
+      lines.push(
+        fmt("retention.artifacts", `${Math.round(c.retention.retainArtifactsMs / 1000)}s`),
+      );
+    }
+    if (c.retention.maxArtifactBytes !== undefined) {
+      lines.push(fmt("retention.max_artifact_bytes", c.retention.maxArtifactBytes));
     }
   }
 

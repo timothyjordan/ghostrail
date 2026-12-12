@@ -34,6 +34,7 @@ describe("claudeCodeConnector", () => {
       selfSandboxed: true,
       supportsBudgetUsd: true,
       supportsAllowedTools: true,
+      supportsDisallowedTools: true,
       supportsModel: true,
       defaultBinary: "claude",
       authEnvVars: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],

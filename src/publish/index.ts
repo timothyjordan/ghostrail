@@ -5,6 +5,7 @@ export {
   ghOpenPrArgs,
   parseBranchPrList,
   parseCommentList,
+  parseInlineCommentList,
   parseOpenPrList,
   parsePrReviewList,
   parsePrStatus,
@@ -27,3 +28,15 @@ export {
   prBody,
 } from "./githost.js";
 export { GitHubPublisher, type PublisherOptions } from "./github-publisher.js";
+export {
+  PathGuardrailError,
+  type PathGuardRules,
+  type PathGuardViolation,
+  assertStagedPathsAllowed,
+  capturePreAgentHead,
+  checkStagedPaths,
+  hasPathGuardRules,
+  matchesGlob,
+  parseStagedPathsOutput,
+  validateGlobPattern,
+} from "./path-guard.js";

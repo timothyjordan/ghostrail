@@ -14,6 +14,8 @@ export interface CommandGateOptions {
   maxOutputChars?: number;
   /** Secret values to redact from captured failing-step output. */
   secrets?: readonly string[];
+  /** Operator-approved host env var names (`[backend].forward_env`) to forward to gate commands. */
+  forwardEnv?: readonly string[];
 }
 
 /**
@@ -81,16 +83,18 @@ function captureStream(
 export class CommandGate implements Gate {
   private readonly maxOutputChars: number;
   private readonly secrets: readonly string[];
+  private readonly forwardEnv: readonly string[];
 
   constructor(options: CommandGateOptions = {}) {
     this.maxOutputChars = options.maxOutputChars ?? DEFAULT_MAX_GATE_OUTPUT;
     this.secrets = options.secrets ?? [];
+    this.forwardEnv = options.forwardEnv ?? [];
   }
 
   async run(context: GateContext): Promise<GateResult> {
     const steps: GateStepResult[] = [];
     const execOptions: ExecOptions = {
-      forwardEnv: false,
+      forwardEnv: this.forwardEnv.length > 0 ? this.forwardEnv : false,
       ...(context.timeoutMs === undefined ? {} : { timeoutMs: context.timeoutMs }),
     };
     const secrets =

@@ -210,6 +210,18 @@ ghostrail init code --greenroom ../myproject-private/ghostrail
 
 Shared references (writing guidelines, formats, strategy) live once in `~/.config/ghostrail/artifacts/` and are staged into every run that lists them in top-level `artifacts` in `ghostrail.toml`. List available global artifacts with `ghostrail artifacts`.
 
+## Scheduling with cron or containers (without systemd)
+
+`ghostrail start` installs a `systemd --user` service that runs `ghostrail watch`. On hosts or containers without systemd (cron, launchd, Kubernetes CronJobs, or `docker exec`), schedule one-shot commands instead:
+
+```cron
+*/5 * * * * ghostrail run -C /srv/repos/my-factory
+*/5 * * * * ghostrail respond -C /srv/repos/my-factory
+0 3 * * *   ghostrail maintain -C /srv/repos/my-factory
+```
+
+All three commands share the repo's global `FileLock` (`<state-dir>/lock`), so overlapping schedules skip cleanly without racing. `ghostrail run` also prunes merged branches and runs throttled `[retention]` store pruning opportunistically at the end of a tick. Schedule `ghostrail maintain` (use `--dry-run` or `--json` to inspect) when you want deterministic daily or hourly cleanup of merged branches and old run rows, events, and artifacts even on idle queues.
+
 ## Uninstalling Ghostrail
 
 `ghostrail uninstall` is the machine-level inverse of `ghostrail install`. On a terminal it inspects what is installed and shows a multiselect checklist with safe defaults pre-selected and optional user data unselected:

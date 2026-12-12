@@ -28,6 +28,7 @@ export interface DependencyChild {
   title: string;
   url?: string;
   description?: string;
+  labels?: string[];
   stateName?: string;
   stateType?: string;
   /** `null` when unassigned, `undefined` when the field was absent from the payload. */
@@ -43,6 +44,7 @@ export interface DependencyRoot {
   title: string;
   url?: string;
   description?: string;
+  labels?: string[];
   blockers: BlockerRef[];
   children: DependencyChild[];
 }
@@ -86,6 +88,23 @@ function parseLabelNames(raw: unknown): string[] {
 /** Whether `labels` carries every name in `required` (vacuously true when `required` is empty). */
 export function hasAllLabels(labels: string[], required: string[]): boolean {
   return required.every((name) => labels.includes(name));
+}
+
+/** True when `labels` carries any label in `excluded` (case-insensitive). */
+export function hasExcludedLabel(
+  labels: readonly string[] | undefined,
+  excluded: readonly string[] | undefined,
+): boolean {
+  if (
+    labels === undefined ||
+    labels.length === 0 ||
+    excluded === undefined ||
+    excluded.length === 0
+  ) {
+    return false;
+  }
+  const excludedLower = new Set(excluded.map((name) => name.toLowerCase()));
+  return labels.some((name) => excludedLower.has(name.toLowerCase()));
 }
 
 /**
@@ -140,6 +159,7 @@ function parseDependencyChild(raw: unknown, required: string[]): DependencyChild
         : undefined;
   const assigneeEmail =
     isRecord(assignee) && typeof assignee.email === "string" ? assignee.email : undefined;
+  const labels = raw.labels === undefined ? undefined : parseLabelNames(raw.labels);
   return {
     id,
     identifier,
@@ -148,6 +168,7 @@ function parseDependencyChild(raw: unknown, required: string[]): DependencyChild
     ...(typeof description === "string" && description.trim().length > 0
       ? { description: description.trim() }
       : {}),
+    ...(labels === undefined ? {} : { labels }),
     ...(stateName === undefined ? {} : { stateName }),
     ...(stateType === undefined ? {} : { stateType }),
     ...(assigneeId === undefined ? {} : { assigneeId }),
@@ -170,6 +191,7 @@ function parseDependencyRoot(raw: unknown, required: string[]): DependencyRoot |
       if (child !== undefined) children.push(child);
     }
   }
+  const labels = raw.labels === undefined ? undefined : parseLabelNames(raw.labels);
   return {
     id,
     identifier,
@@ -178,6 +200,7 @@ function parseDependencyRoot(raw: unknown, required: string[]): DependencyRoot |
     ...(typeof description === "string" && description.trim().length > 0
       ? { description: description.trim() }
       : {}),
+    ...(labels === undefined ? {} : { labels }),
     blockers: parseBlockerRefs(raw.inverseRelations, required),
     children,
   };
@@ -230,6 +253,7 @@ function childMatchesEligibility(
 ): boolean {
   if (child.stateType !== undefined && DONE_STATE_TYPES.has(child.stateType)) return false;
   if (eligible.state !== undefined && child.stateName !== eligible.state) return false;
+  if (hasExcludedLabel(child.labels, eligible.excludeLabels)) return false;
   return matchesAssignee(child.assigneeId, child.assigneeEmail, eligible.assignee, viewerId);
 }
 
@@ -297,6 +321,7 @@ export function resolveEpicDependencies(
   };
 
   for (const root of roots) {
+    if (hasExcludedLabel(root.labels, eligible.excludeLabels)) continue;
     if (root.children.length === 0) {
       place(toDependencyItem(root), root.blockers);
       continue;

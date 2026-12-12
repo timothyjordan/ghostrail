@@ -44,6 +44,7 @@ function fakeConnector(
       selfSandboxed: true,
       supportsBudgetUsd: overrides.supportsBudgetUsd ?? false,
       supportsAllowedTools: false,
+      supportsDisallowedTools: false,
       supportsModel: true,
       defaultBinary: "fake-agent",
       authEnvVars: ["FAKE_KEY"],

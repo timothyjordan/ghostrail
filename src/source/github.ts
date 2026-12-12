@@ -8,6 +8,7 @@ import {
   type DependencyItem,
   type DependencyRoot,
   hasAllLabels,
+  hasExcludedLabel,
   resolveEpicDependencies,
 } from "./dependencies.js";
 
@@ -499,6 +500,9 @@ export class GitHubIssuesSource implements Source, TriageSource {
 
     const normalizedEligible: EligibleFilter = {
       labels: this.opts.eligible.labels,
+      ...(this.opts.eligible.excludeLabels === undefined
+        ? {}
+        : { excludeLabels: this.opts.eligible.excludeLabels }),
       ...(normalizeIssueState(this.opts.eligible.state) === "closed" ? { state: "closed" } : {}),
       ...(this.opts.eligible.assignee === undefined
         ? {}
@@ -526,6 +530,9 @@ export class GitHubIssuesSource implements Source, TriageSource {
 
       for (const issue of issues) {
         if (requireUnassigned && issue.assignees.length > 0) {
+          continue;
+        }
+        if (hasExcludedLabel(issue.labels, this.opts.eligible.excludeLabels)) {
           continue;
         }
         if (this.hasInProgressLabel(issue.labels)) {
@@ -624,6 +631,7 @@ export class GitHubIssuesSource implements Source, TriageSource {
           title: child.title,
           ...(child.url === undefined ? {} : { url: child.url }),
           ...(child.body === undefined ? {} : { description: child.body }),
+          labels: child.labels,
           stateName: child.state ?? "open",
           stateType: child.state === "closed" ? "completed" : "unstarted",
           assigneeId: resolveGitHubAssigneeForFilter(
@@ -642,6 +650,7 @@ export class GitHubIssuesSource implements Source, TriageSource {
         title: root.title,
         ...(root.url === undefined ? {} : { url: root.url }),
         ...(root.body === undefined ? {} : { description: root.body }),
+        labels: root.labels,
         blockers: [],
         children,
       };

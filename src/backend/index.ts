@@ -7,6 +7,7 @@ export {
   dockerExecArgs,
   dockerRmArgs,
   dockerRunArgs,
+  formatDockerMountArg,
 } from "./docker.js";
 export { LocalWorktreeBackend } from "./local-worktree.js";
 export {

@@ -70,10 +70,22 @@ export interface OpenPr {
   number: number;
   url: string;
   headBranch: string;
+  /** Current remote tip commit SHA on GitHub, when reported by the host. */
+  headRefOid?: string;
 }
 
-/** A comment on a PR. */
+/** A comment on a PR (conversation, inline diff review, or tracker). */
 export interface PrComment {
+  /** Numeric GitHub REST comment id or tracker comment id, when available. */
+  id?: string;
+  /** Origin/kind of comment; omitted for legacy conversation comment mocks. */
+  kind?: "conversation" | "inline" | "tracker";
+  /** For inline review comments: root comment id this comment replies to. */
+  inReplyToId?: string;
+  /** For tracker comments (e.g. Linear): parent comment id when this is a thread reply. */
+  parentId?: string;
+  /** For tracker comments (e.g. Linear): true when already resolved. */
+  resolved?: boolean;
   /** Login/handle of the comment's author. */
   author: string;
   /** Immutable author identifier (e.g. email or user id from a tracker), when available. */
@@ -83,6 +95,14 @@ export interface PrComment {
   createdAt: string;
   /** GitHub author association (e.g. "OWNER", "MEMBER", "COLLABORATOR", "NONE"), when available. */
   authorAssociation?: string;
+  /** File path for inline PR diff review comments. */
+  path?: string;
+  /** Line number on the diff for inline PR review comments. */
+  line?: number;
+  /** Original line number on the diff for inline PR review comments. */
+  originalLine?: number;
+  /** Diff hunk context around an inline PR review comment. */
+  diffHunk?: string;
 }
 
 /** One CI check (a GitHub Actions run or a legacy commit status) on a PR's head commit. */
@@ -141,7 +161,17 @@ export interface GitHost {
   /** The open PR whose head is `headBranch`, or undefined when there is none. */
   findOpenPrByBranch(headBranch: string): Promise<OpenPr | undefined>;
   listComments(prNumber: number): Promise<PrComment[]>;
+  /** List inline diff review comments on a PR (paginated). */
+  listReviewComments?(prNumber: number): Promise<PrComment[]>;
   postComment(prNumber: number, body: string): Promise<void>;
+  /** Reply in-thread to an inline PR review comment (root comment id). */
+  replyToReviewComment?(prNumber: number, commentId: string, body: string): Promise<void>;
+  /** Add a GitHub reaction (e.g. "rocket") to a conversation or inline review comment. */
+  addCommentReaction?(
+    commentId: string,
+    kind: "conversation" | "inline",
+    reaction: string,
+  ): Promise<void>;
   /** The PR's live open/closed/merged state and CI checks. */
   getPrStatus(prNumber: number): Promise<PrStatus>;
   /**

@@ -278,9 +278,22 @@ export const COMMANDS: readonly CommandHelp[] = [
     usage: "ghostrail prune [options]",
     options: [
       "  -c, --config <path>   Path to ghostrail.toml (default: ghostrail.toml)",
-      "  -r, --repo <path>     Target repository (default: current directory)",
+      "  -C, --repo <path>     Target repository (default: current directory)",
       "      --dry-run         List branches that would be deleted without deleting them",
       "      --include-closed  Also delete branches whose PR was closed without merging",
+      "      --json            Machine-readable JSON report",
+    ],
+  },
+  {
+    name: "maintain",
+    summary: "Run merged-branch pruning and run-store retention under the global lock",
+    detail:
+      "Runs both merged-branch pruning and [retention] pruning (old run rows, events, and artifacts) under the repo's global lock. Designed for cron, launchd, or container-based schedules that run `ghostrail run` / `ghostrail respond` without `ghostrail watch`.",
+    usage: "ghostrail maintain [options]",
+    options: [
+      "  -c, --config <path>   Path to ghostrail.toml (default: ghostrail.toml)",
+      "  -C, --repo <path>     Target repository (default: current directory)",
+      "      --dry-run         Preview branches and store items that would be pruned without deleting them",
       "      --json            Machine-readable JSON report",
     ],
   },

@@ -43,11 +43,36 @@ Reach for it when you are iterating locally on a repo you trust.
 
 A clean, disposable container per item. The repo is cloned on the host and copied
 in, so the image only needs the toolchain, not git-over-SSH credentials. The
-container inherits nothing from the host: the only environment that crosses is
-the built-in `DEFAULT_FORWARD_ENV` allowlist (excluding `LINEAR_API_KEY`, since
-Linear API calls run on the host) plus the active agent's auth env vars, and
-only those that are actually set. Container env forwarding is not currently
-configurable via a `ghostrail.toml` key. Teardown force-removes it.
+container inherits nothing from the host by default: the only environment that
+crosses automatically is the built-in `DEFAULT_FORWARD_ENV` allowlist (excluding
+`LINEAR_API_KEY`, since Linear API calls run on the host) plus the active
+agent's auth env vars, and only those that are actually set. Teardown
+force-removes the container.
+
+For content or research factories that invoke read-only external connectors
+(for example analytics scripts or API clients), operators can opt in to extra
+forwarded env var names and read-only host mounts from operator-owned config
+layers (`~/.config/ghostrail/settings.toml`,
+`~/.config/ghostrail/repos/<repo-key>/config.toml`, or a greenroom config):
+
+```toml
+[backend]
+kind = "container"
+image = "ghostrail-factory:local"
+forward_env = ["GA4_PROPERTY_ID", "LINEAR_API_KEY"]
+mounts = [
+  "/srv/keys/ga-service-account.json:/secrets/ga.json:ro",
+]
+```
+
+Both `backend.forward_env` and `backend.mounts` are stripped from repo-committed
+`ghostrail.toml` files so untrusted repositories cannot escalate host access.
+Forwarded env var values are inherited by name (`-e KEY`) through the host
+`docker` child process environment (never passed inline in `docker` argv) and
+are registered with Ghostrail's secret redactor. Mounts default to read-only
+(`readonly = true`) and reject unsafe container targets such as `/`, `/work`,
+`/workspace`, `/ghostrail-profile`, `/tmp`, `/proc`, `/sys`, `/dev`, or paths containing
+`..`.
 
 Two things to know before you pick it:
 

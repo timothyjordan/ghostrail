@@ -4,6 +4,7 @@ import type { GhostrailConfig } from "../config/schema.js";
 import { formatGateStepOutput } from "../gate/gate.js";
 import { stageArtifacts } from "../global/stage.js";
 import type { GlobalStore } from "../global/store.js";
+import { PathGuardrailError, capturePreAgentHead } from "../publish/path-guard.js";
 import { redactSecrets } from "../secrets/redact.js";
 import {
   type EventSink,
@@ -21,6 +22,7 @@ import type {
   Agent,
   AgentOutcome,
   Gate,
+  GateResult,
   Lock,
   Logger,
   Publisher,
@@ -482,6 +484,15 @@ async function runItem(
     await writeCommentThread(deps.source, deps.backend, workspace, item, logger);
     await writeRetryContext(deps.backend, workspace, retryContext, deps.secrets);
 
+    const preAgentHead = await capturePreAgentHead(deps.backend, workspace, {
+      ...(config.output.allowedPaths === undefined
+        ? {}
+        : { allowedPaths: config.output.allowedPaths }),
+      ...(config.output.forbiddenPaths === undefined
+        ? {}
+        : { forbiddenPaths: config.output.forbiddenPaths }),
+    });
+
     const outcome = await deps.agent.run({
       backend: deps.backend,
       workspace,
@@ -499,7 +510,7 @@ async function runItem(
       ...(outcome.costUsd === undefined ? {} : { costUsd: outcome.costUsd }),
     });
 
-    const result = await route(deps, config, item, workspace, outcome, logger);
+    const result = await route(deps, config, item, workspace, outcome, logger, preAgentHead);
     await recordResult(deps.events, runId, result, deps.secrets);
     if (result.state === "done") {
       try {
@@ -554,6 +565,7 @@ async function route(
   workspace: Workspace,
   outcome: AgentOutcome,
   logger: Logger,
+  preAgentHead?: string,
 ): Promise<RunResult> {
   switch (outcome.status) {
     case "noop": {
@@ -598,15 +610,27 @@ async function route(
     }
 
     case "done":
-      return routeDone(deps, config, item, workspace, outcome.summary, prContent(outcome), logger);
+      return routeDone(
+        deps,
+        config,
+        item,
+        workspace,
+        outcome.summary,
+        prContent(outcome, preAgentHead),
+        logger,
+      );
   }
 }
 
 /** The optional PR parts of a done outcome, dropping the fields the agent omitted. */
-function prContent(outcome: Extract<AgentOutcome, { status: "done" }>): PullRequestContent {
+function prContent(
+  outcome: Extract<AgentOutcome, { status: "done" }>,
+  baseRef?: string,
+): PullRequestContent {
   return {
     ...(outcome.type === undefined ? {} : { commitType: outcome.type }),
     ...(outcome.testPlan === undefined ? {} : { testPlan: outcome.testPlan }),
+    ...(baseRef === undefined ? {} : { baseRef }),
   };
 }
 
@@ -625,6 +649,7 @@ async function routeDone(
     ...(rawContent.testPlan === undefined
       ? {}
       : { testPlan: redact(rawContent.testPlan, deps.secrets) }),
+    ...(rawContent.baseRef === undefined ? {} : { baseRef: rawContent.baseRef }),
   };
   if (config.gate.commands.length > 0) {
     const gate = await deps.gate.run({
@@ -654,15 +679,48 @@ async function routeDone(
     if (!config.output.openPr) {
       return { itemId: item.id, state: "done", summary, gate };
     }
-    const pr = await deps.publisher.openPullRequest(item, workspace, summary, content);
-    logger.info(`${item.id}: opened ${pr.url}`);
-    return { itemId: item.id, state: "done", summary, gate, prUrl: pr.url };
+    return publishWithPathGuardHandling(deps, item, workspace, summary, content, logger, gate);
   }
 
   if (!config.output.openPr) {
     return { itemId: item.id, state: "done", summary };
   }
-  const pr = await deps.publisher.openPullRequest(item, workspace, summary, content);
-  logger.info(`${item.id}: opened ${pr.url}`);
-  return { itemId: item.id, state: "done", summary, prUrl: pr.url };
+  return publishWithPathGuardHandling(deps, item, workspace, summary, content, logger);
+}
+
+async function publishWithPathGuardHandling(
+  deps: LoopDeps,
+  item: WorkItem,
+  workspace: Workspace,
+  summary: string,
+  content: PullRequestContent,
+  logger: Logger,
+  gate?: GateResult,
+): Promise<RunResult> {
+  try {
+    const pr = await deps.publisher.openPullRequest(item, workspace, summary, content);
+    logger.info(`${item.id}: opened ${pr.url}`);
+    return {
+      itemId: item.id,
+      state: "done",
+      summary,
+      ...(gate === undefined ? {} : { gate }),
+      prUrl: pr.url,
+    };
+  } catch (error) {
+    if (error instanceof PathGuardrailError) {
+      const reason = redact(error.message, deps.secrets);
+      logger.info(`${item.id}: ${reason}, resetting`);
+      await deps.source.comment(item, reason);
+      await deps.source.reset(item);
+      return {
+        itemId: item.id,
+        state: "failed",
+        error: reason,
+        ...(gate === undefined ? {} : { gate }),
+        failureKind: "persistent",
+      };
+    }
+    throw error;
+  }
 }

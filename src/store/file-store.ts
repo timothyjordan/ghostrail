@@ -17,6 +17,15 @@ import { type RetentionPolicy, type RunFilter, type RunStore, isArtifactHash } f
 // they are defined next to the port they belong to.
 export type { RetentionPolicy, RunFilter } from "./port.js";
 
+/** Summary of rows, events, and artifacts pruned (or eligible to be pruned on dry-run). */
+export interface StorePruneReport {
+  dryRun: boolean;
+  runsPruned: number;
+  eventsPruned: number;
+  artifactsPruned: number;
+  artifactBytesFreed: number;
+}
+
 /**
  * The local-by-default run store (research Appendix C). `events.ndjson` is the
  * append-only source of truth; each run's row (`runs/<id>.json`) is the fold
@@ -169,16 +178,33 @@ export class FileStore implements RunStore {
 
   /** Apply retention: drop old rows, old events, and old/oversized artifacts. */
   async prune(policy: RetentionPolicy, now: number): Promise<void> {
+    await this.pruneWithReport(policy, now);
+  }
+
+  /**
+   * Apply (or preview with `dryRun: true`) retention across run rows, events,
+   * and artifacts, returning counts of pruned items and freed bytes.
+   */
+  async pruneWithReport(
+    policy: RetentionPolicy,
+    now: number,
+    options: { dryRun?: boolean } = {},
+  ): Promise<StorePruneReport> {
+    const dryRun = options.dryRun === true;
     const survivingRows: RunRow[] = [];
     const rows = await this.listRuns();
     const rowCutoff = policy.retainRunsMs === undefined ? undefined : now - policy.retainRunsMs;
+    let runsPruned = 0;
     for (const row of rows) {
       // Base row retention on last activity (`finishedAt`, which tracks the
       // latest event) so an active PR updated recently is not pruned just
       // because its initial claim is older than the retention window.
       const lastActivity = row.finishedAt ?? row.startedAt ?? 0;
       if (rowCutoff !== undefined && lastActivity < rowCutoff) {
-        await rm(this.rowPath(row.runId), { force: true });
+        runsPruned += 1;
+        if (!dryRun) {
+          await rm(this.rowPath(row.runId), { force: true });
+        }
       } else {
         survivingRows.push(row);
       }
@@ -189,19 +215,27 @@ export class FileStore implements RunStore {
         referencedArtifacts.add(ref.hash);
       }
     }
-    if (policy.retainEventsMs !== undefined) {
-      await this.pruneEvents(now - policy.retainEventsMs);
-    }
-    await this.pruneArtifacts(policy, now, referencedArtifacts);
+    const eventsPruned =
+      policy.retainEventsMs !== undefined
+        ? await this.pruneEvents(now - policy.retainEventsMs, dryRun)
+        : 0;
+    const artifactStats = await this.pruneArtifacts(policy, now, referencedArtifacts, dryRun);
+    return {
+      dryRun,
+      runsPruned,
+      eventsPruned,
+      artifactsPruned: artifactStats.count,
+      artifactBytesFreed: artifactStats.bytes,
+    };
   }
 
-  private async pruneEvents(cutoff: number): Promise<void> {
-    await this.withEventsLock(async () => {
+  private async pruneEvents(cutoff: number, dryRun = false): Promise<number> {
+    const inspect = async (): Promise<number> => {
       let raw: string;
       try {
         raw = await readFile(this.eventsPath, "utf8");
       } catch {
-        return;
+        return 0;
       }
       const nonEmptyLines = raw.split("\n").filter((line) => line.length > 0);
       const keptLines = nonEmptyLines.filter((line) => {
@@ -211,12 +245,16 @@ export class FileStore implements RunStore {
           return false;
         }
       });
-      if (keptLines.length === nonEmptyLines.length) return;
+      const dropped = nonEmptyLines.length - keptLines.length;
+      if (dropped === 0 || dryRun) return dropped;
       await atomicWriteFile(
         this.eventsPath,
         keptLines.length > 0 ? `${keptLines.join("\n")}\n` : "",
       );
-    });
+      return dropped;
+    };
+    if (dryRun) return inspect();
+    return this.withEventsLock(inspect);
   }
 
   /**
@@ -252,12 +290,13 @@ export class FileStore implements RunStore {
     policy: RetentionPolicy,
     now: number,
     referenced: ReadonlySet<string>,
-  ): Promise<void> {
+    dryRun = false,
+  ): Promise<{ count: number; bytes: number }> {
     let names: string[];
     try {
       names = await readdir(this.artifactsDir);
     } catch {
-      return;
+      return { count: 0, bytes: 0 };
     }
     const entries: { hash: string; mtimeMs: number; size: number }[] = [];
     for (const hash of names) {
@@ -269,13 +308,19 @@ export class FileStore implements RunStore {
       }
     }
 
+    let count = 0;
+    let bytes = 0;
     let survivors = entries;
     if (policy.retainArtifactsMs !== undefined) {
       const cutoff = now - policy.retainArtifactsMs;
       survivors = [];
       for (const entry of entries) {
         if (entry.mtimeMs < cutoff && !referenced.has(entry.hash)) {
-          await rm(join(this.artifactsDir, entry.hash), { force: true });
+          count += 1;
+          bytes += entry.size;
+          if (!dryRun) {
+            await rm(join(this.artifactsDir, entry.hash), { force: true });
+          }
         } else {
           survivors.push(entry);
         }
@@ -288,10 +333,15 @@ export class FileStore implements RunStore {
       for (const entry of survivors) {
         if (total <= policy.maxArtifactBytes) break;
         if (referenced.has(entry.hash)) continue;
-        await rm(join(this.artifactsDir, entry.hash), { force: true });
+        count += 1;
+        bytes += entry.size;
+        if (!dryRun) {
+          await rm(join(this.artifactsDir, entry.hash), { force: true });
+        }
         total -= entry.size;
       }
     }
+    return { count, bytes };
   }
 
   private rowPath(runId: string): string {

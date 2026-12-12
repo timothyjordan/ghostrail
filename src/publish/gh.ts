@@ -135,16 +135,21 @@ export function ghOpenPrArgs(spec: PrSpec): string[] {
   return args;
 }
 
-/** Parse `gh pr list --json number,url,headRefName` output into open PRs. */
+/** Parse `gh pr list --json number,url,headRefName,headRefOid` output into open PRs. */
 export function parseOpenPrList(stdout: string): OpenPr[] {
   const rows = safeJsonArray(stdout);
   const prs: OpenPr[] = [];
   for (const row of rows) {
     if (row === null || typeof row !== "object") continue;
     const record = row as Record<string, unknown>;
-    const { number, url, headRefName } = record;
+    const { number, url, headRefName, headRefOid } = record;
     if (typeof number === "number" && typeof url === "string" && typeof headRefName === "string") {
-      prs.push({ number, url, headBranch: headRefName });
+      prs.push({
+        number,
+        url,
+        headBranch: headRefName,
+        ...(typeof headRefOid === "string" && headRefOid.length > 0 ? { headRefOid } : {}),
+      });
     }
   }
   return prs;
@@ -170,6 +175,27 @@ export function parseBranchPrList(stdout: string): BranchPrSummary[] {
   return prs;
 }
 
+function extractConversationCommentId(record: Record<string, unknown>): string | undefined {
+  if (
+    typeof record.databaseId === "number" &&
+    Number.isInteger(record.databaseId) &&
+    record.databaseId > 0
+  ) {
+    return String(record.databaseId);
+  }
+  if (typeof record.id === "number" && Number.isInteger(record.id) && record.id > 0) {
+    return String(record.id);
+  }
+  if (typeof record.id === "string" && /^\d+$/.test(record.id)) {
+    return record.id;
+  }
+  if (typeof record.url === "string") {
+    const match = record.url.match(/#issuecomment-(\d+)(?:$|[?#])/);
+    if (match?.[1] !== undefined) return match[1];
+  }
+  return undefined;
+}
+
 /** Parse `gh pr view --json comments` output into comments. */
 export function parseCommentList(stdout: string): PrComment[] {
   let parsed: unknown;
@@ -188,13 +214,197 @@ export function parseCommentList(stdout: string): PrComment[] {
     const author = (record.author as { login?: unknown } | undefined)?.login;
     const { body, createdAt, authorAssociation } = record;
     if (typeof author === "string" && typeof body === "string" && typeof createdAt === "string") {
+      const id = extractConversationCommentId(record);
       result.push({
+        ...(id === undefined ? {} : { id }),
         author,
         body,
         createdAt,
         ...(typeof authorAssociation === "string" ? { authorAssociation } : {}),
       });
     }
+  }
+  return result;
+}
+
+/**
+ * Parse JSON arrays from `gh api --paginate`, supporting a single JSON array,
+ * a slurped array-of-arrays, or adjacent/newline-separated JSON arrays.
+ */
+function parsePaginatedJsonArrays(text: string): unknown[] {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return [];
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!Array.isArray(parsed)) return [];
+    const out: unknown[] = [];
+    for (const entry of parsed) {
+      if (Array.isArray(entry)) {
+        out.push(...entry);
+      } else {
+        out.push(entry);
+      }
+    }
+    return out;
+  } catch {
+    // Fall through to split concatenated JSON arrays emitted by `gh api --paginate`.
+  }
+  const out: unknown[] = [];
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let start = -1;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "[") {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === "]") {
+      depth -= 1;
+      if (depth === 0 && start !== -1) {
+        try {
+          const parsed: unknown = JSON.parse(trimmed.slice(start, i + 1));
+          if (Array.isArray(parsed)) out.push(...parsed);
+        } catch {
+          // ignore malformed page
+        }
+        start = -1;
+      }
+    }
+  }
+  return out;
+}
+
+function numericIdString(value: unknown): string | undefined {
+  if (typeof value === "number" && Number.isInteger(value) && value > 0) return String(value);
+  if (typeof value === "string" && /^\d+$/.test(value)) return value;
+  return undefined;
+}
+
+export interface ReviewSubmissionInfo {
+  state?: string;
+  submittedAt?: string;
+}
+
+function laterTimestamp(a: string, b: string): string {
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (!Number.isNaN(ta) && !Number.isNaN(tb)) {
+    return tb > ta ? b : a;
+  }
+  return b > a ? b : a;
+}
+
+/**
+ * Parse `gh api repos/{owner}/{repo}/pulls/{pr}/reviews --paginate` output
+ * into a map keyed by numeric review ID.
+ */
+export function parseReviewSubmissionMap(stdout: string): Map<string, ReviewSubmissionInfo> {
+  const rows = parsePaginatedJsonArrays(stdout);
+  const map = new Map<string, ReviewSubmissionInfo>();
+  for (const row of rows) {
+    if (row === null || typeof row !== "object") continue;
+    const record = row as Record<string, unknown>;
+    const id = numericIdString(record.id);
+    if (id === undefined) continue;
+    const state = typeof record.state === "string" ? record.state.toUpperCase() : undefined;
+    const submittedAt =
+      typeof record.submitted_at === "string" && record.submitted_at.length > 0
+        ? record.submitted_at
+        : undefined;
+    map.set(id, {
+      ...(state === undefined ? {} : { state }),
+      ...(submittedAt === undefined ? {} : { submittedAt }),
+    });
+  }
+  return map;
+}
+
+/**
+ * Parse `gh api repos/{owner}/{repo}/pulls/{pr}/comments --paginate` output
+ * into inline PR comments. When `reviews` is provided, comments belonging to
+ * unsubmitted `PENDING` reviews are skipped, and each submitted comment's
+ * `createdAt` is normalized to the later of `created_at` and its parent
+ * review's `submitted_at` so comments drafted before an earlier watermark are
+ * not silently dropped once submitted.
+ */
+export function parseInlineCommentList(
+  stdout: string,
+  reviews?: ReadonlyMap<string, ReviewSubmissionInfo>,
+): PrComment[] {
+  const rows = parsePaginatedJsonArrays(stdout);
+  const result: PrComment[] = [];
+  for (const row of rows) {
+    if (row === null || typeof row !== "object") continue;
+    const record = row as Record<string, unknown>;
+    const author = (record.user as { login?: unknown } | null | undefined)?.login;
+    const body = record.body;
+    const rawCreatedAt = record.created_at;
+    if (
+      typeof author !== "string" ||
+      typeof body !== "string" ||
+      typeof rawCreatedAt !== "string"
+    ) {
+      continue;
+    }
+    const reviewId = numericIdString(record.pull_request_review_id);
+    let createdAt = rawCreatedAt;
+    if (reviews !== undefined && reviewId !== undefined) {
+      const review = reviews.get(reviewId);
+      if (review?.state === "PENDING") {
+        continue;
+      }
+      if (review?.submittedAt !== undefined) {
+        createdAt = laterTimestamp(rawCreatedAt, review.submittedAt);
+      }
+    }
+    const id = numericIdString(record.id);
+    const inReplyToId = numericIdString(record.in_reply_to_id);
+    const authorAssociation =
+      typeof record.author_association === "string" ? record.author_association : undefined;
+    const path =
+      typeof record.path === "string" && record.path.length > 0 ? record.path : undefined;
+    const line =
+      typeof record.line === "number" && Number.isInteger(record.line) && record.line > 0
+        ? record.line
+        : undefined;
+    const originalLine =
+      typeof record.original_line === "number" &&
+      Number.isInteger(record.original_line) &&
+      record.original_line > 0
+        ? record.original_line
+        : undefined;
+    const diffHunk =
+      typeof record.diff_hunk === "string" && record.diff_hunk.length > 0
+        ? record.diff_hunk
+        : undefined;
+    result.push({
+      ...(id === undefined ? {} : { id }),
+      kind: "inline",
+      ...(inReplyToId === undefined ? {} : { inReplyToId }),
+      author,
+      body,
+      createdAt,
+      ...(authorAssociation === undefined ? {} : { authorAssociation }),
+      ...(path === undefined ? {} : { path }),
+      ...(line === undefined ? {} : { line }),
+      ...(originalLine === undefined ? {} : { originalLine }),
+      ...(diffHunk === undefined ? {} : { diffHunk }),
+    });
   }
   return result;
 }
@@ -370,7 +580,7 @@ export class GhHost implements GitHost {
       "--state",
       "open",
       "--json",
-      "number,url,headRefName",
+      "number,url,headRefName,headRefOid",
     ]);
     return parseOpenPrList(result.stdout);
   }
@@ -384,7 +594,7 @@ export class GhHost implements GitHost {
       "--state",
       "open",
       "--json",
-      "number,url,headRefName",
+      "number,url,headRefName,headRefOid",
     ]);
     return parseOpenPrList(result.stdout)[0];
   }
@@ -394,8 +604,69 @@ export class GhHost implements GitHost {
     return parseCommentList(result.stdout);
   }
 
+  async listReviewComments(prNumber: number): Promise<PrComment[]> {
+    const result = await this.execApi([
+      `${this.apiRepoPath()}/pulls/${prNumber}/comments`,
+      "--paginate",
+    ]);
+    const rawRows = parsePaginatedJsonArrays(result.stdout);
+    const hasReviewRefs = rawRows.some(
+      (row) =>
+        row !== null &&
+        typeof row === "object" &&
+        numericIdString((row as Record<string, unknown>).pull_request_review_id) !== undefined,
+    );
+    let reviews: Map<string, ReviewSubmissionInfo> | undefined;
+    if (hasReviewRefs) {
+      try {
+        const reviewsResult = await this.execApi([
+          `${this.apiRepoPath()}/pulls/${prNumber}/reviews`,
+          "--paginate",
+        ]);
+        reviews = parseReviewSubmissionMap(reviewsResult.stdout);
+      } catch {
+        // Best-effort: fall back to comment created_at if /reviews fails.
+      }
+    }
+    return parseInlineCommentList(result.stdout, reviews);
+  }
+
   async postComment(prNumber: number, body: string): Promise<void> {
     await this.exec(["pr", "comment", String(prNumber), "--body", body]);
+  }
+
+  async replyToReviewComment(prNumber: number, commentId: string, body: string): Promise<void> {
+    if (!/^\d+$/.test(commentId)) {
+      throw new Error(`invalid GitHub review comment id: ${JSON.stringify(commentId)}`);
+    }
+    await this.execApi([
+      `${this.apiRepoPath()}/pulls/${prNumber}/comments/${commentId}/replies`,
+      "-X",
+      "POST",
+      "-f",
+      `body=${body}`,
+    ]);
+  }
+
+  async addCommentReaction(
+    commentId: string,
+    kind: "conversation" | "inline",
+    reaction: string,
+  ): Promise<void> {
+    if (!/^\d+$/.test(commentId)) {
+      throw new Error(`invalid GitHub comment id: ${JSON.stringify(commentId)}`);
+    }
+    if (!/^[a-z0-9_+-]+$/i.test(reaction)) {
+      throw new Error(`invalid GitHub reaction: ${JSON.stringify(reaction)}`);
+    }
+    const segment = kind === "inline" ? "pulls" : "issues";
+    await this.execApi([
+      `${this.apiRepoPath()}/${segment}/comments/${commentId}/reactions`,
+      "-X",
+      "POST",
+      "-f",
+      `content=${reaction}`,
+    ]);
   }
 
   async getPrStatus(prNumber: number): Promise<PrStatus> {
@@ -493,6 +764,21 @@ export class GhHost implements GitHost {
       if (this.now() >= deadline) return;
       await this.sleep(MERGE_HEAD_POLL_MS);
     }
+  }
+
+  private apiRepoPath(): string {
+    return this.repoSlug === undefined ? "repos/{owner}/{repo}" : `repos/${this.repoSlug}`;
+  }
+
+  private async execApi(args: readonly string[]): Promise<{ stdout: string; stderr: string }> {
+    const full = ["api", ...args];
+    const result = await this.run(full);
+    if (result.exitCode !== 0) {
+      throw new Error(
+        `gh ${full.join(" ")} failed: ${result.stderr.trim() || result.stdout.trim()}`,
+      );
+    }
+    return result;
   }
 
   private async exec(args: readonly string[]): Promise<{ stdout: string; stderr: string }> {

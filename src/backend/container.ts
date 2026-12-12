@@ -3,6 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
+import { isReservedContainerEnvName } from "../config/load.js";
+import type { BackendMount } from "../config/schema.js";
 import {
   assertNotGitOption,
   attachToBranch,
@@ -90,6 +92,10 @@ export interface ContainerBackendOptions {
    * are read from `env` at exec time.
    */
   forwardEnv?: readonly string[];
+  /** Operator-configured host bind mounts passed to `docker run` (`-v <host>:<container>:ro`). */
+  mounts?: readonly BackendMount[];
+  /** Optional home directory override used when expanding `~/` in mount host paths. */
+  homeDir?: string;
   /** Source of forwarded values; defaults to the process environment. */
   env?: Record<string, string | undefined>;
   /** Called when fetching the base branch from origin fails and provisioning falls back to the local base. */
@@ -109,12 +115,14 @@ export interface ContainerBackendOptions {
  * child process environment.
  */
 function isHostDockerEnvKey(key: string): boolean {
-  return key === "HOME" || key === "PATH" || key.startsWith("DOCKER_");
+  return isReservedContainerEnvName(key);
 }
 
 export class ContainerBackend implements Backend {
   readonly kind = KIND;
   private readonly forwardEnv: readonly string[];
+  private readonly mounts: readonly BackendMount[];
+  private readonly homeDir?: string;
   private readonly env: Record<string, string | undefined>;
   private readonly onWarn: (message: string) => void;
   private readonly provisionTimeoutMs: number;
@@ -129,6 +137,8 @@ export class ContainerBackend implements Backend {
 
   constructor(options: ContainerBackendOptions = {}) {
     this.forwardEnv = options.forwardEnv ?? [];
+    this.mounts = options.mounts ?? [];
+    if (options.homeDir !== undefined) this.homeDir = options.homeDir;
     this.env = options.env ?? process.env;
     this.onWarn = options.onWarn ?? defaultWarn;
     this.provisionTimeoutMs = options.provisionTimeoutMs ?? DEFAULT_PROVISION_TIMEOUT_MS;
@@ -293,7 +303,10 @@ export class ContainerBackend implements Backend {
 
       const thinBase = await resolveThinBundleBase(hostClone, spec.repoPath);
 
-      const run = await this.runDocker(dockerRunArgs(name, image), this.networkProvisionTimeoutMs);
+      const run = await this.runDocker(
+        dockerRunArgs(name, image, this.mounts, this.homeDir),
+        this.networkProvisionTimeoutMs,
+      );
       if (run.exitCode !== 0) {
         // Best-effort cleanup in case docker created the container right before
         // timing out or failing to start.

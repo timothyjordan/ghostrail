@@ -63,6 +63,7 @@ const CAPABILITIES: AgentCapabilities = {
   selfSandboxed: true,
   supportsBudgetUsd: false,
   supportsAllowedTools: false,
+  supportsDisallowedTools: false,
   supportsModel: true,
   defaultBinary: "agy",
   authEnvVars: ["ANTIGRAVITY_API_KEY"],

@@ -34,6 +34,7 @@ describe("codexConnector", () => {
       selfSandboxed: true,
       supportsBudgetUsd: false,
       supportsAllowedTools: false,
+      supportsDisallowedTools: false,
       supportsModel: true,
       defaultBinary: "codex",
       authEnvVars: ["OPENAI_API_KEY"],

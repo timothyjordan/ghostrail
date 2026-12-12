@@ -3,6 +3,7 @@ import type { AgentConfig, Guardrails, ReviewGateConfig } from "../config/schema
 import type { GlobalStore } from "../global/store.js";
 import type { Agent, Gate, Lock, Logger, Source } from "../loop/ports.js";
 import { GHOSTRAIL_MARKER, type GitHost, gitStageAllArgs } from "../publish/githost.js";
+import { type PathGuardRules, assertStagedPathsAllowed } from "../publish/path-guard.js";
 import type { EventSink } from "../store/events.js";
 import type { CiFixQueueStore } from "./ci-fix-queue.js";
 import type { GreenGateStore } from "./green-gate-store.js";
@@ -89,6 +90,12 @@ export interface RespondConfig {
   allowedAssociations?: readonly string[];
   /** Optional author logins explicitly allowed regardless of authorAssociation. */
   allowedAuthors?: readonly string[];
+  /** When true, react with :rocket: to handled GitHub comments and resolve handled top-level Linear threads after a successful push. */
+  ack?: boolean;
+  /** Optional glob allowlist enforced against staged files before committing. */
+  allowedPaths?: readonly string[];
+  /** Optional glob denylist enforced against staged files before committing. */
+  forbiddenPaths?: readonly string[];
 }
 
 export type RespondState = "responded" | "blocked" | "noop" | "failed";
@@ -132,6 +139,7 @@ export async function commitAndPush(
   workspace: Workspace,
   message: string,
   knownConflictedPaths: readonly string[] = [],
+  pathGuard?: PathGuardRules,
 ): Promise<boolean> {
   // Capture conflicted paths BEFORE `git add -A`, because the agent edits
   // conflicted files in the working tree without running `git add` (and
@@ -239,6 +247,8 @@ export async function commitAndPush(
       `git diff --cached --quiet failed: ${stagedDiff.stderr.trim() || stagedDiff.stdout.trim()}`,
     );
   }
+
+  await assertStagedPathsAllowed(backend, workspace, pathGuard);
 
   const commit = await backend.exec(workspace, ["git", ...GIT_NO_HOOKS, "commit", "-m", message], {
     forwardEnv: false,

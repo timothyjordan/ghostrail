@@ -1,3 +1,7 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { isSafeMountContainerPath, isSafeMountHostPath } from "../config/load.js";
+import type { BackendMount } from "../config/schema.js";
 import type { ExecOptions } from "./types.js";
 
 /** The image used when a container backend config gives none. */
@@ -29,12 +33,47 @@ export const CONTAINER_GIT_IDENTITY = {
 } as const;
 
 /**
+ * Validate and format a single container bind mount into Docker's `--mount`
+ * argument (`type=bind,source=<host>,target=<container>[,readonly]`). Using
+ * `--mount` rather than `-v` ensures Docker fails container creation if the
+ * host path does not exist instead of silently creating an empty root-owned
+ * directory on the host. Expands a leading `~/` on the host path.
+ */
+export function formatDockerMountArg(mount: BackendMount, homeDir: string = homedir()): string {
+  if (!isSafeMountHostPath(mount.host)) {
+    throw new Error(`unsafe container mount host path: ${JSON.stringify(mount.host)}`);
+  }
+  if (!isSafeMountContainerPath(mount.container)) {
+    throw new Error(`unsafe container mount target path: ${JSON.stringify(mount.container)}`);
+  }
+  const resolvedHost = mount.host.startsWith("~/")
+    ? join(homeDir, mount.host.slice(2))
+    : mount.host;
+  if (/[\0:,\r\n]/.test(resolvedHost)) {
+    throw new Error(`unsafe resolved container mount host path: ${JSON.stringify(resolvedHost)}`);
+  }
+  const readonlySuffix = mount.readonly === false ? "" : ",readonly";
+  return `type=bind,source=${resolvedHost},target=${mount.container}${readonlySuffix}`;
+}
+
+/**
  * Build `docker run` args for a long-lived, detached container that idles until
  * torn down. The container is named `name`, works out of {@link CONTAINER_WORKDIR},
- * and runs `sleep infinity` so commands can be `docker exec`'d into it.
+ * applies any operator-configured bind mounts, and runs `sleep infinity` so
+ * commands can be `docker exec`'d into it.
  */
-export function dockerRunArgs(name: string, image: string): string[] {
-  return ["run", "-d", "--name", name, "-w", CONTAINER_WORKDIR, image, "sleep", "infinity"];
+export function dockerRunArgs(
+  name: string,
+  image: string,
+  mounts: readonly BackendMount[] = [],
+  homeDir?: string,
+): string[] {
+  const args = ["run", "-d", "--name", name, "-w", CONTAINER_WORKDIR];
+  for (const mount of mounts) {
+    args.push("--mount", formatDockerMountArg(mount, homeDir));
+  }
+  args.push(image, "sleep", "infinity");
+  return args;
 }
 
 /** Options for {@link dockerExecArgs}. */
