@@ -3444,9 +3444,13 @@ export async function cmdImage(
     streams.out(`built ${tag}\n`);
     const inspect = deps.inspectImage ?? (deps.runDocker ? undefined : inspectImageVersions);
     if (inspect) {
-      const versions = await inspect(tag);
-      if (versions !== undefined && versions.trim().length > 0) {
-        streams.out(`${versions.trim()}\n`);
+      try {
+        const versions = await inspect(tag);
+        if (versions !== undefined && versions.trim().length > 0) {
+          streams.out(`${versions.trim()}\n`);
+        }
+      } catch {
+        // Inspection is informational; failure does not fail the build.
       }
     }
     return 0;

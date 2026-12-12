@@ -4,14 +4,37 @@
 set -euo pipefail
 
 CACHED=0
-IMAGE="ghostrail-factory:local"
+IMAGE=""
 for arg in "$@"; do
-  if [ "$arg" = "--cached" ]; then
-    CACHED=1
-  else
-    IMAGE="$arg"
-  fi
+  case "$arg" in
+    --cached)
+      CACHED=1
+      ;;
+    -h|--help)
+      echo "Usage: scripts/build-factory-image.sh [--cached] [image-tag]   (default: ghostrail-factory:local)"
+      exit 0
+      ;;
+    -*)
+      echo "Unknown option: $arg" >&2
+      echo "Usage: scripts/build-factory-image.sh [--cached] [image-tag]" >&2
+      exit 2
+      ;;
+    "")
+      echo "Image tag must not be empty" >&2
+      echo "Usage: scripts/build-factory-image.sh [--cached] [image-tag]" >&2
+      exit 2
+      ;;
+    *)
+      if [ -n "$IMAGE" ]; then
+        echo "Unexpected extra argument: $arg" >&2
+        echo "Usage: scripts/build-factory-image.sh [--cached] [image-tag]" >&2
+        exit 2
+      fi
+      IMAGE="$arg"
+      ;;
+  esac
 done
+IMAGE="${IMAGE:-ghostrail-factory:local}"
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 

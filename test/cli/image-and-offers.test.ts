@@ -281,6 +281,26 @@ describe("cmdImage", () => {
       expect(inspectImage).toHaveBeenCalledTimes(1);
       expect(c.out.join("")).toContain(`built ${DEFAULT_FACTORY_IMAGE}\n`);
     });
+
+    it("still exits 0 when inspectImage rejects", async () => {
+      const c = capture();
+      const runDocker = dockerSpy(0);
+      const inspectImage = vi.fn(async (_tag: string) => {
+        throw new Error("docker run failed");
+      });
+
+      const code = await cmdImage(["build"], c.streams, {
+        runDocker,
+        inspectImage,
+        ask: askSpy(),
+        launchEditor: editorSpy(),
+        isTty: false,
+      });
+
+      expect(code).toBe(0);
+      expect(inspectImage).toHaveBeenCalledTimes(1);
+      expect(c.out.join("")).toContain(`built ${DEFAULT_FACTORY_IMAGE}\n`);
+    });
   });
 
   describe("subcommand dispatch", () => {
