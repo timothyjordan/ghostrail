@@ -520,6 +520,9 @@ export class GitHubIssuesSource implements Source, TriageSource {
         if (requireUnassigned && issue.assignees.length > 0) {
           continue;
         }
+        if (this.hasInProgressLabel(issue.labels)) {
+          continue;
+        }
         if (
           issue.authorAssociation === undefined ||
           !TRUSTED_GITHUB_ASSOCIATIONS.has(issue.authorAssociation.toUpperCase())
@@ -591,6 +594,9 @@ export class GitHubIssuesSource implements Source, TriageSource {
 
       const children: DependencyChild[] = [];
       for (const child of subNodes) {
+        if (this.hasInProgressLabel(child.labels)) {
+          continue;
+        }
         const isOpen = child.state !== "closed";
         const childRepoSlug = child.repoSlug ?? root.repoSlug ?? this.opts.repo;
         const childBlockers =
@@ -613,6 +619,8 @@ export class GitHubIssuesSource implements Source, TriageSource {
           blockers: childBlockers,
         });
       }
+      // An epic whose remaining children are all in progress must still never be worked directly.
+      if (children.length === 0) return undefined;
       return {
         id: String(root.databaseId ?? root.number),
         identifier: formatIssueId(root.number),
@@ -687,10 +695,7 @@ export class GitHubIssuesSource implements Source, TriageSource {
     ) {
       return false;
     }
-    if (
-      this.opts.inProgressLabel !== undefined &&
-      ownership.labels.includes(this.opts.inProgressLabel)
-    ) {
+    if (this.hasInProgressLabel(ownership.labels)) {
       return false;
     }
 
@@ -951,6 +956,12 @@ export class GitHubIssuesSource implements Source, TriageSource {
     } catch {
       return [];
     }
+  }
+
+  private hasInProgressLabel(labels: readonly string[]): boolean {
+    if (this.opts.inProgressLabel === undefined) return false;
+    const target = this.opts.inProgressLabel.toLowerCase();
+    return labels.some((label) => label.toLowerCase() === target);
   }
 
   private toWorkItem(issue: GitHubIssueNode): WorkItem {

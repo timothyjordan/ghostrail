@@ -657,6 +657,76 @@ describe("GitHubIssuesSource.listEligible", () => {
       "repos/{owner}/{repo}/issues?state=open&per_page=100&page=1",
     ]);
   });
+
+  it("excludes issues carrying inProgressLabel before applying maxItems in assignee 'me' and label-only modes", async () => {
+    const fake = makeFakeGh({
+      viewer: "factory-bot",
+      listPayload: [
+        {
+          number: 1,
+          title: "Already claimed",
+          assignees: [{ login: "factory-bot" }],
+          labels: [{ name: "factory" }, { name: "In-Progress" }],
+          author_association: "OWNER",
+        },
+        {
+          number: 2,
+          title: "Unstarted",
+          assignees: [{ login: "factory-bot" }],
+          labels: [{ name: "factory" }],
+          author_association: "OWNER",
+        },
+      ],
+    });
+
+    const meSource = new GitHubIssuesSource(fake.runner, {
+      repo: "o/r",
+      eligible: { labels: ["factory"], assignee: "me" },
+      inProgressLabel: "in-progress",
+      maxItems: 1,
+    });
+    expect((await meSource.listEligible()).map((i) => i.id)).toEqual(["GH-2"]);
+
+    const labelOnlySource = new GitHubIssuesSource(fake.runner, {
+      repo: "o/r",
+      eligible: { labels: ["factory"] },
+      inProgressLabel: "in-progress",
+      maxItems: 1,
+    });
+    expect((await labelOnlySource.listEligible()).map((i) => i.id)).toEqual(["GH-2"]);
+  });
+
+  it("paginates past a page full of inProgressLabel issues to find unstarted items", async () => {
+    const page1 = Array.from({ length: 100 }, (_, i) => ({
+      number: i + 1,
+      title: `In progress ${i + 1}`,
+      assignees: [{ login: "factory-bot" }],
+      labels: [{ name: "factory" }, { name: "in-progress" }],
+      author_association: "OWNER",
+    }));
+    const page2 = [
+      {
+        number: 101,
+        title: "Unstarted on page 2",
+        assignees: [{ login: "factory-bot" }],
+        labels: [{ name: "factory" }],
+        author_association: "OWNER",
+      },
+    ];
+    const fake = makeFakeGh({
+      viewer: "factory-bot",
+      listPages: { 1: page1, 2: page2 },
+    });
+    const source = new GitHubIssuesSource(fake.runner, {
+      repo: "o/r",
+      eligible: { labels: ["factory"] },
+      inProgressLabel: "in-progress",
+      maxItems: 1,
+    });
+
+    const items = await source.listEligible();
+    expect(items).toEqual([{ id: "GH-101", title: "Unstarted on page 2" }]);
+  });
 });
 
 describe("GitHubIssuesSource.claim", () => {

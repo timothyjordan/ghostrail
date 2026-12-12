@@ -1235,4 +1235,103 @@ describe("GitHubIssuesSource epic and dependency resolution", () => {
     expect(editCalls[1]).toContain("--remove-label");
     expect(editCalls[1]).toContain("in-progress");
   });
+
+  it("skips epic sub-issues carrying inProgressLabel without starving siblings or querying their blockers", async () => {
+    const { runner, calls } = makeFakeGh({
+      viewer: "factory-bot",
+      issues: [
+        {
+          id: 1000,
+          number: 10,
+          title: "Epic",
+          state: "open",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          repository_url: "https://api.github.com/repos/owner/repo",
+          author_association: "OWNER",
+          sub_issues_summary: { total: 2 },
+        },
+      ],
+      subIssuesByParent: {
+        10: [
+          {
+            id: 1001,
+            number: 11,
+            title: "In-progress sub-issue",
+            state: "open",
+            assignees: [{ login: "factory-bot" }],
+            labels: [{ name: "in-progress" }],
+            repository_url: "https://api.github.com/repos/owner/repo",
+            author_association: "OWNER",
+            issue_dependencies_summary: { blocked_by: 1 },
+          },
+          {
+            id: 1002,
+            number: 12,
+            title: "Ready sibling sub-issue",
+            state: "open",
+            assignees: [{ login: "factory-bot" }],
+            labels: [],
+            repository_url: "https://api.github.com/repos/owner/repo",
+            author_association: "OWNER",
+            issue_dependencies_summary: { blocked_by: 0 },
+          },
+        ],
+      },
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"] },
+      inProgressLabel: "in-progress",
+      maxItems: 1,
+    });
+
+    const items = await source.listEligible();
+    expect(items.map((i) => i.id)).toEqual(["GH-12"]);
+    expect(
+      calls.some((c) => c[0] === "api" && c[1]?.includes("/issues/11/dependencies/blocked_by")),
+    ).toBe(false);
+  });
+
+  it("never returns the parent epic when all of its sub-issues carry inProgressLabel", async () => {
+    const { runner } = makeFakeGh({
+      viewer: "factory-bot",
+      issues: [
+        {
+          id: 1000,
+          number: 10,
+          title: "Epic with only in-progress child",
+          state: "open",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          repository_url: "https://api.github.com/repos/owner/repo",
+          author_association: "OWNER",
+          sub_issues_summary: { total: 1 },
+        },
+      ],
+      subIssuesByParent: {
+        10: [
+          {
+            id: 1001,
+            number: 11,
+            title: "Only child, currently in progress",
+            state: "open",
+            assignees: [{ login: "factory-bot" }],
+            labels: [{ name: "in-progress" }],
+            repository_url: "https://api.github.com/repos/owner/repo",
+            author_association: "OWNER",
+          },
+        ],
+      },
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"] },
+      inProgressLabel: "in-progress",
+    });
+
+    expect(await source.listEligible()).toEqual([]);
+  });
 });
