@@ -701,5 +701,24 @@ describe("ghostrail uninstall end-to-end orchestration", () => {
     expect(calls.some((c) => c[0] === "npm" && c[1] === "uninstall")).toBe(false);
     expect(cap.stdout()).toContain("skipped  global CLI (not installed via npm");
     expect(cap.stdout()).toContain("/home/user/.bun/bin/ghostrail");
+
+    // Dry-run matches executeUninstall and does not promise npm uninstall -g.
+    const capDry = capture();
+    const dryCode = await runUninstall(["--dry-run"], capDry.streams, baseEnv(), cwd, {
+      manager: makeFakeManager(serviceState),
+      runCommand: async (argv) => {
+        if (argv[0] === "npm") return fail(127, "npm: not found");
+        if (argv[0] === "which" && argv[1] === "ghostrail") {
+          return ok("/home/user/.bun/bin/ghostrail\n");
+        }
+        return fail(1);
+      },
+      homedir: fakeHome,
+      platform: "linux",
+      isTty: false,
+    });
+    expect(dryCode).toBe(0);
+    expect(capDry.stdout()).toContain("skipped (not installed via npm");
+    expect(capDry.stdout()).not.toContain("npm uninstall -g ghostrail");
   });
 });

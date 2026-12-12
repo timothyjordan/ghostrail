@@ -279,8 +279,8 @@ function componentDetail(inventory: UninstallInventory, component: UninstallComp
     }
     case "cli": {
       if (inventory.npmGlobalInstalled) return "npm uninstall -g ghostrail";
-      if (inventory.cliOnPath !== undefined) return `on PATH at ${inventory.cliOnPath}`;
-      return "npm uninstall -g ghostrail";
+      if (inventory.cliOnPath !== undefined) return `on PATH at ${inventory.cliOnPath} (not npm)`;
+      return "not installed via npm";
     }
     case "image":
       return inventory.imagePresent ? inventory.imageTag : `${inventory.imageTag} (not found)`;
@@ -569,7 +569,15 @@ export function renderDryRunPlan(
     }
   }
   if (selected.has("cli")) {
-    wouldRemove.push("  cli       npm uninstall -g ghostrail");
+    if (inventory.npmGlobalInstalled) {
+      wouldRemove.push("  cli       npm uninstall -g ghostrail");
+    } else if (inventory.cliOnPath !== undefined) {
+      wouldRemove.push(
+        `  cli       skipped (not installed via npm; found on PATH at ${inventory.cliOnPath}, remove with its package manager)`,
+      );
+    } else {
+      wouldRemove.push("  cli       skipped (not installed via npm)");
+    }
   }
 
   if (wouldRemove.length === 0) {

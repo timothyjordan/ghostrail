@@ -146,6 +146,24 @@ export type MultiSelectAsker = <K extends string>(
 ) => Promise<K[] | undefined>;
 
 /**
+ * Truncate each line of a rendered frame to fit within a single terminal row
+ * (`columns - 1` chars) so ANSI cursor-up redraws never drift when a detail
+ * path is wider than the terminal. Pure.
+ */
+export function fitFrameToWidth(frame: string, columns: number | undefined): string {
+  if (columns === undefined || !Number.isFinite(columns) || columns < 2) return frame;
+  const maxWidth = Math.floor(columns) - 1;
+  return frame
+    .split("\n")
+    .map((line) => {
+      if (line.length <= maxWidth) return line;
+      if (maxWidth <= 3) return line.slice(0, maxWidth);
+      return `${line.slice(0, maxWidth - 3)}...`;
+    })
+    .join("\n");
+}
+
+/**
  * Render an interactive raw-mode multiselect checklist on stdin/stdout.
  * Always restores raw mode, listeners, and cursor visibility on exit.
  */
@@ -171,7 +189,7 @@ export const askMultiSelectOnTerminal: MultiSelectAsker = async <K extends strin
 
   let renderedLines = 0;
   const draw = (): void => {
-    const frame = renderMultiSelect(title, state);
+    const frame = fitFrameToWidth(renderMultiSelect(title, state), process.stdout.columns);
     if (renderedLines > 0) {
       process.stdout.write(`\x1b[${renderedLines}A\r\x1b[J`);
     }

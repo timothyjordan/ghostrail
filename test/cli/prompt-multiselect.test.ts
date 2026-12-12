@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   type MultiSelectItem,
   type MultiSelectState,
+  fitFrameToWidth,
   mapKeypressToMultiSelectKey,
   reduceMultiSelect,
   renderMultiSelect,
@@ -124,5 +125,24 @@ describe("mapKeypressToMultiSelectKey", () => {
     expect(mapKeypressToMultiSelectKey("q", { name: "q" })).toBe("cancel");
     expect(mapKeypressToMultiSelectKey("\u0003", { name: "c", ctrl: true })).toBe("cancel");
     expect(mapKeypressToMultiSelectKey("x", { name: "x" })).toBeUndefined();
+  });
+});
+
+describe("fitFrameToWidth", () => {
+  it("truncates lines wider than columns - 1 with an ellipsis and preserves line count", () => {
+    const frame =
+      "Title\n  [ ] Global config  /very/long/path/to/.config/ghostrail (secrets.env, ghostrails.toml)";
+    const fitted = fitFrameToWidth(frame, 40);
+    const lines = fitted.split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toBe("Title");
+    expect(lines[1]?.length).toBe(39);
+    expect(lines[1]?.endsWith("...")).toBe(true);
+  });
+
+  it("leaves frames unchanged when columns is undefined or wider than every line", () => {
+    const frame = "Short\nLines";
+    expect(fitFrameToWidth(frame, undefined)).toBe(frame);
+    expect(fitFrameToWidth(frame, 80)).toBe(frame);
   });
 });
