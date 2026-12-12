@@ -2,6 +2,12 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "ghostrail",
   "compatibility_date": "2026-12-08",
+  "routes": [
+    {
+      "pattern": "ghostrail.dev",
+      "custom_domain": true
+    }
+  ],
   "assets": {
     "directory": "./dist",
     "html_handling": "auto-trailing-slash",
