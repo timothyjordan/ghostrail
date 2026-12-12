@@ -142,6 +142,14 @@ function makeFakeGh(opts: FakeGitHubOptions = {}): {
       }
     }
 
+    // PATCH endpoints (e.g. closing an orphan issue when sub-issue attach fails)
+    if (argv[0] === "api" && argv[1] === "--method" && argv[2] === "PATCH") {
+      const endpoint = argv[3] ?? "";
+      if (/^repos\/[^/]+\/[^/]+\/issues\/\d+$/.test(endpoint)) {
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      }
+    }
+
     // GET REST endpoints
     if (argv[0] === "api" && typeof argv[1] === "string") {
       const endpoint = argv[1];
@@ -913,5 +921,103 @@ describe("GitHubIssuesSource epic and dependency resolution", () => {
     expect(calls.some((c) => c[0] === "api" && c[1]?.includes("/issues/11/parent"))).toBe(false);
     const commentCall = calls.find((c) => c[0] === "issue" && c[1] === "comment");
     expect(commentCall?.[4]).toContain("other-org/other-repo#11");
+  });
+
+  it("drops cross-repo sub-issues from both listEligible and listSubIssues without querying local blockers", async () => {
+    const warnings: string[] = [];
+    const { runner, calls } = makeFakeGh({
+      issues: [
+        {
+          id: 1000,
+          number: 10,
+          title: "Epic",
+          state: "open",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          repository_url: "https://api.github.com/repos/owner/repo",
+          author_association: "OWNER",
+          sub_issues_summary: { total: 2 },
+        },
+      ],
+      subIssuesByParent: {
+        10: [
+          {
+            id: 8888,
+            number: 42,
+            title: "Foreign sub-issue",
+            state: "open",
+            assignees: [],
+            labels: [],
+            repository_url: "https://api.github.com/repos/other-org/other-repo",
+            author_association: "OWNER",
+            issue_dependencies_summary: { blocked_by: 1 },
+          },
+          {
+            id: 1001,
+            number: 11,
+            title: "Local sub-issue",
+            state: "open",
+            assignees: [],
+            labels: [],
+            repository_url: "https://api.github.com/repos/owner/repo",
+            author_association: "OWNER",
+            issue_dependencies_summary: { blocked_by: 0 },
+          },
+        ],
+      },
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+      onWarn: (msg) => warnings.push(msg),
+    });
+
+    const items = await source.listEligible();
+    expect(items.map((i) => i.id)).toEqual(["GH-11"]);
+    expect(
+      calls.some((c) => c[0] === "api" && c[1]?.includes("/issues/42/dependencies/blocked_by")),
+    ).toBe(false);
+
+    const subs = await source.listSubIssues({ id: "GH-10", title: "Epic" });
+    expect(subs.map((i) => i.id)).toEqual(["GH-11"]);
+    expect(warnings.some((w) => w.includes("cross-repository sub-issue"))).toBe(true);
+  });
+
+  it("closes the newly created orphan issue when attaching it as a sub-issue fails", async () => {
+    const { runner, calls } = makeFakeGh({
+      nextCreatedNumber: 77,
+      nextCreatedDatabaseId: 7700,
+      failOn: (args) => {
+        if (
+          args[0] === "api" &&
+          args[2] === "POST" &&
+          args[3] === "repos/owner/repo/issues/10/sub_issues"
+        ) {
+          return "gh: Unprocessable Entity: sub-issue limit reached (HTTP 422)";
+        }
+        return undefined;
+      },
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { labels: ["triage"] },
+    });
+
+    await expect(
+      source.createSubIssue({ id: "GH-10", title: "Parent" }, { title: "Orphan candidate" }),
+    ).rejects.toThrow(/sub-issue limit reached/);
+
+    expect(calls).toContainEqual([
+      "api",
+      "--method",
+      "PATCH",
+      "repos/owner/repo/issues/77",
+      "-f",
+      "state=closed",
+      "-f",
+      "state_reason=not_planned",
+    ]);
   });
 });

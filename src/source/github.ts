@@ -560,9 +560,9 @@ export class GitHubIssuesSource implements Source, TriageSource {
     for (const root of trusted) {
       const hasSubIssues = root.subIssuesTotal !== undefined && root.subIssuesTotal > 0;
       if (hasSubIssues) {
-        const subNodes = await this.fetchSubIssues(root.number);
+        const subNodes = await this.fetchSubIssues(root.number, root.repoSlug ?? this.opts.repo);
         // An issue with sub-issues is an epic and must never be worked directly,
-        // even if every sub-issue was filtered out as untrusted.
+        // even if every sub-issue was filtered out as untrusted or cross-repo.
         if (subNodes.length === 0) continue;
 
         const children: DependencyChild[] = [];
@@ -764,7 +764,10 @@ export class GitHubIssuesSource implements Source, TriageSource {
 
   async listSubIssues(parent: WorkItem): Promise<WorkItem[]> {
     const parentNumber = parseIssueNumber(parent.id);
-    const subNodes = await this.fetchSubIssues(parentNumber);
+    const parentRepoMatch =
+      parent.url === undefined ? null : /\/([^/]+\/[^/]+)\/issues\/\d+(?:[/?#]|$)/.exec(parent.url);
+    const targetRepoSlug = this.opts.repo ?? parentRepoMatch?.[1];
+    const subNodes = await this.fetchSubIssues(parentNumber, targetRepoSlug);
     return subNodes.map((issue) => this.toWorkItem(issue));
   }
 
@@ -787,16 +790,36 @@ export class GitHubIssuesSource implements Source, TriageSource {
     if (created === undefined || created.databaseId === undefined) {
       throw new Error("GitHub Issues: sub-issue create returned no issue number or database id");
     }
-    this.rememberDatabaseId(created);
 
-    await this.execRaw([
-      "api",
-      "--method",
-      "POST",
-      `repos/${repoPath}/issues/${parentNumber}/sub_issues`,
-      "-F",
-      `sub_issue_id=${created.databaseId}`,
-    ]);
+    try {
+      await this.execRaw([
+        "api",
+        "--method",
+        "POST",
+        `repos/${repoPath}/issues/${parentNumber}/sub_issues`,
+        "-F",
+        `sub_issue_id=${created.databaseId}`,
+      ]);
+    } catch (attachError) {
+      // Best-effort cleanup so retries never accumulate open orphan issues.
+      try {
+        await this.execRaw([
+          "api",
+          "--method",
+          "PATCH",
+          `repos/${repoPath}/issues/${created.number}`,
+          "-f",
+          "state=closed",
+          "-f",
+          "state_reason=not_planned",
+        ]);
+      } catch {
+        // Preserve the original attach failure even if cleanup also fails.
+      }
+      throw attachError;
+    }
+
+    this.rememberDatabaseId(created);
 
     return {
       id: formatIssueId(created.number),
@@ -876,10 +899,15 @@ export class GitHubIssuesSource implements Source, TriageSource {
     return issue.databaseId;
   }
 
-  private async fetchSubIssues(parentNumber: number): Promise<GitHubIssueNode[]> {
+  private async fetchSubIssues(
+    parentNumber: number,
+    targetRepoSlug?: string,
+  ): Promise<GitHubIssueNode[]> {
     const repoPath = this.opts.repo ?? "{owner}/{repo}";
+    const expectedRepo = targetRepoSlug ?? this.opts.repo;
     const trusted: GitHubIssueNode[] = [];
     let skippedUntrusted = 0;
+    let skippedCrossRepo = 0;
 
     for (let page = 1; page <= MAX_ISSUE_PAGES; page += 1) {
       const endpoint = `repos/${repoPath}/issues/${parentNumber}/sub_issues?per_page=${ISSUES_PER_PAGE}&page=${page}`;
@@ -887,6 +915,14 @@ export class GitHubIssuesSource implements Source, TriageSource {
       const { rawCount, issues } = parseGitHubApiIssuesPage(result.stdout);
 
       for (const issue of issues) {
+        if (
+          issue.repoSlug !== undefined &&
+          expectedRepo !== undefined &&
+          issue.repoSlug.toLowerCase() !== expectedRepo.toLowerCase()
+        ) {
+          skippedCrossRepo += 1;
+          continue;
+        }
         if (
           issue.authorAssociation === undefined ||
           !TRUSTED_GITHUB_ASSOCIATIONS.has(issue.authorAssociation.toUpperCase())
@@ -905,6 +941,13 @@ export class GitHubIssuesSource implements Source, TriageSource {
       const noun = skippedUntrusted === 1 ? "sub-issue" : "sub-issues";
       this.onWarn(
         `GitHub Issues: skipped ${skippedUntrusted} ${noun} on GH-${parentNumber} with untrusted author_association`,
+      );
+    }
+
+    if (skippedCrossRepo > 0) {
+      const noun = skippedCrossRepo === 1 ? "sub-issue" : "sub-issues";
+      this.onWarn(
+        `GitHub Issues: skipped ${skippedCrossRepo} cross-repository ${noun} on GH-${parentNumber}`,
       );
     }
 
