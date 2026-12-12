@@ -186,3 +186,20 @@ test("the twirl-down panel on the main dashboard has the same merge button", asy
   await button.click();
   await expect(panel.locator(".merge-status")).toHaveText(/posted/i);
 });
+
+test("review page renders with the ghostrail.dev nocturnal theme and GhostMark (TJ-2301)", async ({
+  page,
+}) => {
+  await page.goto("/review?path=%2Frepos%2Falpha");
+  await expect(heading(page)).toHaveText(ALPHA_MERGED);
+
+  const bodyBg = await page.evaluate(() => {
+    const view = globalThis as unknown as {
+      document: { body: object };
+      getComputedStyle(node: object): { backgroundColor: string };
+    };
+    return view.getComputedStyle(view.document.body).backgroundColor;
+  });
+  expect(bodyBg).toBe("rgb(11, 16, 38)");
+  await expect(page.locator("header.departure-bar svg.ghost-mark")).toBeVisible();
+});
