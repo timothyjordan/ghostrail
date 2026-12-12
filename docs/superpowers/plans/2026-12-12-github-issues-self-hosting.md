@@ -18,16 +18,15 @@ Linear issue: TJ-2304
 ## Task 2: Prevent single-account re-run loops in `GitHubIssuesSource.reassignToHuman()`
 
 1. In `src/source/github.ts`:
-   - Update `GitHubIssuesSource.reassignToHuman(item)` to compare `target` and `viewer` case-insensitively (`hasDistinctHuman`).
-   - Preserve the existing multi-account path unchanged when `hasDistinctHuman` is true (remove `viewer`, add `target`, remove `inProgressLabel` if configured).
-   - When `hasDistinctHuman` is false:
+   - Update `GitHubIssuesSource.reassignToHuman(item)` to compare `target` and `viewer` case-insensitively.
+   - Preserve the existing multi-account path unchanged when `target` is distinct from `viewer` (remove `viewer`, add `target`, remove `inProgressLabel` if configured).
+   - When `target` is absent or matches `viewer`:
      - If the queue targets `viewer` (`eligible.assignee === "me"` or `eligible.assignee` matches `viewer` case-insensitively), remove `viewer` and `inProgressLabel` only (keep eligible labels).
      - Otherwise, inspect `ownership` (reusing the ownership response if already fetched, or calling `viewIssueOwnership(issueNumber)`).
-     - Find `presentQueueLabels` matching `eligible.labels` case-insensitively against `ownership.labels`.
-     - If `presentQueueLabels.length > 0`: remove `viewer`, remove `inProgressLabel` (if set), and remove `presentQueueLabels` (deduped case-insensitively).
-     - Else if `eligible.assignee === "unassigned"` or `eligible.assignee === "none"` (epic sub-issues or unlabeled unassigned queues): keep `viewer` assigned (adding `viewer` only if absent from `ownership.assignees`), remove `inProgressLabel` if set, and skip `gh issue edit` if no edit flags remain.
-     - Else: remove `viewer` and `inProgressLabel` (if set).
-2. Add unit tests in `test/source/github.test.ts`, `test/source/github-triage-dependencies.test.ts`, and `test/factory/build.test.ts` covering `blocked`, `noop`, give-up, and `flagOutOfScopeDependency` handback in single-account top-level, single-account epic sub-issue, `assignee = "me"`, and multi-account setups.
+     - If `eligible.assignee` is `"unassigned"` or `"none"` and the authenticated viewer is the human (`target` or `ownership.author` matches `viewer` case-insensitively): keep `viewer` assigned (adding `viewer` if absent), remove `inProgressLabel` if set, preserve eligible queue labels, and skip `gh issue edit` if no edit flags remain.
+     - Otherwise (label-only queues or truly unowned issues): find `presentQueueLabels` matching `eligible.labels` case-insensitively against `ownership.labels`. If `presentQueueLabels.length > 0`, remove `viewer`, remove `inProgressLabel` (if set), remove `presentQueueLabels` (deduped case-insensitively), and post a handback note carrying `<!-- ghostrail:handback -->`. Else if `eligible.assignee` is `"unassigned"` or `"none"`, keep `viewer` assigned and remove `inProgressLabel`. Else remove `viewer` and `inProgressLabel`.
+   - In `fetchBlockers()`, treat an open same-repo blocker that lacks `eligible.labels` directly and via its parent as in scope if it carries a trusted comment with `<!-- ghostrail:handback -->`, so dependents wait quietly without false out-of-scope cascades while generic failed-run comments still escalate.
+2. Add unit tests in `test/source/github.test.ts`, `test/source/github-triage-dependencies.test.ts`, and `test/factory/build.test.ts` covering single-account `assignee = "unassigned"`, label-only queues, dependent `blocked_by` scope preservation, labeled epic sub-issues, `assignee = "me"`, and multi-account setups.
 3. Update `test/source/conformance.ts` to verify an unowned item handed back via `reassignToHuman` no longer appears in `listEligible()`.
 4. Run `pnpm typecheck && pnpm test:unit` and commit atomically.
 

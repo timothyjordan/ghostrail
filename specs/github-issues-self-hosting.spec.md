@@ -58,10 +58,10 @@ Update `GitHubIssuesSource.reassignToHuman(item)` in `src/source/github.ts`:
     - **If `requireUnassigned` and `isSingleAccountHuman`**: keep `viewer` assigned (do not emit `--remove-assignee <viewer>`, and add `--add-assignee <viewer>` if `viewer` is not currently in `ownership.assignees`), remove `inProgressLabel` when configured, and leave eligible queue labels intact. If no edit flags are needed, skip calling `gh issue edit`. Keeping `viewer` assigned removes both top-level issues and epic sub-issues (whether or not the sub-issue also carries the queue label) from the unassigned queue on subsequent ticks, while preserving queue labels so dependent `blocked_by` issues still treat the handed-back issue as in scope.
     - **Otherwise** (label-only queues without `assignee = "unassigned"`, or truly unowned issues with no human author or target):
       - Find `presentQueueLabels`: labels currently on `ownership.labels` that match any label in `eligible.labels` (case-insensitively).
-      - If `presentQueueLabels.length > 0`: remove `viewer` from assignees, remove `inProgressLabel` (if configured), and remove each label in `presentQueueLabels` (deduped case-insensitively against `inProgressLabel`).
+      - If `presentQueueLabels.length > 0`: remove `viewer` from assignees, remove `inProgressLabel` (if configured), remove each label in `presentQueueLabels` (deduped case-insensitively against `inProgressLabel`), and post a handback note carrying `<!-- ghostrail:handback -->` (wrapped with `GHOSTRAIL_MARKER`) explaining that the queue labels were removed.
       - Else if `requireUnassigned`: keep `viewer` assigned (adding `viewer` if absent) and remove `inProgressLabel` when configured.
       - Else: remove `viewer` from assignees and remove `inProgressLabel` when configured.
-- In `fetchBlockers()`, when an open same-repo blocker does not carry all `eligible.labels` directly or via its parent, treat it as in scope if it carries a trusted comment containing `GHOSTRAIL_MARKER` (for example, a blocker previously handed back on a label-only or unowned queue where queue labels were stripped). Dependent issues therefore continue waiting quietly instead of cascading out-of-scope escalations.
+- In `fetchBlockers()`, when an open same-repo blocker does not carry all `eligible.labels` directly or via its parent, treat it as in scope if it carries a trusted comment containing `<!-- ghostrail:handback -->` (a blocker whose queue labels were stripped on handback). Generic Ghostrail comments such as failed-run errors or gate failures without `<!-- ghostrail:handback -->` do not mark an unlabeled blocker as in scope, so a manually unlabelled issue still escalates as out of scope.
 - Retain the existing `GHOSTRAIL_MARKER` comment deduplication guard in `flagOutOfScopeDependency` as defense-in-depth if a human re-labels an item before closing its out-of-scope blocker.
 
 ### 3. Exclude `in_progress_label` issues in `GitHubIssuesSource.listEligible()`
@@ -81,22 +81,23 @@ Update `GitHubIssuesSource.listEligible()`, `buildDependencyRoot()`, and `claim(
 
 Update `docs/setup.md` and `docs/config.md` to document:
 
-- Automatic `Closes #<N>` / `Closes <owner>/<repo>#<N>` PR footer lines for GitHub Issues and how merging a PR unblocks dependent sub-issues.
-- Single-account GitHub Issues operation: how `reassignToHuman` strips eligible queue labels on `blocked`, `noop`, give-up, and out-of-scope handback (and keeps the maintainer assigned on epic sub-issues when `assignee = "unassigned"`), and how to re-enqueue an item after answering.
+- Automatic `Closes #<N>` / `Closes <owner>/<repo>#<N>` PR footer lines for GitHub Issues, noting that GitHub only auto-closes issues when merging into the repository's default branch (and how merging unblocks dependent sub-issues).
+- Single-account GitHub Issues operation: recommending `assignee = "unassigned"` so handback keeps the maintainer assigned, removes `in_progress_label`, and preserves queue labels for both top-level issues and epic sub-issues (unassign to re-enqueue), and explaining label-only queue label stripping (re-add label to re-enqueue) and why epics require `assignee = "unassigned"`.
 - `source.in_progress_label` excluding already-claimed items during `listEligible()` discovery as well as `claim()`, especially when `eligible.assignee` is `"me"` or omitted.
 
 ## Verification
 
 - `test/publish/pure.test.ts`: same-repo `Closes #<N>`, cross-repo `Closes <owner>/<repo>#<N>`, `GH-<N>` with no URL (`Closes #<N>`), `GH-<N>` with non-GitHub URL (no closing keyword), mismatched URL issue number (no closing keyword), invalid `GH-0`/`GH-042` IDs (unchanged), and Linear IDs like `TJ-123` (unchanged).
 - `test/publish/prBody.property.test.ts`: property assertions covering arbitrary `GH-<N>` and non-`GH-<N>` items, verifying closing keyword invariants alongside all existing `readable-pr-body` properties.
-- `test/publish/github-publisher.test.ts` and `test/factory/build.test.ts`: `GitHubPublisher` forwarding `repoSlug` to `prBody` and `buildLoopDeps` wiring `ctx.repoSlug`, plus single-account `buildSource` / `buildTriageDeps` handback.
+- `test/publish/github-publisher.test.ts` and `test/factory/build.test.ts`: `GitHubPublisher` forwarding `repoSlug` to `prBody` and `buildLoopDeps` wiring `ctx.repoSlug`, plus single-account `buildSource` handback under `assignee = "unassigned"`.
 - `test/source/github.test.ts`:
-  - `reassignToHuman`: single-account `viewer === humanAssignee` (case-insensitive) stripping eligible queue labels and removing `inProgressLabel`; single-account `viewer === author` stripping eligible queue labels; `assignee = "me"` keeping labels intact; epic sub-issue without queue labels under `assignee = "unassigned"` keeping `viewer` assigned and removing `inProgressLabel`; multi-account `viewer !== target` preserving exact existing behavior.
+  - `reassignToHuman`: single-account `viewer === humanAssignee` (case-insensitive) and `viewer === author` under `assignee = "unassigned"` keeping `viewer` assigned (adding if missing), removing `inProgressLabel`, and preserving queue labels; label-only single-account handback stripping eligible queue labels and posting `<!-- ghostrail:handback -->`; `assignee = "me"` keeping labels intact; unlabeled epic sub-issue under `assignee = "unassigned"` keeping `viewer` assigned and removing `inProgressLabel`; multi-account `viewer !== target` preserving exact existing behavior.
   - `listEligible`: skipping top-level issues with `inProgressLabel` (case-insensitive) under `assignee = "me"`, omitted `assignee`, and `assignee = "unassigned"`, without starving unstarted items across `maxItems` and pagination.
 - `test/source/github-triage-dependencies.test.ts`:
   - Skipping `inProgressLabel` epic sub-issues without starving unstarted sub-issues and without querying their blockers.
   - Never returning a parent epic as workable when its only sub-issue(s) carry `inProgressLabel`.
-  - Single-account `flagOutOfScopeDependency` stripping queue labels on top-level issues and keeping `viewer` assigned on epic sub-issues under `assignee = "unassigned"`.
+  - Single-account handback preserving in-scope blocker status for dependent top-level issues under both `assignee = "unassigned"` (labels kept) and label-only queues (`<!-- ghostrail:handback -->` marker), while ensuring an unlabeled blocker with only a generic failed-run `<!-- ghostrail -->` comment still escalates as out of scope.
+  - Single-account handback preventing re-runs of epic sub-issues that carry their own `factory` label under `assignee = "unassigned"`.
 - `test/source/conformance.ts` / `test/source/conformance.test.ts`:
   - Conformance test confirming `listEligible()` excludes in-progress items before applying `maxItems` when `assignee` is `"me"` and when `assignee` is omitted.
   - Conformance assertion confirming an unowned item handed back via `reassignToHuman` is no longer returned by `listEligible()`.

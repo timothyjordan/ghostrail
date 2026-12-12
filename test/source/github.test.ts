@@ -1037,7 +1037,8 @@ describe("GitHubIssuesSource.reassignToHuman", () => {
 
     await source.reassignToHuman(item);
 
-    expect(fake.calls.at(-1)).toEqual([
+    const editCall = fake.calls.find((c) => c[0] === "issue" && c[1] === "edit");
+    expect(editCall).toEqual([
       "issue",
       "edit",
       "42",
@@ -1048,6 +1049,9 @@ describe("GitHubIssuesSource.reassignToHuman", () => {
       "--remove-label",
       "Factory",
     ]);
+    const commentCall = fake.calls.find((c) => c[0] === "issue" && c[1] === "comment");
+    expect(commentCall?.[4]).toContain("<!-- ghostrail:handback -->");
+    expect(commentCall?.[4]).toContain(GHOSTRAIL_MARKER);
   });
 
   it("keeps eligible labels intact in assignee 'me' mode since removing viewer leaves the queue", async () => {

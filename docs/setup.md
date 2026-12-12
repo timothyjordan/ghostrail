@@ -71,7 +71,7 @@ assignee all AND together). Two ways to mark work for the factory:
 
 Both Linear and GitHub Issues support epics and dependency ordering (using native sub-issues and `blocks` / `blocked_by` links). An issue does not have to carry the label itself: if its *parent* issue does (an epic tagged for the factory), each of the epic's sub-issues becomes eligible on its own, in the order their blocking relations allow (matching the sub-issues and dependency links `ghostrail triage` creates when it splits a large issue). The epic itself is never run directly once it has children.
 
-For GitHub Issues, pull requests opened by Ghostrail automatically include a closing keyword (`Closes #<N>` for same-repo issues, or `Closes <owner>/<repo>#<N>` for cross-repo issues) in the PR footer. Merging the PR closes the issue on GitHub and unblocks any dependent sub-issues automatically.
+For GitHub Issues, pull requests opened by Ghostrail automatically include a closing keyword (`Closes #<N>` for same-repo issues, or `Closes <owner>/<repo>#<N>` for cross-repo issues) in the PR footer. When the PR targets the repository's default branch, merging it closes the issue on GitHub and unblocks any dependent sub-issues automatically (GitHub only applies closing keywords on merges to the default branch, so if `[factory].base_branch` targets another branch, close the issue manually or wait until the change reaches the default branch).
 
 A sub-issue blocked by another sub-issue of the same epic just waits for its turn. A sub-issue blocked by something outside the factory's scope (not tagged, and not under a tagged epic) is not run blind: the factory claims it, comments naming the blocker, and reassigns it to a human, the same way a `blocked` agent outcome is routed.
 

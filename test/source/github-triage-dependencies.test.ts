@@ -824,9 +824,15 @@ describe("GitHubIssuesSource epic and dependency resolution", () => {
       eligible: { state: "open", labels: ["factory"] },
     });
 
-    // First tick escalates once.
+    // First tick escalates once (out-of-scope notice + label-removal handback note).
     expect(await source.listEligible()).toEqual([]);
-    expect(calls.filter((c) => c[0] === "issue" && c[1] === "comment")).toHaveLength(1);
+    const tick1Comments = calls.filter((c) => c[0] === "issue" && c[1] === "comment");
+    expect(tick1Comments.filter((c) => c[4]?.includes("outside the factory's scope"))).toHaveLength(
+      1,
+    );
+    expect(tick1Comments.filter((c) => c[4]?.includes("<!-- ghostrail:handback -->"))).toHaveLength(
+      1,
+    );
     expect(calls.filter((c) => c[0] === "issue" && c[1] === "edit")).toHaveLength(2);
 
     // Second tick sees the existing ghostrail-marked notice and makes no edit/comment calls.
@@ -1450,12 +1456,104 @@ describe("GitHubIssuesSource epic and dependency resolution", () => {
     await source.reassignToHuman({ id: "GH-20", title: "Issue A" });
     expect(stateByNumber.get(20)?.labels).toEqual([]);
 
-    // Tick 2: A is out of the queue, B sees A's Ghostrail marker comment as in scope,
+    // Tick 2: A is out of the queue, B sees A's handback marker comment as in scope,
     // gets no out-of-scope comment, and keeps its factory label.
     calls.length = 0;
     expect(await source.listEligible()).toEqual([]);
     expect(calls.filter((c) => c[0] === "issue" && c[1] === "comment")).toHaveLength(0);
     expect(stateByNumber.get(21)?.labels).toEqual(["factory"]);
+  });
+
+  it("still escalates dependent issue B when unlabeled blocker Z only has a generic failed-run Ghostrail comment", async () => {
+    const calls: string[][] = [];
+    const runner: GhRunner = async (args) => {
+      const argv = [...args];
+      calls.push(argv);
+      if (argv[0] === "api" && argv[1] === "user") {
+        return { exitCode: 0, stdout: "factory-bot\n", stderr: "" };
+      }
+      if (
+        argv[0] === "api" &&
+        argv[1]?.startsWith("repos/owner/repo/issues/21/dependencies/blocked_by")
+      ) {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify([
+            {
+              id: 3000,
+              number: 30,
+              title: "Manually unlabeled blocker Z",
+              state: "open",
+              labels: [],
+              repository_url: "https://api.github.com/repos/owner/repo",
+              author_association: "OWNER",
+            },
+          ]),
+          stderr: "",
+        };
+      }
+      if (argv[0] === "api" && argv[1]?.startsWith("repos/owner/repo/issues?")) {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify([
+            {
+              id: 2001,
+              number: 21,
+              title: "Issue B (blocked by Z)",
+              state: "open",
+              assignees: [],
+              labels: [{ name: "factory" }],
+              repository_url: "https://api.github.com/repos/owner/repo",
+              author_association: "OWNER",
+              sub_issues_summary: { total: 0 },
+              issue_dependencies_summary: { blocked_by: 1 },
+            },
+          ]),
+          stderr: "",
+        };
+      }
+      if (argv[0] === "issue" && argv[1] === "view") {
+        const num = Number(argv[2]);
+        const jsonIdx = argv.indexOf("--json");
+        const fields = jsonIdx >= 0 ? argv[jsonIdx + 1] : "";
+        if (fields === "comments") {
+          const comments =
+            num === 30
+              ? [
+                  {
+                    author: { login: "factory-bot" },
+                    authorAssociation: "COLLABORATOR",
+                    body: `Gate failed on prior attempt.\n\n${GHOSTRAIL_MARKER}`,
+                    createdAt: "2026-12-12T00:00:00Z",
+                  },
+                ]
+              : [];
+          return { exitCode: 0, stdout: JSON.stringify({ comments }), stderr: "" };
+        }
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            author: { login: "alice" },
+            assignees: [],
+            labels: [{ name: "factory" }],
+          }),
+          stderr: "",
+        };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+      humanAssignee: "alice",
+    });
+
+    expect(await source.listEligible()).toEqual([]);
+    const commentCall = calls.find((c) => c[0] === "issue" && c[1] === "comment");
+    expect(commentCall?.[2]).toBe("21");
+    expect(commentCall?.[4]).toContain("GH-30");
+    expect(commentCall?.[4]).toContain("outside the factory's scope");
   });
 
   it("prevents re-running an epic sub-issue that carries its own factory label after single-account handback", async () => {

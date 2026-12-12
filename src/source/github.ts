@@ -69,6 +69,13 @@ interface ResolvedOptions {
 const ISSUES_PER_PAGE = 100;
 const MAX_ISSUE_PAGES = 10;
 
+/**
+ * Hidden marker included when `reassignToHuman` strips eligible queue labels on a
+ * label-only or unowned queue, so `fetchBlockers` still treats that handed-back
+ * issue as in scope without conflating it with generic failed-run comments.
+ */
+export const GHOSTRAIL_HANDBACK_MARKER = "<!-- ghostrail:handback -->";
+
 function defaultWarn(message: string): void {
   process.stderr.write(`[warn] ${message}\n`);
 }
@@ -866,6 +873,13 @@ export class GitHubIssuesSource implements Source, TriageSource {
     if (editArgs.length > 3) {
       await this.execRepo(editArgs);
     }
+    if (presentQueueLabels.length > 0) {
+      const removed = presentQueueLabels.map((label) => `\`${label}\``).join(", ");
+      await this.comment(
+        item,
+        `Removed queue label(s) ${removed} on handback so the factory will not re-run this issue until re-labeled.\n\n${GHOSTRAIL_HANDBACK_MARKER}`,
+      );
+    }
     this.priorAssigneesByIssue.delete(issueNumber);
   }
 
@@ -1145,10 +1159,10 @@ export class GitHubIssuesSource implements Source, TriageSource {
         }
         if (!inScope) {
           // A blocker previously handed back on a label-only or unowned queue
-          // had its eligible labels stripped after Ghostrail posted a marked
-          // comment; keep treating it as in scope so dependent issues wait
-          // quietly instead of cascading out-of-scope escalations.
-          inScope = await this.hasGhostrailComment(blocker.number, blockerCommentCache);
+          // had its eligible labels stripped with a dedicated handback marker;
+          // keep treating it as in scope so dependent issues wait quietly while
+          // generic failed-run comments still escalate if a human removes labels.
+          inScope = await this.hasGhostrailHandbackComment(blocker.number, blockerCommentCache);
         }
         blockers.push({
           identifier: formatIssueId(blocker.number),
@@ -1163,7 +1177,7 @@ export class GitHubIssuesSource implements Source, TriageSource {
     return blockers;
   }
 
-  private async hasGhostrailComment(
+  private async hasGhostrailHandbackComment(
     issueNumber: number,
     cache: Map<number, boolean>,
   ): Promise<boolean> {
@@ -1171,7 +1185,7 @@ export class GitHubIssuesSource implements Source, TriageSource {
     if (cached !== undefined) return cached;
     try {
       const comments = await this.listComments({ id: formatIssueId(issueNumber), title: "" });
-      const marked = comments.some((comment) => comment.body.includes(GHOSTRAIL_MARKER));
+      const marked = comments.some((comment) => comment.body.includes(GHOSTRAIL_HANDBACK_MARKER));
       cache.set(issueNumber, marked);
       return marked;
     } catch (error) {
