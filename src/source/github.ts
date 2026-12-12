@@ -795,20 +795,44 @@ export class GitHubIssuesSource implements Source, TriageSource {
       ownership = await this.viewIssueOwnership(issueNumber);
     }
 
+    const isSingleAccountHuman =
+      (target !== undefined && target.toLowerCase() === viewerLower) ||
+      (ownership.author !== undefined && ownership.author.toLowerCase() === viewerLower);
+    const requireUnassigned =
+      this.opts.eligible.assignee === "unassigned" || this.opts.eligible.assignee === "none";
+
+    // When the queue requires unassigned issues and the authenticated viewer is
+    // the human (single-account setup), keeping the viewer assigned removes both
+    // top-level issues and epic sub-issues (labeled or not) from the queue while
+    // preserving eligible labels so dependent `blocked_by` issues still treat
+    // this issue as in scope.
+    if (requireUnassigned && isSingleAccountHuman) {
+      const editArgs = ["issue", "edit", String(issueNumber)];
+      if (!ownership.assignees.some((login) => login.toLowerCase() === viewerLower)) {
+        editArgs.push("--add-assignee", viewer);
+      }
+      if (this.opts.inProgressLabel !== undefined) {
+        editArgs.push("--remove-label", this.opts.inProgressLabel);
+      }
+      if (editArgs.length > 3) {
+        await this.execRepo(editArgs);
+      }
+      this.priorAssigneesByIssue.delete(issueNumber);
+      return;
+    }
+
     const queueLabelsLower = new Set(this.opts.eligible.labels.map((label) => label.toLowerCase()));
     const presentQueueLabels = ownership.labels.filter((label) =>
       queueLabelsLower.has(label.toLowerCase()),
     );
-    const requireUnassigned =
-      this.opts.eligible.assignee === "unassigned" || this.opts.eligible.assignee === "none";
 
     const editArgs = ["issue", "edit", String(issueNumber)];
     if (presentQueueLabels.length > 0 || !requireUnassigned) {
       editArgs.push("--remove-assignee", viewer);
     } else if (!ownership.assignees.some((login) => login.toLowerCase() === viewerLower)) {
-      // Epic sub-issues (or unlabeled unassigned queues) do not carry eligible queue labels
-      // directly; keeping the maintainer assigned removes them from the unassigned queue
-      // without modifying the parent epic's labels.
+      // Unowned epic sub-issues (or unlabeled unassigned queues) do not carry eligible
+      // queue labels directly; keeping the viewer assigned removes them from the unassigned
+      // queue without modifying the parent epic's labels.
       editArgs.push("--add-assignee", viewer);
     }
 

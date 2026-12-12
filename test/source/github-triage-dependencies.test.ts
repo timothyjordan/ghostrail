@@ -1109,7 +1109,7 @@ describe("GitHubIssuesSource epic and dependency resolution", () => {
     expect(items.map((i) => i.id)).toEqual(["GH-50"]);
   });
 
-  it("strips eligible labels on single-account out-of-scope escalation for top-level issues", async () => {
+  it("keeps viewer assigned and preserves labels on single-account out-of-scope escalation under assignee 'unassigned'", async () => {
     const { runner, calls } = makeFakeGh({
       viewer: "maintainer",
       issues: [
@@ -1155,19 +1155,245 @@ describe("GitHubIssuesSource epic and dependency resolution", () => {
 
     const editCalls = calls.filter((c) => c[0] === "issue" && c[1] === "edit");
     expect(editCalls).toHaveLength(2);
-    expect(editCalls[1]).toEqual([
-      "issue",
-      "edit",
-      "20",
-      "--remove-assignee",
-      "maintainer",
-      "--remove-label",
-      "in-progress",
-      "--remove-label",
-      "factory",
-      "--repo",
-      "owner/repo",
+    expect(editCalls[1]).not.toContain("--remove-assignee");
+    expect(editCalls[1]).not.toContain("factory");
+    expect(editCalls[1]).toContain("--remove-label");
+    expect(editCalls[1]).toContain("in-progress");
+  });
+
+  it("preserves in-scope blocker status for dependent top-level issue B when issue A is handed back in single-account mode", async () => {
+    const stateByNumber = new Map<
+      number,
+      {
+        assignees: string[];
+        labels: string[];
+      }
+    >([
+      [20, { assignees: [], labels: ["factory"] }],
+      [21, { assignees: [], labels: ["factory"] }],
     ]);
+    const calls: string[][] = [];
+
+    const runner: GhRunner = async (args) => {
+      const argv = [...args];
+      calls.push(argv);
+      if (argv[0] === "api" && argv[1] === "user") {
+        return { exitCode: 0, stdout: "maintainer\n", stderr: "" };
+      }
+      if (
+        argv[0] === "api" &&
+        argv[1]?.startsWith("repos/owner/repo/issues/21/dependencies/blocked_by")
+      ) {
+        const issueA = stateByNumber.get(20);
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify([
+            {
+              id: 2000,
+              number: 20,
+              title: "Issue A",
+              state: "open",
+              labels: (issueA?.labels ?? []).map((name) => ({ name })),
+              repository_url: "https://api.github.com/repos/owner/repo",
+              author_association: "OWNER",
+            },
+          ]),
+          stderr: "",
+        };
+      }
+      if (argv[0] === "api" && argv[1]?.startsWith("repos/owner/repo/issues?")) {
+        const list = [
+          {
+            id: 2000,
+            number: 20,
+            title: "Issue A",
+            state: "open",
+            assignees: (stateByNumber.get(20)?.assignees ?? []).map((login) => ({ login })),
+            labels: (stateByNumber.get(20)?.labels ?? []).map((name) => ({ name })),
+            repository_url: "https://api.github.com/repos/owner/repo",
+            author_association: "OWNER",
+            sub_issues_summary: { total: 0 },
+            issue_dependencies_summary: { blocked_by: 0 },
+          },
+          {
+            id: 2001,
+            number: 21,
+            title: "Issue B (blocked by A)",
+            state: "open",
+            assignees: (stateByNumber.get(21)?.assignees ?? []).map((login) => ({ login })),
+            labels: (stateByNumber.get(21)?.labels ?? []).map((name) => ({ name })),
+            repository_url: "https://api.github.com/repos/owner/repo",
+            author_association: "OWNER",
+            sub_issues_summary: { total: 0 },
+            issue_dependencies_summary: { blocked_by: 1 },
+          },
+        ].filter(
+          (issue) => issue.assignees.length === 0 && issue.labels.some((l) => l.name === "factory"),
+        );
+        return { exitCode: 0, stdout: JSON.stringify(list), stderr: "" };
+      }
+      if (argv[0] === "issue" && argv[1] === "view") {
+        const num = Number(argv[2]);
+        const current = stateByNumber.get(num);
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            author: { login: "maintainer" },
+            assignees: (current?.assignees ?? []).map((login) => ({ login })),
+            labels: (current?.labels ?? []).map((name) => ({ name })),
+          }),
+          stderr: "",
+        };
+      }
+      if (argv[0] === "issue" && argv[1] === "edit") {
+        const num = Number(argv[2]);
+        const current = stateByNumber.get(num);
+        if (current !== undefined) {
+          for (let i = 3; i < argv.length; i += 1) {
+            const flag = argv[i];
+            const val = argv[i + 1];
+            if (val === undefined) continue;
+            if (flag === "--add-assignee") {
+              if (!current.assignees.includes(val)) current.assignees.push(val);
+              i += 1;
+            } else if (flag === "--remove-assignee") {
+              current.assignees = current.assignees.filter((login) => login !== val);
+              i += 1;
+            } else if (flag === "--add-label") {
+              if (!current.labels.includes(val)) current.labels.push(val);
+              i += 1;
+            } else if (flag === "--remove-label") {
+              current.labels = current.labels.filter((name) => name !== val);
+              i += 1;
+            } else if (flag === "--repo") {
+              i += 1;
+            }
+          }
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+      inProgressLabel: "in-progress",
+      humanAssignee: "maintainer",
+    });
+
+    // Tick 1: A is workable, B waits quietly behind A.
+    expect((await source.listEligible()).map((i) => i.id)).toEqual(["GH-20"]);
+    expect(await source.claim({ id: "GH-20", title: "Issue A" })).toBe(true);
+    await source.reassignToHuman({ id: "GH-20", title: "Issue A" });
+
+    // A stays assigned to maintainer and keeps its factory label so B still sees A in scope.
+    expect(stateByNumber.get(20)).toEqual({ assignees: ["maintainer"], labels: ["factory"] });
+
+    // Tick 2: neither A nor B is workable, and B gets no out-of-scope comment and keeps factory.
+    calls.length = 0;
+    expect(await source.listEligible()).toEqual([]);
+    expect(calls.filter((c) => c[0] === "issue" && c[1] === "comment")).toHaveLength(0);
+    expect(stateByNumber.get(21)).toEqual({ assignees: [], labels: ["factory"] });
+  });
+
+  it("prevents re-running an epic sub-issue that carries its own factory label after single-account handback", async () => {
+    const childState = { assignees: [] as string[], labels: ["factory"] };
+
+    const runner: GhRunner = async (args) => {
+      const argv = [...args];
+      if (argv[0] === "api" && argv[1] === "user") {
+        return { exitCode: 0, stdout: "maintainer\n", stderr: "" };
+      }
+      if (argv[0] === "api" && argv[1]?.startsWith("repos/owner/repo/issues/10/sub_issues")) {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify([
+            {
+              id: 1001,
+              number: 11,
+              title: "Labeled epic sub-issue",
+              state: "open",
+              assignees: childState.assignees.map((login) => ({ login })),
+              labels: childState.labels.map((name) => ({ name })),
+              repository_url: "https://api.github.com/repos/owner/repo",
+              author_association: "OWNER",
+            },
+          ]),
+          stderr: "",
+        };
+      }
+      if (argv[0] === "api" && argv[1]?.startsWith("repos/owner/repo/issues?")) {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify([
+            {
+              id: 1000,
+              number: 10,
+              title: "Epic",
+              state: "open",
+              assignees: [],
+              labels: [{ name: "factory" }],
+              repository_url: "https://api.github.com/repos/owner/repo",
+              author_association: "OWNER",
+              sub_issues_summary: { total: 1 },
+            },
+          ]),
+          stderr: "",
+        };
+      }
+      if (argv[0] === "issue" && argv[1] === "view") {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            author: { login: "maintainer" },
+            assignees: childState.assignees.map((login) => ({ login })),
+            labels: childState.labels.map((name) => ({ name })),
+          }),
+          stderr: "",
+        };
+      }
+      if (argv[0] === "issue" && argv[1] === "edit") {
+        for (let i = 3; i < argv.length; i += 1) {
+          const flag = argv[i];
+          const val = argv[i + 1];
+          if (val === undefined) continue;
+          if (flag === "--add-assignee") {
+            if (!childState.assignees.includes(val)) childState.assignees.push(val);
+            i += 1;
+          } else if (flag === "--remove-assignee") {
+            childState.assignees = childState.assignees.filter((login) => login !== val);
+            i += 1;
+          } else if (flag === "--add-label") {
+            if (!childState.labels.includes(val)) childState.labels.push(val);
+            i += 1;
+          } else if (flag === "--remove-label") {
+            childState.labels = childState.labels.filter((name) => name !== val);
+            i += 1;
+          } else if (flag === "--repo") {
+            i += 1;
+          }
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+      inProgressLabel: "in-progress",
+      humanAssignee: "maintainer",
+    });
+
+    // Tick 1: sub-issue #11 is eligible, gets claimed, then handed back.
+    expect((await source.listEligible()).map((i) => i.id)).toEqual(["GH-11"]);
+    expect(await source.claim({ id: "GH-11", title: "Labeled epic sub-issue" })).toBe(true);
+    await source.reassignToHuman({ id: "GH-11", title: "Labeled epic sub-issue" });
+
+    // Sub-issue #11 stays assigned to maintainer without in-progress, so Tick 2 skips it.
+    expect(childState).toEqual({ assignees: ["maintainer"], labels: ["factory"] });
+    expect(await source.listEligible()).toEqual([]);
   });
 
   it("keeps viewer assigned on single-account out-of-scope escalation for epic sub-issues under assignee 'unassigned'", async () => {

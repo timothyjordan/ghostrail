@@ -976,7 +976,7 @@ describe("GitHubIssuesSource.reassignToHuman", () => {
     expect(fake.calls.at(-1)).toEqual(["issue", "edit", "42", "--remove-assignee", "factory-bot"]);
   });
 
-  it("strips eligible queue labels and inProgressLabel in single-account mode when humanAssignee matches viewer", async () => {
+  it("keeps viewer assigned and preserves queue labels under assignee 'unassigned' when humanAssignee matches viewer", async () => {
     const fake = makeFakeGh({
       viewer: "maintainer",
       ownershipByNumber: {
@@ -995,32 +995,44 @@ describe("GitHubIssuesSource.reassignToHuman", () => {
 
     await source.reassignToHuman(item);
 
-    expect(fake.calls.at(-1)).toEqual([
-      "issue",
-      "edit",
-      "42",
-      "--remove-assignee",
-      "maintainer",
-      "--remove-label",
-      "in-progress",
-      "--remove-label",
-      "Factory",
-    ]);
+    expect(fake.calls.at(-1)).toEqual(["issue", "edit", "42", "--remove-label", "in-progress"]);
   });
 
-  it("strips eligible queue labels when single-account viewer authored the issue", async () => {
+  it("assigns viewer when missing and preserves queue labels under assignee 'unassigned' when single-account viewer authored the issue", async () => {
     const fake = makeFakeGh({
       viewer: "maintainer",
       ownershipByNumber: {
         42: {
           author: { login: "maintainer" },
-          assignees: [{ login: "maintainer" }],
+          assignees: [],
           labels: [{ name: "factory" }, { name: "enhancement" }],
         },
       },
     });
     const source = new GitHubIssuesSource(fake.runner, {
       eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+    });
+
+    await source.reassignToHuman(item);
+
+    expect(fake.calls.at(-1)).toEqual(["issue", "edit", "42", "--add-assignee", "maintainer"]);
+  });
+
+  it("strips eligible queue labels and inProgressLabel on a label-only queue in single-account mode", async () => {
+    const fake = makeFakeGh({
+      viewer: "maintainer",
+      ownershipByNumber: {
+        42: {
+          author: { login: "maintainer" },
+          assignees: [{ login: "maintainer" }],
+          labels: [{ name: "Factory" }, { name: "in-progress" }, { name: "bug" }],
+        },
+      },
+    });
+    const source = new GitHubIssuesSource(fake.runner, {
+      eligible: { state: "open", labels: ["factory"] },
+      humanAssignee: "Maintainer",
+      inProgressLabel: "in-progress",
     });
 
     await source.reassignToHuman(item);
@@ -1032,7 +1044,9 @@ describe("GitHubIssuesSource.reassignToHuman", () => {
       "--remove-assignee",
       "maintainer",
       "--remove-label",
-      "factory",
+      "in-progress",
+      "--remove-label",
+      "Factory",
     ]);
   });
 
@@ -1088,14 +1102,14 @@ describe("GitHubIssuesSource.reassignToHuman", () => {
     expect(fake.calls.at(-1)).toEqual(["issue", "edit", "42", "--remove-label", "in-progress"]);
   });
 
-  it("skips gh issue edit when a single-account epic sub-issue is already assigned and no inProgressLabel is set", async () => {
+  it("skips gh issue edit when a single-account issue under assignee 'unassigned' is already assigned and no inProgressLabel is set", async () => {
     const fake = makeFakeGh({
       viewer: "maintainer",
       ownershipByNumber: {
         42: {
           author: { login: "maintainer" },
           assignees: [{ login: "maintainer" }],
-          labels: [],
+          labels: [{ name: "factory" }],
         },
       },
     });

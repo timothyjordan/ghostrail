@@ -252,7 +252,9 @@ describe("buildSource", () => {
     expect(fallbackEdit).toContain("--add-assignee");
     expect(fallbackEdit).toContain("fallback-dev");
 
-    // Single-account setup: when viewer equals notifyAssignee, reassignToHuman strips queue labels.
+    // Single-account setup under assignee = "unassigned": when viewer equals
+    // notifyAssignee, reassignToHuman keeps maintainer assigned and removes in-progress
+    // while preserving the queue label so dependent blockers stay in scope.
     calls.length = 0;
     const singleAccountRunner = async (args: readonly string[]) => {
       calls.push([...args]);
@@ -298,12 +300,8 @@ describe("buildSource", () => {
       "issue",
       "edit",
       "9",
-      "--remove-assignee",
-      "maintainer",
       "--remove-label",
       "in-progress",
-      "--remove-label",
-      "factory",
       "--repo",
       "owner/repo",
     ]);
