@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cmdRun } from "../../src/cli/commands.js";
+import { cmdRun, cmdTriage } from "../../src/cli/commands.js";
 
 function capture() {
   const out: string[] = [];
@@ -26,6 +26,13 @@ eligible = { state = "Todo", label = "factory", unassigned = true }
 [agent]
 kind = "claude-code"
 prompt = "prompts/fix.md"
+`;
+
+const VALID_TRIAGE_LINEAR_CONFIG = `
+${VALID_CONFIG}
+[triage]
+prompt = "prompts/triage.md"
+eligible = { state = "Backlog", label = "triage" }
 `;
 
 describe("cmdRun error paths", () => {
@@ -72,6 +79,14 @@ describe("cmdRun error paths", () => {
     await writeFile(join(repo, "ghostrail.toml"), VALID_CONFIG);
     const { streams, err } = capture();
     const code = await cmdRun([], streams, env(), repo);
+    expect(code).toBe(1);
+    expect(err.join("")).toContain("LINEAR_API_KEY is not set");
+  });
+
+  it("requires LINEAR_API_KEY for cmdTriage when source.kind is linear", async () => {
+    await writeFile(join(repo, "ghostrail.toml"), VALID_TRIAGE_LINEAR_CONFIG);
+    const { streams, err } = capture();
+    const code = await cmdTriage([], streams, env(), repo);
     expect(code).toBe(1);
     expect(err.join("")).toContain("LINEAR_API_KEY is not set");
   });

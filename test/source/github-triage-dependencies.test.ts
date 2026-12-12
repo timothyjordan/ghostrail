@@ -1,0 +1,743 @@
+import { describe, expect, it } from "vitest";
+import type { WorkItem } from "../../src/loop/ports.js";
+import type { GhRunner } from "../../src/publish/gh.js";
+import { GHOSTRAIL_MARKER } from "../../src/publish/githost.js";
+import { GitHubIssuesSource } from "../../src/source/github.js";
+import { applyTriagePlan } from "../../src/triage/apply.js";
+
+/**
+ * Oracle: `specs/github-issues-parity.spec.md` (TJ-2302) and
+ * `specs/epic-dependencies.spec.md` (TJ-1638).
+ *
+ * All calls go through a fake `GhRunner`; nothing reaches the network or `gh`.
+ */
+
+interface FakeIssuePayload {
+  id?: number;
+  number: number;
+  title: string;
+  html_url?: string;
+  body?: string;
+  state?: string;
+  assignees?: Array<{ login: string }>;
+  labels?: Array<{ name: string }>;
+  author_association?: string;
+  sub_issues_summary?: { total: number; completed?: number; percent_completed?: number };
+  issue_dependencies_summary?: {
+    blocked_by?: number;
+    blocking?: number;
+    total_blocked_by?: number;
+    total_blocking?: number;
+  };
+  parent_issue_url?: string | null;
+  pull_request?: Record<string, unknown>;
+}
+
+interface FakeGitHubOptions {
+  viewer?: string;
+  issues?: FakeIssuePayload[];
+  issueByNumber?: Record<number, FakeIssuePayload>;
+  subIssuesByParent?: Record<number, FakeIssuePayload[]>;
+  blockersByNumber?: Record<number, FakeIssuePayload[]>;
+  parentByNumber?: Record<number, FakeIssuePayload>;
+  ownershipByNumber?: Record<
+    number,
+    {
+      author?: { login: string };
+      assignees?: Array<{ login: string }>;
+      labels?: Array<{ name: string }>;
+    }
+  >;
+  nextCreatedNumber?: number;
+  nextCreatedDatabaseId?: number;
+  failOn?: (args: readonly string[]) => string | undefined;
+}
+
+function makeFakeGh(opts: FakeGitHubOptions = {}): {
+  runner: GhRunner;
+  calls: string[][];
+} {
+  const calls: string[][] = [];
+  const viewer = opts.viewer ?? "factory-bot";
+  let nextNum = opts.nextCreatedNumber ?? 100;
+  let nextDbId = opts.nextCreatedDatabaseId ?? 9000;
+  const subIssues = new Map<number, FakeIssuePayload[]>();
+  for (const [k, v] of Object.entries(opts.subIssuesByParent ?? {})) {
+    subIssues.set(Number(k), [...v]);
+  }
+  const issuesByDbId = new Map<number, FakeIssuePayload>();
+  for (const issue of opts.issues ?? []) {
+    if (issue.id !== undefined) issuesByDbId.set(issue.id, issue);
+  }
+  for (const issue of Object.values(opts.issueByNumber ?? {})) {
+    if (issue.id !== undefined) issuesByDbId.set(issue.id, issue);
+  }
+
+  const runner: GhRunner = async (args) => {
+    const argv = [...args];
+    calls.push(argv);
+
+    const failMsg = opts.failOn?.(argv);
+    if (failMsg !== undefined) {
+      return { exitCode: 1, stdout: "", stderr: failMsg };
+    }
+
+    if (argv[0] === "api" && argv[1] === "user") {
+      return { exitCode: 0, stdout: `${viewer}\n`, stderr: "" };
+    }
+
+    // POST endpoints
+    if (argv[0] === "api" && argv[1] === "--method" && argv[2] === "POST") {
+      const endpoint = argv[3] ?? "";
+
+      // Create issue: POST repos/{owner}/{repo}/issues
+      if (/^repos\/[^/]+\/[^/]+\/issues$/.test(endpoint)) {
+        let title = "";
+        let body: string | undefined;
+        for (let i = 4; i < argv.length; i += 2) {
+          const flag = argv[i];
+          const val = argv[i + 1] ?? "";
+          if (flag === "-f" && val.startsWith("title=")) title = val.slice("title=".length);
+          if (flag === "-f" && val.startsWith("body=")) body = val.slice("body=".length);
+        }
+        const created: FakeIssuePayload = {
+          id: nextDbId++,
+          number: nextNum++,
+          title,
+          html_url: `https://github.com/owner/repo/issues/${nextNum - 1}`,
+          ...(body === undefined ? {} : { body }),
+          state: "open",
+          assignees: [],
+          labels: [],
+          author_association: "OWNER",
+        };
+        if (created.id !== undefined) issuesByDbId.set(created.id, created);
+        return { exitCode: 0, stdout: JSON.stringify(created), stderr: "" };
+      }
+
+      // Attach sub-issue: POST repos/{owner}/{repo}/issues/{parent}/sub_issues
+      const addSubMatch = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/sub_issues$/.exec(endpoint);
+      if (addSubMatch?.[1] !== undefined) {
+        const parentNum = Number(addSubMatch[1]);
+        const fIdx = argv.indexOf("-F");
+        const field = fIdx >= 0 ? (argv[fIdx + 1] ?? "") : "";
+        const childDbId = Number(field.replace(/^sub_issue_id=/, ""));
+        const child = issuesByDbId.get(childDbId);
+        if (child !== undefined) {
+          const list = subIssues.get(parentNum) ?? [];
+          list.push(child);
+          subIssues.set(parentNum, list);
+        }
+        return { exitCode: 0, stdout: JSON.stringify(child ?? {}), stderr: "" };
+      }
+
+      // Add blocked_by dependency
+      if (/^repos\/[^/]+\/[^/]+\/issues\/\d+\/dependencies\/blocked_by$/.test(endpoint)) {
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      }
+    }
+
+    // GET REST endpoints
+    if (argv[0] === "api" && typeof argv[1] === "string") {
+      const endpoint = argv[1];
+
+      const subListMatch = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/sub_issues(?:\?(.*))?$/.exec(
+        endpoint,
+      );
+      if (subListMatch?.[1] !== undefined) {
+        const params = new URLSearchParams(subListMatch[2] ?? "");
+        const page = Number(params.get("page") ?? "1");
+        const list = page === 1 ? (subIssues.get(Number(subListMatch[1])) ?? []) : [];
+        return { exitCode: 0, stdout: JSON.stringify(list), stderr: "" };
+      }
+
+      const blockersMatch =
+        /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/dependencies\/blocked_by(?:\?(.*))?$/.exec(endpoint);
+      if (blockersMatch?.[1] !== undefined) {
+        const params = new URLSearchParams(blockersMatch[2] ?? "");
+        const page = Number(params.get("page") ?? "1");
+        const list = page === 1 ? (opts.blockersByNumber?.[Number(blockersMatch[1])] ?? []) : [];
+        return { exitCode: 0, stdout: JSON.stringify(list), stderr: "" };
+      }
+
+      const parentMatch = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/parent$/.exec(endpoint);
+      if (parentMatch?.[1] !== undefined) {
+        const parent = opts.parentByNumber?.[Number(parentMatch[1])];
+        if (parent === undefined) {
+          return { exitCode: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
+        }
+        return { exitCode: 0, stdout: JSON.stringify(parent), stderr: "" };
+      }
+
+      const singleIssueMatch = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)$/.exec(endpoint);
+      if (singleIssueMatch?.[1] !== undefined) {
+        const num = Number(singleIssueMatch[1]);
+        const issue =
+          opts.issueByNumber?.[num] ?? opts.issues?.find((candidate) => candidate.number === num);
+        if (issue === undefined) {
+          return { exitCode: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
+        }
+        return { exitCode: 0, stdout: JSON.stringify(issue), stderr: "" };
+      }
+
+      const listMatch = /^repos\/[^/]+\/[^/]+\/issues(?:\?(.*))?$/.exec(endpoint);
+      if (listMatch !== null) {
+        const params = new URLSearchParams(listMatch[1] ?? "");
+        const page = Number(params.get("page") ?? "1");
+        const list = page === 1 ? (opts.issues ?? []) : [];
+        return { exitCode: 0, stdout: JSON.stringify(list), stderr: "" };
+      }
+    }
+
+    if (argv[0] === "issue" && argv[1] === "view") {
+      const num = Number(argv[2]);
+      const ownership = opts.ownershipByNumber?.[num] ?? {
+        author: { login: "alice" },
+        assignees: [],
+        labels: [],
+      };
+      return { exitCode: 0, stdout: JSON.stringify(ownership), stderr: "" };
+    }
+
+    if (argv[0] === "issue" && (argv[1] === "edit" || argv[1] === "comment")) {
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+
+    return { exitCode: 1, stdout: "", stderr: `unexpected gh args: ${argv.join(" ")}` };
+  };
+
+  return { runner, calls };
+}
+
+describe("GitHubIssuesSource TriageSource methods", () => {
+  it("listSubIssues returns trusted non-PR sub-issues and warns when skipping untrusted ones", async () => {
+    const warnings: string[] = [];
+    const { runner } = makeFakeGh({
+      subIssuesByParent: {
+        10: [
+          {
+            id: 101,
+            number: 11,
+            title: "Child one",
+            html_url: "https://github.com/owner/repo/issues/11",
+            body: "Details",
+            author_association: "OWNER",
+          },
+          {
+            id: 102,
+            number: 12,
+            title: "Untrusted child",
+            author_association: "NONE",
+          },
+          {
+            id: 103,
+            number: 13,
+            title: "Pull request disguised as issue",
+            pull_request: { url: "https://api.github.com/repos/owner/repo/pulls/13" },
+            author_association: "OWNER",
+          },
+        ],
+      },
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { labels: ["triage"] },
+      onWarn: (msg) => warnings.push(msg),
+    });
+
+    const subs = await source.listSubIssues({ id: "GH-10", title: "Parent" });
+    expect(subs).toEqual([
+      {
+        id: "GH-11",
+        title: "Child one",
+        url: "https://github.com/owner/repo/issues/11",
+        description: "Details",
+      },
+    ]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("skipped 1 sub-issue on GH-10");
+  });
+
+  it("createSubIssue uses raw -f fields (safe for @-prefixed titles) and attaches via sub_issue_id", async () => {
+    const { runner, calls } = makeFakeGh({
+      nextCreatedNumber: 55,
+      nextCreatedDatabaseId: 7777,
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { labels: ["triage"] },
+    });
+
+    const created = await source.createSubIssue(
+      { id: "GH-10", title: "Parent" },
+      { title: "@scope/pkg: add parser", description: "Body text" },
+    );
+
+    expect(created).toEqual({
+      id: "GH-55",
+      title: "@scope/pkg: add parser",
+      url: "https://github.com/owner/repo/issues/55",
+    });
+
+    expect(calls[0]).toEqual([
+      "api",
+      "--method",
+      "POST",
+      "repos/owner/repo/issues",
+      "-f",
+      "title=@scope/pkg: add parser",
+      "-f",
+      "body=Body text",
+    ]);
+    expect(calls[1]).toEqual([
+      "api",
+      "--method",
+      "POST",
+      "repos/owner/repo/issues/10/sub_issues",
+      "-F",
+      "sub_issue_id=7777",
+    ]);
+  });
+
+  it("linkBlockedBy resolves blocker database id (with cache) and treats duplicates as idempotent", async () => {
+    const { runner, calls } = makeFakeGh({
+      issueByNumber: {
+        20: { id: 2020, number: 20, title: "Blocker", author_association: "OWNER" },
+      },
+      failOn: (args) => {
+        if (
+          args[0] === "api" &&
+          args[2] === "POST" &&
+          args[3] === "repos/owner/repo/issues/22/dependencies/blocked_by"
+        ) {
+          return "gh: Validation Failed: Issue is already blocked by this issue (HTTP 422)";
+        }
+        return undefined;
+      },
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { labels: ["triage"] },
+    });
+
+    await source.linkBlockedBy({ id: "GH-21", title: "Blocked" }, { id: "GH-20", title: "Blocker" });
+    // Second call uses cached database id and ignores duplicate error
+    await source.linkBlockedBy({ id: "GH-22", title: "Blocked 2" }, { id: "GH-20", title: "Blocker" });
+
+    const issueLookups = calls.filter((c) => c[0] === "api" && c[1] === "repos/owner/repo/issues/20");
+    expect(issueLookups).toHaveLength(1);
+    expect(calls).toContainEqual([
+      "api",
+      "--method",
+      "POST",
+      "repos/owner/repo/issues/21/dependencies/blocked_by",
+      "-F",
+      "issue_id=2020",
+    ]);
+  });
+
+  it("markDecomposed removes viewer assignee, inProgressLabel, and deduplicated triage labels", async () => {
+    const { runner, calls } = makeFakeGh({ viewer: "factory-bot" });
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { labels: ["triage"] },
+      inProgressLabel: "in-progress",
+      removeLabelsOnDecompose: ["triage", "in-progress"],
+    });
+
+    await source.markDecomposed({ id: "GH-10", title: "Parent" });
+
+    const editCall = calls.find((c) => c[0] === "issue" && c[1] === "edit");
+    expect(editCall).toEqual([
+      "issue",
+      "edit",
+      "10",
+      "--remove-assignee",
+      "factory-bot",
+      "--remove-label",
+      "triage",
+      "--remove-label",
+      "in-progress",
+      "--repo",
+      "owner/repo",
+    ]);
+  });
+
+  it("applies a triage split plan end-to-end and resumes without duplicating existing sub-issues", async () => {
+    const { runner, calls } = makeFakeGh({
+      nextCreatedNumber: 101,
+      nextCreatedDatabaseId: 5001,
+      subIssuesByParent: {
+        10: [
+          {
+            id: 4999,
+            number: 99,
+            title: "Step 1",
+            html_url: "https://github.com/owner/repo/issues/99",
+            author_association: "OWNER",
+          },
+        ],
+      },
+    });
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { labels: ["triage"], assignee: "unassigned" },
+      removeLabelsOnDecompose: ["triage"],
+    });
+
+    const parent: WorkItem = { id: "GH-10", title: "Big feature" };
+    const result = await applyTriagePlan(source, parent, {
+      status: "split",
+      reason: "Two independent phases.",
+      subIssues: [
+        { title: "Step 1", description: "Already created" },
+        { title: "Step 2", description: "Depends on step 1", dependsOn: [0] },
+      ],
+    });
+
+    expect(result).toEqual({
+      itemId: "GH-10",
+      state: "split",
+      createdIds: ["GH-99", "GH-101"],
+    });
+
+    // Step 1 was reused (no POST /issues for it), only Step 2 was created
+    const createCalls = calls.filter(
+      (c) => c[0] === "api" && c[2] === "POST" && c[3] === "repos/owner/repo/issues",
+    );
+    expect(createCalls).toHaveLength(1);
+    expect(createCalls[0]).toContain("title=Step 2");
+
+    // Blocked-by linked GH-101 -> GH-99 (database id 4999 cached from listSubIssues)
+    expect(calls).toContainEqual([
+      "api",
+      "--method",
+      "POST",
+      "repos/owner/repo/issues/101/dependencies/blocked_by",
+      "-F",
+      "issue_id=4999",
+    ]);
+
+    // Parent commented and marked decomposed
+    const commentCall = calls.find((c) => c[0] === "issue" && c[1] === "comment");
+    expect(commentCall?.[4]).toContain("GH-99: Step 1");
+    expect(commentCall?.[4]).toContain("GH-101: Step 2");
+    expect(commentCall?.[4]).toContain(GHOSTRAIL_MARKER);
+  });
+});
+
+describe("GitHubIssuesSource epic and dependency resolution", () => {
+  it("expands an epic into its eligible open sub-issues and never returns the epic itself", async () => {
+    const { runner } = makeFakeGh({
+      issues: [
+        {
+          id: 1000,
+          number: 10,
+          title: "Epic issue",
+          state: "open",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          author_association: "OWNER",
+          sub_issues_summary: { total: 3, completed: 1 },
+          issue_dependencies_summary: { blocked_by: 0 },
+        },
+      ],
+      subIssuesByParent: {
+        10: [
+          {
+            id: 1001,
+            number: 11,
+            title: "Already done",
+            state: "closed",
+            assignees: [],
+            labels: [],
+            author_association: "OWNER",
+          },
+          {
+            id: 1002,
+            number: 12,
+            title: "Already assigned",
+            state: "open",
+            assignees: [{ login: "someone" }],
+            labels: [],
+            author_association: "OWNER",
+          },
+          {
+            id: 1003,
+            number: 13,
+            title: "Ready sub-issue",
+            html_url: "https://github.com/owner/repo/issues/13",
+            body: "Do the work",
+            state: "open",
+            assignees: [],
+            labels: [],
+            author_association: "COLLABORATOR",
+            issue_dependencies_summary: { blocked_by: 0 },
+          },
+        ],
+      },
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+    });
+
+    const items = await source.listEligible();
+    expect(items).toEqual([
+      {
+        id: "GH-13",
+        title: "Ready sub-issue",
+        url: "https://github.com/owner/repo/issues/13",
+        description: "Do the work",
+      },
+    ]);
+  });
+
+  it("does not fall back to working an epic when all of its sub-issues are untrusted", async () => {
+    const warnings: string[] = [];
+    const { runner } = makeFakeGh({
+      issues: [
+        {
+          id: 1000,
+          number: 10,
+          title: "Epic issue",
+          state: "open",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          author_association: "OWNER",
+          sub_issues_summary: { total: 1 },
+        },
+      ],
+      subIssuesByParent: {
+        10: [
+          {
+            id: 1001,
+            number: 11,
+            title: "Untrusted sub",
+            state: "open",
+            assignees: [],
+            labels: [],
+            author_association: "FIRST_TIME_CONTRIBUTOR",
+          },
+        ],
+      },
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+      onWarn: (msg) => warnings.push(msg),
+    });
+
+    expect(await source.listEligible()).toEqual([]);
+    expect(warnings.some((w) => w.includes("skipped 1 sub-issue"))).toBe(true);
+  });
+
+  it("withholds a sub-issue blocked by an open sibling (parent carries factory label) and runs when closed", async () => {
+    const { runner, calls } = makeFakeGh({
+      issues: [
+        {
+          id: 1000,
+          number: 10,
+          title: "Epic",
+          state: "open",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          author_association: "OWNER",
+          sub_issues_summary: { total: 3 },
+        },
+      ],
+      subIssuesByParent: {
+        10: [
+          {
+            id: 1001,
+            number: 11,
+            title: "Step 1",
+            state: "open",
+            assignees: [],
+            labels: [],
+            author_association: "OWNER",
+            issue_dependencies_summary: { blocked_by: 0 },
+          },
+          {
+            id: 1002,
+            number: 12,
+            title: "Step 2 (blocked by open sibling 11)",
+            state: "open",
+            assignees: [],
+            labels: [],
+            author_association: "OWNER",
+            issue_dependencies_summary: { blocked_by: 1 },
+          },
+          {
+            id: 1003,
+            number: 13,
+            title: "Step 3 (blocked only by closed 9)",
+            state: "open",
+            assignees: [],
+            labels: [],
+            author_association: "OWNER",
+            issue_dependencies_summary: { blocked_by: 1 },
+          },
+        ],
+      },
+      blockersByNumber: {
+        12: [
+          {
+            id: 1001,
+            number: 11,
+            title: "Step 1",
+            state: "open",
+            labels: [],
+            parent_issue_url: "https://api.github.com/repos/owner/repo/issues/10",
+            author_association: "OWNER",
+          },
+        ],
+        13: [
+          {
+            id: 999,
+            number: 9,
+            title: "Prior finished work",
+            state: "closed",
+            labels: [],
+            author_association: "OWNER",
+          },
+        ],
+      },
+      parentByNumber: {
+        11: {
+          id: 1000,
+          number: 10,
+          title: "Epic",
+          labels: [{ name: "factory" }],
+          author_association: "OWNER",
+        },
+      },
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+    });
+
+    const items = await source.listEligible();
+    expect(items.map((i) => i.id)).toEqual(["GH-11", "GH-13"]);
+    // Step 2 was quietly withheld (no claim/comment/reassign)
+    expect(calls.some((c) => c[0] === "issue" && c[1] === "comment")).toBe(false);
+    expect(calls.some((c) => c[0] === "issue" && c[1] === "edit")).toBe(false);
+  });
+
+  it("claims, comments, and reassigns to human when blocked by an open out-of-scope issue", async () => {
+    const { runner, calls } = makeFakeGh({
+      viewer: "factory-bot",
+      issues: [
+        {
+          id: 2000,
+          number: 20,
+          title: "Depends on external issue",
+          state: "open",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          author_association: "OWNER",
+          sub_issues_summary: { total: 0 },
+          issue_dependencies_summary: { blocked_by: 1 },
+        },
+      ],
+      blockersByNumber: {
+        20: [
+          {
+            id: 3000,
+            number: 30,
+            title: "Human-only prerequisite",
+            state: "open",
+            labels: [{ name: "ops" }],
+            parent_issue_url: null,
+            author_association: "OWNER",
+          },
+        ],
+      },
+      ownershipByNumber: {
+        20: { author: { login: "alice" }, assignees: [], labels: [{ name: "factory" }] },
+      },
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+      inProgressLabel: "in-progress",
+      humanAssignee: "lead-dev",
+    });
+
+    const items = await source.listEligible();
+    expect(items).toEqual([]);
+
+    const commentCall = calls.find((c) => c[0] === "issue" && c[1] === "comment");
+    expect(commentCall?.[2]).toBe("20");
+    expect(commentCall?.[4]).toContain("GH-30");
+    expect(commentCall?.[4]).toContain("outside the factory's scope");
+
+    const editCalls = calls.filter((c) => c[0] === "issue" && c[1] === "edit");
+    expect(editCalls).toHaveLength(2);
+    // First edit: claim
+    expect(editCalls[0]).toContain("--add-assignee");
+    expect(editCalls[0]).toContain("factory-bot");
+    expect(editCalls[0]).toContain("--add-label");
+    expect(editCalls[0]).toContain("in-progress");
+    // Second edit: reassignToHuman
+    expect(editCalls[1]).toContain("--remove-assignee");
+    expect(editCalls[1]).toContain("factory-bot");
+    expect(editCalls[1]).toContain("--add-assignee");
+    expect(editCalls[1]).toContain("lead-dev");
+    expect(editCalls[1]).toContain("--remove-label");
+    expect(editCalls[1]).toContain("in-progress");
+  });
+
+  it("treats issue as unblocked and warns once when blocked_by endpoint returns 404", async () => {
+    const warnings: string[] = [];
+    const { runner } = makeFakeGh({
+      issues: [
+        {
+          id: 1,
+          number: 1,
+          title: "First",
+          state: "open",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          author_association: "OWNER",
+          issue_dependencies_summary: { blocked_by: 1 },
+        },
+        {
+          id: 2,
+          number: 2,
+          title: "Second",
+          state: "open",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          author_association: "OWNER",
+          issue_dependencies_summary: { blocked_by: 1 },
+        },
+      ],
+      failOn: (args) => {
+        if (args[0] === "api" && args[1]?.includes("/dependencies/blocked_by")) {
+          return "gh: Not Found (HTTP 404)";
+        }
+        return undefined;
+      },
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"], assignee: "unassigned" },
+      onWarn: (msg) => warnings.push(msg),
+    });
+
+    const items = await source.listEligible();
+    expect(items.map((i) => i.id)).toEqual(["GH-1", "GH-2"]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("404/410");
+  });
+});

@@ -226,27 +226,47 @@ export function buildTriageDeps(config: GhostrailConfig, ctx: BuildContext): Tri
   if (config.triage === undefined) {
     throw new Error("triage requires a [triage] config section");
   }
-  if (config.source.kind !== "linear") {
+  let source: LinearSource | GitHubIssuesSource;
+  if (config.source.kind === "linear") {
+    if (config.source.team.length === 0) {
+      throw new Error('source.team is required for the Linear source (the team key, e.g. "TJ")');
+    }
+    const requester = createFetchRequester(ctx.linearApiKey, undefined, ctx.fetchImpl ?? fetch);
+    source = new LinearSource(requester, {
+      team: config.source.team,
+      ...(config.source.project === undefined ? {} : { project: config.source.project }),
+      // The triage queue is its own eligibility filter, separate from the fix queue.
+      // Do not forward source.resetState here: triage resets to triage.eligible.state
+      // so a failed triage item stays in the triage queue instead of moving to the fix queue.
+      eligible: config.triage.eligible,
+      ...(config.source.inProgressState === undefined
+        ? {}
+        : { inProgressState: config.source.inProgressState }),
+      maxItems: config.guardrails.maxItemsPerRun,
+    });
+  } else if (config.source.kind === "github-issues") {
+    const repoSlug = config.source.repo ?? ctx.repoSlug;
+    const humanAssignee = config.source.humanAssignee ?? config.review?.notifyAssignee;
+    const removeLabelsOnDecompose =
+      config.triage.eligible.assignee !== "me" && config.triage.eligible.labels.length > 0
+        ? config.triage.eligible.labels
+        : undefined;
+    source = new GitHubIssuesSource(ctx.ghRunner ?? repoGhRunner(ctx.repoPath), {
+      ...(repoSlug === undefined ? {} : { repo: repoSlug }),
+      eligible: config.triage.eligible,
+      ...(config.source.inProgressLabel === undefined
+        ? {}
+        : { inProgressLabel: config.source.inProgressLabel }),
+      ...(humanAssignee === undefined ? {} : { humanAssignee }),
+      ...(removeLabelsOnDecompose === undefined ? {} : { removeLabelsOnDecompose }),
+      maxItems: config.guardrails.maxItemsPerRun,
+      ...(ctx.logger === undefined ? {} : { onWarn: (message) => ctx.logger?.warn(message) }),
+    });
+  } else {
     throw new Error(
-      `triage source "${config.source.kind}" is not available yet (Phase 0 ships linear)`,
+      `triage source "${config.source.kind}" is not available yet (supported: linear, github-issues)`,
     );
   }
-  if (config.source.team.length === 0) {
-    throw new Error('source.team is required for the Linear source (the team key, e.g. "TJ")');
-  }
-  const requester = createFetchRequester(ctx.linearApiKey, undefined, ctx.fetchImpl ?? fetch);
-  const source = new LinearSource(requester, {
-    team: config.source.team,
-    ...(config.source.project === undefined ? {} : { project: config.source.project }),
-    // The triage queue is its own eligibility filter, separate from the fix queue.
-    // Do not forward source.resetState here: triage resets to triage.eligible.state
-    // so a failed triage item stays in the triage queue instead of moving to the fix queue.
-    eligible: config.triage.eligible,
-    ...(config.source.inProgressState === undefined
-      ? {}
-      : { inProgressState: config.source.inProgressState }),
-    maxItems: config.guardrails.maxItemsPerRun,
-  });
   // Same store the fix loop writes to, shared across events and history so a
   // triage pass appears on the board and its failures feed retry backoff.
   const store = new FileStore(ctx.stateDir);

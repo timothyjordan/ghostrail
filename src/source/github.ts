@@ -1,17 +1,34 @@
 import type { EligibleFilter } from "../config/schema.js";
-import type { Comment, Source, WorkItem } from "../loop/ports.js";
+import type { Comment, Source, SubIssueSpec, TriageSource, WorkItem } from "../loop/ports.js";
 import type { GhRunner } from "../publish/gh.js";
 import { GHOSTRAIL_MARKER } from "../publish/githost.js";
+import {
+  type BlockerRef,
+  type DependencyChild,
+  type DependencyItem,
+  type DependencyRoot,
+  hasAllLabels,
+  resolveEpicDependencies,
+} from "./dependencies.js";
 
-/** A GitHub issue as parsed from `gh issue list --json ...`. */
+/** A GitHub issue as parsed from `gh issue list --json ...` or REST `/issues`. */
 export interface GitHubIssueNode {
   number: number;
+  /** Numeric GitHub database id, needed by the sub-issues and dependencies REST endpoints. */
+  databaseId?: number;
   title: string;
   url?: string;
   body?: string;
+  state?: string;
   assignees: string[];
   labels: string[];
   authorAssociation?: string;
+  /** Count of child sub-issues reported by `sub_issues_summary.total`. */
+  subIssuesTotal?: number;
+  /** Count of blocking dependencies reported by `issue_dependencies_summary`. */
+  blockedByCount?: number;
+  /** API URL of the parent issue when this issue is a sub-issue (`parent_issue_url`). */
+  parentIssueUrl?: string;
 }
 
 /** Issue ownership metadata returned by `gh issue view --json author,assignees,labels`. */
@@ -25,10 +42,12 @@ export interface GitHubIssuesSourceOptions {
   /** Optional `owner/repo` slug. When omitted, `gh` infers the repo from its cwd. */
   repo?: string;
   eligible: EligibleFilter;
-  /** Optional label added on claim and removed on reset or reassign. */
+  /** Optional label added on claim and removed on reset, reassign, or decompose. */
   inProgressLabel?: string;
   /** Optional GitHub login to assign when handing a blocked item back to a human. */
   humanAssignee?: string;
+  /** Optional labels removed when `markDecomposed` completes on a label-based triage queue. */
+  removeLabelsOnDecompose?: readonly string[];
   /** Optional pre-resolved viewer login (skips `gh api user`). */
   viewerLogin?: string;
   maxItems?: number;
@@ -41,6 +60,7 @@ interface ResolvedOptions {
   eligible: EligibleFilter;
   inProgressLabel?: string;
   humanAssignee?: string;
+  removeLabelsOnDecompose: readonly string[];
   maxItems: number;
 }
 
@@ -169,6 +189,106 @@ function extractLabelNames(raw: unknown): string[] {
   return names;
 }
 
+function parsePositiveInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function parseNonNegativeInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function parseGitHubApiIssue(row: unknown): GitHubIssueNode | undefined {
+  if (row === null || typeof row !== "object") return undefined;
+  const record = row as Record<string, unknown>;
+  // GitHub's REST /issues endpoint includes pull requests; skip them.
+  if (record.pull_request !== undefined && record.pull_request !== null) return undefined;
+  const { number, title, body } = record;
+  if (
+    typeof number !== "number" ||
+    !Number.isSafeInteger(number) ||
+    number <= 0 ||
+    typeof title !== "string"
+  ) {
+    return undefined;
+  }
+  const databaseId = parsePositiveInt(record.id);
+  const url =
+    typeof record.html_url === "string" && record.html_url.length > 0
+      ? record.html_url
+      : typeof record.url === "string" && record.url.length > 0
+        ? record.url
+        : undefined;
+  const trimmedBody = typeof body === "string" ? body.trim() : "";
+  const state =
+    typeof record.state === "string" && record.state.trim().length > 0
+      ? record.state.trim().toLowerCase()
+      : undefined;
+  const rawAssociation =
+    typeof record.author_association === "string"
+      ? record.author_association
+      : typeof record.authorAssociation === "string"
+        ? record.authorAssociation
+        : undefined;
+  const authorAssociation =
+    rawAssociation !== undefined && rawAssociation.length > 0 ? rawAssociation : undefined;
+  const assignees = extractLogins(record.assignees);
+  if (assignees.length === 0 && record.assignee !== null && typeof record.assignee === "object") {
+    const single = (record.assignee as { login?: unknown }).login;
+    if (typeof single === "string" && single.length > 0) assignees.push(single);
+  }
+
+  let subIssuesTotal: number | undefined;
+  if (record.sub_issues_summary !== null && typeof record.sub_issues_summary === "object") {
+    subIssuesTotal = parseNonNegativeInt(
+      (record.sub_issues_summary as { total?: unknown }).total,
+    );
+  }
+
+  let blockedByCount: number | undefined;
+  if (
+    record.issue_dependencies_summary !== null &&
+    typeof record.issue_dependencies_summary === "object"
+  ) {
+    const depSummary = record.issue_dependencies_summary as {
+      blocked_by?: unknown;
+      total_blocked_by?: unknown;
+    };
+    blockedByCount =
+      parseNonNegativeInt(depSummary.blocked_by) ??
+      parseNonNegativeInt(depSummary.total_blocked_by);
+  }
+
+  const parentIssueUrl =
+    typeof record.parent_issue_url === "string" && record.parent_issue_url.length > 0
+      ? record.parent_issue_url
+      : undefined;
+
+  return {
+    number,
+    ...(databaseId === undefined ? {} : { databaseId }),
+    title,
+    ...(url === undefined ? {} : { url }),
+    ...(trimmedBody.length > 0 ? { body: trimmedBody } : {}),
+    ...(state === undefined ? {} : { state }),
+    assignees,
+    labels: extractLabelNames(record.labels),
+    ...(authorAssociation === undefined ? {} : { authorAssociation }),
+    ...(subIssuesTotal === undefined ? {} : { subIssuesTotal }),
+    ...(blockedByCount === undefined ? {} : { blockedByCount }),
+    ...(parentIssueUrl === undefined ? {} : { parentIssueUrl }),
+  };
+}
+
+function parseGitHubApiSingleIssue(stdout: string): GitHubIssueNode | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return undefined;
+  }
+  return parseGitHubApiIssue(parsed);
+}
+
 function parseGitHubApiIssuesPage(stdout: string): { rawCount: number; issues: GitHubIssueNode[] } {
   let parsed: unknown;
   try {
@@ -179,48 +299,8 @@ function parseGitHubApiIssuesPage(stdout: string): { rawCount: number; issues: G
   if (!Array.isArray(parsed)) return { rawCount: 0, issues: [] };
   const issues: GitHubIssueNode[] = [];
   for (const row of parsed) {
-    if (row === null || typeof row !== "object") continue;
-    const record = row as Record<string, unknown>;
-    // GitHub's REST /issues endpoint includes pull requests; skip them.
-    if (record.pull_request !== undefined && record.pull_request !== null) continue;
-    const { number, title, body } = record;
-    if (
-      typeof number !== "number" ||
-      !Number.isSafeInteger(number) ||
-      number <= 0 ||
-      typeof title !== "string"
-    ) {
-      continue;
-    }
-    const url =
-      typeof record.html_url === "string" && record.html_url.length > 0
-        ? record.html_url
-        : typeof record.url === "string" && record.url.length > 0
-          ? record.url
-          : undefined;
-    const trimmedBody = typeof body === "string" ? body.trim() : "";
-    const rawAssociation =
-      typeof record.author_association === "string"
-        ? record.author_association
-        : typeof record.authorAssociation === "string"
-          ? record.authorAssociation
-          : undefined;
-    const authorAssociation =
-      rawAssociation !== undefined && rawAssociation.length > 0 ? rawAssociation : undefined;
-    const assignees = extractLogins(record.assignees);
-    if (assignees.length === 0 && record.assignee !== null && typeof record.assignee === "object") {
-      const single = (record.assignee as { login?: unknown }).login;
-      if (typeof single === "string" && single.length > 0) assignees.push(single);
-    }
-    issues.push({
-      number,
-      title,
-      ...(url === undefined ? {} : { url }),
-      ...(trimmedBody.length > 0 ? { body: trimmedBody } : {}),
-      assignees,
-      labels: extractLabelNames(record.labels),
-      ...(authorAssociation === undefined ? {} : { authorAssociation }),
-    });
+    const issue = parseGitHubApiIssue(row);
+    if (issue !== undefined) issues.push(issue);
   }
   return { rawCount: parsed.length, issues };
 }
@@ -328,21 +408,50 @@ export function parseViewerLogin(stdout: string): string | undefined {
   return trimmed;
 }
 
+function isNotFoundOrGoneError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /\b(?:HTTP\s*)?(?:404|410)\b|not found|gone/i.test(message);
+}
+
+function isDuplicateDependencyError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /already exists|duplicate|already blocked by/i.test(message);
+}
+
+function resolveGitHubAssigneeForFilter(
+  assignees: readonly string[],
+  assigneeFilter: string | undefined,
+  viewerLogin: string | undefined,
+): string | null {
+  if (assignees.length === 0) return null;
+  if (assigneeFilter === "me" && viewerLogin !== undefined && assignees.includes(viewerLogin)) {
+    return viewerLogin;
+  }
+  if (assigneeFilter !== undefined && assignees.includes(assigneeFilter)) {
+    return assigneeFilter;
+  }
+  return assignees[0] ?? null;
+}
+
 /**
- * GitHub Issues implementation of the {@link Source} port over the `gh` CLI.
+ * GitHub Issues implementation of the {@link Source} and {@link TriageSource}
+ * ports over the `gh` CLI.
  *
- * Eligible issues are discovered via label, state, and assignee filters.
+ * Eligible issues are discovered via label, state, and assignee filters,
+ * including native GitHub sub-issues (epics) and `blocked_by` dependencies.
  * Claiming assigns the authenticated GitHub user (and optionally adds an
  * in-progress label); reset unassigns the bot to return the issue to the
  * eligible pool; reassignToHuman hands blocked issues back to a prior assignee,
  * a configured human login, or the issue author.
  */
-export class GitHubIssuesSource implements Source {
+export class GitHubIssuesSource implements Source, TriageSource {
   private readonly run: GhRunner;
   private readonly opts: ResolvedOptions;
   private readonly onWarn: (message: string) => void;
   private viewerLogin?: string;
   private readonly priorAssigneesByIssue = new Map<number, string[]>();
+  private readonly databaseIdByNumber = new Map<number, number>();
+  private warnedUnsupportedDependencies = false;
 
   constructor(run: GhRunner, opts: GitHubIssuesSourceOptions) {
     this.run = run;
@@ -351,6 +460,7 @@ export class GitHubIssuesSource implements Source {
       eligible: opts.eligible,
       ...(opts.inProgressLabel === undefined ? {} : { inProgressLabel: opts.inProgressLabel }),
       ...(opts.humanAssignee === undefined ? {} : { humanAssignee: opts.humanAssignee }),
+      removeLabelsOnDecompose: opts.removeLabelsOnDecompose ?? [],
       maxItems: opts.maxItems ?? 50,
     };
     this.onWarn = opts.onWarn ?? defaultWarn;
@@ -392,6 +502,7 @@ export class GitHubIssuesSource implements Source {
           skippedUntrusted += 1;
           continue;
         }
+        this.rememberDatabaseId(issue);
         trusted.push(issue);
         if (trusted.length >= this.opts.maxItems) {
           break;
@@ -410,12 +521,116 @@ export class GitHubIssuesSource implements Source {
       );
     }
 
-    return trusted.map((issue) => ({
-      id: formatIssueId(issue.number),
-      title: issue.title,
-      ...(issue.url === undefined ? {} : { url: issue.url }),
-      ...(issue.body === undefined ? {} : { description: issue.body }),
+    const needsGraphCheck = trusted.some(
+      (issue) =>
+        (issue.subIssuesTotal !== undefined && issue.subIssuesTotal > 0) ||
+        (issue.blockedByCount !== undefined && issue.blockedByCount > 0),
+    );
+    if (!needsGraphCheck) {
+      return trusted.map((issue) => this.toWorkItem(issue));
+    }
+
+    const normalizedEligible: EligibleFilter = {
+      labels: this.opts.eligible.labels,
+      ...(normalizeIssueState(this.opts.eligible.state) === "closed" ? { state: "closed" } : {}),
+      ...(this.opts.eligible.assignee === undefined
+        ? {}
+        : {
+            assignee:
+              this.opts.eligible.assignee === "none" ? "unassigned" : this.opts.eligible.assignee,
+          }),
+    };
+
+    const parentLabelsCache = new Map<string, string[]>();
+    const roots: DependencyRoot[] = [];
+
+    for (const root of trusted) {
+      const hasSubIssues = root.subIssuesTotal !== undefined && root.subIssuesTotal > 0;
+      if (hasSubIssues) {
+        const subNodes = await this.fetchSubIssues(root.number);
+        // An issue with sub-issues is an epic and must never be worked directly,
+        // even if every sub-issue was filtered out as untrusted.
+        if (subNodes.length === 0) continue;
+
+        const children: DependencyChild[] = [];
+        for (const child of subNodes) {
+          const isOpen = child.state !== "closed";
+          const childBlockers =
+            isOpen && child.blockedByCount !== undefined && child.blockedByCount > 0
+              ? await this.fetchBlockers(child.number, parentLabelsCache)
+              : [];
+          children.push({
+            id: String(child.databaseId ?? child.number),
+            identifier: formatIssueId(child.number),
+            title: child.title,
+            ...(child.url === undefined ? {} : { url: child.url }),
+            ...(child.body === undefined ? {} : { description: child.body }),
+            stateName: child.state ?? "open",
+            stateType: child.state === "closed" ? "completed" : "unstarted",
+            assigneeId: resolveGitHubAssigneeForFilter(
+              child.assignees,
+              normalizedEligible.assignee,
+              resolvedAssignee,
+            ),
+            blockers: childBlockers,
+          });
+        }
+        roots.push({
+          id: String(root.databaseId ?? root.number),
+          identifier: formatIssueId(root.number),
+          title: root.title,
+          ...(root.url === undefined ? {} : { url: root.url }),
+          ...(root.body === undefined ? {} : { description: root.body }),
+          blockers: [],
+          children,
+        });
+        continue;
+      }
+
+      const rootBlockers =
+        root.blockedByCount !== undefined && root.blockedByCount > 0
+          ? await this.fetchBlockers(root.number, parentLabelsCache)
+          : [];
+      roots.push({
+        id: String(root.databaseId ?? root.number),
+        identifier: formatIssueId(root.number),
+        title: root.title,
+        ...(root.url === undefined ? {} : { url: root.url }),
+        ...(root.body === undefined ? {} : { description: root.body }),
+        blockers: rootBlockers,
+        children: [],
+      });
+    }
+
+    const discovery = resolveEpicDependencies(roots, normalizedEligible, resolvedAssignee);
+    for (const blocked of discovery.blockedOutOfScope) {
+      await this.flagOutOfScopeDependency(blocked.item, blocked.blockerIdentifier);
+    }
+
+    return discovery.workable.slice(0, this.opts.maxItems).map((item) => ({
+      id: item.identifier,
+      title: item.title,
+      ...(item.url === undefined ? {} : { url: item.url }),
+      ...(item.description === undefined ? {} : { description: item.description }),
     }));
+  }
+
+  private async flagOutOfScopeDependency(
+    item: DependencyItem,
+    blockerIdentifier: string,
+  ): Promise<void> {
+    const workItem: WorkItem = {
+      id: item.identifier,
+      title: item.title,
+      ...(item.url === undefined ? {} : { url: item.url }),
+      ...(item.description === undefined ? {} : { description: item.description }),
+    };
+    if (!(await this.claim(workItem))) return;
+    await this.comment(
+      workItem,
+      `This issue depends on ${blockerIdentifier}, which is outside the factory's scope (not tagged for this factory, and not a sub-issue of a tagged epic). A human needs to resolve the dependency before the factory can pick this up.`,
+    );
+    await this.reassignToHuman(workItem);
   }
 
   async claim(item: WorkItem): Promise<boolean> {
@@ -423,7 +638,10 @@ export class GitHubIssuesSource implements Source {
     const viewer = await this.ensureViewer();
     const ownership = await this.viewIssueOwnership(issueNumber);
 
-    if (this.opts.eligible.assignee === "unassigned" && ownership.assignees.length > 0) {
+    if (
+      (this.opts.eligible.assignee === "unassigned" || this.opts.eligible.assignee === "none") &&
+      ownership.assignees.length > 0
+    ) {
       return false;
     }
     if (this.opts.eligible.assignee !== "me" && ownership.assignees.includes(viewer)) {
@@ -518,11 +736,228 @@ export class GitHubIssuesSource implements Source {
     this.priorAssigneesByIssue.delete(issueNumber);
   }
 
+  async listSubIssues(parent: WorkItem): Promise<WorkItem[]> {
+    const parentNumber = parseIssueNumber(parent.id);
+    const subNodes = await this.fetchSubIssues(parentNumber);
+    return subNodes.map((issue) => this.toWorkItem(issue));
+  }
+
+  async createSubIssue(parent: WorkItem, spec: SubIssueSpec): Promise<WorkItem> {
+    const parentNumber = parseIssueNumber(parent.id);
+    const repoPath = this.opts.repo ?? "{owner}/{repo}";
+    const createArgs = [
+      "api",
+      "--method",
+      "POST",
+      `repos/${repoPath}/issues`,
+      "-f",
+      `title=${spec.title}`,
+    ];
+    if (spec.description !== undefined) {
+      createArgs.push("-f", `body=${spec.description}`);
+    }
+    const createdResult = await this.execRaw(createArgs);
+    const created = parseGitHubApiSingleIssue(createdResult.stdout);
+    if (created === undefined || created.databaseId === undefined) {
+      throw new Error("GitHub Issues: sub-issue create returned no issue number or database id");
+    }
+    this.rememberDatabaseId(created);
+
+    await this.execRaw([
+      "api",
+      "--method",
+      "POST",
+      `repos/${repoPath}/issues/${parentNumber}/sub_issues`,
+      "-F",
+      `sub_issue_id=${created.databaseId}`,
+    ]);
+
+    return {
+      id: formatIssueId(created.number),
+      title: created.title,
+      ...(created.url === undefined ? {} : { url: created.url }),
+    };
+  }
+
+  async linkBlockedBy(blocked: WorkItem, blocker: WorkItem): Promise<void> {
+    const blockedNumber = parseIssueNumber(blocked.id);
+    const blockerNumber = parseIssueNumber(blocker.id);
+    const blockerDatabaseId = await this.databaseIdFor(blockerNumber);
+    const repoPath = this.opts.repo ?? "{owner}/{repo}";
+    try {
+      await this.execRaw([
+        "api",
+        "--method",
+        "POST",
+        `repos/${repoPath}/issues/${blockedNumber}/dependencies/blocked_by`,
+        "-F",
+        `issue_id=${blockerDatabaseId}`,
+      ]);
+    } catch (error) {
+      if (isDuplicateDependencyError(error)) return;
+      throw error;
+    }
+  }
+
+  async markDecomposed(parent: WorkItem): Promise<void> {
+    const issueNumber = parseIssueNumber(parent.id);
+    const viewer = await this.ensureViewer();
+    const editArgs = ["issue", "edit", String(issueNumber), "--remove-assignee", viewer];
+    const labelsToRemove = new Set<string>(this.opts.removeLabelsOnDecompose);
+    if (this.opts.inProgressLabel !== undefined) {
+      labelsToRemove.add(this.opts.inProgressLabel);
+    }
+    for (const label of labelsToRemove) {
+      editArgs.push("--remove-label", label);
+    }
+    await this.execRepo(editArgs);
+    this.priorAssigneesByIssue.delete(issueNumber);
+  }
+
   async getTrustedAuthors(): Promise<readonly string[]> {
     try {
       return [await this.ensureViewer()];
     } catch {
       return [];
+    }
+  }
+
+  private toWorkItem(issue: GitHubIssueNode): WorkItem {
+    return {
+      id: formatIssueId(issue.number),
+      title: issue.title,
+      ...(issue.url === undefined ? {} : { url: issue.url }),
+      ...(issue.body === undefined ? {} : { description: issue.body }),
+    };
+  }
+
+  private rememberDatabaseId(issue: GitHubIssueNode): void {
+    if (issue.databaseId !== undefined) {
+      this.databaseIdByNumber.set(issue.number, issue.databaseId);
+    }
+  }
+
+  private async databaseIdFor(issueNumber: number): Promise<number> {
+    const cached = this.databaseIdByNumber.get(issueNumber);
+    if (cached !== undefined) return cached;
+    const repoPath = this.opts.repo ?? "{owner}/{repo}";
+    const result = await this.execRaw(["api", `repos/${repoPath}/issues/${issueNumber}`]);
+    const issue = parseGitHubApiSingleIssue(result.stdout);
+    if (issue?.databaseId === undefined) {
+      throw new Error(`GitHub Issues: could not resolve database id for GH-${issueNumber}`);
+    }
+    this.databaseIdByNumber.set(issueNumber, issue.databaseId);
+    return issue.databaseId;
+  }
+
+  private async fetchSubIssues(parentNumber: number): Promise<GitHubIssueNode[]> {
+    const repoPath = this.opts.repo ?? "{owner}/{repo}";
+    const trusted: GitHubIssueNode[] = [];
+    let skippedUntrusted = 0;
+
+    for (let page = 1; page <= MAX_ISSUE_PAGES; page += 1) {
+      const endpoint = `repos/${repoPath}/issues/${parentNumber}/sub_issues?per_page=${ISSUES_PER_PAGE}&page=${page}`;
+      const result = await this.execRaw(["api", endpoint]);
+      const { rawCount, issues } = parseGitHubApiIssuesPage(result.stdout);
+
+      for (const issue of issues) {
+        if (
+          issue.authorAssociation === undefined ||
+          !TRUSTED_GITHUB_ASSOCIATIONS.has(issue.authorAssociation.toUpperCase())
+        ) {
+          skippedUntrusted += 1;
+          continue;
+        }
+        this.rememberDatabaseId(issue);
+        trusted.push(issue);
+      }
+
+      if (rawCount < ISSUES_PER_PAGE) break;
+    }
+
+    if (skippedUntrusted > 0) {
+      const noun = skippedUntrusted === 1 ? "sub-issue" : "sub-issues";
+      this.onWarn(
+        `GitHub Issues: skipped ${skippedUntrusted} ${noun} on GH-${parentNumber} with untrusted author_association`,
+      );
+    }
+
+    return trusted;
+  }
+
+  private async fetchBlockers(
+    issueNumber: number,
+    parentLabelsCache: Map<string, string[]>,
+  ): Promise<BlockerRef[]> {
+    const repoPath = this.opts.repo ?? "{owner}/{repo}";
+    const required = this.opts.eligible.labels;
+    const blockers: BlockerRef[] = [];
+
+    for (let page = 1; page <= MAX_ISSUE_PAGES; page += 1) {
+      const endpoint = `repos/${repoPath}/issues/${issueNumber}/dependencies/blocked_by?per_page=${ISSUES_PER_PAGE}&page=${page}`;
+      let stdout: string;
+      try {
+        const result = await this.execRaw(["api", endpoint]);
+        stdout = result.stdout;
+      } catch (error) {
+        if (isNotFoundOrGoneError(error)) {
+          if (!this.warnedUnsupportedDependencies) {
+            this.warnedUnsupportedDependencies = true;
+            this.onWarn(
+              "GitHub Issues: issue dependencies endpoint returned 404/410; treating issues as unblocked",
+            );
+          }
+          return [];
+        }
+        throw error;
+      }
+
+      const { rawCount, issues } = parseGitHubApiIssuesPage(stdout);
+      for (const blocker of issues) {
+        this.rememberDatabaseId(blocker);
+        const done = blocker.state === "closed";
+        let inScope = done || hasAllLabels(blocker.labels, required);
+        if (!inScope && blocker.parentIssueUrl !== undefined) {
+          const parentLabels = await this.fetchParentLabels(
+            blocker.number,
+            blocker.parentIssueUrl,
+            parentLabelsCache,
+          );
+          inScope = hasAllLabels(parentLabels, required);
+        }
+        blockers.push({
+          identifier: formatIssueId(blocker.number),
+          done,
+          inScope,
+        });
+      }
+
+      if (rawCount < ISSUES_PER_PAGE) break;
+    }
+
+    return blockers;
+  }
+
+  private async fetchParentLabels(
+    issueNumber: number,
+    parentIssueUrl: string,
+    cache: Map<string, string[]>,
+  ): Promise<string[]> {
+    const cached = cache.get(parentIssueUrl);
+    if (cached !== undefined) return cached;
+    const repoPath = this.opts.repo ?? "{owner}/{repo}";
+    try {
+      const result = await this.execRaw(["api", `repos/${repoPath}/issues/${issueNumber}/parent`]);
+      const parent = parseGitHubApiSingleIssue(result.stdout);
+      const labels = parent?.labels ?? [];
+      cache.set(parentIssueUrl, labels);
+      return labels;
+    } catch (error) {
+      if (isNotFoundOrGoneError(error)) {
+        cache.set(parentIssueUrl, []);
+        return [];
+      }
+      throw error;
     }
   }
 
