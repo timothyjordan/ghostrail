@@ -283,18 +283,18 @@ table.board-table {
   font-size: 0.9rem;
 }
 
-table.runs th,
-table.runs td,
-table.board-table th,
-table.board-table td {
+table.runs > thead > tr > th,
+table.runs > tbody > tr > td,
+table.board-table > thead > tr > th,
+table.board-table > tbody > tr > td {
   text-align: left;
   padding: 0.55rem 0.7rem;
   border-bottom: 1px solid rgba(167, 188, 232, 0.1);
   vertical-align: top;
 }
 
-table.runs th,
-table.board-table th {
+table.runs > thead > tr > th,
+table.board-table > thead > tr > th {
   font-family: var(--font-mono);
   font-size: 0.72rem;
   font-weight: 600;
@@ -306,26 +306,26 @@ table.board-table th {
   white-space: nowrap;
 }
 
-table.runs tbody tr:not(.detail-row):hover,
-table.board-table tbody tr.run-row:hover {
+table.runs > tbody > tr:not(.detail-row):hover,
+table.board-table > tbody > tr.run-row:hover {
   background: rgba(245, 184, 65, 0.045);
 }
 
-table.runs td:nth-child(2),
-table.runs td:nth-child(6),
-table.runs td:nth-child(7),
-table.runs td:nth-child(8),
-table.board-table td:nth-child(2),
-table.board-table td:nth-child(6),
-table.board-table td:nth-child(7),
-table.board-table td:nth-child(8) {
+table.runs > tbody > tr > td:nth-child(2),
+table.runs > tbody > tr > td:nth-child(6),
+table.runs > tbody > tr > td:nth-child(7),
+table.runs > tbody > tr > td:nth-child(8),
+table.board-table > tbody > tr > td:nth-child(2),
+table.board-table > tbody > tr > td:nth-child(6),
+table.board-table > tbody > tr > td:nth-child(7),
+table.board-table > tbody > tr > td:nth-child(8) {
   font-family: var(--font-mono);
   font-size: 0.82rem;
   font-variant-numeric: tabular-nums;
 }
 
-table.runs td:nth-child(5),
-table.board-table td:nth-child(5) {
+table.runs > tbody > tr > td:nth-child(5),
+table.board-table > tbody > tr > td:nth-child(5) {
   font-family: var(--font-mono);
   font-size: 0.8rem;
   color: var(--ink-secondary);
