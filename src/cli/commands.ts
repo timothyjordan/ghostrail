@@ -1187,6 +1187,7 @@ export async function cmdBoard(
   env: CommandEnv = process.env,
   cwd = process.cwd(),
 ): Promise<number> {
+  const preExistingBoardToken = normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
   const preFlags = parseBoardFlags(argv, {
     repo: cwd,
     port: DEFAULT_BOARD_PORT,
@@ -1195,6 +1196,10 @@ export async function cmdBoard(
     noToken: false,
   });
   await applySecrets({ config: "ghostrail.toml", repo: preFlags.repo }, env);
+  const envToken = preExistingBoardToken ?? normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
+  if (envToken !== undefined) {
+    env.GHOSTRAIL_BOARD_TOKEN = envToken;
+  }
 
   const flags = parseBoardFlags(argv, {
     repo: cwd,
@@ -1202,7 +1207,7 @@ export async function cmdBoard(
     bind: "127.0.0.1",
     portExplicit: false,
     noToken: false,
-    ...(env.GHOSTRAIL_BOARD_TOKEN === undefined ? {} : { token: env.GHOSTRAIL_BOARD_TOKEN }),
+    ...(envToken === undefined ? {} : { token: envToken }),
   });
 
   // A --port that failed validation leaves the default in place. Say so, rather
@@ -1399,7 +1404,12 @@ export async function cmdDashboard(
   env: CommandEnv = process.env,
   manager: ServiceManager = systemdManager(env as NodeJS.ProcessEnv),
 ): Promise<number> {
+  const preExistingBoardToken = normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
   await applyGlobalSecrets(env);
+  const envToken = preExistingBoardToken ?? normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
+  if (envToken !== undefined) {
+    env.GHOSTRAIL_BOARD_TOKEN = envToken;
+  }
 
   const flags = parseBoardFlags(argv, {
     repo: ".",
@@ -1407,7 +1417,7 @@ export async function cmdDashboard(
     bind: "127.0.0.1",
     portExplicit: false,
     noToken: false,
-    ...(env.GHOSTRAIL_BOARD_TOKEN === undefined ? {} : { token: env.GHOSTRAIL_BOARD_TOKEN }),
+    ...(envToken === undefined ? {} : { token: envToken }),
   });
 
   if (!flags.portExplicit && (argv.includes("--port") || argv.includes("-p"))) {
@@ -1823,10 +1833,13 @@ export async function cmdStart(
   // The dashboard is how you see what any of this is doing, so it comes up with
   // the ghostrails rather than being a command to remember.
   if (!flags.noDashboard) {
+    const preExistingBoardToken = normalizeToken(env.GHOSTRAIL_BOARD_TOKEN);
     const secretsEnv: CommandEnv = { ...env };
     await applyGlobalSecrets(secretsEnv);
     const explicitToken =
-      normalizeToken(flags.dashboardToken) ?? normalizeToken(secretsEnv.GHOSTRAIL_BOARD_TOKEN);
+      normalizeToken(flags.dashboardToken) ??
+      preExistingBoardToken ??
+      normalizeToken(secretsEnv.GHOSTRAIL_BOARD_TOKEN);
     // A token wins over --dashboard-no-token, matching `dashboard` itself:
     // given a contradictory command line, serve the authenticated reading.
     // When neither an explicit token nor --dashboard-no-token is supplied,

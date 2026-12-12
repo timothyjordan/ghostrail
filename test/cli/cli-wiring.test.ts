@@ -203,4 +203,73 @@ describe("CLI command config guards and wiring (TJ-2218)", () => {
     expect(code).toBe(1);
     expect(c.stderr()).toContain("warning: serving the dashboard over plain HTTP on 192.0.2.1");
   });
+
+  it("cmdDashboard preserves pre-existing env.GHOSTRAIL_BOARD_TOKEN when secrets.env has a different token", async () => {
+    await writeFile(
+      join(globalDir, "secrets.env"),
+      "GH_TOKEN=ghp_from_global\nGHOSTRAIL_BOARD_TOKEN=from_secrets\n",
+      "utf8",
+    );
+    const env: Record<string, string | undefined> = {
+      GHOSTRAIL_HOME: globalDir,
+      GHOSTRAIL_BOARD_TOKEN: "from_unit",
+    };
+    const c = capture();
+
+    const code = await cmdDashboard(["--bind", "192.0.2.1"], c.streams, env);
+
+    expect(code).toBe(1);
+    expect(env.GH_TOKEN).toBe("ghp_from_global");
+    expect(env.GHOSTRAIL_BOARD_TOKEN).toBe("from_unit");
+    expect(c.stderr()).toContain("warning: serving the dashboard over plain HTTP on 192.0.2.1");
+    expect(c.stderr()).not.toContain("a token is required");
+  });
+
+  it("cmdDashboard preserves pre-existing env.GHOSTRAIL_BOARD_TOKEN when secrets.env has a blank token", async () => {
+    await writeFile(join(globalDir, "secrets.env"), "GHOSTRAIL_BOARD_TOKEN=\n", "utf8");
+    const env: Record<string, string | undefined> = {
+      GHOSTRAIL_HOME: globalDir,
+      GHOSTRAIL_BOARD_TOKEN: "from_unit",
+    };
+    const c = capture();
+
+    const code = await cmdDashboard(["--bind", "192.0.2.1"], c.streams, env);
+
+    expect(code).toBe(1);
+    expect(env.GHOSTRAIL_BOARD_TOKEN).toBe("from_unit");
+    expect(c.stderr()).toContain("warning: serving the dashboard over plain HTTP on 192.0.2.1");
+    expect(c.stderr()).not.toContain("a token is required");
+  });
+
+  it("cmdDashboard falls back to secrets.env GHOSTRAIL_BOARD_TOKEN when env token is blank", async () => {
+    await writeFile(join(globalDir, "secrets.env"), "GHOSTRAIL_BOARD_TOKEN=from_secrets\n", "utf8");
+    const env: Record<string, string | undefined> = {
+      GHOSTRAIL_HOME: globalDir,
+      GHOSTRAIL_BOARD_TOKEN: "   ",
+    };
+    const c = capture();
+
+    const code = await cmdDashboard(["--bind", "192.0.2.1"], c.streams, env);
+
+    expect(code).toBe(1);
+    expect(env.GHOSTRAIL_BOARD_TOKEN).toBe("from_secrets");
+    expect(c.stderr()).toContain("warning: serving the dashboard over plain HTTP on 192.0.2.1");
+  });
+
+  it("cmdBoard preserves pre-existing env.GHOSTRAIL_BOARD_TOKEN over secrets.env and repo .ghostrail.env", async () => {
+    await writeFile(join(globalDir, "secrets.env"), "GHOSTRAIL_BOARD_TOKEN=\n", "utf8");
+    await writeFile(join(repo, ".ghostrail.env"), "GHOSTRAIL_BOARD_TOKEN=from_repo\n", "utf8");
+    const env: Record<string, string | undefined> = {
+      GHOSTRAIL_HOME: globalDir,
+      GHOSTRAIL_BOARD_TOKEN: "from_shell",
+    };
+    const c = capture();
+
+    const code = await cmdBoard(["--bind", "192.0.2.1"], c.streams, env, repo);
+
+    expect(code).toBe(1);
+    expect(env.GHOSTRAIL_BOARD_TOKEN).toBe("from_shell");
+    expect(c.stderr()).toContain("warning: serving the board over plain HTTP on 192.0.2.1");
+    expect(c.stderr()).not.toContain("a token is required");
+  });
 });
