@@ -96,9 +96,9 @@ Uncomment only the lines you need. Leave the rest commented, because an
 uncommented empty value overrides, and therefore blanks out, a working
 credential from your environment.
 
-### `LINEAR_API_KEY` (required for `linear` source and `triage`)
+### `LINEAR_API_KEY` (required for `linear` source)
 
-The tracker credential for Linear sources and `ghostrail triage` (note that `ghostrail doctor` currently checks `LINEAR_API_KEY` unconditionally). Ghostrail acts as whoever owns this key: it reads
+The tracker credential for Linear sources (`[source].kind = "linear"`). Repositories using `[source].kind = "github-issues"` do not need `LINEAR_API_KEY` for `run`, `watch`, `respond`, `triage`, or `doctor`. Ghostrail acts as whoever owns this key: it reads
 eligible issues, assigns them, moves their state, comments, and creates
 sub-issues during `triage`.
 

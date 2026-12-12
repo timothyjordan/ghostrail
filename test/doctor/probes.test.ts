@@ -474,5 +474,20 @@ describe("probeGitHubAuth", () => {
       expect(result.message).not.toContain("ghp_super_secret_token");
     }
   });
-});
 
+  it("returns an error when viewer login cannot be resolved for assignee = me", async () => {
+    const result = await probeGitHubAuth(
+      {
+        repoPath: "/repo",
+        repoSlug: "acme/widgets",
+        eligible: { labels: [], assignee: "me" },
+        env: { GH_TOKEN: "ghp_valid" },
+      },
+      async () => ({ exitCode: 0, stdout: "   \n", stderr: "" }),
+    );
+    expect(result).toEqual({
+      kind: "error",
+      message: "could not resolve authenticated GitHub viewer login",
+    });
+  });
+});

@@ -239,9 +239,7 @@ function parseGitHubApiIssue(row: unknown): GitHubIssueNode | undefined {
 
   let subIssuesTotal: number | undefined;
   if (record.sub_issues_summary !== null && typeof record.sub_issues_summary === "object") {
-    subIssuesTotal = parseNonNegativeInt(
-      (record.sub_issues_summary as { total?: unknown }).total,
-    );
+    subIssuesTotal = parseNonNegativeInt((record.sub_issues_summary as { total?: unknown }).total);
   }
 
   let blockedByCount: number | undefined;

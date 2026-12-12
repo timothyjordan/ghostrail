@@ -149,4 +149,3 @@ describe("[source] in_progress_label and human_assignee", () => {
     expect(formatted).not.toContain("source.human_assignee");
   });
 });
-

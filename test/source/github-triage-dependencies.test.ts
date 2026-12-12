@@ -323,11 +323,19 @@ describe("GitHubIssuesSource TriageSource methods", () => {
       eligible: { labels: ["triage"] },
     });
 
-    await source.linkBlockedBy({ id: "GH-21", title: "Blocked" }, { id: "GH-20", title: "Blocker" });
+    await source.linkBlockedBy(
+      { id: "GH-21", title: "Blocked" },
+      { id: "GH-20", title: "Blocker" },
+    );
     // Second call uses cached database id and ignores duplicate error
-    await source.linkBlockedBy({ id: "GH-22", title: "Blocked 2" }, { id: "GH-20", title: "Blocker" });
+    await source.linkBlockedBy(
+      { id: "GH-22", title: "Blocked 2" },
+      { id: "GH-20", title: "Blocker" },
+    );
 
-    const issueLookups = calls.filter((c) => c[0] === "api" && c[1] === "repos/owner/repo/issues/20");
+    const issueLookups = calls.filter(
+      (c) => c[0] === "api" && c[1] === "repos/owner/repo/issues/20",
+    );
     expect(issueLookups).toHaveLength(1);
     expect(calls).toContainEqual([
       "api",

@@ -647,4 +647,3 @@ commands = ["pnpm lint"]
     expect(probeGitHubAuth).not.toHaveBeenCalled();
   });
 });
-

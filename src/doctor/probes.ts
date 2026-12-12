@@ -388,7 +388,9 @@ function githubAuthEnv(env: Record<string, string | undefined>): Record<string, 
 }
 
 function classifyGitHubProbeError(message: string): GitHubProbeResult {
-  if (/HTTP 401\b|bad credentials|requires authentication|not logged into|unauthorized/i.test(message)) {
+  if (
+    /HTTP 401\b|bad credentials|requires authentication|not logged into|unauthorized/i.test(message)
+  ) {
     return { kind: "unauthorized" };
   }
   return { kind: "error", message };
@@ -423,6 +425,9 @@ export async function probeGitHubAuth(
         return classifyGitHubProbeError(redactSecrets(raw, secrets));
       }
       resolvedAssignee = parseViewerLogin(userRes.stdout);
+      if (resolvedAssignee === undefined) {
+        return { kind: "error", message: "could not resolve authenticated GitHub viewer login" };
+      }
     }
     const endpoint = ghIssuesApiEndpoint(
       repoPath,
