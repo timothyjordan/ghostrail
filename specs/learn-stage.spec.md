@@ -59,23 +59,23 @@ All existing commit subjects remain unchanged so existing git hooks, conventions
 
 For each candidate file `<path>` on `origin/<base_branch>` modified within `lookback_days`:
 
-1. **Find baseline commit (`findBaselineCommit`):** find the most recent non-merge commit touching `<path>` reachable from `origin/<base_branch>` that either:
-   - carries the trailer `Ghostrail-Pass: run`, OR
-   - has a subject starting with `Draft:` (backward compatibility with `draft-queue.sh` history in `research` and `tjwrite`).
-   If no baseline commit exists (for example, human-authored files or squash-merged PRs whose baseline commit is not in history), skip `<path>`.
+1. **Find baseline commit (`findBaselineCommit` / `findBaselinesByFile`):** find the most recent non-merge commit touching `<path>` reachable from `origin/<base_branch>` that either:
+   - carries `Ghostrail-Pass: run` in its final git trailer paragraph (with no other `Ghostrail-Pass:` pass value and no multi-commit squash body), OR
+   - has a subject starting with `Draft:` and no multi-commit squash body (backward compatibility with `draft-queue.sh` history in `research` and `tjwrite`).
+   If no pure baseline commit exists (for example, human-authored files or multi-commit squash merges that mix AI output with human edits), skip `<path>`.
 
-2. **Classify commits (`isEligibleHumanCommit`):** a non-merge commit in `(baselineSha, origin/<base_branch>]` touching `<path>` is **excluded** (returns `false`) if any of the following hold:
-   - Body carries `Ghostrail-Pass: run`, `Ghostrail-Pass: learn`, `Feedback-Source: automated`, or `Automated-Review: true` (case-insensitive).
-   - Subject starts with `Draft:`, `Improve `, `Lint fix:`, `learn:`, or `respond: fix CI`.
+2. **Classify commits (`isEligibleHumanCommit`):** a non-merge commit on the ancestry path `(baselineSha, origin/<base_branch>]` touching `<path>` is **excluded** (returns `false`) if any of the following hold:
+   - Body carries `Feedback-Source: automated` or `Automated-Review: true` (case-insensitive).
+   - Body carries any `Ghostrail-Pass:` trailer other than `Ghostrail-Pass: respond` paired with `Feedback-Source: human-comment` (excluding `run`, `learn`, `release`, `triage`, and untagged `respond` commits).
+   - Subject starts with `Draft:`, `Lint fix:`, `learn:`, or `respond: fix CI`, or matches the legacy `improve.sh` pattern `Improve <...> instructions from <id>` (`/^Improve .+ instructions from /`). Ordinary human subjects starting with `"Improve"` stay eligible.
    - Subject or body mentions `roborev` (case-insensitive).
    - Subject starts with `Revise report from feedback` without a `Feedback-Source: human-comment` trailer (preserving legacy untagged-feedback exclusion).
    Otherwise the commit is **eligible** (human hand-edits and `Feedback-Source: human-comment` revisions).
 
 3. **Build eligible diff (`buildEligibleDiff`):**
-   - Find the most recent eligible non-merge commit `latestEligibleSha` in `(baselineSha, origin/<base_branch>]` touching `<path>`. If none exists, skip `<path>`.
-   - Walk non-merge commits touching `<path>` in `(baselineSha, latestEligibleSha]` oldest-first.
-   - If no excluded commit intervened, run a single Myers diff `baselineSha..latestEligibleSha -- <path>` (`mode: "clean"`).
-   - If one or more excluded commits intervened, concatenate per-commit Myers diffs `${sha}^..${sha} -- <path>` for eligible commits only (`mode: "filtered"`), so automated rewrites never leak into the learning input.
+   - Walk non-merge commits touching `<path>` on the ancestry path `(baselineSha, origin/<base_branch>]` with `--full-history` (so human reverts of AI edits under TREESAME merges are preserved) and find the most recent eligible commit `latestEligibleSha`. If none exists, skip `<path>`.
+   - If every commit touching `<path>` in `(baselineSha, latestEligibleSha]` is eligible and equals the ancestry-path window, run a single Myers diff `baselineSha..latestEligibleSha -- <path>` (`mode: "clean"`).
+   - Otherwise (an excluded commit intervened, a parallel branch merged edits to `<path>`, or sibling human branches both edited `<path>`), concatenate per-commit Myers diffs `${sha}^..${sha} -- <path>` for eligible ancestry-path commits only (`mode: "filtered"`).
 
 ### 4. Candidate grouping and identifier resolution (`src/learn/discover.ts`)
 
@@ -90,10 +90,11 @@ Eligible files that share the same `identifier` are grouped into a single `Learn
 
 ### 5. Review comment gathering (`src/learn/comments.ts`)
 
-For each `LearnCandidate`, gather human review comments best-effort (failures warn and continue rather than aborting the candidate):
+For each `LearnCandidate`, gather human review comments and track whether every queried source completed:
 
-- **Tracker comments:** if `source` is configured and `identifier` matches a tracker issue ID (`[A-Z]+-\d+` for Linear, `GH-\d+` for GitHub Issues), call `source.listComments({ id: identifier, title: identifier })`.
-- **Merged PR comments:** if `origin/<base_branch>` contains a merge commit referencing the candidate's PR number (for example `Merge pull request #123`), call `host.listComments(prNumber)` and (when supported) `host.listReviewComments(prNumber)`.
+- **Tracker comments:** if `source` is configured and `identifier` matches a valid tracker issue ID (matching `[source].team` or uppercase `[A-Z][A-Z0-9]*-[1-9]\d*` for Linear; `GH-[1-9]\d*` for GitHub Issues), call `source.listComments({ id: identifier, title: identifier })`.
+- **Merged PR comments:** if `origin/<base_branch>` contains a merge commit whose second parent introduced `baselineSha` (and first parent did not) referencing a PR number (for example `Merge pull request #123`), call `host.listComments(prNumber)` and (when supported) `host.listReviewComments(prNumber)`.
+- **Error handling:** definitive "not found" errors (deleted issue or PR) count as complete empty results; transient errors (network, 5xx, rate limit) mark `complete = false` so `learn` defers the candidate without hashing a partial comment list.
 - **Filtering:** exclude comments containing `<!-- ghostrail -->`, `<!-- research-bot -->`, `<!-- roborev-pr-comment -->`, or `## roborev`, comments from `*[bot]` logins, and comments from authors in `resolveIgnoredAuthors(...)` (reusing `src/respond/authors.ts`).
 
 ### 6. GitHub-backed idempotency key (`src/learn/idempotency.ts`)
@@ -104,6 +105,7 @@ Compute a deterministic versioned SHA-256 key over the candidate's inputs:
 - A candidate is **already handled** if either:
   1. `host.listPrsByBranch(branch)` returns any PR (open, closed, or merged) whose body contains `<!-- ghostrail-learn-inputs-sha: <key> -->` or `<!-- improve-inputs-sha: <key> -->`, OR
   2. `git log -1 --format=%H origin/<base_branch> --grep "Inputs-SHA: <key>"` returns a commit SHA.
+- Transient failures from `listPrsByBranch` defer the candidate on real runs so local state loss never causes duplicate learn PRs (offline `--dry-run` falls back to checking git trailers with a warning).
 - Already-handled candidates are skipped without provisioning a workspace or invoking the agent. If new human edits or new human comments later land for that item, the key changes and `learn` re-runs and refreshes the PR.
 
 ### 7. Never-self-edit-mid-run, target confinement, gate, and privileged-block flagging (`src/learn/learn.ts`, `src/learn/privileged.ts`)
@@ -112,20 +114,21 @@ Compute a deterministic versioned SHA-256 key over the candidate's inputs:
 - **Staged learn context:** Ghostrail writes `.ghostrail/learn-context.md` inside the workspace with the candidate's identifier, source file list, baseline/latest labels, unified eligible diffs, filtered human comments, allowed target globs, and instructions to write a bulleted review summary to `.ghostrail/learn-notes.md` and structured status to `.ghostrail/result.json`.
 - **Agent pass kind:** `"learn"` is added to `PassKind` (`src/agent/preamble.ts`), keeping the unattended no-git/no-PR preamble in force.
 - **No-op handling:** if the agent returns `noop` or produces no staged diff after excluding `.ghostrail/`, tear down the workspace, emit `outcome` state `"noop"`, and do not push or open a PR.
-- **Target path confinement:** before committing, run `assertStagedPathsAllowed` (`src/publish/path-guard.ts`) with `allowedPaths: learn.targets` (and the pre-agent HEAD check). If the agent modified any path outside `learn.targets`, refuse to commit, emit `outcome` state `"failed"`, and tear down.
-- **Gate enforcement:** when `learn.runGate` is `true` and `config.gate.commands.length > 0`, run `deps.gate.run(...)` inside the workspace, emitting `gate_step` events. If any gate step exits non-zero, refuse to commit or push, emit `outcome` state `"failed"`, and tear down.
-- **Privileged-block flagging (`TJ-1405`):** before opening or updating the PR, inspect the staged diff against `origin/<base_branch>` (`detectPrivilegedChanges`):
+- **Target path confinement:** before running the gate and again after a passing gate (to capture formatter/linter rewrites in the committed index), verify `HEAD` did not move, stage everything except `.ghostrail/` via `gitStageAllArgs()`, and run `assertStagedPathsAllowed` (`src/publish/path-guard.ts`) with `allowedPaths: learn.targets`. If any path lies outside `[learn].targets`, refuse to commit with a `[learn].targets` error, emit `outcome` state `"failed"`, and tear down.
+- **Gate enforcement:** when `learn.runGate` is `true` and `config.gate.commands.length > 0`, run `deps.gate.run(...)` inside the workspace, emitting `gate_step` events. If any gate step exits non-zero, refuse to commit or push, emit `outcome` state `"failed"`, and tear down. After the gate passes, re-stage and re-validate the index before committing.
+- **Privileged-block flagging (`TJ-1405`):** before opening or updating the PR, inspect the final staged diff against `origin/<base_branch>` (`detectPrivilegedChanges`):
   - Any modification to a `ghostrail.toml` (at repo root or any subdirectory) that adds, removes, or alters keys inside `[gate]`, `[guardrails]`, `[backend]`, or `[output]`, modifies `[agent]` execution or tool-permission keys (`kind`, `allowed_tools`, `disallowed_tools`, `binary`, `extra_args`), modifies `[learn]` confinement or gating keys (`targets`, `run_gate`, `include_paths`, `exclude_paths`, `prompt`), or causes `ghostrail.toml` to fail TOML parsing (fail-closed).
   - Any modification to CI workflow files (`.github/workflows/**`).
   - When privileged changes are detected:
     1. Prepend a GitHub `> [!WARNING]` banner to the PR body explicitly listing each flagged privileged section or file and stating that human review is required because the patch touches factory gate, guardrail, backend, output, agent tool/execution permissions, learn confinement, or CI controls.
     2. Record the list in `LearnItemResult.privilegedChanges`.
 - **Publish / update PR:**
-  - Stage everything except `.ghostrail/` via `gitStageAllArgs()`, commit with `learn: improve factory instructions from <id>` and trailers `Ghostrail-Pass: learn`, `Ghostrail-Item: <id>`, `Inputs-SHA: <key>`.
-  - Push to `origin <branch>` (using `--force-with-lease` when refreshing an existing `<branch>`).
+  - Before provisioning, verify whether `origin/<branch>` already exists; defer if manual reviewer commits exist on an unmerged branch or the remote cannot be verified, and allow conditional overwrite when the tip matches an already-merged PR's `headSha`.
+  - Commit the validated index with `learn: improve factory instructions from <id>` and trailers `Ghostrail-Pass: learn`, `Ghostrail-Item: <id>`, `Inputs-SHA: <key>`.
+  - Push to `origin <branch>` (using `--force-with-lease` against the inspected remote SHA when refreshing an existing `<branch>`, or a non-force push when creating a new `<branch>`).
   - PR body includes the privileged warning banner (if any), source metadata, `.ghostrail/learn-notes.md` summary (or `outcome.summary`), `<!-- ghostrail -->`, and `<!-- ghostrail-learn-inputs-sha: <key> -->`.
-  - If an open PR already exists for `<branch>`, update its body via `host.editPrBody(pr.number, body)`. Otherwise open a new PR via `host.openPr(...)` with label `["ghostrail-learn"]` (distinct from `"ghostrail"` so `respond` does not run the code/report respond prompt against learn PRs). Never auto-merge.
-- **Events & outcomes:** every processed candidate emits `claimed` (`kind: "learn"`), `provisioned`, `agent_finished`, optional `gate_step`, optional `pr_opened`, and `outcome` (`"learned"` | `"noop"` | `"blocked"` | `"failed"`).
+  - If an open PR already exists for `<branch>`, update its body via `host.editPrBody(pr.number, body)` and emit `pr_opened` with its number and URL. Otherwise open a new PR via `host.openPr(...)` with label `["ghostrail-learn"]` (distinct from `"ghostrail"` so `respond` does not run the code/report respond prompt against learn PRs). Never auto-merge.
+- **Events & outcomes:** every processed candidate emits `claimed` (`kind: "learn"`, excluded from fix-loop retry history), `provisioned`, `agent_finished`, optional `gate_step`, optional `pr_opened`, and `outcome` (`"learned"` | `"noop"` | `"blocked"` | `"failed"`). `noop` rows with `kind: "learn"` do not require action in the review queue.
 
 ### 8. CLI, `watch`, `doctor`, and telemetry
 
