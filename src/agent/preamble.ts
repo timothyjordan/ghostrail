@@ -1,4 +1,4 @@
-export type PassKind = "resolve" | "respond" | "triage" | "release";
+export type PassKind = "resolve" | "respond" | "triage" | "learn" | "release";
 
 export interface PreambleOptions {
   passKind: PassKind;
