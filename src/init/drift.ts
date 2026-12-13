@@ -86,17 +86,18 @@ export function isClean(signals: Signals): boolean {
 }
 
 /** The prompt roles a config can name, in report order. */
-export type PromptRole = "agent" | "respond" | "triage" | "release";
+export type PromptRole = "agent" | "respond" | "triage" | "learn" | "release";
 
 /** Prompt paths a config names, by role. A role the config omits is absent. */
 export type PromptPaths = Partial<Record<PromptRole, string>>;
 
-const PROMPT_ROLES: readonly PromptRole[] = ["agent", "respond", "triage", "release"];
+const PROMPT_ROLES: readonly PromptRole[] = ["agent", "respond", "triage", "learn", "release"];
 
 const ROLE_CONFIG_KEY: Record<PromptRole, string> = {
   agent: "[agent].prompt",
   respond: "[respond].prompt",
   triage: "[triage].prompt",
+  learn: "[learn].prompt",
   release: "[release].prompt",
 };
 

@@ -2619,11 +2619,12 @@ async function promptPathsAt(configPath: string): Promise<PromptPaths | undefine
   if (raw === undefined) return undefined;
   const parsed = parseConfig(raw);
   if (!parsed.ok) return undefined;
-  const { agent, respond, triage, release } = parsed.value;
+  const { agent, respond, triage, learn, release } = parsed.value;
   return {
     agent: agent.prompt,
     ...(respond === undefined ? {} : { respond: respond.prompt }),
     ...(triage === undefined ? {} : { triage: triage.prompt }),
+    ...(learn === undefined ? {} : { learn: learn.prompt }),
     ...(release === undefined ? {} : { release: release.prompt }),
   };
 }
@@ -2633,6 +2634,7 @@ async function promptPathsAt(configPath: string): Promise<PromptPaths | undefine
  * the template's own `ghostrail.toml` leaves the section commented out.
  */
 const OPTIONAL_TEMPLATE_PROMPTS: Partial<Record<PromptRole, string>> = {
+  learn: "prompts/learn.md",
   release: "prompts/release.md",
 };
 
@@ -2672,13 +2674,14 @@ async function allConfiguredPromptPaths(
   if (raw === undefined) return undefined;
   const parsed = parseConfig(raw);
   if (!parsed.ok) return undefined;
-  const { agent, respond, triage, release } = parsed.value;
+  const { agent, respond, triage, learn, release } = parsed.value;
   const paths: Record<string, string> = {
     "[agent].prompt": agent.prompt,
   };
   if (agent.retryPrompt !== undefined) paths["[agent].retry_prompt"] = agent.retryPrompt;
   if (respond !== undefined) paths["[respond].prompt"] = respond.prompt;
   if (triage !== undefined) paths["[triage].prompt"] = triage.prompt;
+  if (learn !== undefined) paths["[learn].prompt"] = learn.prompt;
   if (release !== undefined) paths["[release].prompt"] = release.prompt;
   return paths;
 }

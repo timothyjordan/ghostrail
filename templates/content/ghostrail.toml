@@ -45,3 +45,10 @@ prompt = "prompts/respond.md"
 # comment on every PR, and without this it reads as human feedback.
 ignore_authors = ["linear"]
 every = "5m"                   # how often `watch` runs respond; "off" to exclude
+
+# [learn]                      # uncomment to learn from merged human edits and comments
+# prompt = "prompts/learn.md"
+# targets = ["prompts/**"]
+# include_paths = ["**/*.md"]
+# exclude_paths = ["README.md"]
+# every = "30m"
