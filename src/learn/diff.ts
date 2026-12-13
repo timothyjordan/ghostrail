@@ -162,6 +162,7 @@ export async function findBaselineCommit(
 ): Promise<CommitMeta | undefined> {
   const out = await runGit(repoPath, [
     "log",
+    "--full-history",
     ...BASELINE_GIT_GREP_ARGS,
     "--format=%H%x1f%s%x1f%b%x1e",
     ref,
@@ -255,6 +256,7 @@ export async function buildEligibleDiff(
 
   const rangeOut = await runGit(repoPath, [
     "log",
+    "--full-history",
     "--no-merges",
     "--ancestry-path",
     "--reverse",
@@ -300,6 +302,7 @@ export async function buildEligibleDiff(
   if (!useFiltered) {
     const allTouchingOut = await runGit(repoPath, [
       "log",
+      "--full-history",
       "--no-merges",
       "--format=%H",
       `${baseline.sha}..${latest.sha}`,

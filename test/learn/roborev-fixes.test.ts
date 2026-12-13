@@ -1171,4 +1171,54 @@ describe("roborev review regressions", () => {
     });
     expect(releasePreamble).toContain("Ghostrail-Pass: release");
   });
+
+  it("captures a human revert of an AI edit on a PR branch even when the --no-ff merge is TREESAME to main (Medium)", async () => {
+    const { work } = await setupRepoWithRemote();
+    await commitAndPush(work, { "reports/TJ-210.md": "original content\n" }, "chore: seed file");
+
+    // Cut PR branch, AI makes an edit, human reverts it back to original content
+    await git(work, ["checkout", "-b", "draft/TJ-210"]);
+    await commitAndPush(
+      work,
+      { "reports/TJ-210.md": "ai unwanted change\n" },
+      "Draft: TJ-210",
+      "Ghostrail-Pass: run\nGhostrail-Item: TJ-210",
+      "draft/TJ-210",
+    );
+    const revertSha = await commitAndPush(
+      work,
+      { "reports/TJ-210.md": "original content\n" },
+      "Revert AI edit on PR branch",
+      undefined,
+      "draft/TJ-210",
+    );
+
+    // Advance main on an unrelated file before merging with --no-ff so the
+    // merge commit is TREESAME to its first parent for reports/TJ-210.md.
+    await git(work, ["checkout", "main"]);
+    await commitAndPush(work, { "unrelated.txt": "bump\n" }, "Unrelated commit on main");
+    await git(work, [
+      "merge",
+      "--no-ff",
+      "draft/TJ-210",
+      "-m",
+      "Merge pull request #210 from o/draft/TJ-210",
+    ]);
+    await git(work, ["push", "origin", "main"]);
+
+    const candidates = await discoverLearnCandidates({
+      repoPath: work,
+      ref: "origin/main",
+      lookbackDays: 90,
+      targets: ["reference/rules.md"],
+      includePaths: ["reports/**"],
+      branchPrefix: "learn",
+    });
+
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]?.identifier).toBe("TJ-210");
+    expect(candidates[0]?.files[0]?.latestSha).toBe(revertSha);
+    expect(candidates[0]?.files[0]?.diff).toContain("-ai unwanted change");
+    expect(candidates[0]?.files[0]?.diff).toContain("+original content");
+  });
 });
