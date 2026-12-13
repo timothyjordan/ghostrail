@@ -19,6 +19,7 @@ export {
   LEARN_INPUTS_MARKER_PREFIX,
   LEARN_KEY_VERSION,
   LEGACY_IMPROVE_MARKER_PREFIX,
+  computeGitFingerprint,
   computeInputsKey,
   formatLearnInputsMarker,
   isAlreadyHandled,
@@ -42,9 +43,11 @@ export {
   formatPrivilegedWarningBanner,
 } from "./privileged.js";
 export {
+  DEFAULT_LEARN_COMMENT_REFRESH_MS,
   DEFAULT_LEARN_FAILED_BACKOFF_MS,
   DEFAULT_LEARN_MAX_FAILED_ATTEMPTS,
   FileLearnStateStore,
+  type LearnCandidateCache,
   type LearnStateEntry,
   type LearnStateStore,
   MemoryLearnStateStore,

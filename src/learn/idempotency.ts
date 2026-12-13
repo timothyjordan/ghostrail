@@ -15,6 +15,21 @@ export function formatLearnInputsMarker(key: string): string {
 }
 
 /**
+ * Compute a local git-only fingerprint for `candidate` (zero network calls) so
+ * unchanged handled candidates can skip repeated GitHub/tracker comment polling.
+ */
+export function computeGitFingerprint(candidate: LearnCandidate): string {
+  const hash = createHash("sha256");
+  const sortedFiles = [...candidate.files].sort((a, b) => a.path.localeCompare(b.path));
+  for (const file of sortedFiles) {
+    hash.update(`file:${file.path}\0`);
+    hash.update(`baseline:${file.baselineSha}\0latest:${file.latestSha}\0mode:${file.mode}\0`);
+    hash.update(`diff:${file.diff.length}\0${file.diff}\0`);
+  }
+  return `${LEARN_KEY_VERSION}:${hash.digest("hex")}`;
+}
+
+/**
  * Compute the deterministic content-addressed idempotency key for a candidate's
  * baseline blobs, eligible diffs, and filtered human comments.
  */

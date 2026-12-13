@@ -400,4 +400,94 @@ describe("roborev review regressions", () => {
     expect(mergedItem).toBeDefined();
     expect(mergedItem?.mergePrNumber).toBe(41);
   });
+
+  it("short-circuits unchanged handled candidates with zero tracker/GitHub calls until git edit or refresh interval (Medium)", async () => {
+    const { root, work } = await setupRepoWithRemote();
+    await commitAndPush(
+      work,
+      { "reports/TJ-88.md": "draft\n" },
+      "Draft: TJ-88",
+      "Ghostrail-Pass: run\nGhostrail-Item: TJ-88",
+    );
+    await commitAndPush(work, { "reports/TJ-88.md": "edited\n" }, "Human edit TJ-88");
+
+    let clock = 10_000_000;
+    let trackerCalls = 0;
+    let prListCalls = 0;
+    const trackerComments: Array<{ author: string; body: string; createdAt: string }> = [];
+
+    const store = new FileLearnStateStore(join(root, "learn-state.json"));
+    const baseHost = makeHost();
+    const host: GitHost = {
+      ...baseHost,
+      listPrsByBranch: vi.fn(async (branch: string) => {
+        prListCalls += 1;
+        return baseHost.listPrsByBranch?.(branch) ?? [];
+      }),
+    };
+    const trackerSource = {
+      listEligible: vi.fn(async () => []),
+      claim: vi.fn(async () => false),
+      comment: vi.fn(async () => {}),
+      listComments: vi.fn(async () => {
+        trackerCalls += 1;
+        return [...trackerComments];
+      }),
+      reassignToHuman: vi.fn(async () => {}),
+      reset: vi.fn(async () => {}),
+    };
+    const agent: Agent = {
+      run: vi.fn(async () => ({ status: "noop" as const, reason: "nothing general" })),
+    };
+
+    const deps = {
+      repoPath: work,
+      backend: new LocalWorktreeBackend(),
+      agent,
+      host,
+      trackerSource,
+      baseBranch: "main",
+      lock: makeLock(),
+      learnState: store,
+      commentRefreshMs: 6 * 60 * 60_000,
+      now: () => clock,
+    };
+
+    // Tick 1: checks tracker + PR list once, runs agent -> noop
+    const tick1 = await learnTick(deps, makeConfig());
+    expect(tick1.items[0]?.state).toBe("noop");
+    expect(trackerCalls).toBe(1);
+    expect(prListCalls).toBe(1);
+    expect(agent.run).toHaveBeenCalledTimes(1);
+
+    // Tick 2 (30 minutes later): zero tracker calls, zero PR list calls, zero agent calls
+    clock += 30 * 60_000;
+    const tick2 = await learnTick(deps, makeConfig());
+    expect(tick2.items[0]?.state).toBe("skipped");
+    expect(trackerCalls).toBe(1);
+    expect(prListCalls).toBe(1);
+    expect(agent.run).toHaveBeenCalledTimes(1);
+
+    // Tick 3 (after 6h refresh window with a new human comment): re-checks comments and re-runs agent
+    trackerComments.push({
+      author: "timothy",
+      body: "Always include benchmarks",
+      createdAt: "2026-12-13T12:00:00Z",
+    });
+    clock += 6 * 60 * 60_000 + 1;
+    const tick3 = await learnTick(deps, makeConfig());
+    expect(tick3.items[0]?.state).toBe("noop");
+    expect(trackerCalls).toBe(2);
+    expect(prListCalls).toBe(2);
+    expect(agent.run).toHaveBeenCalledTimes(2);
+
+    // Tick 4 (immediate new git edit): git fingerprint changes, bypasses 6h cache immediately
+    await commitAndPush(work, { "reports/TJ-88.md": "edited again\n" }, "Second human edit TJ-88");
+    clock += 1_000;
+    const tick4 = await learnTick(deps, makeConfig());
+    expect(tick4.items[0]?.state).toBe("noop");
+    expect(trackerCalls).toBe(3);
+    expect(prListCalls).toBe(3);
+    expect(agent.run).toHaveBeenCalledTimes(3);
+  });
 });

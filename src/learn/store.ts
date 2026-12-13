@@ -13,10 +13,24 @@ export interface LearnStateEntry {
   summary?: string;
 }
 
-/** Persistent per-key outcome store for `ghostrail learn`. */
+/**
+ * Cheap per-candidate cache keyed by item identifier so unchanged, already-handled
+ * candidates skip GitHub/tracker comment fetches until either their git diff
+ * changes or `DEFAULT_LEARN_COMMENT_REFRESH_MS` elapses.
+ */
+export interface LearnCandidateCache {
+  gitFingerprint: string;
+  lastKey: string;
+  /** Epoch milliseconds when comments and forge idempotency were last checked. */
+  checkedAt: number;
+}
+
+/** Persistent per-key outcome and candidate-check cache for `ghostrail learn`. */
 export interface LearnStateStore {
   get(key: string): Promise<LearnStateEntry | undefined>;
   set(key: string, entry: LearnStateEntry): Promise<void>;
+  getCandidate?(identifier: string): Promise<LearnCandidateCache | undefined>;
+  setCandidate?(identifier: string, cache: LearnCandidateCache): Promise<void>;
 }
 
 /** Retry failed keys at most this many times before skipping until inputs change. */
@@ -24,6 +38,9 @@ export const DEFAULT_LEARN_MAX_FAILED_ATTEMPTS = 2;
 
 /** Minimum delay before retrying a failed key (1 hour). */
 export const DEFAULT_LEARN_FAILED_BACKOFF_MS = 60 * 60_000;
+
+/** How long a handled candidate with unchanged git inputs skips comment polling (6 hours). */
+export const DEFAULT_LEARN_COMMENT_REFRESH_MS = 6 * 60 * 60_000;
 
 export interface ShouldSkipOptions {
   now: number;
@@ -57,6 +74,7 @@ export function shouldSkipRecordedOutcome(
 /** In-memory learn state store, for tests and ephemeral runs. */
 export class MemoryLearnStateStore implements LearnStateStore {
   private readonly entries = new Map<string, LearnStateEntry>();
+  private readonly candidates = new Map<string, LearnCandidateCache>();
 
   get(key: string): Promise<LearnStateEntry | undefined> {
     return Promise.resolve(this.entries.get(key));
@@ -64,6 +82,15 @@ export class MemoryLearnStateStore implements LearnStateStore {
 
   set(key: string, entry: LearnStateEntry): Promise<void> {
     this.entries.set(key, entry);
+    return Promise.resolve();
+  }
+
+  getCandidate(identifier: string): Promise<LearnCandidateCache | undefined> {
+    return Promise.resolve(this.candidates.get(identifier));
+  }
+
+  setCandidate(identifier: string, cache: LearnCandidateCache): Promise<void> {
+    this.candidates.set(identifier, cache);
     return Promise.resolve();
   }
 }
@@ -88,10 +115,28 @@ function isValidEntry(value: unknown): value is LearnStateEntry {
   return record.summary === undefined || typeof record.summary === "string";
 }
 
+function isValidCandidateCache(value: unknown): value is LearnCandidateCache {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.gitFingerprint === "string" &&
+    record.gitFingerprint.length > 0 &&
+    typeof record.lastKey === "string" &&
+    record.lastKey.length > 0 &&
+    typeof record.checkedAt === "number" &&
+    Number.isFinite(record.checkedAt)
+  );
+}
+
+interface PersistedLearnState {
+  keys: Record<string, LearnStateEntry>;
+  candidates: Record<string, LearnCandidateCache>;
+}
+
 /**
- * Atomic JSON-file learn state store keyed by inputs SHA. Reads tolerate a
- * missing or corrupt file (treated as empty); writes are serialized via a
- * promise chain and persisted atomically.
+ * Atomic JSON-file learn state store keyed by inputs SHA plus per-candidate
+ * git-fingerprint cache. Reads tolerate missing, legacy flat-map, or corrupt
+ * files; writes are serialized via a promise chain and persisted atomically.
  */
 export class FileLearnStateStore implements LearnStateStore {
   private readonly path: string;
@@ -102,40 +147,69 @@ export class FileLearnStateStore implements LearnStateStore {
   }
 
   async get(key: string): Promise<LearnStateEntry | undefined> {
-    const map = await this.read();
-    const entry = map[key];
-    return isValidEntry(entry) ? entry : undefined;
+    const data = await this.read();
+    return data.keys[key];
   }
 
   set(key: string, entry: LearnStateEntry): Promise<void> {
-    const next = this.writes.then(
-      () => this.write(key, entry),
-      () => this.write(key, entry),
-    );
+    return this.enqueue(async () => {
+      const data = await this.read();
+      data.keys[key] = entry;
+      await atomicWriteFile(this.path, `${JSON.stringify(data, null, 2)}\n`);
+    });
+  }
+
+  async getCandidate(identifier: string): Promise<LearnCandidateCache | undefined> {
+    const data = await this.read();
+    return data.candidates[identifier];
+  }
+
+  setCandidate(identifier: string, cache: LearnCandidateCache): Promise<void> {
+    return this.enqueue(async () => {
+      const data = await this.read();
+      data.candidates[identifier] = cache;
+      await atomicWriteFile(this.path, `${JSON.stringify(data, null, 2)}\n`);
+    });
+  }
+
+  private enqueue(fn: () => Promise<void>): Promise<void> {
+    const next = this.writes.then(fn, fn);
     this.writes = next.catch(() => {});
     return next;
   }
 
-  private async write(key: string, entry: LearnStateEntry): Promise<void> {
-    const map = await this.read();
-    map[key] = entry;
-    await atomicWriteFile(this.path, `${JSON.stringify(map, null, 2)}\n`);
-  }
-
-  private async read(): Promise<Record<string, LearnStateEntry>> {
+  private async read(): Promise<PersistedLearnState> {
+    const empty: PersistedLearnState = { keys: {}, candidates: {} };
     try {
       const raw = await readFile(this.path, "utf8");
       const parsed = JSON.parse(raw) as unknown;
-      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-        const out: Record<string, LearnStateEntry> = {};
-        for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-          if (isValidEntry(v)) out[k] = v;
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return empty;
+      }
+      const record = parsed as Record<string, unknown>;
+      const keysSource =
+        record.keys !== undefined &&
+        typeof record.keys === "object" &&
+        record.keys !== null &&
+        !Array.isArray(record.keys)
+          ? (record.keys as Record<string, unknown>)
+          : record;
+      for (const [k, v] of Object.entries(keysSource)) {
+        if (isValidEntry(v)) empty.keys[k] = v;
+      }
+      if (
+        record.candidates !== undefined &&
+        typeof record.candidates === "object" &&
+        record.candidates !== null &&
+        !Array.isArray(record.candidates)
+      ) {
+        for (const [id, v] of Object.entries(record.candidates as Record<string, unknown>)) {
+          if (isValidCandidateCache(v)) empty.candidates[id] = v;
         }
-        return out;
       }
     } catch {
       // missing or malformed: start empty
     }
-    return {};
+    return empty;
   }
 }

@@ -22,9 +22,15 @@ import { redactSecrets } from "../secrets/redact.js";
 import { type EventSink, emitEvent } from "../store/events.js";
 import { gatherHumanComments } from "./comments.js";
 import { type LearnCandidate, discoverLearnCandidates } from "./discover.js";
-import { computeInputsKey, formatLearnInputsMarker, isAlreadyHandled } from "./idempotency.js";
+import {
+  computeGitFingerprint,
+  computeInputsKey,
+  formatLearnInputsMarker,
+  isAlreadyHandled,
+} from "./idempotency.js";
 import { detectPrivilegedChanges, formatPrivilegedWarningBanner } from "./privileged.js";
 import {
+  DEFAULT_LEARN_COMMENT_REFRESH_MS,
   type LearnStateEntry,
   type LearnStateStore,
   type RecordedLearnState,
@@ -70,7 +76,9 @@ export interface LearnDeps {
   events?: EventSink;
   /** Optional persistent per-key outcome store so noop/blocked/failed keys do not re-run every tick. */
   learnState?: LearnStateStore;
-  /** Optional clock override for deterministic backoff tests. */
+  /** How long handled candidates with unchanged git diffs skip comment polling (default 6h). */
+  commentRefreshMs?: number;
+  /** Optional clock override for deterministic backoff and cache refresh tests. */
   now?: () => number;
   secrets?: readonly string[];
   lock?: Lock;
@@ -736,10 +744,25 @@ async function processCandidate(
   }
 }
 
+async function recordCandidateCache(
+  store: LearnStateStore | undefined,
+  identifier: string,
+  gitFingerprint: string,
+  lastKey: string,
+  checkedAt: number,
+): Promise<void> {
+  if (store?.setCandidate === undefined) return;
+  try {
+    await store.setCandidate(identifier, { gitFingerprint, lastKey, checkedAt });
+  } catch {
+    // Best-effort cache write; never fails the run.
+  }
+}
+
 /**
  * Execute one `ghostrail learn` tick: discover merged items with eligible human
- * edits, check GitHub/git and local state idempotency, and propose inward
- * instruction PRs.
+ * edits, check local git-fingerprint cache and GitHub/git idempotency, and
+ * propose inward instruction PRs.
  */
 export async function learnTick(
   deps: LearnDeps,
@@ -749,6 +772,7 @@ export async function learnTick(
   const logger = deps.logger ?? nullLogger;
   const dryRun = options.dryRun === true;
   const now = deps.now ?? (() => Date.now());
+  const commentRefreshMs = deps.commentRefreshMs ?? DEFAULT_LEARN_COMMENT_REFRESH_MS;
 
   if (!dryRun && deps.lock !== undefined) {
     const acquired = await deps.lock.acquire();
@@ -779,6 +803,35 @@ export async function learnTick(
     let processedCount = 0;
 
     for (const candidate of candidates) {
+      const checkNow = now();
+      const gitFingerprint = computeGitFingerprint(candidate);
+
+      // Cheap local pre-check: if git inputs are unchanged and we recently
+      // checked comments/forge for a terminal or backing-off outcome, skip
+      // without making any GitHub or tracker API calls.
+      if (options.only === undefined && deps.learnState?.getCandidate !== undefined) {
+        const cached = await deps.learnState.getCandidate(candidate.identifier);
+        if (
+          cached !== undefined &&
+          cached.gitFingerprint === gitFingerprint &&
+          checkNow - cached.checkedAt < commentRefreshMs
+        ) {
+          const cachedEntry = await deps.learnState.get(cached.lastKey);
+          if (shouldSkipRecordedOutcome(cachedEntry, { now: checkNow })) {
+            const reason = `cached ${cachedEntry?.state ?? "handled"} (${cached.lastKey})`;
+            logger.info(`learn [${candidate.identifier}]: ${reason}; skipping`);
+            items.push({
+              identifier: candidate.identifier,
+              branch: candidate.branch,
+              key: cached.lastKey,
+              state: "skipped",
+              summary: reason,
+            });
+            continue;
+          }
+        }
+      }
+
       const comments = await gatherHumanComments({
         identifier: candidate.identifier,
         sourceKind: config.sourceKind,
@@ -801,6 +854,24 @@ export async function learnTick(
       });
 
       if (handled) {
+        if (!dryRun) {
+          const existingEntry = await deps.learnState?.get(key);
+          await recordLearnOutcome(
+            deps.learnState,
+            key,
+            "learned",
+            existingEntry,
+            now(),
+            "already handled",
+          );
+          await recordCandidateCache(
+            deps.learnState,
+            candidate.identifier,
+            gitFingerprint,
+            key,
+            now(),
+          );
+        }
         logger.info(`learn [${candidate.identifier}]: already handled (${key}); skipping`);
         items.push({
           identifier: candidate.identifier,
@@ -814,6 +885,15 @@ export async function learnTick(
 
       const priorEntry = await deps.learnState?.get(key);
       if (shouldSkipRecordedOutcome(priorEntry, { now: now() })) {
+        if (!dryRun) {
+          await recordCandidateCache(
+            deps.learnState,
+            candidate.identifier,
+            gitFingerprint,
+            key,
+            now(),
+          );
+        }
         const reason = `previously ${priorEntry?.state ?? "handled"} (${key})`;
         logger.info(`learn [${candidate.identifier}]: ${reason}; skipping`);
         items.push({
@@ -857,14 +937,22 @@ export async function learnTick(
         inspectionRef,
         existingPr,
       );
+      const finishedAt = now();
       if (result.state !== "skipped") {
         await recordLearnOutcome(
           deps.learnState,
           key,
           result.state,
           priorEntry,
-          now(),
+          finishedAt,
           result.summary,
+        );
+        await recordCandidateCache(
+          deps.learnState,
+          candidate.identifier,
+          gitFingerprint,
+          key,
+          finishedAt,
         );
       }
       items.push(result);
