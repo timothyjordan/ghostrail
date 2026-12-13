@@ -190,8 +190,9 @@ export const LEARN_RUN_KIND = "learn";
  * False for:
  * - a row with no terminal state yet (still in progress)
  * - `"skipped"`: nothing was done, and the next tick retries it on its own
- * - a triage row's `"noop"`: triage looked and decided no split was needed,
- *   which is triage completing normally, not handing anything back
+ * - a triage or learn row's `"noop"`: the pass looked and decided no split or
+ *   instruction change was needed, which completes normally without handing
+ *   anything back
  *
  * See `specs/review-needs-action.spec.md` for the full state-by-kind table
  * this implements.
@@ -199,7 +200,9 @@ export const LEARN_RUN_KIND = "learn";
 export function needsAction(row: Pick<RunRow, "state" | "kind">): boolean {
   if (row.state === undefined) return false;
   if (row.state === "skipped") return false;
-  if (row.kind === TRIAGE_RUN_KIND && row.state === "noop") return false;
+  if ((row.kind === TRIAGE_RUN_KIND || row.kind === LEARN_RUN_KIND) && row.state === "noop") {
+    return false;
+  }
   return true;
 }
 

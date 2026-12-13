@@ -1451,4 +1451,68 @@ describe("roborev review regressions", () => {
     expect(opened).toHaveLength(1);
     expect(agent.run).toHaveBeenCalledTimes(1);
   });
+
+  it("includes both edits via filtered mode when two sibling human branches edit the same file after baseline (Medium)", async () => {
+    const { work } = await setupRepoWithRemote();
+    await commitAndPush(
+      work,
+      { "reports/TJ-214.md": "section 1\n\n\n\nsection 2\n" },
+      "Draft: TJ-214",
+      "Ghostrail-Pass: run\nGhostrail-Item: TJ-214",
+    );
+    const baselineSha = await git(work, ["rev-parse", "HEAD"]);
+
+    // Sibling branch X edits section 1
+    await git(work, ["checkout", "-b", "human-x", baselineSha]);
+    await commitAndPush(
+      work,
+      { "reports/TJ-214.md": "section 1 human X edit\n\n\n\nsection 2\n" },
+      "Human X edit on section 1",
+      undefined,
+      "human-x",
+    );
+
+    // Sibling branch Y edits section 2 from the same baseline
+    await git(work, ["checkout", "-b", "human-y", baselineSha]);
+    await commitAndPush(
+      work,
+      { "reports/TJ-214.md": "section 1\n\n\n\nsection 2 human Y edit\n" },
+      "Human Y edit on section 2",
+      undefined,
+      "human-y",
+    );
+
+    // Merge both sibling branches into main with --no-ff
+    await git(work, ["checkout", "main"]);
+    await git(work, [
+      "merge",
+      "--no-ff",
+      "human-x",
+      "-m",
+      "Merge pull request #214 from o/human-x",
+    ]);
+    await git(work, [
+      "merge",
+      "--no-ff",
+      "human-y",
+      "-m",
+      "Merge pull request #215 from o/human-y",
+    ]);
+    await git(work, ["push", "origin", "main"]);
+
+    const candidates = await discoverLearnCandidates({
+      repoPath: work,
+      ref: "origin/main",
+      lookbackDays: 90,
+      targets: ["reference/rules.md"],
+      includePaths: ["reports/**"],
+      branchPrefix: "learn",
+    });
+
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]?.identifier).toBe("TJ-214");
+    expect(candidates[0]?.files[0]?.mode).toBe("filtered");
+    expect(candidates[0]?.files[0]?.diff).toContain("section 1 human X edit");
+    expect(candidates[0]?.files[0]?.diff).toContain("section 2 human Y edit");
+  });
 });

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   IN_PROGRESS_STATE,
+  LEARN_RUN_KIND,
   TRIAGE_RUN_KIND,
   applyEvent,
   displayState,
@@ -350,17 +351,19 @@ describe("needsAction", () => {
     expect(needsAction({ state: "skipped", kind: TRIAGE_RUN_KIND })).toBe(false);
   });
 
-  it("is false for a triage row that decided no split was needed", () => {
+  it("is false for a triage or learn row that completed with noop", () => {
     expect(needsAction({ state: "noop", kind: TRIAGE_RUN_KIND })).toBe(false);
+    expect(needsAction({ state: "noop", kind: LEARN_RUN_KIND })).toBe(false);
   });
 
   it("is true for a fix-loop or respond noop: reassigned to a human for a look", () => {
     expect(needsAction({ state: "noop", kind: undefined })).toBe(true);
   });
 
-  it("is true for a PR ready for review or merge (done, responded)", () => {
+  it("is true for a PR ready for review or merge (done, responded, learned)", () => {
     expect(needsAction({ state: "done", kind: undefined })).toBe(true);
     expect(needsAction({ state: "responded", kind: undefined })).toBe(true);
+    expect(needsAction({ state: "learned", kind: LEARN_RUN_KIND })).toBe(true);
   });
 
   it("is true for a triage split waiting for someone to assign a sub-issue", () => {
@@ -368,7 +371,7 @@ describe("needsAction", () => {
   });
 
   it("is true for anything blocked or failed, any kind", () => {
-    for (const kind of [undefined, TRIAGE_RUN_KIND]) {
+    for (const kind of [undefined, TRIAGE_RUN_KIND, LEARN_RUN_KIND]) {
       expect(needsAction({ state: "blocked", kind })).toBe(true);
       expect(needsAction({ state: "failed", kind })).toBe(true);
     }

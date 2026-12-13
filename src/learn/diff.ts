@@ -294,11 +294,11 @@ export async function buildEligibleDiff(
     }
   }
 
-  // Only use clean two-endpoint `git diff baseline..latest` when every commit
-  // touching `filePath` in `baseline..latest` lies on the ancestry path. If a
-  // parallel branch edited the same file and merged into `latest`'s history,
-  // switch to `filtered` per-commit patches so unrelated parallel edits never
-  // leak into the diff.
+  // Only use clean two-endpoint `git diff baseline..latest` when the set of
+  // commits touching `filePath` in `baseline..latest` equals `windowShas`
+  // (every commit in `baseline..latest` is on the ancestry path AND every
+  // window commit is an ancestor of `latest`). Otherwise switch to `filtered`
+  // per-commit patches so parallel edits neither leak in nor get dropped.
   if (!useFiltered) {
     const allTouchingOut = await runGit(repoPath, [
       "log",
@@ -312,12 +312,18 @@ export async function buildEligibleDiff(
     if (allTouchingOut === undefined) {
       useFiltered = true;
     } else {
+      const allTouchingShas = new Set<string>();
       for (const line of allTouchingOut.split(/\r?\n/)) {
         const sha = line.trim();
-        if (sha.length > 0 && !windowShas.has(sha)) {
+        if (sha.length === 0) continue;
+        if (!windowShas.has(sha)) {
           useFiltered = true;
           break;
         }
+        allTouchingShas.add(sha);
+      }
+      if (!useFiltered && allTouchingShas.size !== windowShas.size) {
+        useFiltered = true;
       }
     }
   }
