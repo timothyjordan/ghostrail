@@ -1,0 +1,95 @@
+import { describe, expect, it } from "vitest";
+import {
+  PRIVILEGED_CONFIG_SECTIONS,
+  detectPrivilegedChanges,
+  formatPrivilegedWarningBanner,
+} from "../../src/learn/privileged.js";
+
+const BASE_CONFIG = `
+[factory]
+name = "demo"
+base_branch = "main"
+
+[agent]
+kind = "claude-code"
+prompt = "prompts/resolve.md"
+
+[gate]
+commands = ["pnpm lint", "pnpm test:unit"]
+
+[guardrails]
+max_items_per_run = 3
+budget_usd_per_item = 3
+
+[backend]
+kind = "container"
+
+[output]
+open_pr = true
+auto_merge = false
+`;
+
+describe("detectPrivilegedChanges and formatPrivilegedWarningBanner", () => {
+  it("exports the expected privileged config sections", () => {
+    expect(PRIVILEGED_CONFIG_SECTIONS).toEqual(["gate", "guardrails", "backend", "output"]);
+  });
+
+  it("returns empty list when only prompts or rules files change", async () => {
+    const flagged = await detectPrivilegedChanges({
+      changedPaths: ["reference/research-rules.md", "prompts/resolve.md"],
+      readBaseFile: async () => "old",
+      readStagedFile: async () => "new",
+    });
+    expect(flagged).toEqual([]);
+    expect(formatPrivilegedWarningBanner(flagged)).toBe("");
+  });
+
+  it("returns empty list when ghostrail.toml changes only non-privileged sections", async () => {
+    const updated = BASE_CONFIG.replace(
+      'prompt = "prompts/resolve.md"',
+      'prompt = "prompts/v2.md"',
+    );
+    const flagged = await detectPrivilegedChanges({
+      changedPaths: ["ghostrail.toml"],
+      readBaseFile: async () => BASE_CONFIG,
+      readStagedFile: async () => updated,
+    });
+    expect(flagged).toEqual([]);
+  });
+
+  it("flags edits to [gate], [guardrails], [backend], or [output] in ghostrail.toml", async () => {
+    const updated = BASE_CONFIG.replace(
+      'commands = ["pnpm lint", "pnpm test:unit"]',
+      "commands = []",
+    ).replace("auto_merge = false", "auto_merge = true");
+    const flagged = await detectPrivilegedChanges({
+      changedPaths: ["ghostrail.toml"],
+      readBaseFile: async () => BASE_CONFIG,
+      readStagedFile: async () => updated,
+    });
+    expect(flagged).toEqual(["ghostrail.toml ([gate])", "ghostrail.toml ([output])"]);
+
+    const banner = formatPrivilegedWarningBanner(flagged);
+    expect(banner).toContain("> [!WARNING]");
+    expect(banner).toContain("ghostrail.toml ([gate])");
+    expect(banner).toContain("ghostrail.toml ([output])");
+  });
+
+  it("fails closed and flags unparseable staged ghostrail.toml (Review Focus #4)", async () => {
+    const flagged = await detectPrivilegedChanges({
+      changedPaths: ["sub/ghostrail.toml"],
+      readBaseFile: async () => BASE_CONFIG,
+      readStagedFile: async () => "[gate\nbroken toml ====",
+    });
+    expect(flagged).toEqual(["sub/ghostrail.toml (unparseable config)"]);
+  });
+
+  it("flags changes to CI workflow files under .github/workflows/", async () => {
+    const flagged = await detectPrivilegedChanges({
+      changedPaths: [".github/workflows/ci.yml", "prompts/resolve.md"],
+      readBaseFile: async () => "name: ci",
+      readStagedFile: async () => "name: ci modified",
+    });
+    expect(flagged).toEqual([".github/workflows/ci.yml (CI workflow)"]);
+  });
+});
