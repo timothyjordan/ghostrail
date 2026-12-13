@@ -4,6 +4,19 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.28.1] - 2026-12-13
+
+### Changed
+
+- **Host `gh` and `git` authentication in `ghostrail doctor` and `secrets-setup`.**
+  Updated `runDoctor` and `checkGithubCredential` to recognize an existing host
+  `gh auth login` session on `local-worktree` without requiring `GH_TOKEN` or
+  `GITHUB_TOKEN`, run `probe:github-auth` and `probePrCommentAuthors` against
+  that host `gh` login, warn on `container` runs (where HTTPS pushes and
+  `[release]` passes still need `GH_TOKEN`) and under `--quick`, and clarify
+  optional `GH_TOKEN` usage in `secrets-setup`, `SKILL.md`, and docs
+  (TJ-2319, #194).
+
 ## [0.28.0] - 2026-12-12
 
 ### Added
