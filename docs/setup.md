@@ -95,11 +95,10 @@ image = "ghostrail-factory:local"   # the toolchain image (below)
 Pair this with the `container` backend and the run is fully isolated: a fresh
 clone copied into a fresh container, removed on teardown. The container inherits
 nothing from the host, so credentials are forwarded explicitly by name.
-Ghostrail forwards `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`,
-and `GITHUB_TOKEN` (from `DEFAULT_FORWARD_ENV` in `src/secrets/known.ts`,
-deliberately excluding `LINEAR_API_KEY` because Linear API calls run on the host
-and containers never receive tracker credentials), plus the active agent
-connector's auth environment variables, and only for names that are actually
+Ghostrail forwards shared GitHub credentials (`GH_TOKEN`, `GITHUB_TOKEN`) plus
+only the active agent connector's auth environment variables (deliberately
+excluding `LINEAR_API_KEY`, because Linear API calls run on the host, and
+excluding unrelated agents' credentials), and only for names that are actually
 set. Values are read from the environment after the secrets loader has applied
 them (precedence: repo `.ghostrail.env` over the global `secrets.env` over the
 ambient environment). No secret is baked into the image.
@@ -109,8 +108,9 @@ For `claude-code`, the two auth names pick the billing rail: set
 `claude setup-token`) to bill a Claude Pro/Max subscription. If both are set the
 API key wins, so unset it to use the subscription. The agent never runs
 `--bare`, which is what keeps the subscription token usable. For other shipped
-connectors, set `OPENAI_API_KEY` (`codex`), `ANTIGRAVITY_API_KEY`
-(`antigravity`), or `MUSE_API_KEY` (`muse`).
+connectors, set `OPENAI_API_KEY` (`codex`), `GEMINI_API_KEY` (with
+`"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json`) or
+`AGY_ADC_AUTH=true` (`antigravity`), or `MUSE_API_KEY` (`muse`).
 
 The `local-worktree` backend also honors `source`: it clones instead of adding a
 worktree, so you still get a disposable copy off a remote without a container.
@@ -167,12 +167,17 @@ built image, and real credentials. `local-worktree` remains the zero-setup defau
 
 Ghostrail reads credentials from two dotenv-style files before every `run`, `watch`, `respond`, `triage`, and `release`: the account-level `~/.config/ghostrail/secrets.env` and a repo-local, gitignored `.ghostrail.env`. Precedence is repo, then global, then the ambient environment, so a value in a file wins over an exported variable of the same name.
 
-`ghostrail install` offers to create the global file at the end of a fresh install, and `ghostrail secrets-setup` manages it any time. Without flags it prints what it would add; `--write` creates the file (mode `600`) or tops up an existing one with commented placeholders for any new keys, then opens it in `$VISUAL` or `$EDITOR`. It is append-only and idempotent; pass `--no-edit` to skip the editor.
+`ghostrail install` offers to create the global file at the end of a fresh install, and `ghostrail secrets-setup` manages it any time. Without flags it prints what it would add; `--write` creates the file (mode `600`) or tops up an existing one with commented placeholders for every compatible agent (`claude-code`, `codex`, `antigravity`, `muse`) plus GitHub and Linear, then opens it in `$VISUAL` or `$EDITOR`. It is append-only and idempotent; pass `--no-edit` to skip the editor.
 
 ```bash
 ghostrail secrets-setup            # report only
 ghostrail secrets-setup --write    # create or top up, then edit
 ```
+
+On the default `local-worktree` backend (including background `systemd --user` services started with `ghostrail start`, which run as your own user rather than a separate service account), agents with an existing host CLI login (`agy`, `codex login`, `muse`, or `claude` without a `claude-setup` profile) inherit your user environment and do not require an API key in `secrets.env`. Note two exceptions:
+
+- A `ghostrail claude-setup` profile redirects `HOME` and `CLAUDE_CONFIG_DIR` to an isolated profile without `.credentials.json`, so `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` is required whenever that profile is active.
+- On headless Linux hosts running lingering `systemd --user` units without an unlocked desktop session, desktop keyrings (such as Linux Secret Service) may be locked; in that case, configure an env-based credential (`GEMINI_API_KEY` with `"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json`, or `AGY_ADC_AUTH=true` after `gcloud auth application-default login` for `antigravity`).
 
 Values never appear in CLI output: `secrets-setup` prints key names only, and run logs redact known secret values.
 

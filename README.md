@@ -154,12 +154,12 @@ before it works, and fine-grained tokens can be blocked by org policy entirely.
 
 ### Agent auth
 
-Set the credential for the connector in `[agent].kind`:
+On the default `local-worktree` backend (including `systemd --user` services started with `ghostrail start`, which run as your own user), agents with an existing host CLI login (`agy`, `codex login`, `muse`, or `claude` without a `claude-setup` profile) do not require an API key in `secrets.env`. Set credentials below when using metered API billing, a `claude-setup` profile, containers, or a headless host without keyring access:
 
 - **`claude-code` (pick one rail):** `ANTHROPIC_API_KEY` **wins whenever both are set**, so if you mean to bill a subscription, leave the API key commented out and make sure it is not exported in your shell either.
-- **`codex`:** `OPENAI_API_KEY`
-- **`antigravity`:** `ANTIGRAVITY_API_KEY`
-- **`muse`:** `MUSE_API_KEY`
+- **`codex`:** `OPENAI_API_KEY` (optional on `local-worktree` if signed in via `codex login`).
+- **`antigravity`:** sign in with `agy` or Antigravity App for subscription billing (no env var needed on `local-worktree`), or set `GEMINI_API_KEY` (with `"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json`) or `AGY_ADC_AUTH=true` (after `gcloud auth application-default login`).
+- **`muse`:** `MUSE_API_KEY` (optional on `local-worktree` if signed in with `muse`).
 
 **`CLAUDE_CODE_OAUTH_TOKEN`, to bill a Claude Pro or Max subscription.** Run:
 
