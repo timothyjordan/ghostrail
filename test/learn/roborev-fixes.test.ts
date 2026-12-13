@@ -669,7 +669,7 @@ describe("roborev review regressions", () => {
     expect(outageResult).toEqual({ comments: [], complete: false });
   });
 
-  it("caches discovery snapshot by ref SHA and config hash and invalidates on new commits or config changes (Medium)", async () => {
+  it("caches discovery snapshot on non-dry-run ticks, never writes on dry-run, and invalidates on new commits or config changes (Medium/Low)", async () => {
     const { root, work } = await setupRepoWithRemote();
     await commitAndPush(
       work,
@@ -701,7 +701,7 @@ describe("roborev review regressions", () => {
     const deps = {
       repoPath: work,
       backend: new LocalWorktreeBackend(),
-      agent: { run: vi.fn() },
+      agent: { run: vi.fn(async () => ({ status: "noop" as const, reason: "nothing general" })) },
       host: makeHost(),
       baseBranch: "main",
       lock: makeLock(),
@@ -710,23 +710,34 @@ describe("roborev review regressions", () => {
       now: () => clock,
     };
 
-    // Dry-run 1: cold discovery populates snapshot
-    const run1 = await learnTick(deps, makeConfig(), { dryRun: true });
+    // Dry-run reads cache (miss) but NEVER writes setDiscovery (zero writes under --dry-run)
+    const dryRun1 = await learnTick(deps, makeConfig(), { dryRun: true });
+    expect(dryRun1.items).toHaveLength(1);
+    expect(dryRun1.items[0]?.identifier).toBe("TJ-101");
+    expect(discoveryReads).toBe(1);
+    expect(discoveryWrites).toBe(0);
+
+    // Real tick 1: cold discovery populates snapshot
+    const run1 = await learnTick(deps, makeConfig());
     expect(run1.items).toHaveLength(1);
     expect(run1.items[0]?.identifier).toBe("TJ-101");
-    expect(discoveryReads).toBe(1);
-    expect(discoveryWrites).toBe(1);
-
-    // Dry-run 2 (unchanged origin/main): reuses discovery cache with zero rediscovery writes
-    clock += 30 * 60_000;
-    const run2 = await learnTick(deps, makeConfig(), { dryRun: true });
-    expect(run2.items).toHaveLength(1);
-    expect(run2.items[0]?.identifier).toBe("TJ-101");
     expect(discoveryReads).toBe(2);
     expect(discoveryWrites).toBe(1);
 
+    // Subsequent dry-run and real tick (unchanged origin/main) reuse cached snapshot with zero writes
+    clock += 30 * 60_000;
+    const dryRun2 = await learnTick(deps, makeConfig(), { dryRun: true });
+    expect(dryRun2.items).toHaveLength(1);
+    expect(discoveryReads).toBe(3);
+    expect(discoveryWrites).toBe(1);
+
+    const run2 = await learnTick(deps, makeConfig());
+    expect(run2.items).toHaveLength(1);
+    expect(discoveryReads).toBe(4);
+    expect(discoveryWrites).toBe(1);
+
     // Filtered --once run also reuses cache without overwriting the unfiltered snapshot
-    const filtered = await learnTick(deps, makeConfig(), { dryRun: true, only: "nonexistent" });
+    const filtered = await learnTick(deps, makeConfig(), { only: "nonexistent" });
     expect(filtered.items).toHaveLength(0);
     expect(discoveryWrites).toBe(1);
 
@@ -739,19 +750,80 @@ describe("roborev review regressions", () => {
     );
     await commitAndPush(work, { "reports/TJ-102.md": "edited 2\n" }, "Human edit TJ-102");
     clock += 1_000;
-    const run3 = await learnTick(deps, makeConfig(), { dryRun: true });
+    const run3 = await learnTick(deps, makeConfig());
     expect(run3.items.map((i) => i.identifier)).toEqual(["TJ-101", "TJ-102"]);
     expect(discoveryWrites).toBe(2);
 
     // Config change invalidates cache even when refSha is unchanged
-    const run4 = await learnTick(deps, makeConfig({ lookbackDays: 30 }), { dryRun: true });
+    const run4 = await learnTick(deps, makeConfig({ lookbackDays: 30 }));
     expect(run4.items.map((i) => i.identifier)).toEqual(["TJ-101", "TJ-102"]);
     expect(discoveryWrites).toBe(3);
 
     // Discovery TTL expiration invalidates cache
     clock += 6 * 60 * 60_000 + 1;
-    const run5 = await learnTick(deps, makeConfig({ lookbackDays: 30 }), { dryRun: true });
+    const run5 = await learnTick(deps, makeConfig({ lookbackDays: 30 }));
     expect(run5.items.map((i) => i.identifier)).toEqual(["TJ-101", "TJ-102"]);
     expect(discoveryWrites).toBe(4);
+  });
+
+  it("defers only the affected candidate when findOpenPrByBranch throws transiently (Low)", async () => {
+    const { work } = await setupRepoWithRemote();
+    await commitAndPush(
+      work,
+      { "reports/TJ-201.md": "draft 1\n" },
+      "Draft: TJ-201",
+      "Ghostrail-Pass: run\nGhostrail-Item: TJ-201",
+    );
+    await commitAndPush(work, { "reports/TJ-201.md": "edited 1\n" }, "Human edit TJ-201");
+    await commitAndPush(
+      work,
+      { "reports/TJ-202.md": "draft 2\n" },
+      "Draft: TJ-202",
+      "Ghostrail-Pass: run\nGhostrail-Item: TJ-202",
+    );
+    await commitAndPush(work, { "reports/TJ-202.md": "edited 2\n" }, "Human edit TJ-202");
+
+    const baseHost = makeHost();
+    const host: GitHost = {
+      ...baseHost,
+      findOpenPrByBranch: vi.fn(async (branch: string) => {
+        if (branch === "learn/TJ-201") {
+          throw new Error("GitHub 502 Bad Gateway");
+        }
+        return baseHost.findOpenPrByBranch(branch);
+      }),
+    };
+    const agent: Agent = {
+      run: vi.fn(async () => ({ status: "noop" as const, reason: "nothing general" })),
+    };
+    const store = new MemoryLearnStateStore();
+
+    const res = await learnTick(
+      {
+        repoPath: work,
+        backend: new LocalWorktreeBackend(),
+        agent,
+        host,
+        baseBranch: "main",
+        lock: makeLock(),
+        learnState: store,
+      },
+      makeConfig(),
+    );
+
+    expect(res.items).toHaveLength(2);
+    expect(res.items[0]).toMatchObject({
+      identifier: "TJ-201",
+      state: "skipped",
+    });
+    expect(res.items[0]?.summary).toContain("deferred: open PR lookup failed");
+    expect(res.items[1]).toMatchObject({
+      identifier: "TJ-202",
+      state: "noop",
+    });
+    expect(agent.run).toHaveBeenCalledTimes(1);
+    // Deferred candidate recorded no outcome so it will retry on the next tick.
+    expect(await store.get(res.items[0]?.key ?? "")).toBeUndefined();
+    expect(await store.get(res.items[1]?.key ?? "")).toBeDefined();
   });
 });

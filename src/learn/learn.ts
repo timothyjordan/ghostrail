@@ -861,6 +861,7 @@ export async function learnTick(
       });
 
       if (
+        !dryRun &&
         refSha !== undefined &&
         deps.learnState?.setDiscovery !== undefined &&
         estimateDiscoveryBytes(allCandidates) <= MAX_DISCOVERY_CACHE_BYTES
@@ -1024,7 +1025,22 @@ export async function learnTick(
         break;
       }
 
-      const existingPr = await deps.host.findOpenPrByBranch(candidate.branch);
+      let existingPr: OpenPr | undefined;
+      try {
+        existingPr = await deps.host.findOpenPrByBranch(candidate.branch);
+      } catch (error) {
+        const detail = redact(error instanceof Error ? error.message : String(error), deps.secrets);
+        const reason = `deferred: open PR lookup failed (${detail})`;
+        logger.warn(`learn [${candidate.identifier}]: ${reason}; retrying on a later tick`);
+        items.push({
+          identifier: candidate.identifier,
+          branch: candidate.branch,
+          key,
+          state: "skipped",
+          summary: reason,
+        });
+        continue;
+      }
       processedCount += 1;
       const result = await processCandidate(
         deps,

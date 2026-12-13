@@ -28,8 +28,8 @@ export interface LearnCandidateCache {
 
 /**
  * Cached discovery snapshot keyed by inspected ref tip SHA and learn config
- * hash so repeated ticks (and `--dry-run` invocations) with no new commits on
- * `origin/<base>` skip full git history discovery.
+ * hash so repeated ticks (and read-only `--dry-run` inspections) with no new
+ * commits on `origin/<base>` skip full git history discovery.
  */
 export interface LearnDiscoveryCache {
   refSha: string;
