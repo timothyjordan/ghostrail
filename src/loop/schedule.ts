@@ -4,21 +4,22 @@
  */
 
 /** The passes `watch` can run, in the order a tick runs them. */
-export const PASS_ORDER = ["fix", "respond", "triage", "release"] as const;
+export const PASS_ORDER = ["fix", "respond", "triage", "learn", "release"] as const;
 export type PassName = (typeof PASS_ORDER)[number];
 
 /**
  * A schedulable pass's interval, in ms. Absent means the pass is not scheduled.
  *
  * `release` has no interval of its own: it is `true` when wired up (a
- * `[release]` section is configured) and, unlike `respond`/`triage`, runs on
- * every tick once wired, since it only ever does real work in response to an
- * explicit request and checking for one costs nothing on the ticks that have
- * none.
+ * `[release]` section is configured) and, unlike `respond`/`triage`/`learn`,
+ * runs on every tick once wired, since it only ever does real work in response
+ * to an explicit request and checking for one costs nothing on the ticks that
+ * have none.
  */
 export interface PassIntervals {
   respond?: number;
   triage?: number;
+  learn?: number;
   release?: true;
 }
 
@@ -26,6 +27,7 @@ export interface PassIntervals {
 export interface PassLastRun {
   respond?: number;
   triage?: number;
+  learn?: number;
 }
 
 export interface DuePassesInput {
@@ -45,7 +47,7 @@ export interface DuePassesInput {
  */
 export function duePasses(input: DuePassesInput): PassName[] {
   const due: PassName[] = ["fix"];
-  for (const pass of ["respond", "triage"] as const) {
+  for (const pass of ["respond", "triage", "learn"] as const) {
     const interval = input.intervals[pass];
     if (interval === undefined) continue;
     const last = input.lastRunAt[pass];

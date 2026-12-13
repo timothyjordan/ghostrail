@@ -169,6 +169,7 @@ export async function runDoctor(
       { field: "agent.prompt", path: config.agent.prompt },
       { field: "respond.prompt", path: config.respond?.prompt },
       { field: "triage.prompt", path: config.triage?.prompt },
+      { field: "learn.prompt", path: config.learn?.prompt },
       { field: "release.prompt", path: config.release?.prompt },
     ];
     for (const { field, path } of promptFields) {

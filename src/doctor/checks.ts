@@ -34,7 +34,12 @@ export function checkConfig(
   };
 }
 
-export type PromptField = "agent.prompt" | "respond.prompt" | "triage.prompt" | "release.prompt";
+export type PromptField =
+  | "agent.prompt"
+  | "respond.prompt"
+  | "triage.prompt"
+  | "learn.prompt"
+  | "release.prompt";
 
 export interface PromptFact {
   field: PromptField;

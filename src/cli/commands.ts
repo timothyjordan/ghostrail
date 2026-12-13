@@ -45,6 +45,7 @@ import {
 } from "../doctor/index.js";
 import {
   type BuildContext,
+  buildLearnDeps,
   buildLoopDeps,
   buildReleaseDeps,
   buildRespondDeps,
@@ -103,6 +104,7 @@ import {
   writeManifest,
 } from "../init/template.js";
 import { renderReadinessSummary, runInitWizard } from "../init/wizard.js";
+import { learnTick } from "../learn/index.js";
 import { FileLock } from "../lock/file-lock.js";
 import { concurrencyAdvice } from "../loop/advice.js";
 import { fileControl } from "../loop/control.js";
@@ -770,6 +772,16 @@ function schedulablePasses(
       );
     }
   }
+  if (setup.config.learn !== undefined) {
+    try {
+      const { deps, config: learnConfig } = buildLearnDeps(setup.config, setup.ctx);
+      passes.learn = () => learnTick(deps, learnConfig);
+    } catch (error) {
+      streams.err(
+        `not watching learn: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    }
+  }
   if (setup.config.release !== undefined) {
     const { deps, config: releaseConfig } = buildReleaseDeps(setup.config, setup.ctx);
     passes.release = () => releaseTick(deps, releaseConfig);
@@ -789,6 +801,9 @@ function intervalsOf(
   if (passes.triage !== undefined && config.triage?.everyMs !== undefined) {
     intervals.triage = config.triage.everyMs;
   }
+  if (passes.learn !== undefined && config.learn?.everyMs !== undefined) {
+    intervals.learn = config.learn.everyMs;
+  }
   if (passes.release !== undefined) {
     intervals.release = true;
   }
@@ -797,7 +812,7 @@ function intervalsOf(
 
 /** The ", plus respond and triage" tail of the watch banner. */
 function describeSchedule(passes: Partial<Record<PassName, PassRunner>>): string {
-  const extra = (["respond", "triage", "release"] as const).filter(
+  const extra = (["respond", "triage", "learn", "release"] as const).filter(
     (pass) => passes[pass] !== undefined,
   );
   return extra.length === 0 ? "" : `, plus ${extra.join(" and ")}`;
@@ -1070,6 +1085,93 @@ export async function cmdRespond(
   });
   streams.out(`${redactSecrets(JSON.stringify(results, null, 2), secrets)}\n`);
   return results.some((r) => r.state === "failed") ? 1 : 0;
+}
+
+interface LearnFlags {
+  dryRun: boolean;
+  only?: string;
+}
+
+function parseLearnFlags(argv: readonly string[]): LearnFlags | undefined {
+  let dryRun = false;
+  let only: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--dry-run") {
+      dryRun = true;
+    } else if (arg === "--once") {
+      const value = argv[i + 1];
+      if (value === undefined || value.length === 0 || value.startsWith("-")) {
+        return undefined;
+      }
+      only = value;
+      i += 1;
+    } else if (arg?.startsWith("--once=")) {
+      const value = arg.slice("--once=".length);
+      if (value.length === 0) return undefined;
+      only = value;
+    }
+  }
+  return only === undefined ? { dryRun } : { dryRun, only };
+}
+
+/** `ghostrail learn`: propose factory instruction updates from merged human edits and comments. */
+export async function cmdLearn(
+  argv: readonly string[],
+  streams: CommandStreams,
+  env: CommandEnv = process.env,
+  cwd = process.cwd(),
+): Promise<number> {
+  const learnFlags = parseLearnFlags(argv);
+  if (learnFlags === undefined) {
+    streams.err("invalid --once value (expected an identifier or path substring)\n");
+    return 1;
+  }
+  const flags = parseCommandFlags(argv, { config: "ghostrail.toml", repo: cwd });
+  const baseSecrets = await applySecrets(flags, env);
+  const loaded = await loadConfig(flags, streams, env);
+  if (loaded === undefined) return 1;
+  if (!assertForkSafe(loaded, streams)) return 1;
+  const { config, globalStore, promptSourceDir } = loaded;
+  const secrets = mergeForwardedSecrets(baseSecrets, env, config.backend.forwardEnv);
+  if (config.learn === undefined) {
+    streams.err("no [learn] section in the config; add one to use `ghostrail learn`\n");
+    return 1;
+  }
+
+  const claudeProfileDir = await resolveClaudeProfile(env);
+  const repoSlug = await resolveRepoSlug(config, flags.repo);
+  const learnState = await prepareState(flags.repo, config, env, streams);
+  const learnWork = await resolveWorkRepo({
+    repoPath: flags.repo,
+    stateDir: learnState.dir,
+    config,
+    env,
+  });
+  if (learnWork.note !== undefined) streams.err(`${learnWork.note}\n`);
+
+  const { deps, config: learnConfig } = buildLearnDeps(config, {
+    repoPath: flags.repo,
+    ...(learnWork.path === undefined ? {} : { workRepoPath: learnWork.path }),
+    stateDir: learnState.dir,
+    linearApiKey: env.LINEAR_API_KEY ?? "",
+    lock: new FileLock(join(learnState.dir, "lock"), config.guardrails.claimTtlMs),
+    selfLogins: parseAuthorList(env.GHOSTRAIL_SELF_LOGINS),
+    globalStore,
+    ...(claudeProfileDir === undefined ? {} : { claudeProfileDir }),
+    ...(promptSourceDir === undefined ? {} : { promptSourceDir }),
+    ...(repoSlug === undefined ? {} : { repoSlug }),
+    logger: makeLogger(streams, secrets),
+    secrets,
+  });
+
+  const result = await learnTick(deps, learnConfig, {
+    dryRun: learnFlags.dryRun,
+    ...(learnFlags.only === undefined ? {} : { only: learnFlags.only }),
+  });
+  streams.out(`${redactSecrets(JSON.stringify(result, null, 2), secrets)}\n`);
+  const anyFailed = result.items.some((item) => item.state === "failed");
+  return anyFailed ? 1 : 0;
 }
 
 /** `ghostrail release`: cut one release now. What "release" means is entirely [release].prompt's business. */
@@ -4071,6 +4173,16 @@ export function passDidWork(pass: PassName, result: unknown): boolean {
       result !== null &&
       Array.isArray((result as { results?: unknown }).results) &&
       (result as { results: unknown[] }).results.length > 0
+    );
+  }
+  if (pass === "learn") {
+    return (
+      typeof result === "object" &&
+      result !== null &&
+      Array.isArray((result as { items?: unknown }).items) &&
+      (result as { items: Array<{ state?: string }> }).items.some(
+        (item) => item.state !== "skipped",
+      )
     );
   }
   if (pass === "release") {
