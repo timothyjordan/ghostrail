@@ -188,7 +188,7 @@ import { triageTick } from "../triage/engine.js";
 import { type UninstallDeps, runUninstall } from "../uninstall/index.js";
 import type { Scope } from "../vendor/skilltend/paths.js";
 import { STABILITY_NOTICE, VERSION } from "../version.js";
-import { type Asker, askOnTerminal, parseInstallOffers } from "./prompt.js";
+import { type Asker, askOnTerminal, parseInstallOffers, renderInstallNextSteps } from "./prompt.js";
 import { describeStalledUpdate } from "./update-diagnosis.js";
 
 export interface CommandStreams {
@@ -3274,15 +3274,21 @@ export async function cmdInstall(
 ): Promise<number> {
   streams.out(`${STABILITY_NOTICE}\n`);
   streams.out(`installing ghostrail@${VERSION} globally...\n`);
-  const code = await npmInstallGlobal(VERSION);
+  const runNpmInstall = deps.npmInstall ?? npmInstallGlobal;
+  const runSkillInstall = deps.installSkill ?? cmdSkill;
+  const code = await runNpmInstall(VERSION);
   if (code !== 0) {
     streams.err(
       `global install failed (npm exited ${code}). Install it yourself with: npm install -g ghostrail\n`,
     );
   }
-  const skillCode = await cmdSkill(argv, streams, env, cwd);
+  const skillCode = await runSkillInstall(argv, streams, env, cwd);
   await runInstallOffers(argv, streams, env, deps);
-  return code === 0 ? skillCode : 1;
+  const exitCode = code === 0 ? skillCode : 1;
+  if (exitCode === 0 && !parseSkillFlags(argv).uninstall) {
+    streams.out(`\n${renderInstallNextSteps()}\n`);
+  }
+  return exitCode;
 }
 
 /**
@@ -3662,6 +3668,15 @@ export interface InstallDeps extends SecretsSetupDeps {
    * developer's machine. That has already happened once on this project.
    */
   start?: (argv: readonly string[]) => Promise<number>;
+  /** Runs global npm install of ghostrail@<version>; injectable for tests. */
+  npmInstall?: (version: string) => Promise<number>;
+  /** Installs the /ghostrail agent skill; injectable for tests. */
+  installSkill?: (
+    argv: readonly string[],
+    streams: CommandStreams,
+    env: CommandEnv,
+    cwd: string,
+  ) => Promise<number>;
 }
 
 /**

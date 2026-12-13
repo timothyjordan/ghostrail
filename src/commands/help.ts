@@ -47,7 +47,7 @@ export const COMMANDS: readonly CommandHelp[] = [
     name: "install",
     summary: "Install the CLI globally + the /ghostrail agent skill",
     detail:
-      "Installs ghostrail on your PATH, pinned to the running version, then installs the /ghostrail skill into the coding agents you have configured. On a terminal, it then offers to create your credentials file and (when ghostrails are already registered) keep them running as background services, so an install inside a Dockerfile or CI job never blocks. Pass --image if you also want to build the optional container backend image.",
+      "Installs ghostrail on your PATH, pinned to the running version, then installs the /ghostrail skill into the coding agents you have configured. On a terminal, it then offers to create your credentials file and (when ghostrails are already registered) keep them running as background services, so an install inside a Dockerfile or CI job never blocks. Pass --image if you also want to build the optional container backend image. Finishes with next steps for continuing in your coding agent or on the command line.",
     usage: "ghostrail install [options]",
     options: [
       "      --image / --no-image      Build the optional container image (default: skip)",

@@ -114,7 +114,7 @@ async function dispatch(
   if (first === "board") return cmdBoard(rest, streams, env, cwd);
   if (first === "init") return cmdInit(rest, streams, cwd, env, telemetry);
   if (first === "skill") return cmdSkill(rest, streams);
-  if (first === "install") return cmdInstall(rest, streams);
+  if (first === "install") return cmdInstall(rest, streams, env, cwd);
   if (first === "uninstall") return cmdUninstall(rest, streams, env, cwd, uninstallDeps);
   if (first === "image") return cmdImage(rest, streams);
   if (first === "self-update") return cmdSelfUpdate(rest, streams);
