@@ -271,3 +271,33 @@ export function parseInstallOffers(argv: readonly string[]): InstallOffers {
     start: decide("--start", "--no-start"),
   };
 }
+
+/** Copy-pasteable prompt for continuing setup inside a coding agent after install. */
+export const INSTALL_AGENT_NEXT_STEP_PROMPT =
+  "Use /ghostrail to walk me through setting up Ghostrail in this repo.";
+
+/** Command-line commands for continuing setup in a repository after install. */
+export const INSTALL_CLI_NEXT_STEPS: readonly string[] = [
+  "ghostrail init code && ghostrail doctor",
+  "ghostrail start --interval 5m",
+];
+
+/**
+ * Render the post-install next steps block offering both the coding-agent
+ * prompt and the command-line quickstart (without repeating the install step).
+ * Pure: performs no I/O and returns the block without leading or trailing blank
+ * lines so the caller controls spacing.
+ */
+export function renderInstallNextSteps(): string {
+  return [
+    "Next steps:",
+    "",
+    "  Option 1: Continue in your coding agent (Claude Code, Cursor, Codex, Antigravity)",
+    "    Paste this prompt in your repo:",
+    `    ${INSTALL_AGENT_NEXT_STEP_PROMPT}`,
+    "",
+    "  Option 2: Continue on the command line",
+    "    From your repo, run:",
+    ...INSTALL_CLI_NEXT_STEPS.map((cmd) => `    ${cmd}`),
+  ].join("\n");
+}
