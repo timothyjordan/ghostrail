@@ -29,7 +29,7 @@ const canonicalPath = doc.slug ? `/docs/${doc.slug}` : "/docs";
         <ul>
           {
             allDocs.map((item) => {
-              const href = item.slug ? `/docs/${item.slug}` : "/docs";
+              const href = item.slug ? `/docs/${item.slug}/` : "/docs/";
               const isActive = item.slug === doc.slug;
               return (
                 <li>
@@ -116,6 +116,7 @@ const canonicalPath = doc.slug ? `/docs/${doc.slug}` : "/docs";
   .docs-sidebar a {
     display: block;
     padding: 0.42rem 0.7rem;
+    border: 1px solid transparent;
     border-radius: 7px;
     color: var(--ink-secondary);
     text-decoration: none;
@@ -129,7 +130,7 @@ const canonicalPath = doc.slug ? `/docs/${doc.slug}` : "/docs";
 
   .docs-sidebar a.active {
     background: var(--bg-timber-elevated);
-    border: 1px solid var(--border-brass);
+    border-color: var(--border-brass);
     color: var(--lantern-bright);
     font-weight: 600;
   }

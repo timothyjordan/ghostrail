@@ -23,6 +23,7 @@ const MIME_TYPES: Record<string, string> = {
 let server: http.Server;
 let baseUrl: string;
 let inertIndexHtml = "";
+const serverRequestLog: string[] = [];
 
 function cleanGaEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
@@ -54,8 +55,14 @@ test.beforeAll(async () => {
 
   server = http.createServer((req, res) => {
     const urlPath = (req.url ?? "/").split("?")[0] ?? "/";
+    serverRequestLog.push(urlPath);
     let filePath = path.join(DIST_DIR, urlPath);
     if (fs.existsSync(filePath) && fs.statSync(filePath).isDirectory()) {
+      if (!urlPath.endsWith("/")) {
+        res.writeHead(307, { Location: `${urlPath}/` });
+        res.end();
+        return;
+      }
       filePath = path.join(filePath, "index.html");
     }
     if (!fs.existsSync(filePath)) {
@@ -70,7 +77,15 @@ test.beforeAll(async () => {
       return;
     }
     const ext = path.extname(filePath);
-    res.writeHead(200, { "Content-Type": MIME_TYPES[ext] ?? "application/octet-stream" });
+    const headers: Record<string, string> = {
+      "Content-Type": MIME_TYPES[ext] ?? "application/octet-stream",
+    };
+    if (urlPath.startsWith("/fonts/") || urlPath.startsWith("/_astro/")) {
+      headers["Cache-Control"] = "public, max-age=31536000, immutable";
+    } else {
+      headers["Cache-Control"] = "public, max-age=0, must-revalidate";
+    }
+    res.writeHead(200, headers);
     fs.createReadStream(filePath).pipe(res);
   });
 
@@ -237,6 +252,147 @@ test("rendered docs, legal pages, and agent-readable endpoints resolve cleanly",
   expect(notFoundHtml).toContain("Off the rails");
   expect(notFoundHtml).toContain('<meta name="robots" content="noindex">');
   expect(notFoundHtml).not.toContain('rel="canonical"');
+});
+
+test("docs navigation avoids FOUS, 307 redirects, font revalidation, and layout shift (TJ-2314)", async ({
+  browser,
+}) => {
+  // 1. Built docs HTML inlines all styles, declares dark color-scheme, and preloads latin fonts.
+  for (const rel of ["docs/index.html", "docs/setup/index.html", "docs/backends/index.html"]) {
+    const html = fs.readFileSync(path.join(DIST_DIR, rel), "utf8");
+    expect(html).not.toContain('rel="stylesheet"');
+    expect(html).toContain('<meta name="color-scheme" content="dark">');
+    expect(html).toContain('href="/fonts/onest-latin.woff2" as="font"');
+    expect(html).toContain('href="/fonts/bricolage-grotesque-latin.woff2" as="font"');
+    expect(html).toContain('href="/fonts/jetbrains-mono-latin.woff2" as="font"');
+  }
+
+  // 2. Cloudflare Workers Static Assets _headers configures immutable caching for fonts and Astro assets.
+  const headersFile = fs.readFileSync(path.join(DIST_DIR, "_headers"), "utf8");
+  expect(headersFile).toMatch(
+    /\/fonts\/\*\s+Cache-Control:\s*public,\s*max-age=31536000,\s*immutable/,
+  );
+  expect(headersFile).toMatch(
+    /\/_astro\/\*\s+Cache-Control:\s*public,\s*max-age=31536000,\s*immutable/,
+  );
+
+  // 3. Warm navigation across docs sidebar links avoids 307 redirects, font network hits, sidebar height jitter, and CLS.
+  const installClsObserver = () => {
+    const g = globalThis as unknown as {
+      __clsEntries?: number[];
+      PerformanceObserver: new (
+        cb: (list: {
+          getEntries: () => Array<{ value: number; hadRecentInput: boolean }>;
+        }) => void,
+      ) => { observe: (opts: { type: string; buffered: boolean }) => void };
+    };
+    g.__clsEntries = [];
+    new g.PerformanceObserver((list) => {
+      for (const shift of list.getEntries()) {
+        if (!shift.hadRecentInput) {
+          g.__clsEntries?.push(shift.value);
+        }
+      }
+    }).observe({ type: "layout-shift", buffered: true });
+  };
+
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  // Avoid page.route() here because Playwright route interception disables Chromium's HTTP cache;
+  // setting Do Not Track suppresses GA4 without interfering with browser caching.
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "doNotTrack", { value: "1", configurable: true });
+  });
+  await page.addInitScript(installClsObserver);
+
+  await page.goto(`${baseUrl}/docs/`, { waitUntil: "networkidle" });
+  await page.evaluate(async () => {
+    const doc = (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } })
+      .document;
+    await doc.fonts.ready;
+  });
+
+  const navTargets = [
+    { label: "Setup Guide", path: "/docs/setup/", heading: "Setting up a Ghostrail factory" },
+    { label: "Configuration Reference", path: "/docs/config/", heading: "Configuration reference" },
+    { label: "Isolation Backends", path: "/docs/backends/", heading: "Choosing a backend" },
+  ];
+
+  for (const target of navTargets) {
+    serverRequestLog.length = 0;
+    const sidebar = page.getByRole("complementary", { name: "Documentation navigation" });
+    await sidebar.getByRole("link", { name: target.label }).click();
+    await expect(page).toHaveURL(`${baseUrl}${target.path}`);
+    await expect(page.getByRole("heading", { level: 1 })).toContainText(target.heading);
+
+    const metrics = await page.evaluate(async () => {
+      const g = globalThis as unknown as {
+        __clsEntries?: number[];
+        requestAnimationFrame: (cb: () => void) => number;
+        getComputedStyle: (el: unknown) => { scrollbarGutter: string };
+        document: {
+          documentElement: unknown;
+          fonts: { ready: Promise<unknown> };
+          querySelector: (
+            sel: string,
+          ) => { getBoundingClientRect: () => { height: number } } | null;
+        };
+      };
+      await g.document.fonts.ready;
+      await new Promise<void>((resolve) =>
+        g.requestAnimationFrame(() => g.requestAnimationFrame(() => resolve())),
+      );
+      const active = g.document.querySelector(".docs-sidebar a.active")?.getBoundingClientRect();
+      const inactive = g.document
+        .querySelector(".docs-sidebar a:not(.active)")
+        ?.getBoundingClientRect();
+      const gutter = g.getComputedStyle(g.document.documentElement).scrollbarGutter;
+      const entries = g.__clsEntries ?? [];
+      return {
+        activeHeight: active?.height ?? 0,
+        inactiveHeight: inactive?.height ?? 0,
+        scrollbarGutter: gutter,
+        cls: entries.reduce((sum, v) => sum + v, 0),
+      };
+    });
+
+    // Only the HTML page itself should hit the origin on warm navigation (zero redirects, zero CSS, zero fonts).
+    expect(serverRequestLog).toEqual([target.path]);
+    expect(Math.abs(metrics.activeHeight - metrics.inactiveHeight)).toBeLessThan(0.5);
+    expect(metrics.scrollbarGutter).toBe("stable");
+    expect(metrics.cls).toBe(0);
+  }
+  await context.close();
+
+  // 4. Cold-cache Slow 4G load keeps CLS near zero thanks to metric-matched font fallbacks.
+  const coldContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const coldPage = await coldContext.newPage();
+  await stubGoogleAnalytics(coldPage);
+  const cdp = await coldContext.newCDPSession(coldPage);
+  await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
+  await cdp.send("Network.emulateNetworkConditions", {
+    offline: false,
+    latency: 250,
+    downloadThroughput: (1.6 * 1024 * 1024) / 8,
+    uploadThroughput: (750 * 1024) / 8,
+  });
+  await coldPage.addInitScript(installClsObserver);
+  await coldPage.goto(`${baseUrl}/docs/backends/`, { waitUntil: "networkidle" });
+  const coldCls = await coldPage.evaluate(async () => {
+    const g = globalThis as unknown as {
+      __clsEntries?: number[];
+      requestAnimationFrame: (cb: () => void) => number;
+      document: { fonts: { ready: Promise<unknown> } };
+    };
+    await g.document.fonts.ready;
+    await new Promise<void>((resolve) =>
+      g.requestAnimationFrame(() => g.requestAnimationFrame(() => resolve())),
+    );
+    const entries = g.__clsEntries ?? [];
+    return entries.reduce((sum, v) => sum + v, 0);
+  });
+  expect(coldCls).toBeLessThan(0.005);
+  await coldContext.close();
 });
 
 test("GA4 website analytics loads async gtag.js and queues allowlisted events", async ({
