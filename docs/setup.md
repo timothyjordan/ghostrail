@@ -108,9 +108,11 @@ For `claude-code`, the two auth names pick the billing rail: set
 `claude setup-token`) to bill a Claude Pro/Max subscription. If both are set the
 API key wins, so unset it to use the subscription. The agent never runs
 `--bare`, which is what keeps the subscription token usable. For other shipped
-connectors, set `OPENAI_API_KEY` (`codex`), `GEMINI_API_KEY` (with
-`"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json`) or
-`AGY_ADC_AUTH=true` (`antigravity`), or `MUSE_API_KEY` (`muse`).
+connectors, set `OPENAI_API_KEY` (`codex`) or `MUSE_API_KEY` (`muse`). For
+`antigravity` in container mode, either configure `"modelProvider": "gemini"` in
+the container's `~/.gemini/antigravity-cli/settings.json` with `GEMINI_API_KEY`,
+or mount Google Cloud ADC credentials via `[backend].mounts` alongside
+`AGY_ADC_AUTH=true` (or use `local-worktree` to reuse your host `agy` login).
 
 The `local-worktree` backend also honors `source`: it clones instead of adding a
 worktree, so you still get a disposable copy off a remote without a container.

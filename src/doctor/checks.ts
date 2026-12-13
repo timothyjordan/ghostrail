@@ -879,6 +879,15 @@ export function checkAgentAuthCredential(
     if (key === AGY_ADC_AUTH_KEY) {
       const parsed = parseBooleanFlag(env[key] ?? "");
       if (parsed === "true") {
+        if (backendKind === "container") {
+          return {
+            id,
+            label,
+            status: "warn",
+            detail: `${AGY_ADC_AUTH_KEY} is set, but container runs also require Google Cloud ADC credentials mounted into the container`,
+            fix: "mount your ADC credentials via [backend].mounts, or switch to local-worktree to use your host `agy` login",
+          };
+        }
         return {
           id,
           label,
@@ -896,6 +905,19 @@ export function checkAgentAuthCredential(
         };
       }
       continue;
+    }
+    if (
+      connector.kind === "antigravity" &&
+      key === "GEMINI_API_KEY" &&
+      backendKind === "container"
+    ) {
+      return {
+        id,
+        label,
+        status: "pass",
+        detail:
+          'using GEMINI_API_KEY (ensure "modelProvider": "gemini" is configured in the container\'s ~/.gemini/antigravity-cli/settings.json)',
+      };
     }
     return {
       id,
@@ -926,7 +948,7 @@ export function checkAgentAuthCredential(
   if (backendKind === "container") {
     const fix =
       connector.kind === "antigravity"
-        ? 'set GEMINI_API_KEY (with "modelProvider": "gemini" in ~/.gemini/antigravity-cli/settings.json) or AGY_ADC_AUTH=true, or switch to local-worktree to use your host `agy` login'
+        ? 'switch to local-worktree to use your host `agy` login, or set GEMINI_API_KEY with "modelProvider": "gemini" in the container\'s ~/.gemini/antigravity-cli/settings.json (or mount ADC credentials via [backend].mounts with AGY_ADC_AUTH=true)'
         : vars.length > 0
           ? `set ${vars[0]}, or switch to local-worktree to use your host \`${connector.capabilities.defaultBinary}\` login`
           : `switch to local-worktree to use your host \`${connector.capabilities.defaultBinary}\` login`;

@@ -247,6 +247,30 @@ describe("doctor multi-connector support and isolation advisory", () => {
     const containerCred = containerNoEnv.checks.find((c) => c.id === "credential:antigravity-auth");
     expect(containerCred?.status).toBe("warn");
     expect(containerCred?.detail).toContain("container");
+
+    const containerAdc = await runDoctor(
+      {
+        repoPath,
+        config: parsedConfig(
+          "antigravity",
+          '[backend]\nkind = "container"\nimage = "ghostrail:local"\n',
+        ),
+        env: { AGY_ADC_AUTH: "true", LINEAR_API_KEY: "lin_test" },
+        quick: true,
+        claudeSourceHome: "/home/op",
+        historyRows: [],
+      },
+      {
+        isCommitted: async () => true,
+        readPackageScripts: async () => ({ lint: "biome check ." }),
+      },
+    );
+    const containerAdcCred = containerAdc.checks.find(
+      (c) => c.id === "credential:antigravity-auth",
+    );
+    expect(containerAdcCred?.status).toBe("warn");
+    expect(containerAdcCred?.detail).toContain("ADC credentials mounted");
+    expect(containerAdcCred?.fix).toContain("[backend].mounts");
   });
 
   it("builds container probe with -i and forwarded auth env for stdin-based codex connector", () => {

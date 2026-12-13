@@ -66,9 +66,8 @@ Source of intent: TJ-2315. Written before the implementation. Defines the black-
 
 1. **Blank env var:** If any key in `connector.capabilities.authEnvVars` is present in `env` with only whitespace (`classifyCredential(env[key]) === "blank"`), return `fail` (`<KEY> is set but empty`).
 2. **Active env var:**
-   - For `AGY_ADC_AUTH`, treat only `"true"` or `"1"` (case-insensitive, trimmed) as active. If set to `"false"` or `"0"`, treat it as disabled (not active). If set to any other non-empty value, return `warn` noting `AGY_ADC_AUTH` expects `true`.
-   - For all other auth env vars, any non-empty value counts as active.
-   - When an active env var is found, return `pass` (`using <KEY>`).
+   - For `AGY_ADC_AUTH`, treat only `"true"` or `"1"` (case-insensitive, trimmed) as active. On `local-worktree`, return `pass` (`using AGY_ADC_AUTH`). On `container`, return `warn` noting that `AGY_ADC_AUTH` also requires Google Cloud ADC credentials mounted into the container (for example via `[backend].mounts`). If set to `"false"` or `"0"`, treat it as disabled (not active). If set to any other non-empty value, return `warn` noting `AGY_ADC_AUTH` expects `true`.
+   - For all other auth env vars, any non-empty value counts as active and returns `pass` (`using <KEY>`, noting the container `settings.json` requirement for `antigravity` + `GEMINI_API_KEY` on `container`).
 3. **Deprecated `ANTIGRAVITY_API_KEY`:** For `connector.kind === "antigravity"`, when no active auth env var is set and `classifyCredential(env.ANTIGRAVITY_API_KEY) === "set"`, return `warn` explaining that `ANTIGRAVITY_API_KEY` is ignored by `agy` and advising to remove it and sign in with `agy` (subscription), or configure `GEMINI_API_KEY` / `AGY_ADC_AUTH=true`.
 4. **No auth env var set:**
    - When `backendKind === "container"`: return `warn` explaining that no `<vars>` env var is set and container runs cannot access host CLI logins unless mounted, with an actionable `fix`.
