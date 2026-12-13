@@ -202,7 +202,7 @@ Respond skips comments carrying Ghostrail's hidden marker, comments from ignored
 
 ## `[learn]` (optional)
 
-`[learn]` enables `ghostrail learn`, which scans merged base-branch history for eligible human edits after an AI baseline commit, gathers filtered human review comments, and opens or updates a PR modifying only `targets`. Learn PRs carry the `ghostrail-learn` label, embed a GitHub-backed content hash for idempotency, pass `[gate]` when enabled, flag edits to privileged config sections (`[gate]`, `[guardrails]`, `[backend]`, `[output]`) or CI workflows with a warning banner, and never auto-merge.
+`[learn]` enables `ghostrail learn`, which scans merged base-branch history for eligible human edits after an AI baseline commit, gathers filtered human review comments, and opens or updates a PR modifying only `targets`. It runs in its own isolated pass and never modifies instructions mid-run. Learn PRs open on `<branch_prefix>/<identifier>` branches, carry the `ghostrail-learn` label, embed a GitHub-backed content hash for idempotency, pass `[gate]` when `run_gate = true`, and never auto-merge. If `targets` permits editing `ghostrail.toml` or `.github/workflows/**`, changes to privileged config tables (`[gate]`, `[guardrails]`, `[backend]`, `[output]`), privileged `[agent]` keys (`kind`, `allowed_tools`, `disallowed_tools`, `binary`, `extra_args`), privileged `[learn]` keys (`targets`, `run_gate`, `include_paths`, `exclude_paths`, `prompt`), or CI workflows add a warning banner to the PR body and list the flagged paths in `privilegedChanges` for explicit human sign-off.
 
 | Key | Type | Values | Default | Required |
 | --- | --- | --- | --- | --- |
@@ -218,7 +218,7 @@ Respond skips comments carrying Ghostrail's hidden marker, comments from ignored
 
 ## `[release]` (optional)
 
-`[release]` enables `ghostrail release` and adds a **release** button on the dashboard. Unlike `respond` and `triage`, `[release]` has no `every` key and never runs on a schedule.
+`[release]` enables `ghostrail release` and adds a **release** button on the dashboard. Unlike `respond`, `triage`, and `learn`, `[release]` has no `every` key and never runs on a schedule.
 
 | Key | Type | Values | Default | Required |
 | --- | --- | --- | --- | --- |
@@ -301,5 +301,10 @@ every = "5m"
 [triage]
 prompt = "prompts/triage.md"
 eligible = { state = "Todo", label = "triage", assignee = "unassigned" }
+every = "30m"
+
+[learn]
+prompt = "prompts/learn.md"
+targets = ["prompts/*.md", "AGENTS.md"]
 every = "30m"
 ```

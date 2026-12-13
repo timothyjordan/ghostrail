@@ -115,7 +115,7 @@ Observed gaps:
 Ghostrail pairs a concise repository map with an unattended precedence layer:
 
 - **Tier 1 map (`AGENTS.md`):** Managed by `/reporig` (with `CLAUDE.md` bridge), keeping root rules short and routing deeper documentation to `docs/`, `specs/`, and `.agents/references/`.
-- **Unattended precedence preamble (`src/agent/preamble.ts`):** `buildUnattendedPreamble` is prepended to rendered prompts across `resolve`, `respond`, `triage`, and `release` passes. It preserves repository coding standards, architecture rules, testing commands, and writing style from `AGENTS.md` while overriding interactive-only stops (`git pull`, branching, committing, pushing, PR creation, and mid-task human approval pauses).
+- **Unattended precedence preamble (`src/agent/preamble.ts`):** `buildUnattendedPreamble` is prepended to rendered prompts across `resolve`, `respond`, `triage`, `learn`, and `release` passes. It preserves repository coding standards, architecture rules, testing commands, and writing style from `AGENTS.md` while overriding interactive-only stops (`git pull`, branching, committing, pushing, PR creation, and mid-task human approval pauses).
 - **Skill distribution (`src/skill/install.ts`):** `ghostrail skill` installs `/ghostrail` across detected coding agents (`--project`, `--check`, `uninstall`), and `ghostrail self-update` updates the CLI and skill together. `ghostrail claude-setup` composes a portable Claude profile (skills, `CLAUDE.md`, settings, without credentials) staged into containers at `/ghostrail-profile`.
 - **Vendored skill packs (`.agents/reporig.json`):** Nine commit-pinned packs cover workflow spine (`obra/superpowers`), security review, writing quality, and web craft.
 

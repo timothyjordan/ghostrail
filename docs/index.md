@@ -49,7 +49,7 @@ Ghostrail extracts factory orchestration behind four config tables in `ghostrail
 
 - `/ghostrail customize`: Reads the repo stack, CI workflow, and test conventions, then proposes concrete edits to the scaffolded prompts and `[gate].commands`.
 - `/ghostrail doctor`: Runs `ghostrail doctor` to probe the live agent, tracker, gate, and container image (`--quick` skips slow or paid probes; `--json` outputs machine-readable results).
-- `/ghostrail init`, `update`, `status`, `run`, `respond`, `triage`, `release`.
+- `/ghostrail init`, `update`, `status`, `run`, `respond`, `triage`, `learn`, `release`.
 
 The installer is idempotent: `--project` commits the skill into a repo, `--check` reports staleness, and `ghostrail skill uninstall` removes only Ghostrail's own files. `ghostrail self-update` upgrades both the CLI and the skill together, and `ghostrail uninstall` removes background services, the global skill, and the global CLI (with optional removal of the factory image, `~/.config/ghostrail`, and `~/.local/state/ghostrail`).
 
@@ -57,7 +57,7 @@ The installer is idempotent: `--project` commits the skill into a repo, `--check
 
 | Guide | What it covers |
 | --- | --- |
-| [Setup guide](setup.md) | Repo setup, layered config and fork overrides, credentials, greenroom, global artifacts, and ephemeral container runs |
+| [Setup guide](setup.md) | Repo setup, layered config and fork overrides, credentials, greenroom, global artifacts, `ghostrail learn`, and ephemeral container runs |
 | [Configuration reference](config.md) | Every `ghostrail.toml` table, key, type, default, and shipped connector capability |
 | [How a tick works](ticks.md) | Exact tick sequence, global lock, guardrail interactions, failure backoff, and store retention |
 | [Choosing a backend](backends.md) | `local-worktree` vs. `container` isolation, environment forwarding, and building the factory image |

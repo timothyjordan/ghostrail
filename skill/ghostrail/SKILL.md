@@ -1,8 +1,8 @@
 ---
 name: ghostrail
-description: Drive ghostrail (the software factory) from inside this repo. Use when the user types /ghostrail, or asks to install, set up, customize, check, or run a ghostrail factory: running a guided first-time setup wizard, scaffolding ghostrail.toml and prompts, tailoring the scaffolded prompts and gate commands to this codebase, carrying a later template improvement into prompts you have customized, diagnosing a broken setup, or kicking off a run/respond/triage tick.
+description: Drive ghostrail (the software factory) from inside this repo. Use when the user types /ghostrail, or asks to install, set up, customize, check, or run a ghostrail factory: running a guided first-time setup wizard, scaffolding ghostrail.toml and prompts, tailoring the scaffolded prompts and gate commands to this codebase, carrying a later template improvement into prompts you have customized, diagnosing a broken setup, or kicking off a run/respond/triage/learn tick.
 user-invocable: true
-argument-hint: "[setup | customize | init | update | doctor | status | run | respond | triage | release]"
+argument-hint: "[setup | customize | init | update | doctor | status | run | respond | triage | learn | release]"
 license: Apache-2.0
 metadata:
   version: 0.9.0
@@ -66,7 +66,7 @@ Guided end-to-end onboarding wizard for a new repository. Walk the user through 
    - Pause and ask the user to confirm once they have saved their credentials.
 6. **Build container image (only if `backend.kind = "container"`).** Check `docker images` and offer to run `<GR> image build` if `ghostrail-factory:local` is not built yet.
 7. **Verify with `doctor`.** Run `<GR> doctor` (full live probe of agent, tracker, gate, and backend) and work through any "fix first" item until every check passes.
-8. **Hand off (confirm-first).** Confirm `[output].auto_merge` is `false`, summarize the ready setup, and suggest next steps: label one small test issue and run `<GR> run` (or `<GR> start --interval 5m` + `<GR> board`). Never run `run`, `respond`, `triage`, or `release` until the user explicitly confirms.
+8. **Hand off (confirm-first).** Confirm `[output].auto_merge` is `false`, summarize the ready setup, and suggest next steps: label one small test issue and run `<GR> run` (or `<GR> start --interval 5m` + `<GR> board`). Never run `run`, `respond`, `triage`, `learn` (without `--dry-run`), or `release` until the user explicitly confirms.
 
 ## customize
 
@@ -88,6 +88,13 @@ this tailors them to *this* repo. Never guess: read before proposing.
      the agent should run. Keep the `.ghostrail/result.json` contract intact.
    - `prompts/respond.md`: same context; keep it reading `.ghostrail/feedback.md`.
    - `prompts/triage.md`: what a right-sized issue looks like in this codebase.
+   - `prompts/learn.md` and `[learn]`: optional self-improvement pass (off until
+     configured). Set `[learn].targets` to the prompt, rule, or doc files the
+     learn pass may update, keep `prompts/learn.md` reading
+     `.ghostrail/learn-context.md` and writing `.ghostrail/learn-notes.md` and
+     `.ghostrail/result.json`, and leave `ghostrail.toml` and
+     `.github/workflows/**` out of `targets` unless the user explicitly wants
+     privileged proposals.
    - `prompts/release.md` and `[release]`: only if the user wants a "release"
      button on the dashboard (off by default: no `[release]` section means no
      button). If they do, work out what a release concretely means for *this*
@@ -115,9 +122,9 @@ this tailors them to *this* repo. Never guess: read before proposing.
    managed region genuinely blocks this repo, say so rather than editing it.
 5. **Do not touch** `[output].auto_merge` (it must stay `false`) or invent
    credentials.
-6. **Never run `<GR> run`, `<GR> triage`, or `<GR> respond` to check your edits.**
-   Those act on real tracker items, per the confirm-first rule under **run ·
-   respond · triage** below, and that rule has no "just checking" exception:
+6. **Never run `<GR> run`, `<GR> triage`, `<GR> respond`, or `<GR> learn` (without `--dry-run`) to check your edits.**
+   Those act on real tracker items or open real pull requests, per the confirm-first rule under **run ·
+   respond · triage · learn · release** below, and that rule has no "just checking" exception:
    zero eligible items still means the command executed for real. If you want
    to confirm `ghostrail.toml` still parses, read it back and reason about it,
    or ask the user before running anything beyond `<GR> --help`-style
@@ -269,8 +276,8 @@ a fast, no-network answer instead (it will say plainly which checks it skipped).
 Add `--json` when the output needs to be machine-parsed (e.g. for the board).
 
 `doctor` reports whether `ghostrail.toml` parses, so there is never a reason to
-run `<GR> run`, `<GR> triage`, or `<GR> respond` just to surface a parse error;
-those execute for real even with zero eligible items.
+run `<GR> run`, `<GR> triage`, `<GR> respond`, or `<GR> learn` just to surface a
+parse error; those execute for real even with zero eligible items.
 
 `doctor` exits non-zero when any check fails, and prints an ordered "fix first"
 list; lead with that list, then offer to walk through it one item at a time.
@@ -284,7 +291,7 @@ filters), and check recent runs in the repo's state directory
 `$GHOSTRAIL_HOME/state` when set). Summarize the last few runs and their
 outcomes. For a live view, suggest `<GR> board`.
 
-## run · respond · triage · release
+## run · respond · triage · learn · release
 
 Passthroughs. Before executing, state what will happen and confirm, because these
 act on real tracker items and can open real pull requests. This confirmation is
@@ -296,23 +303,29 @@ real execution, not a no-op you were entitled to skip asking about.
   a real PR.** Suggest a dry run first (`open_pr = false`) for a new setup.
 - `respond`: folds new PR and tracker comments into existing factory branches.
 - `triage`: decomposes large issues into sub-issues (creates real tracker items).
+- `learn`: scans merged base-branch human edits and review comments, then opens
+  or refreshes a `learn/<identifier>` PR editing only `[learn].targets` (requires
+  a `[learn]` section). Suggest `<GR> learn --dry-run` first to preview
+  candidates without invoking the agent or opening PRs, and use
+  `<GR> learn --once <filter>` to test a single candidate.
 - `release`: cuts a real release right now, per `[release].prompt` (requires
   a `[release]` section). Whatever that prompt does (a version bump, a tag
   push, a publish) happens for real; confirm even more deliberately than for
   `run`, since a release is usually the hardest of these to undo.
 
 Run `<GR> <command>` and summarize the resulting JSON: per item, the state
-(`done` / `blocked` / `failed` / `noop` / `skipped`), the gate steps if present,
-and any PR URL. On failure, quote the actual error rather than paraphrasing.
+(`done` / `learned` / `blocked` / `failed` / `noop` / `skipped`), the gate steps
+if present, any `privilegedChanges` flagged by `learn`, and any PR URL. On
+failure, quote the actual error rather than paraphrasing.
 
 ## Rules
 
 - **Never** set `auto_merge = true` or merge a factory PR. A human owns merges.
 - **Never** print or commit a secret. Report credentials as set/unset only.
-- **Never** run `run`, `triage`, `respond`, or `release` without asking first, including
-  from inside **customize**, **init**, **update**, or **doctor**. Verifying
-  that a config or prompt change is well-formed is never a reason to skip the
-  confirmation those commands require.
+- **Never** run `run`, `triage`, `respond`, `learn` (without `--dry-run`), or
+  `release` without asking first, including from inside **customize**, **init**,
+  **update**, or **doctor**. Verifying that a config or prompt change is
+  well-formed is never a reason to skip the confirmation those commands require.
 - Prefer editing the scaffolded prompts over rewriting them; they already encode
   the `.ghostrail/result.json` and `.ghostrail/triage.json` contracts the factory
   depends on, and breaking those breaks the loop.

@@ -20,8 +20,8 @@ Ghostrail turns any repository into a config-driven software or content factory:
    `ghostrail run` on a labeled test issue and inspect the run with
    `ghostrail dashboard` (or `ghostrail dashboard -C .` for just this repo).
 5. When ready for continuous operation, run `ghostrail start` (or
-   `ghostrail watch`) so ticks, PR review responses, and triage run on a
-   schedule.
+   `ghostrail watch`) so ticks, PR review responses, triage, and learn passes
+   run on a schedule.
 
 ## Layered configuration and fork overrides
 
@@ -35,7 +35,7 @@ One exception: `[telemetry].enabled = false` in **any** layer wins (most-restric
 
 The per-repo deployment file (`~/.config/ghostrail/repos/<repo-key>/config.toml`) is never committed to git. Use it to keep operator-specific settings (your tracker, notification handle, local budget, or fork URL) out of a shared `ghostrail.toml`.
 
-If you clone a fork whose committed `ghostrail.toml` still points at an upstream `[factory].source`, Ghostrail refuses to run `run`, `watch`, `triage`, `respond`, or `release` and prints the exact deployment path (`~/.config/ghostrail/repos/<repo-key>/config.toml`) and a starter override:
+If you clone a fork whose committed `ghostrail.toml` still points at an upstream `[factory].source`, Ghostrail refuses to run `run`, `watch`, `triage`, `respond`, `learn`, or `release` and prints the exact deployment path (`~/.config/ghostrail/repos/<repo-key>/config.toml`) and a starter override:
 
 ```toml
 [factory]
@@ -167,7 +167,7 @@ built image, and real credentials. `local-worktree` remains the zero-setup defau
 
 ## Credentials
 
-Ghostrail reads credentials from two dotenv-style files before every `run`, `watch`, `respond`, `triage`, and `release`: the account-level `~/.config/ghostrail/secrets.env` and a repo-local, gitignored `.ghostrail.env`. Precedence is repo, then global, then the ambient environment, so a value in a file wins over an exported variable of the same name.
+Ghostrail reads credentials from two dotenv-style files before every `run`, `watch`, `respond`, `triage`, `learn`, and `release`: the account-level `~/.config/ghostrail/secrets.env` and a repo-local, gitignored `.ghostrail.env`. Precedence is repo, then global, then the ambient environment, so a value in a file wins over an exported variable of the same name.
 
 `ghostrail install` offers to create the global file at the end of a fresh install, and `ghostrail secrets-setup` manages it any time. Without flags it prints what it would add; `--write` creates the file (mode `600`) or tops up an existing one with commented placeholders for every compatible agent (`claude-code`, `codex`, `antigravity`, `muse`) plus GitHub and Linear, then opens it in `$VISUAL` or `$EDITOR`. It is append-only and idempotent; pass `--no-edit` to skip the editor.
 
@@ -193,7 +193,7 @@ ghostrail init code --greenroom                       # a per-repo directory you
 ghostrail init code --greenroom ~/my-greenroom-repo   # or a directory of your choosing
 ```
 
-This writes a small pointer file, `.ghostrail-config`, at the repo root, and `run`, `watch`, `respond`, `triage`, `release`, and `start` follow it automatically with no `--config` flag needed. Keep `.ghostrail-config` out of version control; it is host-specific, like `.ghostrail.env`. Running `ghostrail init code --greenroom` on a repo already set up in place migrates its `ghostrail.toml` and `prompts/` into the greenroom directory and removes the in-repo copies.
+This writes a small pointer file, `.ghostrail-config`, at the repo root, and `run`, `watch`, `respond`, `triage`, `learn`, `release`, and `start` follow it automatically with no `--config` flag needed. Keep `.ghostrail-config` out of version control; it is host-specific, like `.ghostrail.env`. Running `ghostrail init code --greenroom` on a repo already set up in place migrates its `ghostrail.toml` and `prompts/` into the greenroom directory and removes the in-repo copies.
 
 ### Pairing with Greenroom
 
@@ -218,17 +218,56 @@ ghostrail init code --greenroom ../myproject-private/ghostrail
 
 Shared references (writing guidelines, formats, strategy) live once in `~/.config/ghostrail/artifacts/` and are staged into every run that lists them in top-level `artifacts` in `ghostrail.toml`. List available global artifacts with `ghostrail artifacts`.
 
+## Learning from merged human edits
+
+`ghostrail learn` turns human edits merged onto your base branch and non-bot PR or tracker review comments into proposed updates against your prompts, rules, or documentation. It runs in its own isolated workspace and never modifies instructions mid-run.
+
+1. Add a `[learn]` table to `ghostrail.toml` naming your learn prompt and the exact files or globs the pass may modify (`ghostrail init content` scaffolds a starter `prompts/learn.md` and a commented `[learn]` block):
+
+```toml
+[learn]
+prompt = "prompts/learn.md"
+targets = ["prompts/*.md", "AGENTS.md", "docs/**"]
+include_paths = ["articles/**", "research/**"]   # optional allowlist of source files
+every = "30m"                                    # or "off" for manual runs only
+```
+
+2. Keep `prompts/learn.md` reading `.ghostrail/learn-context.md` (which Ghostrail stages with the eligible human diff, review comments, and allowed `targets`) and writing a bulleted summary to `.ghostrail/learn-notes.md` alongside `.ghostrail/result.json`.
+3. Preview discovered candidates and idempotency keys without invoking the agent or opening pull requests:
+
+```bash
+ghostrail learn --dry-run
+```
+
+4. Run a single candidate by identifier or path substring, or run a full pass:
+
+```bash
+ghostrail learn --once your_item_or_path
+ghostrail learn
+```
+
+5. Review and merge the resulting pull request on `learn/<identifier>` (configurable via `[learn].branch_prefix`).
+
+Ghostrail enforces three safety boundaries on every learn pass:
+
+- **Target confinement:** Staged edits outside `[learn].targets` fail closed before push, and files matching `targets` are excluded from source-diff scanning so learn commits do not feed back into themselves.
+- **GitHub-backed idempotency:** Learn PRs carry the `ghostrail-learn` label (so `respond` does not loop on them) and embed an `Inputs-SHA` marker (`<!-- ghostrail-learn-inputs-sha: ... -->`). Identical inputs are skipped; newer merged edits for the same item refresh the existing open learn PR with `--force-with-lease` instead of opening duplicates.
+- **Privileged-change sign-off:** Learn PRs never auto-merge. If `[learn].targets` permits editing `ghostrail.toml` or `.github/workflows/**`, any change to privileged config tables (`[gate]`, `[guardrails]`, `[backend]`, `[output]`), privileged `[agent]` keys (`kind`, `allowed_tools`, `disallowed_tools`, `binary`, `extra_args`), privileged `[learn]` keys (`targets`, `run_gate`, `include_paths`, `exclude_paths`, `prompt`), or CI workflows adds a warning banner to the PR body and lists the flagged paths in `privilegedChanges` in the JSON output.
+
+See the [`[learn]` configuration reference](config.md#learn-optional) for all keys and defaults.
+
 ## Scheduling with cron or containers (without systemd)
 
 `ghostrail start` installs a `systemd --user` service that runs `ghostrail watch`. On hosts or containers without systemd (cron, launchd, Kubernetes CronJobs, or `docker exec`), schedule one-shot commands instead:
 
 ```cron
-*/5 * * * * ghostrail run -C /srv/repos/my-factory
-*/5 * * * * ghostrail respond -C /srv/repos/my-factory
-0 3 * * *   ghostrail maintain -C /srv/repos/my-factory
+*/5 * * * *  ghostrail run -C /srv/repos/my-factory
+*/5 * * * *  ghostrail respond -C /srv/repos/my-factory
+*/30 * * * * ghostrail learn -C /srv/repos/my-factory
+0 3 * * *    ghostrail maintain -C /srv/repos/my-factory
 ```
 
-All three commands share the repo's global `FileLock` (`<state-dir>/lock`), so overlapping schedules skip cleanly without racing. `ghostrail run` also prunes merged branches and runs throttled `[retention]` store pruning opportunistically at the end of a tick. Schedule `ghostrail maintain` (use `--dry-run` or `--json` to inspect) when you want deterministic daily or hourly cleanup of merged branches and old run rows, events, and artifacts even on idle queues.
+All four commands share the repo's global `FileLock` (`<state-dir>/lock`), so overlapping schedules skip cleanly without racing. `ghostrail run` also prunes merged branches and runs throttled `[retention]` store pruning opportunistically at the end of a tick. Schedule `ghostrail maintain` (use `--dry-run` or `--json` to inspect) when you want deterministic daily or hourly cleanup of merged branches and old run rows, events, and artifacts even on idle queues.
 
 ## Uninstalling Ghostrail
 
