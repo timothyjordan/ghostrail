@@ -41,3 +41,14 @@ export {
   detectPrivilegedChanges,
   formatPrivilegedWarningBanner,
 } from "./privileged.js";
+export {
+  DEFAULT_LEARN_FAILED_BACKOFF_MS,
+  DEFAULT_LEARN_MAX_FAILED_ATTEMPTS,
+  FileLearnStateStore,
+  type LearnStateEntry,
+  type LearnStateStore,
+  MemoryLearnStateStore,
+  type RecordedLearnState,
+  type ShouldSkipOptions,
+  shouldSkipRecordedOutcome,
+} from "./store.js";

@@ -7,7 +7,7 @@ import type { Backend } from "../backend/types.js";
 import type { GhostrailConfig } from "../config/schema.js";
 import { CommandGate } from "../gate/gate.js";
 import type { GlobalStore } from "../global/store.js";
-import type { LearnDeps, LearnRunConfig } from "../learn/index.js";
+import { FileLearnStateStore, type LearnDeps, type LearnRunConfig } from "../learn/index.js";
 import type { LoopDeps } from "../loop/engine.js";
 import type { Lock, Logger, Source } from "../loop/ports.js";
 import { GhHost, type GhRunner, parseRepoSlug } from "../publish/gh.js";
@@ -440,6 +440,7 @@ export function buildLearnDeps(
     baseBranch: config.factory.baseBranch,
     lock: ctx.lock,
     events: new FileStore(ctx.stateDir),
+    learnState: new FileLearnStateStore(join(ctx.stateDir, "learn-state.json")),
     ...(config.backend.image === undefined ? {} : { image: config.backend.image }),
     ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
     ...(config.artifacts.length === 0 ? {} : { artifacts: config.artifacts }),

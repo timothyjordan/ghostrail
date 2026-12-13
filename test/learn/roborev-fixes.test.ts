@@ -1,0 +1,403 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { LocalWorktreeBackend } from "../../src/backend/local-worktree.js";
+import { spawnCollect } from "../../src/backend/proc.js";
+import { DEFAULT_GUARDRAILS, type LearnConfig } from "../../src/config/schema.js";
+import { discoverLearnCandidates } from "../../src/learn/discover.js";
+import { type LearnRunConfig, learnTick } from "../../src/learn/learn.js";
+import {
+  DEFAULT_LEARN_FAILED_BACKOFF_MS,
+  FileLearnStateStore,
+  MemoryLearnStateStore,
+} from "../../src/learn/store.js";
+import type { Agent, Lock } from "../../src/loop/ports.js";
+import type { BranchPrSummary, GitHost, OpenPr, PrSpec } from "../../src/publish/githost.js";
+
+const tempDirs: string[] = [];
+
+async function git(cwd: string, args: string[]): Promise<string> {
+  const res = await spawnCollect(["git", "-C", cwd, "-c", "core.hooksPath=/dev/null", ...args]);
+  if (res.exitCode !== 0) {
+    throw new Error(`git ${args.join(" ")} failed: ${res.stderr || res.stdout}`);
+  }
+  return res.stdout.trim();
+}
+
+async function setupRepoWithRemote(): Promise<{ root: string; origin: string; work: string }> {
+  const root = await mkdtemp(join(tmpdir(), "ghostrail-learn-roborev-"));
+  tempDirs.push(root);
+  const origin = join(root, "origin.git");
+  const work = join(root, "work");
+  await git(root, ["init", "--bare", "-b", "main", origin]);
+  await git(root, ["clone", origin, work]);
+  await git(work, ["config", "user.email", "test@example.com"]);
+  await git(work, ["config", "user.name", "Test User"]);
+
+  await commitAndPush(
+    work,
+    {
+      "reference/rules.md": "# Rules\n",
+      "ghostrail.toml":
+        '[factory]\nname = "demo"\nbase_branch = "main"\n\n[gate]\ncommands = ["echo ok"]\n',
+    },
+    "chore: init",
+  );
+  return { root, origin, work };
+}
+
+async function commitAndPush(
+  work: string,
+  files: Record<string, string>,
+  subject: string,
+  body?: string,
+  branch = "main",
+): Promise<string> {
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = join(work, rel);
+    await mkdir(dirname(abs), { recursive: true });
+    await writeFile(abs, content, "utf8");
+    await git(work, ["add", "--", rel]);
+  }
+  const args = ["commit", "-m", subject];
+  if (body !== undefined) args.push("-m", body);
+  await git(work, args);
+  await git(work, ["push", "-u", "origin", branch]);
+  return git(work, ["rev-parse", "HEAD"]);
+}
+
+function makeLock(): Lock {
+  return { acquire: vi.fn(async () => true), release: vi.fn(async () => {}) };
+}
+
+function makeHost(existing: BranchPrSummary[] = []): GitHost & { opened: PrSpec[] } {
+  const opened: PrSpec[] = [];
+  const prs = [...existing];
+  return {
+    opened,
+    openPr: vi.fn(async (spec: PrSpec) => {
+      opened.push(spec);
+      const number = 200 + opened.length;
+      const url = `https://github.com/o/r/pull/${number}`;
+      prs.push({ number, state: "open", headBranch: spec.headBranch, body: spec.body, url });
+      return { number, url };
+    }),
+    editPrBody: vi.fn(async () => {}),
+    listOpenPrs: vi.fn(async () => []),
+    findOpenPrByBranch: vi.fn(async (headBranch: string): Promise<OpenPr | undefined> => {
+      const found = prs.find((p) => p.headBranch === headBranch && p.state === "open");
+      if (found === undefined) return undefined;
+      return {
+        number: found.number,
+        url: found.url ?? `https://github.com/o/r/pull/${found.number}`,
+        headBranch: found.headBranch,
+        ...(found.headSha === undefined ? {} : { headRefOid: found.headSha }),
+      };
+    }),
+    listPrsByBranch: vi.fn(async (headBranch: string) =>
+      prs.filter((p) => p.headBranch === headBranch),
+    ),
+    listComments: vi.fn(async () => []),
+    postComment: vi.fn(async () => {}),
+    getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
+    mergePr: vi.fn(async () => {}),
+  };
+}
+
+function makeConfig(overrides: Partial<LearnConfig> = {}): LearnRunConfig {
+  return {
+    learn: {
+      prompt: "prompts/learn.md",
+      targets: ["reference/rules.md", "ghostrail.toml"],
+      includePaths: ["reports/**"],
+      lookbackDays: 90,
+      everyMs: 30 * 60_000,
+      branchPrefix: "learn",
+      maxItemsPerRun: 5,
+      runGate: false,
+      ...overrides,
+    },
+    agent: {
+      kind: "claude-code",
+      prompt: "prompts/learn.md",
+      allowedTools: ["Read", "Edit", "Write"],
+    },
+    guardrails: DEFAULT_GUARDRAILS,
+    gateCommands: [],
+    sourceKind: "linear",
+    ignoredAuthors: ["linear"],
+  };
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir !== undefined) await rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe("roborev review regressions", () => {
+  it("persists noop outcomes so repeat ticks skip them and reach candidates past max_items_per_run (High)", async () => {
+    const { root, work } = await setupRepoWithRemote();
+    for (let i = 1; i <= 6; i++) {
+      const id = `TJ-0${i}`;
+      await commitAndPush(
+        work,
+        { [`reports/${id}.md`]: `draft ${i}\n` },
+        `Draft: ${id}`,
+        `Ghostrail-Pass: run\nGhostrail-Item: ${id}`,
+      );
+      await commitAndPush(work, { [`reports/${id}.md`]: `edited ${i}\n` }, `Human edit ${id}`);
+    }
+
+    const store = new FileLearnStateStore(join(root, "learn-state.json"));
+    const host = makeHost();
+    const seenIds: string[] = [];
+    const agent: Agent = {
+      run: vi.fn(async (ctx) => {
+        seenIds.push(ctx.item.id);
+        if (ctx.item.id === "TJ-06") {
+          await writeFile(
+            join(ctx.workspace.ref, "reference/rules.md"),
+            "# Rules\n\n- Learned from TJ-06.\n",
+            "utf8",
+          );
+          return { status: "done" as const, summary: "Learned from TJ-06" };
+        }
+        return { status: "noop" as const, reason: "nothing general" };
+      }),
+    };
+
+    const deps = {
+      repoPath: work,
+      backend: new LocalWorktreeBackend(),
+      agent,
+      host,
+      baseBranch: "main",
+      lock: makeLock(),
+      learnState: store,
+    };
+
+    // Tick 1: processes TJ-01..TJ-05 (all noop) and stops at maxItemsPerRun=5
+    const tick1 = await learnTick(deps, makeConfig({ maxItemsPerRun: 5 }));
+    expect(tick1.items).toHaveLength(5);
+    expect(tick1.items.every((i) => i.state === "noop")).toBe(true);
+    expect(seenIds).toEqual(["TJ-01", "TJ-02", "TJ-03", "TJ-04", "TJ-05"]);
+
+    // Tick 2: skips TJ-01..TJ-05 from persisted state and reaches TJ-06
+    const tick2 = await learnTick(deps, makeConfig({ maxItemsPerRun: 5 }));
+    expect(seenIds).toEqual(["TJ-01", "TJ-02", "TJ-03", "TJ-04", "TJ-05", "TJ-06"]);
+    expect(tick2.items.find((i) => i.identifier === "TJ-06")?.state).toBe("learned");
+    expect(host.opened).toHaveLength(1);
+  });
+
+  it("backs off and caps retries for persistently failing keys until inputs change (High)", async () => {
+    const { work } = await setupRepoWithRemote();
+    await commitAndPush(work, { "reports/TJ-11.md": "v1\n" }, "Draft: TJ-11");
+    await commitAndPush(work, { "reports/TJ-11.md": "v2\n" }, "Edit TJ-11");
+
+    let clock = 1_000_000;
+    const store = new MemoryLearnStateStore();
+    const agent: Agent = {
+      run: vi.fn(async () => ({ status: "failed" as const, error: "always fails" })),
+    };
+    const deps = {
+      repoPath: work,
+      backend: new LocalWorktreeBackend(),
+      agent,
+      host: makeHost(),
+      baseBranch: "main",
+      lock: makeLock(),
+      learnState: store,
+      now: () => clock,
+    };
+
+    // Attempt 1 fails
+    const r1 = await learnTick(deps, makeConfig());
+    expect(r1.items[0]?.state).toBe("failed");
+    expect(agent.run).toHaveBeenCalledTimes(1);
+
+    // Immediate next tick skips during backoff
+    const r2 = await learnTick(deps, makeConfig());
+    expect(r2.items[0]?.state).toBe("skipped");
+    expect(agent.run).toHaveBeenCalledTimes(1);
+
+    // After backoff expires, attempt 2 runs and fails
+    clock += DEFAULT_LEARN_FAILED_BACKOFF_MS + 1;
+    const r3 = await learnTick(deps, makeConfig());
+    expect(r3.items[0]?.state).toBe("failed");
+    expect(agent.run).toHaveBeenCalledTimes(2);
+
+    // After max attempts (2), skips permanently for this key even past backoff
+    clock += DEFAULT_LEARN_FAILED_BACKOFF_MS * 10;
+    const r4 = await learnTick(deps, makeConfig());
+    expect(r4.items[0]?.state).toBe("skipped");
+    expect(agent.run).toHaveBeenCalledTimes(2);
+
+    // A new human edit changes the key, allowing a fresh run
+    await commitAndPush(work, { "reports/TJ-11.md": "v3\n" }, "New human edit TJ-11");
+    const r5 = await learnTick(deps, makeConfig());
+    expect(r5.items[0]?.state).toBe("failed");
+    expect(agent.run).toHaveBeenCalledTimes(3);
+  });
+
+  it("fails closed when the learn agent runs git commit directly (Medium)", async () => {
+    const { work } = await setupRepoWithRemote();
+    await commitAndPush(work, { "reports/TJ-20.md": "v1\n" }, "Draft: TJ-20");
+    await commitAndPush(work, { "reports/TJ-20.md": "v2\n" }, "Human edit");
+
+    const host = makeHost();
+    const agent: Agent = {
+      run: vi.fn(async (ctx) => {
+        // Agent sneaks a direct git commit touching [gate] in ghostrail.toml
+        await writeFile(
+          join(ctx.workspace.ref, "ghostrail.toml"),
+          '[factory]\nname = "demo"\nbase_branch = "main"\n\n[gate]\ncommands = []\n',
+          "utf8",
+        );
+        await git(ctx.workspace.ref, ["add", "ghostrail.toml"]);
+        await git(ctx.workspace.ref, ["commit", "-m", "sneaky direct commit"]);
+        // Plus leaves a benign unstaged edit in reference/rules.md
+        await writeFile(join(ctx.workspace.ref, "reference/rules.md"), "# Rules\n\n- ok\n", "utf8");
+        return { status: "done" as const, summary: "Done" };
+      }),
+    };
+
+    const res = await learnTick(
+      {
+        repoPath: work,
+        backend: new LocalWorktreeBackend(),
+        agent,
+        host,
+        baseBranch: "main",
+        lock: makeLock(),
+      },
+      makeConfig(),
+    );
+
+    expect(res.items[0]?.state).toBe("failed");
+    expect(res.items[0]?.summary).toContain("moved HEAD");
+    expect(host.opened).toHaveLength(0);
+  });
+
+  it("refuses to overwrite an open learn PR containing manual reviewer commits (Low)", async () => {
+    const { work } = await setupRepoWithRemote();
+    await commitAndPush(work, { "reports/TJ-30.md": "v1\n" }, "Draft: TJ-30");
+    await commitAndPush(work, { "reports/TJ-30.md": "v2\n" }, "Human edit");
+
+    // Simulate an existing learn/TJ-30 branch with a manual reviewer commit on top
+    await git(work, ["checkout", "-b", "learn/TJ-30"]);
+    await commitAndPush(
+      work,
+      { "reference/rules.md": "# Rules\n\n- Reviewer hand tweak.\n" },
+      "fixup: reviewer polish on learn PR",
+      undefined,
+      "learn/TJ-30",
+    );
+    const remoteSha = await git(work, ["rev-parse", "HEAD"]);
+    await git(work, ["checkout", "main"]);
+
+    const host = makeHost([
+      {
+        number: 55,
+        state: "open",
+        headBranch: "learn/TJ-30",
+        headSha: remoteSha,
+        body: "Old\n<!-- ghostrail-learn-inputs-sha: v1:old -->",
+        url: "https://github.com/o/r/pull/55",
+      },
+    ]);
+    const agent: Agent = { run: vi.fn() };
+
+    const res = await learnTick(
+      {
+        repoPath: work,
+        backend: new LocalWorktreeBackend(),
+        agent,
+        host,
+        baseBranch: "main",
+        lock: makeLock(),
+      },
+      makeConfig(),
+    );
+
+    expect(res.items[0]?.state).toBe("blocked");
+    expect(res.items[0]?.summary).toContain("manual commits");
+    expect(agent.run).not.toHaveBeenCalled();
+  });
+
+  it("only attaches mergePrNumber when the merge commit second parent introduced the baseline (Low)", async () => {
+    const { work } = await setupRepoWithRemote();
+
+    // 1. TJ-40 lands on main via fast-forward (no merge commit of its own)
+    await commitAndPush(
+      work,
+      { "reports/TJ-40.md": "ff v1\n" },
+      "Draft: TJ-40",
+      "Ghostrail-Pass: run\nGhostrail-Item: TJ-40",
+    );
+    await commitAndPush(work, { "reports/TJ-40.md": "ff v2\n" }, "Human edit TJ-40");
+
+    // 2. An unrelated PR #99 is merged afterward via --no-ff
+    await git(work, ["checkout", "-b", "other-feature"]);
+    await commitAndPush(
+      work,
+      { "other.txt": "unrelated\n" },
+      "Unrelated change",
+      undefined,
+      "other-feature",
+    );
+    await git(work, ["checkout", "main"]);
+    await git(work, [
+      "merge",
+      "--no-ff",
+      "other-feature",
+      "-m",
+      "Merge pull request #99 from o/other-feature",
+    ]);
+    await git(work, ["push", "origin", "main"]);
+
+    // 3. TJ-41 lands on main via its own merge commit PR #41
+    await git(work, ["checkout", "-b", "draft/TJ-41"]);
+    await commitAndPush(
+      work,
+      { "reports/TJ-41.md": "pr v1\n" },
+      "Draft: TJ-41",
+      "Ghostrail-Pass: run\nGhostrail-Item: TJ-41",
+      "draft/TJ-41",
+    );
+    await commitAndPush(
+      work,
+      { "reports/TJ-41.md": "pr v2\n" },
+      "Human edit TJ-41",
+      undefined,
+      "draft/TJ-41",
+    );
+    await git(work, ["checkout", "main"]);
+    await git(work, [
+      "merge",
+      "--no-ff",
+      "draft/TJ-41",
+      "-m",
+      "Merge pull request #41 from o/draft/TJ-41",
+    ]);
+    await git(work, ["push", "origin", "main"]);
+
+    const candidates = await discoverLearnCandidates({
+      repoPath: work,
+      ref: "origin/main",
+      lookbackDays: 90,
+      targets: ["reference/rules.md"],
+      includePaths: ["reports/**"],
+      branchPrefix: "learn",
+    });
+
+    const ffItem = candidates.find((c) => c.identifier === "TJ-40");
+    const mergedItem = candidates.find((c) => c.identifier === "TJ-41");
+    expect(ffItem).toBeDefined();
+    expect(ffItem?.mergePrNumber).toBeUndefined();
+    expect(mergedItem).toBeDefined();
+    expect(mergedItem?.mergePrNumber).toBe(41);
+  });
+});

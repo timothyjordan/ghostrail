@@ -7,11 +7,15 @@ import type { AgentConfig, Guardrails, LearnConfig, SourceKind } from "../config
 import { stageArtifacts } from "../global/stage.js";
 import type { GlobalStore } from "../global/store.js";
 import type { Agent, Gate, Lock, Logger, Source, WorkItem } from "../loop/ports.js";
-import { GHOSTRAIL_MARKER, type GitHost, gitStageAllArgs } from "../publish/githost.js";
+import {
+  GHOSTRAIL_MARKER,
+  type GitHost,
+  type OpenPr,
+  gitStageAllArgs,
+} from "../publish/githost.js";
 import {
   PathGuardrailError,
   assertStagedPathsAllowed,
-  capturePreAgentHead,
   parseStagedPathsOutput,
 } from "../publish/path-guard.js";
 import { redactSecrets } from "../secrets/redact.js";
@@ -20,9 +24,16 @@ import { gatherHumanComments } from "./comments.js";
 import { type LearnCandidate, discoverLearnCandidates } from "./discover.js";
 import { computeInputsKey, formatLearnInputsMarker, isAlreadyHandled } from "./idempotency.js";
 import { detectPrivilegedChanges, formatPrivilegedWarningBanner } from "./privileged.js";
+import {
+  type LearnStateEntry,
+  type LearnStateStore,
+  type RecordedLearnState,
+  shouldSkipRecordedOutcome,
+} from "./store.js";
 
 const GIT_NO_HOOKS = ["-c", "core.hooksPath=/dev/null"] as const;
 const GIT_NETWORK_ENV = ["GH_TOKEN", "GITHUB_TOKEN"] as const;
+const LEARN_PASS_TRAILER_RE = /^Ghostrail-Pass:[ \t]*learn[ \t]*$/im;
 
 /** Workspace-relative path where `learn` stages diff and comment context for the agent. */
 export const LEARN_CONTEXT_PATH = ".ghostrail/learn-context.md";
@@ -57,6 +68,10 @@ export interface LearnDeps {
   claudeProfileDir?: string;
   logger?: Logger;
   events?: EventSink;
+  /** Optional persistent per-key outcome store so noop/blocked/failed keys do not re-run every tick. */
+  learnState?: LearnStateStore;
+  /** Optional clock override for deterministic backoff tests. */
+  now?: () => number;
   secrets?: readonly string[];
   lock?: Lock;
 }
@@ -113,6 +128,56 @@ async function resolveInspectionRef(repoPath: string, baseBranch: string): Promi
     remoteRef,
   ]);
   return check.exitCode === 0 ? remoteRef : baseBranch;
+}
+
+/**
+ * Inspect an existing remote learn branch against `inspectionRef` to detect
+ * manual reviewer commits (any non-merge commit lacking `Ghostrail-Pass: learn`).
+ * Returns true if manual commits are found and overwriting would lose them.
+ */
+async function remoteLearnBranchHasManualCommits(
+  repoPath: string,
+  inspectionRef: string,
+  branch: string,
+): Promise<boolean> {
+  const fetched = await spawnCollect([
+    "git",
+    "-C",
+    repoPath,
+    ...GIT_NO_HOOKS,
+    "fetch",
+    "-q",
+    "origin",
+    `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
+  ]);
+  if (fetched.exitCode !== 0 || fetched.timedOut) {
+    return false;
+  }
+  const logRes = await spawnCollect([
+    "git",
+    "-C",
+    repoPath,
+    ...GIT_NO_HOOKS,
+    "log",
+    "--no-merges",
+    "--format=%H%x1f%b%x1e",
+    `${inspectionRef}..refs/remotes/origin/${branch}`,
+  ]);
+  if (logRes.exitCode !== 0 || logRes.timedOut) {
+    return false;
+  }
+  for (const record of logRes.stdout.split("\x1e")) {
+    const trimmed = record.replace(/^\r?\n/, "");
+    if (trimmed.length === 0) continue;
+    const parts = trimmed.split("\x1f");
+    const sha = parts[0]?.trim() ?? "";
+    const body = parts[1] ?? "";
+    if (sha.length === 0) continue;
+    if (!LEARN_PASS_TRAILER_RE.test(body)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function buildLearnContext(
@@ -201,10 +266,18 @@ function buildLearnPrBody(options: {
   return sections.join("\n\n");
 }
 
-async function pushLearnBranch(backend: Backend, workspace: Workspace): Promise<ExecResult> {
+async function pushLearnBranch(
+  backend: Backend,
+  workspace: Workspace,
+  expectedRemoteSha?: string,
+): Promise<ExecResult> {
   if (backend.pushBranch !== undefined) {
     return backend.pushBranch(workspace, { branch: workspace.branch, force: true });
   }
+  const forceArg =
+    expectedRemoteSha !== undefined && expectedRemoteSha.length > 0
+      ? `--force-with-lease=refs/heads/${workspace.branch}:${expectedRemoteSha}`
+      : "--force";
   return backend.exec(
     workspace,
     [
@@ -213,7 +286,7 @@ async function pushLearnBranch(backend: Backend, workspace: Workspace): Promise<
       "-c",
       "credential.helper=",
       "push",
-      "--force",
+      forceArg,
       "-u",
       "origin",
       workspace.branch,
@@ -233,12 +306,52 @@ async function readGitObject(
   return res.exitCode === 0 && !res.timedOut ? res.stdout : undefined;
 }
 
+async function readWorkspaceHead(
+  backend: Backend,
+  workspace: Workspace,
+): Promise<string | undefined> {
+  const res = await backend.exec(
+    workspace,
+    ["git", ...GIT_NO_HOOKS, "rev-parse", "--verify", "HEAD"],
+    {
+      forwardEnv: false,
+    },
+  );
+  if (res.exitCode !== 0 || res.timedOut) return undefined;
+  const sha = res.stdout.trim();
+  return /^[0-9a-f]{7,40}$/i.test(sha) ? sha : undefined;
+}
+
+async function recordLearnOutcome(
+  store: LearnStateStore | undefined,
+  key: string,
+  state: RecordedLearnState,
+  prior: LearnStateEntry | undefined,
+  nowMs: number,
+  summary?: string,
+): Promise<void> {
+  if (store === undefined) return;
+  const attempts = state === "failed" && prior?.state === "failed" ? prior.attempts + 1 : 1;
+  try {
+    await store.set(key, {
+      state,
+      updatedAt: nowMs,
+      attempts,
+      ...(summary === undefined ? {} : { summary }),
+    });
+  } catch {
+    // State persistence is best-effort and never fails the run itself.
+  }
+}
+
 async function processCandidate(
   deps: LearnDeps,
   config: LearnRunConfig,
   candidate: LearnCandidate,
   comments: readonly string[],
   key: string,
+  inspectionRef: string,
+  existingPr: OpenPr | undefined,
 ): Promise<LearnItemResult> {
   const logger = deps.logger ?? nullLogger;
   const runId = randomUUID();
@@ -255,6 +368,35 @@ async function processCandidate(
     title: item.title,
     kind: "learn",
   });
+
+  if (existingPr !== undefined) {
+    const hasManual = await remoteLearnBranchHasManualCommits(
+      deps.repoPath,
+      inspectionRef,
+      candidate.branch,
+    );
+    if (hasManual) {
+      const summary = `open learn PR #${existingPr.number} contains manual commits; refusing to overwrite`;
+      logger.warn(`learn [${candidate.identifier}]: ${summary}`);
+      await emitEvent(deps.events, {
+        type: "outcome",
+        runId,
+        ts: Date.now(),
+        state: "blocked",
+        summary,
+      });
+      return {
+        identifier: candidate.identifier,
+        branch: candidate.branch,
+        key,
+        state: "blocked",
+        runId,
+        prNumber: existingPr.number,
+        prUrl: existingPr.url,
+        summary,
+      };
+    }
+  }
 
   let workspace: Workspace | undefined;
   try {
@@ -284,7 +426,11 @@ async function processCandidate(
       branch: workspace.branch,
     });
 
-    const preAgentHead = await capturePreAgentHead(deps.backend, workspace);
+    const preAgentHead = await readWorkspaceHead(deps.backend, workspace);
+    if (preAgentHead === undefined) {
+      throw new Error("could not resolve workspace HEAD before invoking learn agent");
+    }
+
     const contextMd = buildLearnContext(candidate, comments, config.learn.targets);
     await writeWorkspaceFile(deps.backend, workspace, LEARN_CONTEXT_PATH, contextMd);
 
@@ -363,6 +509,16 @@ async function processCandidate(
       };
     }
 
+    // Fail closed if the agent ran `git commit`, reset, or switched branches
+    // directly: Ghostrail owns git commits so privileged-block and target-path
+    // checks always evaluate against the exact pre-agent base.
+    const postAgentHead = await readWorkspaceHead(deps.backend, workspace);
+    if (postAgentHead !== preAgentHead) {
+      throw new Error(
+        `refusing to publish: learn agent moved HEAD from ${preAgentHead.slice(0, 9)} to ${postAgentHead?.slice(0, 9) ?? "unknown"}; Ghostrail owns commits`,
+      );
+    }
+
     for (const args of gitStageAllArgs()) {
       const staged = await deps.backend.exec(workspace, ["git", ...GIT_NO_HOOKS, ...args], {
         forwardEnv: false,
@@ -374,12 +530,10 @@ async function processCandidate(
       }
     }
 
-    // Enforce target path confinement before checking empty diff so agent-made
-    // direct commits outside `targets` cannot slip past.
     await assertStagedPathsAllowed(deps.backend, workspace, {
       allowedPaths: config.learn.targets,
       baseBranch: deps.baseBranch,
-      ...(preAgentHead === undefined ? {} : { baseRef: preAgentHead }),
+      baseRef: preAgentHead,
     });
 
     const stagedQuiet = await deps.backend.exec(
@@ -426,7 +580,7 @@ async function processCandidate(
     const ws = workspace;
     const privilegedChanges = await detectPrivilegedChanges({
       changedPaths,
-      readBaseFile: (filePath) => readGitObject(deps.backend, ws, `HEAD:${filePath}`),
+      readBaseFile: (filePath) => readGitObject(deps.backend, ws, `${preAgentHead}:${filePath}`),
       readStagedFile: (filePath) => readGitObject(deps.backend, ws, `:${filePath}`),
     });
 
@@ -489,7 +643,7 @@ async function processCandidate(
       throw new Error(`git commit failed: ${commitRes.stderr.trim() || commitRes.stdout.trim()}`);
     }
 
-    const pushRes = await pushLearnBranch(deps.backend, workspace);
+    const pushRes = await pushLearnBranch(deps.backend, workspace, existingPr?.headRefOid);
     if (pushRes.exitCode !== 0) {
       throw new Error(`git push failed: ${pushRes.stderr.trim() || pushRes.stdout.trim()}`);
     }
@@ -504,7 +658,6 @@ async function processCandidate(
       privilegedChanges,
     });
 
-    const existingPr = await deps.host.findOpenPrByBranch(candidate.branch);
     let prNumber: number;
     let prUrl: string;
     if (existingPr !== undefined && deps.host.editPrBody !== undefined) {
@@ -585,7 +738,8 @@ async function processCandidate(
 
 /**
  * Execute one `ghostrail learn` tick: discover merged items with eligible human
- * edits, check GitHub/git idempotency, and propose inward instruction PRs.
+ * edits, check GitHub/git and local state idempotency, and propose inward
+ * instruction PRs.
  */
 export async function learnTick(
   deps: LearnDeps,
@@ -594,6 +748,7 @@ export async function learnTick(
 ): Promise<LearnTickResult> {
   const logger = deps.logger ?? nullLogger;
   const dryRun = options.dryRun === true;
+  const now = deps.now ?? (() => Date.now());
 
   if (!dryRun && deps.lock !== undefined) {
     const acquired = await deps.lock.acquire();
@@ -657,6 +812,20 @@ export async function learnTick(
         continue;
       }
 
+      const priorEntry = await deps.learnState?.get(key);
+      if (shouldSkipRecordedOutcome(priorEntry, { now: now() })) {
+        const reason = `previously ${priorEntry?.state ?? "handled"} (${key})`;
+        logger.info(`learn [${candidate.identifier}]: ${reason}; skipping`);
+        items.push({
+          identifier: candidate.identifier,
+          branch: candidate.branch,
+          key,
+          state: "skipped",
+          summary: reason,
+        });
+        continue;
+      }
+
       if (dryRun) {
         const summary = `dry-run: would analyze ${candidate.files.length} file(s) and ${comments.length} comment(s)`;
         logger.info(`learn [${candidate.identifier}]: ${summary}`);
@@ -677,8 +846,27 @@ export async function learnTick(
         break;
       }
 
+      const existingPr = await deps.host.findOpenPrByBranch(candidate.branch);
       processedCount += 1;
-      const result = await processCandidate(deps, config, candidate, comments, key);
+      const result = await processCandidate(
+        deps,
+        config,
+        candidate,
+        comments,
+        key,
+        inspectionRef,
+        existingPr,
+      );
+      if (result.state !== "skipped") {
+        await recordLearnOutcome(
+          deps.learnState,
+          key,
+          result.state,
+          priorEntry,
+          now(),
+          result.summary,
+        );
+      }
       items.push(result);
     }
 

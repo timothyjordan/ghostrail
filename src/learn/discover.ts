@@ -124,6 +124,24 @@ async function fileExistsAtRef(repoPath: string, ref: string, filePath: string):
   return res.exitCode === 0 && !res.timedOut;
 }
 
+async function isAncestor(
+  repoPath: string,
+  ancestor: string,
+  descendant: string,
+): Promise<boolean> {
+  const res = await spawnCollect([
+    "git",
+    "-C",
+    repoPath,
+    ...GIT_NO_HOOKS,
+    "merge-base",
+    "--is-ancestor",
+    ancestor,
+    descendant,
+  ]);
+  return res.exitCode === 0 && !res.timedOut;
+}
+
 async function findMergePrNumber(
   repoPath: string,
   baselineSha: string,
@@ -134,12 +152,28 @@ async function findMergePrNumber(
     "--merges",
     "--ancestry-path",
     "--reverse",
-    "--format=%s",
+    "--format=%H%x1f%P%x1f%s",
     `${baselineSha}..${ref}`,
   ]);
   if (out === undefined) return undefined;
   for (const line of out.split(/\r?\n/)) {
-    const match = MERGE_PR_RE.exec(line);
+    if (line.length === 0) continue;
+    const parts = line.split("\x1f");
+    const parents = (parts[1] ?? "").trim().split(/\s+/).filter(Boolean);
+    const subject = parts[2] ?? "";
+    const firstParent = parents[0];
+    const secondParent = parents[1];
+    if (firstParent === undefined || secondParent === undefined) continue;
+
+    // Only accept a merge commit that actually brought `baselineSha` in via its
+    // merged (second) parent rather than an unrelated later PR merged after a
+    // fast-forward or rebase onto main.
+    const inSecond = await isAncestor(repoPath, baselineSha, secondParent);
+    if (!inSecond) continue;
+    const inFirst = await isAncestor(repoPath, baselineSha, firstParent);
+    if (inFirst) continue;
+
+    const match = MERGE_PR_RE.exec(subject);
     if (match?.[1] !== undefined) {
       const num = Number(match[1]);
       if (Number.isInteger(num) && num > 0) return num;
