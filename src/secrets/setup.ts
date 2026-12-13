@@ -35,7 +35,7 @@ const DESCRIPTIONS: Record<CredentialKey, string> = {
   MUSE_API_KEY:
     "Muse (muse) API key. Optional on local-worktree if signed in with `muse`; required in containers.",
   GH_TOKEN:
-    "GitHub token with repo + pull-request write. Used to push factory branches and open PRs.",
+    "GitHub token with repo + pull-request write. Optional on local-worktree if signed in with `gh auth login` and git; needed for containers, bot accounts, or headless hosts.",
   GITHUB_TOKEN: "Alternative name for the GitHub token, read when GH_TOKEN is unset.",
   LINEAR_API_KEY:
     "Linear personal API key (Settings > Security & Access). Required when [source].kind is linear.",
@@ -93,9 +93,9 @@ const HEADER = [
   "#",
   "# On the default local-worktree backend, agents with an existing host CLI login",
   "# (`agy`, `codex login`, `muse`, or `claude` without a `claude-setup` profile)",
-  "# do not need an API key here. Set agent credentials below when using metered",
-  "# API keys, a `claude-setup` profile, containers, or a headless host without",
-  "# keyring access.",
+  "# and GitHub via `gh auth login` + git do not need API keys here. Set",
+  "# credentials below for metered API keys, a `claude-setup` profile, dedicated",
+  "# bot accounts, containers, or a headless host without keyring/SSH access.",
   "#",
   "# Uncomment a line and fill in the value. Leave the rest commented: an",
   "# uncommented empty value would blank out a working credential from your",

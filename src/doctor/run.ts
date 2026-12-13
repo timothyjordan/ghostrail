@@ -145,12 +145,24 @@ export async function runDoctor(
   let backendImage: string | undefined;
   let activeConnector: AgentConnector | undefined;
 
+  const vcsFacts = await vcsProbeFn({
+    repoPath: options.repoPath,
+    env: options.env,
+    quick: options.quick,
+  });
+  const githubTokenSet =
+    classifyCredential(options.env.GH_TOKEN) === "set" ||
+    classifyCredential(options.env.GITHUB_TOKEN) === "set";
+  const githubTokenBlank =
+    classifyCredential(options.env.GH_TOKEN) === "blank" ||
+    classifyCredential(options.env.GITHUB_TOKEN) === "blank";
+  const githubAuthUsable = !githubTokenBlank && (githubTokenSet || vcsFacts.githubAuthAvailable);
+
   if (options.config.ok) {
     const config = options.config.value;
     backendKind = config.backend.kind;
     backendImage = config.backend.image;
     activeConnector = getAgentConnector(config.agent.kind);
-
     const promptRoot = options.promptSourceDir ?? options.repoPath;
     const externalPrompt = options.promptSourceDir !== undefined;
     const promptFields: { field: PromptField; path: string | undefined }[] = [
@@ -193,11 +205,8 @@ export async function runDoctor(
         ? {}
         : { env: options.env.GHOSTRAIL_SELF_LOGINS }),
     });
-    const githubTokenSet =
-      classifyCredential(options.env.GH_TOKEN) === "set" ||
-      classifyCredential(options.env.GITHUB_TOKEN) === "set";
     const unfilteredAuthors =
-      options.quick || !githubTokenSet
+      options.quick || !githubAuthUsable
         ? []
         : await prAuthorsFn({
             repoPath: options.repoPath,
@@ -263,11 +272,12 @@ export async function runDoctor(
     checks.push(checkLinearCredential(options.env.LINEAR_API_KEY));
   }
   checks.push(
-    checkGithubCredential(
-      options.env.GH_TOKEN,
-      options.env.GITHUB_TOKEN,
-      isGitHubIssues ? { required: true } : undefined,
-    ),
+    checkGithubCredential(options.env.GH_TOKEN, options.env.GITHUB_TOKEN, {
+      required: isGitHubIssues,
+      hostGhAuth: vcsFacts.githubAuthAvailable,
+      backendKind,
+      quick: options.quick,
+    }),
   );
 
   if (activeConnector === undefined || activeConnector.kind === "claude-code") {
@@ -307,17 +317,19 @@ export async function runDoctor(
   }
 
   if (isGitHubIssues && options.config.ok) {
-    const githubTokenUsable =
-      classifyCredential(options.env.GH_TOKEN) === "set" ||
-      classifyCredential(options.env.GITHUB_TOKEN) === "set";
     let githubProbeResult: GitHubProbeResult;
-    if (!githubTokenUsable) {
+    if (githubTokenBlank) {
       githubProbeResult = {
         kind: "not-run",
-        reason: "neither GH_TOKEN nor GITHUB_TOKEN is usable",
+        reason: "GH_TOKEN or GITHUB_TOKEN is set but empty",
       };
     } else if (options.quick) {
       githubProbeResult = { kind: "skipped" };
+    } else if (!githubAuthUsable) {
+      githubProbeResult = {
+        kind: "not-run",
+        reason: "neither GH_TOKEN nor GITHUB_TOKEN is set and `gh` is not authenticated",
+      };
     } else {
       const source = options.config.value.source;
       const repoSlug = source.repo ?? options.repoSlug;
@@ -362,11 +374,6 @@ export async function runDoctor(
     ? (options.config.value.review?.reviewers ?? [])
     : [];
 
-  const vcsFacts = await vcsProbeFn({
-    repoPath: options.repoPath,
-    env: options.env,
-    quick: options.quick,
-  });
   checks.push(checkVcs({ ...vcsFacts, openPr, quick: options.quick }));
 
   const workflows = await ciWorkflowsFn(options.repoPath);

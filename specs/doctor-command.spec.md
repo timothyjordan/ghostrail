@@ -171,9 +171,12 @@ command"; `fail` means "confirmed broken, fix it".
    - `credential:linear`: `fail` when `LINEAR_API_KEY` is unset (every run
      requires it) or set to an empty/whitespace value; `pass` when set to a
      non-empty value.
-   - `credential:github`: `warn` when neither `GH_TOKEN` nor `GITHUB_TOKEN` is
-     set (publish will fail with nothing to open a PR with); `fail` when either
-     is set to an empty/whitespace value; `pass` otherwise.
+   - `credential:github`: `fail` when either `GH_TOKEN` or `GITHUB_TOKEN` is set
+     to an empty/whitespace value; `pass` when one is set or when host `gh auth
+     status` succeeds on `local-worktree`; `warn` on `container` without an env
+     token, under `--quick` without an env token, or when neither env token nor
+     host `gh` auth is available (`fail` when `source.kind = "github-issues"`).
+     See `specs/github-cli-host-auth.spec.md`.
 
 8. **Claude auth probe** (`probe:claude-auth`). Only meaningful when
    `credential:claude-auth` is not already `fail` for "neither set". Runs a

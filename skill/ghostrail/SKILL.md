@@ -60,7 +60,7 @@ Guided end-to-end onboarding wizard for a new repository. Walk the user through 
 5. **Set up credentials safely (never ask for secrets in chat).**
    - Run `<GR> secrets-setup --write --no-edit` to create or top up `~/.config/ghostrail/secrets.env` (mode `600`). Never read, print, or ask the user to paste secret values into chat.
    - Run `<GR> doctor --quick` to see which credentials are still unset, then tell the user the exact keys to uncomment in `~/.config/ghostrail/secrets.env` (or a gitignored `.ghostrail.env` in this repo) and where to get each:
-     - `GH_TOKEN`: `github.com/settings/tokens` (classic token with `repo` scope; required for code factories).
+     - `GH_TOKEN`: `github.com/settings/tokens` (classic token with `repo` scope; optional on `local-worktree` if already signed in with `gh auth login` and `git`; needed for containers, bot accounts, or headless hosts).
      - `LINEAR_API_KEY`: `linear.app/settings/account/security` (personal API key with Write access; required for Linear).
      - Agent auth for the chosen connector: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token` for Pro/Max) or `ANTHROPIC_API_KEY` (API billing, wins if both are set), or `OPENAI_API_KEY` (`codex`), `GEMINI_API_KEY` (with `"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json`) or `AGY_ADC_AUTH=true` (`antigravity`), or `MUSE_API_KEY` (`muse`). Note that on `local-worktree`, `antigravity`, `codex`, and `muse` can use an existing host CLI login (`agy`, `codex login`, `muse`) without setting an API key.
    - Pause and ask the user to confirm once they have saved their credentials.

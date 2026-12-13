@@ -335,10 +335,21 @@ export function checkLinearCredential(linearApiKey: string | undefined): DoctorC
   return { id, label, status: "pass", detail: "LINEAR_API_KEY is set" };
 }
 
+export interface GithubCredentialOptions {
+  /** True when GitHub is the active issue tracker (`[source].kind = "github-issues"`). */
+  required?: boolean;
+  /** True when host `gh auth status` succeeded (from `probeVcs`). */
+  hostGhAuth?: boolean;
+  /** Active backend kind, used to warn when `container` runs lack `GH_TOKEN`. */
+  backendKind?: BackendKind;
+  /** True under `--quick`, when `gh auth status` was skipped. */
+  quick?: boolean;
+}
+
 export function checkGithubCredential(
   ghToken: string | undefined,
   githubToken: string | undefined,
-  options?: { required?: boolean },
+  options?: GithubCredentialOptions,
 ): DoctorCheck {
   const id = "credential:github";
   const label = "credential (github)";
@@ -363,21 +374,50 @@ export function checkGithubCredential(
     };
   }
   if (gh === "unset" && github === "unset") {
+    if (options?.hostGhAuth === true) {
+      if (options.backendKind === "container") {
+        return {
+          id,
+          label,
+          status: "warn",
+          detail:
+            "using host `gh` login (no GH_TOKEN or GITHUB_TOKEN set); container HTTPS pushes and release passes need GH_TOKEN",
+          fix: "run `ghostrail secrets-setup --write` to set GH_TOKEN, or switch to local-worktree to use your host `gh` and `git` logins",
+        };
+      }
+      return {
+        id,
+        label,
+        status: "pass",
+        detail: "using host `gh` login (no GH_TOKEN or GITHUB_TOKEN set)",
+      };
+    }
+    if (options?.quick === true) {
+      return {
+        id,
+        label,
+        status: "warn",
+        detail: "no GH_TOKEN or GITHUB_TOKEN set; skipped `gh auth status` (--quick)",
+        fix: "run `ghostrail doctor` without --quick to verify your `gh` login, or run `ghostrail secrets-setup --write` to set GH_TOKEN",
+      };
+    }
     if (options?.required === true) {
       return {
         id,
         label,
         status: "fail",
-        detail: "neither GH_TOKEN nor GITHUB_TOKEN is set; required for github-issues source",
-        fix: "ghostrail secrets-setup --write",
+        detail:
+          "neither GH_TOKEN nor GITHUB_TOKEN is set, and `gh` is not authenticated; required for github-issues source",
+        fix: "run `gh auth login` (for local-worktree) or `ghostrail secrets-setup --write` to set GH_TOKEN",
       };
     }
     return {
       id,
       label,
       status: "warn",
-      detail: "neither GH_TOKEN nor GITHUB_TOKEN is set; publishing a PR will fail",
-      fix: "ghostrail secrets-setup --write",
+      detail:
+        "neither GH_TOKEN nor GITHUB_TOKEN is set, and `gh` is not authenticated; publishing a PR will fail",
+      fix: "run `gh auth login` (for local-worktree) or `ghostrail secrets-setup --write` to set GH_TOKEN",
     };
   }
   return {
@@ -495,8 +535,8 @@ export function checkGithubProbe(result: GitHubProbeResult): DoctorCheck {
         id,
         label,
         status: "fail",
-        detail: "GitHub token was rejected (unauthorized)",
-        fix: "refresh GH_TOKEN (or GITHUB_TOKEN) with repo / Issues read-write access",
+        detail: "GitHub authentication was rejected (unauthorized)",
+        fix: "run `gh auth login` with repo scope, or refresh GH_TOKEN / GITHUB_TOKEN with repo / Issues read-write access",
       };
     case "error":
       return {

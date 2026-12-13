@@ -81,6 +81,7 @@ function okDeps() {
     })),
     isDockerAvailable: vi.fn(async () => true),
     isImagePresent: vi.fn(async () => true),
+    probePrCommentAuthors: vi.fn(async () => []),
     buildClaudeProposal: vi.fn(async () => ({ missingPins: [] })),
   };
 }

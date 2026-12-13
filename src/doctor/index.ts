@@ -3,6 +3,7 @@ export {
   type CiFacts,
   type ClaudeProbeResult,
   type CredentialShape,
+  type GithubCredentialOptions,
   type GitHubProbeResult,
   type LinearProbeResult,
   type PrReviewFacts,

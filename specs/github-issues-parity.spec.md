@@ -58,12 +58,12 @@ Wiring:
 When `options.config.ok` is true and `options.config.value.source.kind === "github-issues"`:
 
 - `credential:linear` and `probe:linear-auth` are omitted from `DoctorReport.checks`.
-- `credential:github` treats missing `GH_TOKEN` and `GITHUB_TOKEN` as `fail` (with fix `ghostrail secrets-setup --write`), instead of `warn`, because GitHub is required as the active issue tracker.
+- `credential:github` passes on `local-worktree` when `GH_TOKEN` or `GITHUB_TOKEN` is set or host `gh auth status` succeeds, warns on `container` or under `--quick` when neither env var is set, and fails when neither env var nor host `gh` auth is available (because GitHub is required as the active issue tracker; see `specs/github-cli-host-auth.spec.md`).
 - `probe:github-auth` is included in place of `probe:linear-auth`:
-  - `not-run` (`warn`) when no usable GitHub token is set.
-  - `skipped` (`warn`) when `--quick` is set.
-  - Otherwise runs `probeGitHubAuth`: executes the real GitHub issues query (`gh api` against `repos/{repoPath}/issues` with `per_page=1` and the configured `eligible` filter, resolving viewer login first when `eligible.assignee === "me"`).
-  - Returns `pass` on success, `fail` with token-refresh fix on HTTP 401 / auth failure, and `fail` with the error message on HTTP 403/404 or other transport/API failures.
+  - `not-run` (`warn`) when a GitHub token env var is blank or when neither a GitHub token env var nor host `gh` auth is available.
+  - `skipped` (`warn`) when `--quick` is set (and no token env var is blank).
+  - Otherwise runs `probeGitHubAuth`: executes the real GitHub issues query (`gh api` against `repos/{repoPath}/issues` with `per_page=1` and the configured `eligible` filter, resolving viewer login first when `eligible.assignee === "me"`), using `GH_TOKEN` / `GITHUB_TOKEN` or the host `gh auth login` session.
+  - Returns `pass` on success, `fail` with auth-refresh fix on HTTP 401 / auth failure, and `fail` with the error message on HTTP 403/404 or other transport/API failures.
   - Never includes any token value in check output.
 
 When `options.config` failed to parse or `options.config.value.source.kind === "linear"`, `doctor` preserves its existing Linear checks and check ordering unchanged.
