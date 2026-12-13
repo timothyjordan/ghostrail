@@ -311,6 +311,18 @@ export class LocalWorktreeBackend implements Backend {
         GIT_TERMINAL_PROMPT: "0",
         ...(credArgs.length > 0 && token !== undefined ? { [CLONE_TOKEN_ENV]: token } : {}),
       };
+      if (
+        options.forceWithLease !== undefined &&
+        !/^[0-9a-f]{7,40}$/i.test(options.forceWithLease)
+      ) {
+        throw new Error(`Invalid forceWithLease SHA: ${options.forceWithLease}`);
+      }
+      const forceArgs =
+        options.forceWithLease !== undefined
+          ? [`--force-with-lease=refs/heads/${options.branch}:${options.forceWithLease}`]
+          : options.force === true
+            ? ["--force"]
+            : [];
       return await spawnCollect(
         [
           "git",
@@ -323,7 +335,7 @@ export class LocalWorktreeBackend implements Backend {
           ...(credArgs.length > 0 ? ["-c", "credential.helper="] : []),
           ...credArgs,
           "push",
-          ...(options.force === true ? ["--force"] : []),
+          ...forceArgs,
           "--",
           originUrl,
           refspec,
@@ -383,6 +395,7 @@ export class LocalWorktreeBackend implements Backend {
         originUrl,
         branch: options.branch,
         ...(options.force === undefined ? {} : { force: options.force }),
+        ...(options.forceWithLease === undefined ? {} : { forceWithLease: options.forceWithLease }),
         env: this.env,
         preserveOperatorGitConfig: true,
         ...(usedThinBundle && objectsDir !== undefined ? { alternatesObjectsDir: objectsDir } : {}),

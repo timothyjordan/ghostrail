@@ -54,6 +54,7 @@ async function commitAndPushFile(
   files: Record<string, string>,
   subject: string,
   body?: string,
+  branch = "main",
 ): Promise<string> {
   for (const [rel, content] of Object.entries(files)) {
     const abs = join(work, rel);
@@ -64,7 +65,7 @@ async function commitAndPushFile(
   const args = ["commit", "-m", subject];
   if (body !== undefined) args.push("-m", body);
   await git(work, args);
-  await git(work, ["push", "-u", "origin", "main"]);
+  await git(work, ["push", "-u", "origin", branch]);
   return git(work, ["rev-parse", "HEAD"]);
 }
 
@@ -243,6 +244,17 @@ describe("learnTick", () => {
     const { work } = await setupRepoWithRemote();
     await commitAndPushFile(work, { "reports/TJ-50.md": "v1\n" }, "Draft: TJ-50");
     await commitAndPushFile(work, { "reports/TJ-50.md": "v2\n" }, "Human edit 1");
+
+    // Create the existing remote learn branch with a prior Ghostrail learn commit
+    await git(work, ["checkout", "-b", "learn/TJ-50"]);
+    await commitAndPushFile(
+      work,
+      { "reference/research-rules.md": "# Research Rules\n\n- Old rule.\n" },
+      "learn: improve factory instructions from TJ-50",
+      "Ghostrail-Pass: learn\nGhostrail-Item: TJ-50\nInputs-SHA: v1:stale",
+      "learn/TJ-50",
+    );
+    await git(work, ["checkout", "main"]);
 
     const host = makeHost([
       {

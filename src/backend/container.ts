@@ -502,6 +502,7 @@ export class ContainerBackend implements Backend {
         originUrl,
         branch: options.branch,
         ...(options.force === undefined ? {} : { force: options.force }),
+        ...(options.forceWithLease === undefined ? {} : { forceWithLease: options.forceWithLease }),
         env: this.env,
         ...(usedThinBundle && objectsDir !== undefined ? { alternatesObjectsDir: objectsDir } : {}),
       });

@@ -182,16 +182,24 @@ function estimateDiscoveryBytes(candidates: readonly LearnCandidate[]): number {
   return bytes;
 }
 
+type RemoteLearnBranchCheck =
+  | { status: "clean"; remoteSha: string }
+  | { status: "manual"; remoteSha: string }
+  | { status: "unverifiable"; reason: string };
+
 /**
  * Inspect an existing remote learn branch against `inspectionRef` to detect
- * manual reviewer commits (any non-merge commit lacking `Ghostrail-Pass: learn`).
- * Returns true if manual commits are found and overwriting would lose them.
+ * manual reviewer commits (any non-merge commit lacking `Ghostrail-Pass: learn`)
+ * and capture the exact remote tip SHA for a conditional `--force-with-lease`
+ * push. Fails closed (`unverifiable`) when fetching or inspecting the remote
+ * branch fails so transient git errors never allow an unconditional force push.
  */
-async function remoteLearnBranchHasManualCommits(
+async function inspectRemoteLearnBranch(
   repoPath: string,
   inspectionRef: string,
   branch: string,
-): Promise<boolean> {
+): Promise<RemoteLearnBranchCheck> {
+  const remoteRef = `refs/remotes/origin/${branch}`;
   const fetched = await spawnCollect([
     "git",
     "-C",
@@ -200,10 +208,20 @@ async function remoteLearnBranchHasManualCommits(
     "fetch",
     "-q",
     "origin",
-    `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
+    `+refs/heads/${branch}:${remoteRef}`,
   ]);
   if (fetched.exitCode !== 0 || fetched.timedOut) {
-    return false;
+    return {
+      status: "unverifiable",
+      reason: fetched.stderr.trim() || fetched.stdout.trim() || "git fetch failed",
+    };
+  }
+  const remoteSha = await resolveRefSha(repoPath, remoteRef);
+  if (remoteSha === undefined) {
+    return {
+      status: "unverifiable",
+      reason: `could not resolve ${remoteRef}`,
+    };
   }
   const logRes = await spawnCollect([
     "git",
@@ -213,10 +231,13 @@ async function remoteLearnBranchHasManualCommits(
     "log",
     "--no-merges",
     "--format=%H%x1f%b%x1e",
-    `${inspectionRef}..refs/remotes/origin/${branch}`,
+    `${inspectionRef}..${remoteSha}`,
   ]);
   if (logRes.exitCode !== 0 || logRes.timedOut) {
-    return false;
+    return {
+      status: "unverifiable",
+      reason: logRes.stderr.trim() || logRes.stdout.trim() || "git log failed",
+    };
   }
   for (const record of logRes.stdout.split("\x1e")) {
     const trimmed = record.replace(/^\r?\n/, "");
@@ -226,10 +247,10 @@ async function remoteLearnBranchHasManualCommits(
     const body = parts[1] ?? "";
     if (sha.length === 0) continue;
     if (!LEARN_PASS_TRAILER_RE.test(body)) {
-      return true;
+      return { status: "manual", remoteSha };
     }
   }
-  return false;
+  return { status: "clean", remoteSha };
 }
 
 function buildLearnContext(
@@ -324,7 +345,12 @@ async function pushLearnBranch(
   expectedRemoteSha?: string,
 ): Promise<ExecResult> {
   if (backend.pushBranch !== undefined) {
-    return backend.pushBranch(workspace, { branch: workspace.branch, force: true });
+    return backend.pushBranch(
+      workspace,
+      expectedRemoteSha !== undefined && expectedRemoteSha.length > 0
+        ? { branch: workspace.branch, forceWithLease: expectedRemoteSha }
+        : { branch: workspace.branch, force: true },
+    );
   }
   const forceArg =
     expectedRemoteSha !== undefined && expectedRemoteSha.length > 0
@@ -406,30 +432,40 @@ async function processCandidate(
   existingPr: OpenPr | undefined,
 ): Promise<LearnItemResult> {
   const logger = deps.logger ?? nullLogger;
-  const runId = randomUUID();
-  const item: WorkItem = {
-    id: candidate.identifier,
-    title: `Learn from ${candidate.identifier}`,
-  };
-
-  await emitEvent(deps.events, {
-    type: "claimed",
-    runId,
-    ts: Date.now(),
-    itemId: candidate.identifier,
-    title: item.title,
-    kind: "learn",
-  });
+  let expectedRemoteSha: string | undefined;
 
   if (existingPr !== undefined) {
-    const hasManual = await remoteLearnBranchHasManualCommits(
+    const remoteCheck = await inspectRemoteLearnBranch(
       deps.repoPath,
       inspectionRef,
       candidate.branch,
     );
-    if (hasManual) {
+    if (remoteCheck.status === "unverifiable") {
+      const detail = redact(remoteCheck.reason, deps.secrets);
+      const summary = `deferred: could not verify open learn PR #${existingPr.number} remote branch (${detail})`;
+      logger.warn(`learn [${candidate.identifier}]: ${summary}; retrying on a later tick`);
+      return {
+        identifier: candidate.identifier,
+        branch: candidate.branch,
+        key,
+        state: "skipped",
+        prNumber: existingPr.number,
+        prUrl: existingPr.url,
+        summary,
+      };
+    }
+    if (remoteCheck.status === "manual") {
+      const runId = randomUUID();
       const summary = `open learn PR #${existingPr.number} contains manual commits; refusing to overwrite`;
       logger.warn(`learn [${candidate.identifier}]: ${summary}`);
+      await emitEvent(deps.events, {
+        type: "claimed",
+        runId,
+        ts: Date.now(),
+        itemId: candidate.identifier,
+        title: `Learn from ${candidate.identifier}`,
+        kind: "learn",
+      });
       await emitEvent(deps.events, {
         type: "outcome",
         runId,
@@ -448,7 +484,23 @@ async function processCandidate(
         summary,
       };
     }
+    expectedRemoteSha = remoteCheck.remoteSha;
   }
+
+  const runId = randomUUID();
+  const item: WorkItem = {
+    id: candidate.identifier,
+    title: `Learn from ${candidate.identifier}`,
+  };
+
+  await emitEvent(deps.events, {
+    type: "claimed",
+    runId,
+    ts: Date.now(),
+    itemId: candidate.identifier,
+    title: item.title,
+    kind: "learn",
+  });
 
   let workspace: Workspace | undefined;
   try {
@@ -695,7 +747,7 @@ async function processCandidate(
       throw new Error(`git commit failed: ${commitRes.stderr.trim() || commitRes.stdout.trim()}`);
     }
 
-    const pushRes = await pushLearnBranch(deps.backend, workspace, existingPr?.headRefOid);
+    const pushRes = await pushLearnBranch(deps.backend, workspace, expectedRemoteSha);
     if (pushRes.exitCode !== 0) {
       throw new Error(`git push failed: ${pushRes.stderr.trim() || pushRes.stdout.trim()}`);
     }
@@ -1041,7 +1093,6 @@ export async function learnTick(
         });
         continue;
       }
-      processedCount += 1;
       const result = await processCandidate(
         deps,
         config,
@@ -1053,6 +1104,7 @@ export async function learnTick(
       );
       const finishedAt = now();
       if (result.state !== "skipped") {
+        processedCount += 1;
         await recordLearnOutcome(
           deps.learnState,
           key,

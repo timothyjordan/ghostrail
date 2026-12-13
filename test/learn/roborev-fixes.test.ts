@@ -826,4 +826,128 @@ describe("roborev review regressions", () => {
     expect(await store.get(res.items[0]?.key ?? "")).toBeUndefined();
     expect(await store.get(res.items[1]?.key ?? "")).toBeDefined();
   });
+
+  it("refuses to overwrite a concurrent reviewer commit pushed to origin/learn/<id> during agent.run (Medium)", async () => {
+    const { root, origin, work } = await setupRepoWithRemote();
+    await commitAndPush(
+      work,
+      { "reports/TJ-203.md": "draft\n" },
+      "Draft: TJ-203",
+      "Ghostrail-Pass: run\nGhostrail-Item: TJ-203",
+    );
+    await commitAndPush(work, { "reports/TJ-203.md": "edited\n" }, "Human edit TJ-203");
+
+    // Existing open learn PR branch with a clean prior Ghostrail learn commit
+    await git(work, ["checkout", "-b", "learn/TJ-203"]);
+    await commitAndPush(
+      work,
+      { "reference/rules.md": "# Rules\n\n- Old learn rule\n" },
+      "learn: improve factory instructions from TJ-203",
+      "Ghostrail-Pass: learn\nGhostrail-Item: TJ-203\nInputs-SHA: v1:stale",
+      "learn/TJ-203",
+    );
+    await git(work, ["checkout", "main"]);
+
+    let reviewerCommitSha = "";
+    const host = makeHost([
+      {
+        number: 77,
+        state: "open",
+        headBranch: "learn/TJ-203",
+        body: "Old proposal\n<!-- ghostrail-learn-inputs-sha: v1:stale -->",
+      },
+    ]);
+
+    const agent: Agent = {
+      run: vi.fn(async (ctx) => {
+        // Simulate a reviewer pushing a manual fixup commit to origin/learn/TJ-203
+        // from another clone while the learn agent is mid-run.
+        const reviewerClone = join(root, "reviewer-clone");
+        await git(root, ["clone", "-b", "learn/TJ-203", origin, reviewerClone]);
+        await git(reviewerClone, ["config", "user.email", "reviewer@example.com"]);
+        await git(reviewerClone, ["config", "user.name", "Reviewer"]);
+        await writeFile(
+          join(reviewerClone, "reference/rules.md"),
+          "# Rules\n\n- Reviewer manual tweak\n",
+          "utf8",
+        );
+        await git(reviewerClone, ["add", "-A"]);
+        await git(reviewerClone, ["commit", "-m", "Reviewer fixup during learn run"]);
+        await git(reviewerClone, ["push", "origin", "learn/TJ-203"]);
+        reviewerCommitSha = await git(reviewerClone, ["rev-parse", "HEAD"]);
+
+        await writeFile(
+          join(ctx.workspace.ref, "reference/rules.md"),
+          "# Rules\n\n- Agent overwrite attempt\n",
+          "utf8",
+        );
+        return { status: "done" as const, summary: "Attempted refresh" };
+      }),
+    };
+
+    const res = await learnTick(
+      {
+        repoPath: work,
+        backend: new LocalWorktreeBackend(),
+        agent,
+        host,
+        baseBranch: "main",
+        lock: makeLock(),
+      },
+      makeConfig(),
+    );
+
+    expect(res.items).toHaveLength(1);
+    expect(res.items[0]?.state).toBe("failed");
+    expect(res.items[0]?.summary).toContain("git push failed");
+    expect(host.editPrBody).not.toHaveBeenCalled();
+
+    // The reviewer's commit MUST still be the tip of origin/learn/TJ-203.
+    const remoteTip = await git(origin, ["rev-parse", "refs/heads/learn/TJ-203"]);
+    expect(remoteTip).toBe(reviewerCommitSha);
+  });
+
+  it("defers fail-closed when an open learn PR remote branch cannot be fetched or verified (Medium)", async () => {
+    const { work } = await setupRepoWithRemote();
+    await commitAndPush(
+      work,
+      { "reports/TJ-204.md": "draft\n" },
+      "Draft: TJ-204",
+      "Ghostrail-Pass: run\nGhostrail-Item: TJ-204",
+    );
+    await commitAndPush(work, { "reports/TJ-204.md": "edited\n" }, "Human edit TJ-204");
+
+    // Open PR points to learn/TJ-204, which cannot be fetched from origin
+    const host = makeHost([
+      {
+        number: 88,
+        state: "open",
+        headBranch: "learn/TJ-204",
+        body: "Old proposal\n<!-- ghostrail-learn-inputs-sha: v1:stale -->",
+      },
+    ]);
+    const agent: Agent = { run: vi.fn() };
+    const store = new MemoryLearnStateStore();
+
+    const res = await learnTick(
+      {
+        repoPath: work,
+        backend: new LocalWorktreeBackend(),
+        agent,
+        host,
+        baseBranch: "main",
+        lock: makeLock(),
+        learnState: store,
+      },
+      makeConfig(),
+    );
+
+    expect(res.items).toHaveLength(1);
+    expect(res.items[0]?.state).toBe("skipped");
+    expect(res.items[0]?.summary).toContain("deferred: could not verify open learn PR #88");
+    expect(agent.run).not.toHaveBeenCalled();
+    expect(host.editPrBody).not.toHaveBeenCalled();
+    // Transient verification failure is not recorded as terminal.
+    expect(await store.get(res.items[0]?.key ?? "")).toBeUndefined();
+  });
 });
