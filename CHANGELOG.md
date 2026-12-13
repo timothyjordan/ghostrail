@@ -4,6 +4,72 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.0] - 2026-12-12
+
+### Added
+
+- **GitHub Issues triage, epic dependencies, and source-aware doctor.** Added
+  `source.in_progress_label` and `source.human_assignee` configuration for
+  GitHub Issues, implemented `TriageSource` decomposition, sub-issue and
+  blocked-by dependency resolution, and updated `ghostrail doctor` with a live
+  source-aware GitHub Issues auth probe (TJ-2302, #184).
+- **Machine-level `ghostrail uninstall` command.** Added `ghostrail uninstall`
+  with an interactive terminal multiselect prompt (and `--dry-run`, `--yes`,
+  `--purge`, and per-component flags) to cleanly remove generated systemd units,
+  global agent skills, the global CLI package, and optional container image,
+  config, and state directories while leaving per-repo files intact
+  (TJ-2307, #188).
+- **Inline PR review replies and optional feedback acknowledgment.** Extended
+  `ghostrail respond` to fetch line-level PR review comments (using parent
+  review `submitted_at` timestamps and skipping `PENDING` drafts), render file
+  path, line, and diff hunk context in `.ghostrail/feedback.md`, reply in-thread
+  with `<!-- ghostrail -->`, and optionally add `:rocket:` reactions on GitHub
+  and resolve top-level Linear comment threads when `[respond].ack = true`
+  (#189).
+- **Operator-layer container env forwarding and bind mounts.** Added
+  operator-only `[backend].forward_env` and `[backend].mounts` (read-only by
+  default, using `--mount type=bind` and name-only `-e KEY` forwarding with
+  secret redaction) for content and research factories running on the
+  `container` backend (#189).
+- **Agent tool denylist, publisher path guardrails, negative label filters, and
+  draft-then-ready PRs.** Added repo-committable `[agent].disallowed_tools`,
+  `[output].allowed_paths` and `[output].forbidden_paths` glob guardrails across
+  `run`, `respond`, green-gate, and merge-conflict passes, case-insensitive
+  `exclude_labels` in `[source.eligible]` and `[triage.eligible]` (pushed into
+  Linear's server-side filter as well as GitHub Issues), and
+  `[output].open_as_draft_then_ready` (#189).
+- **Maintenance parity for cron and container schedules.** Added
+  `ghostrail maintain` (`--dry-run`, `--json`) to run merged-branch pruning and
+  `[retention]` store cleanup under the global lock, plus throttled
+  opportunistic retention pruning at the end of `ghostrail run` (#189).
+
+### Security
+
+- **Hardened container mounts, env forwarding, and path guardrails.** Stripped
+  `backend.forward_env` and `backend.mounts` from repo-committed
+  `ghostrail.toml` files, rejected reserved container paths (`/work`,
+  `/workspace`, `/ghostrail-profile`, `/tmp`, `/proc`, `/sys`, `/dev`) and
+  reserved env names (`HOME`, `PATH`, `DOCKER_*`), and anchored path guardrails
+  to immutable pre-agent and remote PR commits with `--no-renames`, verbatim
+  path matching, and detached-HEAD checks (#189).
+
+### Fixed
+
+- **GitHub Issues self-hosting safety.** Emitted same-repo and cross-repo
+  `Closes` keywords in PR bodies for GitHub issues, prevented single-account
+  handback re-run loops using a dedicated handback marker, preserved queue
+  labels and blocker scope on handback, and filtered in-progress labeled issues
+  out of `listEligible` (TJ-2304, #187).
+- **Non-interactive `ghostrail install` default.** Skipped the interactive
+  container image build prompt during `ghostrail install` unless `--image` is
+  passed explicitly (TJ-2305, #185).
+
+### Changed
+
+- **Repository greenroom configuration cleanup.** Removed the legacy in-repo
+  `ghostrail.toml` from this repository ahead of greenroom reconfiguration and
+  updated research prompt references accordingly (TJ-2306, #186).
+
 ## [0.26.0] - 2026-12-12
 
 ### Added
