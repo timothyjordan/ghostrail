@@ -325,7 +325,8 @@ describe("roborev review regressions", () => {
       makeConfig(),
     );
 
-    expect(res.items[0]?.state).toBe("blocked");
+    expect(res.items[0]?.state).toBe("skipped");
+    expect(res.items[0]?.summary).toContain("deferred:");
     expect(res.items[0]?.summary).toContain("manual commits");
     expect(agent.run).not.toHaveBeenCalled();
   });
@@ -1260,7 +1261,8 @@ describe("roborev review regressions", () => {
     );
 
     expect(res.items).toHaveLength(1);
-    expect(res.items[0]?.state).toBe("blocked");
+    expect(res.items[0]?.state).toBe("skipped");
+    expect(res.items[0]?.summary).toContain("deferred:");
     expect(res.items[0]?.summary).toContain("manual commits");
     expect(agent.run).not.toHaveBeenCalled();
     expect(host.opened).toHaveLength(0);
@@ -1338,5 +1340,115 @@ describe("roborev review regressions", () => {
     expect(host.opened).toHaveLength(1);
     const newRemoteTip = await git(origin, ["rev-parse", "refs/heads/learn/TJ-212"]);
     expect(newRemoteTip).not.toBe(mergedTipSha);
+  });
+
+  it("re-evaluates and proposes a deferred key once an open learn PR with manual commits is merged (Medium)", async () => {
+    const { root, work } = await setupRepoWithRemote();
+    await commitAndPush(
+      work,
+      { "reports/TJ-213.md": "draft\n" },
+      "Draft: TJ-213",
+      "Ghostrail-Pass: run\nGhostrail-Item: TJ-213",
+    );
+    await commitAndPush(work, { "reports/TJ-213.md": "edited 1\n" }, "Human edit 1");
+
+    // Open learn PR #96 with a manual reviewer wording commit at its tip
+    await git(work, ["checkout", "-b", "learn/TJ-213"]);
+    await commitAndPush(
+      work,
+      { "reference/rules.md": "# Rules\n\n- Old rule\n" },
+      "learn: improve factory instructions from TJ-213",
+      "Ghostrail-Pass: learn\nGhostrail-Item: TJ-213\nInputs-SHA: v1:k0",
+      "learn/TJ-213",
+    );
+    const prTipSha = await commitAndPush(
+      work,
+      { "reference/rules.md": "# Rules\n\n- Reviewer wording tweak\n" },
+      "Reviewer wording fix",
+      undefined,
+      "learn/TJ-213",
+    );
+    await git(work, ["checkout", "main"]);
+
+    // New human edit produces key K1 while PR #96 is still open
+    await commitAndPush(work, { "reports/TJ-213.md": "edited 2\n" }, "Human edit 2");
+
+    const prList: BranchPrSummary[] = [
+      {
+        number: 96,
+        state: "open",
+        headBranch: "learn/TJ-213",
+        headSha: prTipSha,
+        body: "Old proposal\n<!-- ghostrail-learn-inputs-sha: v1:k0 -->",
+      },
+    ];
+    const opened: PrSpec[] = [];
+    const host: GitHost = {
+      openPr: vi.fn(async (spec: PrSpec) => {
+        opened.push(spec);
+        return { number: 97, url: "https://github.com/o/r/pull/97" };
+      }),
+      editPrBody: vi.fn(async () => {}),
+      listOpenPrs: vi.fn(async () => []),
+      findOpenPrByBranch: vi.fn(async (branch: string) => {
+        const found = prList.find((p) => p.headBranch === branch && p.state === "open");
+        return found === undefined
+          ? undefined
+          : {
+              number: found.number,
+              url: `https://github.com/o/r/pull/${found.number}`,
+              headBranch: found.headBranch,
+            };
+      }),
+      listPrsByBranch: vi.fn(async (branch: string) =>
+        prList.filter((p) => p.headBranch === branch),
+      ),
+      listComments: vi.fn(async () => []),
+      postComment: vi.fn(async () => {}),
+      getPrStatus: vi.fn(async () => ({ state: "open" as const, url: "", checks: [] })),
+      mergePr: vi.fn(async () => {}),
+    };
+    const store = new FileLearnStateStore(join(root, "learn-state.json"));
+    const agent: Agent = {
+      run: vi.fn(async (ctx) => {
+        await writeFile(
+          join(ctx.workspace.ref, "reference/rules.md"),
+          "# Rules\n\n- Rule for K1\n",
+          "utf8",
+        );
+        return { status: "done" as const, summary: "Proposed K1 after merge" };
+      }),
+    };
+
+    const deps = {
+      repoPath: work,
+      backend: new LocalWorktreeBackend(),
+      agent,
+      host,
+      baseBranch: "main",
+      lock: makeLock(),
+      learnState: store,
+    };
+
+    // Tick 1: PR #96 is open with manual commit -> K1 is deferred (NOT terminally blocked)
+    const tick1 = await learnTick(deps, makeConfig());
+    expect(tick1.items).toHaveLength(1);
+    expect(tick1.items[0]?.state).toBe("skipped");
+    expect(tick1.items[0]?.summary).toContain("deferred:");
+    expect(agent.run).not.toHaveBeenCalled();
+    expect(await store.get(tick1.items[0]?.key ?? "")).toBeUndefined();
+
+    // Reviewer merges PR #96 (with branch auto-delete off)
+    const openPr = prList[0];
+    if (openPr !== undefined) {
+      prList[0] = { ...openPr, state: "merged" };
+    }
+
+    // Tick 2: same key K1 is now evaluated, pushed, and opened as PR #97
+    const tick2 = await learnTick(deps, makeConfig());
+    expect(tick2.items).toHaveLength(1);
+    expect(tick2.items[0]?.state).toBe("learned");
+    expect(opened).toHaveLength(1);
+    expect(agent.run).toHaveBeenCalledTimes(1);
   });
 });

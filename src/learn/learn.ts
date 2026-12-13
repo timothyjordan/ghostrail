@@ -498,34 +498,19 @@ async function processCandidate(
     };
   }
   if (remoteCheck.status === "manual") {
-    const runId = randomUUID();
     const targetDesc =
       existingPr !== undefined
         ? `open learn PR #${existingPr.number}`
         : `remote learn branch ${candidate.branch}`;
-    const summary = `${targetDesc} contains manual commits; refusing to overwrite`;
-    logger.warn(`learn [${candidate.identifier}]: ${summary}`);
-    await emitEvent(deps.events, {
-      type: "claimed",
-      runId,
-      ts: Date.now(),
-      itemId: candidate.identifier,
-      title: `Learn from ${candidate.identifier}`,
-      kind: LEARN_RUN_KIND,
-    });
-    await emitEvent(deps.events, {
-      type: "outcome",
-      runId,
-      ts: Date.now(),
-      state: "blocked",
-      summary,
-    });
+    const summary = `deferred: ${targetDesc} contains manual commits; refusing to overwrite`;
+    logger.warn(
+      `learn [${candidate.identifier}]: ${summary}; retrying once PR merges or branch clears`,
+    );
     return {
       identifier: candidate.identifier,
       branch: candidate.branch,
       key,
-      state: "blocked",
-      runId,
+      state: "skipped",
       ...(existingPr === undefined ? {} : { prNumber: existingPr.number, prUrl: existingPr.url }),
       summary,
     };

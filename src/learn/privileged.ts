@@ -5,6 +5,15 @@ import { matchesGlob } from "../publish/path-guard.js";
 /** Config tables in `ghostrail.toml` that control verification, budgets, isolation, or publishing. */
 export const PRIVILEGED_CONFIG_SECTIONS = ["gate", "guardrails", "backend", "output"] as const;
 
+/** Keys inside `[agent]` that control connector execution and tool permissions. */
+export const PRIVILEGED_AGENT_KEYS = [
+  "kind",
+  "allowed_tools",
+  "disallowed_tools",
+  "binary",
+  "extra_args",
+] as const;
+
 /** Keys inside `[learn]` that control target confinement, prompt instructions, or gate enforcement. */
 export const PRIVILEGED_LEARN_KEYS = [
   "targets",
@@ -72,12 +81,37 @@ function parseTableSafe(
   }
 }
 
+function checkPrivilegedSubkeys(
+  flagged: string[],
+  filePath: string,
+  sectionName: string,
+  beforeSection: unknown,
+  afterSection: unknown,
+  keys: readonly string[],
+): void {
+  if (deepEqual(beforeSection, afterSection)) return;
+  const beforeRec = isPlainRecord(beforeSection) ? beforeSection : undefined;
+  const afterRec = isPlainRecord(afterSection) ? afterSection : undefined;
+  if (
+    (beforeSection !== undefined && beforeRec === undefined) ||
+    (afterSection !== undefined && afterRec === undefined)
+  ) {
+    flagged.push(`${filePath} ([${sectionName}])`);
+    return;
+  }
+  for (const key of keys) {
+    if (!deepEqual(beforeRec?.[key], afterRec?.[key])) {
+      flagged.push(`${filePath} ([${sectionName}].${key})`);
+    }
+  }
+}
+
 /**
  * Inspect staged changes for modifications to privileged factory controls:
  * `[gate]`, `[guardrails]`, `[backend]`, or `[output]` in any `ghostrail.toml`,
- * confinement/gating keys inside `[learn]` (`targets`, `run_gate`,
- * `include_paths`, `exclude_paths`, `prompt`), unparseable `ghostrail.toml`
- * (fail-closed), or CI workflows under `.github/workflows/`.
+ * execution/permission keys inside `[agent]`, confinement/gating keys inside
+ * `[learn]`, unparseable `ghostrail.toml` (fail-closed), or CI workflows under
+ * `.github/workflows/`.
  */
 export async function detectPrivilegedChanges(options: DetectPrivilegedOptions): Promise<string[]> {
   const flagged: string[] = [];
@@ -114,24 +148,22 @@ export async function detectPrivilegedChanges(options: DetectPrivilegedOptions):
       }
     }
 
-    const beforeLearn = baseTable?.learn;
-    const afterLearn = stagedTable?.learn;
-    if (!deepEqual(beforeLearn, afterLearn)) {
-      const beforeRec = isPlainRecord(beforeLearn) ? beforeLearn : undefined;
-      const afterRec = isPlainRecord(afterLearn) ? afterLearn : undefined;
-      if (
-        (beforeLearn !== undefined && beforeRec === undefined) ||
-        (afterLearn !== undefined && afterRec === undefined)
-      ) {
-        flagged.push(`${filePath} ([learn])`);
-      } else {
-        for (const key of PRIVILEGED_LEARN_KEYS) {
-          if (!deepEqual(beforeRec?.[key], afterRec?.[key])) {
-            flagged.push(`${filePath} ([learn].${key})`);
-          }
-        }
-      }
-    }
+    checkPrivilegedSubkeys(
+      flagged,
+      filePath,
+      "agent",
+      baseTable?.agent,
+      stagedTable?.agent,
+      PRIVILEGED_AGENT_KEYS,
+    );
+    checkPrivilegedSubkeys(
+      flagged,
+      filePath,
+      "learn",
+      baseTable?.learn,
+      stagedTable?.learn,
+      PRIVILEGED_LEARN_KEYS,
+    );
   }
 
   return flagged;
@@ -146,7 +178,7 @@ export function formatPrivilegedWarningBanner(flagged: readonly string[]): strin
   const items = flagged.map((item) => `> - \`${item}\``).join("\n");
   return [
     "> [!WARNING]",
-    "> **Privileged factory controls modified.** This learn proposal changes verification, budget, isolation, output, learn confinement, or CI configuration. Review every line carefully before merging:",
+    "> **Privileged factory controls modified.** This learn proposal changes verification, budget, isolation, output, agent tool/execution permissions, learn confinement, or CI configuration. Review every line carefully before merging:",
     items,
   ].join("\n");
 }

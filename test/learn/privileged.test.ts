@@ -126,4 +126,23 @@ every = "30m"
       "ghostrail.toml ([learn].run_gate)",
     ]);
   });
+
+  it("flags [agent] execution and tool-permission keys while leaving [agent].prompt unflagged", async () => {
+    const baseWithTools = `${BASE_CONFIG.replace(
+      'prompt = "prompts/resolve.md"',
+      'prompt = "prompts/resolve.md"\nallowed_tools = ["Read", "Edit"]\ndisallowed_tools = ["Bash"]',
+    )}`;
+    const widened = baseWithTools
+      .replace('allowed_tools = ["Read", "Edit"]', 'allowed_tools = ["Read", "Edit", "Bash"]')
+      .replace('disallowed_tools = ["Bash"]', "disallowed_tools = []");
+    const flagged = await detectPrivilegedChanges({
+      changedPaths: ["ghostrail.toml"],
+      readBaseFile: async () => baseWithTools,
+      readStagedFile: async () => widened,
+    });
+    expect(flagged).toEqual([
+      "ghostrail.toml ([agent].allowed_tools)",
+      "ghostrail.toml ([agent].disallowed_tools)",
+    ]);
+  });
 });

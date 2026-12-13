@@ -46,6 +46,7 @@ export {
 } from "./learn.js";
 export {
   type DetectPrivilegedOptions,
+  PRIVILEGED_AGENT_KEYS,
   PRIVILEGED_CONFIG_SECTIONS,
   PRIVILEGED_LEARN_KEYS,
   detectPrivilegedChanges,
