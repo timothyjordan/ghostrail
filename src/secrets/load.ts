@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseEnvFile } from "./env-file.js";
+import { DEFAULT_FORWARD_ENV } from "./known.js";
 
 /** The account-level secrets file inside the global config dir. */
 export const GLOBAL_SECRETS_FILE = "secrets.env";
@@ -15,14 +16,7 @@ export const REPO_SECRETS_FILE = ".ghostrail.env";
  * `NODE_OPTIONS`, `GIT_EXEC_PATH`, or `GHOSTRAIL_HOME`.
  */
 export const ALLOWED_REPO_ENV_KEYS: ReadonlySet<string> = new Set([
-  "ANTHROPIC_API_KEY",
-  "CLAUDE_CODE_OAUTH_TOKEN",
-  "OPENAI_API_KEY",
-  "MUSE_API_KEY",
-  "ANTIGRAVITY_API_KEY",
-  "GH_TOKEN",
-  "GITHUB_TOKEN",
-  "LINEAR_API_KEY",
+  ...DEFAULT_FORWARD_ENV,
   "GHOSTRAIL_BOARD_TOKEN",
   "GHOSTRAIL_SELF_LOGINS",
 ]);

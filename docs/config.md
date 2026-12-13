@@ -94,7 +94,7 @@ Each connector runs headless inside the isolated workspace and forwards its own 
 | --- | --- | --- | --- | --- | --- | --- |
 | `claude-code` | `claude` | `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` | yes | yes | yes | yes |
 | `codex` | `codex` | `OPENAI_API_KEY` | no | no | no | yes |
-| `antigravity` | `agy` | `ANTIGRAVITY_API_KEY` | no | no | no | yes |
+| `antigravity` | `agy` | `GEMINI_API_KEY`, `AGY_ADC_AUTH` (optional when signed in with `agy`) | no | no | no | yes |
 | `muse` | `muse` | `MUSE_API_KEY` | no | no | no | yes |
 
 ## `[backend]`

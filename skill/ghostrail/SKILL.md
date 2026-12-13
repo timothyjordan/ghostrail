@@ -62,7 +62,7 @@ Guided end-to-end onboarding wizard for a new repository. Walk the user through 
    - Run `<GR> doctor --quick` to see which credentials are still unset, then tell the user the exact keys to uncomment in `~/.config/ghostrail/secrets.env` (or a gitignored `.ghostrail.env` in this repo) and where to get each:
      - `GH_TOKEN`: `github.com/settings/tokens` (classic token with `repo` scope; required for code factories).
      - `LINEAR_API_KEY`: `linear.app/settings/account/security` (personal API key with Write access; required for Linear).
-     - Agent auth for the chosen connector: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token` for Pro/Max) or `ANTHROPIC_API_KEY` (API billing, wins if both are set), or `OPENAI_API_KEY` (`codex`), `ANTIGRAVITY_API_KEY` (`antigravity`), or `MUSE_API_KEY` (`muse`).
+     - Agent auth for the chosen connector: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token` for Pro/Max) or `ANTHROPIC_API_KEY` (API billing, wins if both are set), or `OPENAI_API_KEY` (`codex`), `GEMINI_API_KEY` (with `"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json`) or `AGY_ADC_AUTH=true` (`antigravity`), or `MUSE_API_KEY` (`muse`). Note that on `local-worktree`, `antigravity`, `codex`, and `muse` can use an existing host CLI login (`agy`, `codex login`, `muse`) without setting an API key.
    - Pause and ask the user to confirm once they have saved their credentials.
 6. **Build container image (only if `backend.kind = "container"`).** Check `docker images` and offer to run `<GR> image build` if `ghostrail-factory:local` is not built yet.
 7. **Verify with `doctor`.** Run `<GR> doctor` (full live probe of agent, tracker, gate, and backend) and work through any "fix first" item until every check passes.

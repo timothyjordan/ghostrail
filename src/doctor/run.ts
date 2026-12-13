@@ -257,7 +257,7 @@ export async function runDoctor(
   if (activeConnector === undefined || activeConnector.kind === "claude-code") {
     checks.push(checkClaudeAuthCredential(anthropicApiKey, oauthToken));
   } else {
-    checks.push(checkAgentAuthCredential(activeConnector, options.env));
+    checks.push(checkAgentAuthCredential(activeConnector, options.env, backendKind));
   }
   if (!isGitHubIssues) {
     checks.push(checkLinearCredential(options.env.LINEAR_API_KEY));

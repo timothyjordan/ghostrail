@@ -22,9 +22,13 @@ agent transcript.
 
 ## Vocabulary
 
-- **Known secret**: a variable name ghostrail itself reads or forwards. The list
-  is exactly `DEFAULT_FORWARD_ENV` from `src/factory/build.ts`, which is what a
-  container run forwards. These two must never drift.
+- **Known secret**: a variable name ghostrail itself reads or forwards across
+  all supported agent connectors, GitHub, and Linear. The list is exactly
+  `DEFAULT_FORWARD_ENV` from `src/secrets/known.ts` (re-exported from
+  `src/factory/build.ts`); container runs narrow forwarding to shared GitHub
+  credentials plus the active connector's `authEnvVars` (see
+  `specs/agent-secrets-and-antigravity-auth.spec.md`). `KNOWN_SECRETS` and
+  `DEFAULT_FORWARD_ENV` must never drift.
 - **Mentioned**: a key the file already refers to, whether as a live assignment
   (`GH_TOKEN=ghp_x`) or as a commented placeholder (`# GH_TOKEN=`). Both count.
   This is what makes the command idempotent.

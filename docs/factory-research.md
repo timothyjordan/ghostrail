@@ -53,7 +53,7 @@ Ghostrail routes the agent inner loop through typed connectors under `src/agent/
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `claude-code` | `claude` | `claude -p <prompt> --output-format json --permission-mode acceptEdits --add-dir .` (optional `--settings`, `--allowedTools`, `--max-budget-usd`, `--model`; omits `--bare` to preserve OAuth tokens) | `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` | Yes | Yes | Yes | Yes |
 | `codex` | `codex` | `codex exec - --json --sandbox workspace-write --trust --ephemeral` (prompt over stdin; optional `--model`; avoids deprecated `--full-auto`) | `OPENAI_API_KEY` | Yes | No | No | Yes |
-| `antigravity` | `agy` | `agy -p <prompt> --output-format json --sandbox --dangerously-skip-permissions` (optional `--model`, `--print-timeout <N>s`) | `ANTIGRAVITY_API_KEY` | Yes | No | No | Yes |
+| `antigravity` | `agy` | `agy -p <prompt> --output-format json --sandbox --dangerously-skip-permissions` (optional `--model`, `--print-timeout <N>s`) | `GEMINI_API_KEY`, `AGY_ADC_AUTH` (or host `agy` login) | Yes | No | No | Yes |
 | `muse` | `muse` | `muse exec --json --prompt-file <path> --trust-workspace --no-session-log --yolo` (optional `--model`) | `MUSE_API_KEY` | Yes | No | No | Yes |
 
 Security and operational notes:
@@ -78,7 +78,7 @@ Ghostrail isolates each item behind a five-verb backend seam (`provision`, `exec
 Observed gaps:
 
 - `dockerRunArgs` (`src/backend/docker.ts`) launches containers as `root` with default Linux capabilities (`docker run -d --name <name> -w /work <image> sleep infinity`), no `--cap-drop=ALL`, no `--security-opt=no-new-privileges`, no `--memory`/`--cpus`/`--pids-limit` caps, and unrestricted outbound network egress.
-- The container environment forwarding allowlist is fixed in code (`CONTAINER_DEFAULT_FORWARD_ENV`, which is `DEFAULT_FORWARD_ENV` minus `LINEAR_API_KEY` in `src/factory/build.ts`, plus the active connector's `authEnvVars`) rather than configurable per repository.
+- Container environment forwarding defaults to `CONTAINER_DEFAULT_FORWARD_ENV` (`GH_TOKEN`, `GITHUB_TOKEN`) plus only the active connector's `authEnvVars` (with `LINEAR_API_KEY` always excluded by default), and extra entries are configured only via operator-layer `[backend].forward_env` rather than per repository.
 - MicroVM (`firecracker`) and cloud sandbox (`e2b`, `remote`) backends are not yet shipped for untrusted or multi-tenant workloads.
 
 ### 3. CI gates and verification oracles

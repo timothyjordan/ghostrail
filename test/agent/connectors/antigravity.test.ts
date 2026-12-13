@@ -37,7 +37,7 @@ describe("antigravityConnector", () => {
       supportsDisallowedTools: false,
       supportsModel: true,
       defaultBinary: "agy",
-      authEnvVars: ["ANTIGRAVITY_API_KEY"],
+      authEnvVars: ["GEMINI_API_KEY", "AGY_ADC_AUTH"],
     });
   });
 
@@ -134,7 +134,9 @@ describe("antigravityConnector", () => {
       execResult({ exitCode: 1, stdout: '{"status":"ERROR","error":"401 unauthenticated"}' }),
     );
     expect(authFail.status).toBe("fail");
-    expect(authFail.fix).toContain("ANTIGRAVITY_API_KEY");
+    expect(authFail.fix).toContain("sign in with `agy`");
+    expect(authFail.fix).toContain("GEMINI_API_KEY");
+    expect(authFail.fix).toContain("AGY_ADC_AUTH=true");
 
     const missing = antigravityConnector.classifyProbeResult(
       execResult({ exitCode: 127, stderr: "spawn agy ENOENT" }),

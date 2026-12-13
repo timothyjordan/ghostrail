@@ -80,13 +80,12 @@ export interface BuildContext {
 }
 
 /**
- * Host credential names forwarded into containers by default.
- * Deliberately excludes `LINEAR_API_KEY` because Linear API calls run on the
- * host and containers must never receive tracker credentials.
+ * Shared non-agent credential names forwarded into containers by default.
+ * Deliberately excludes `LINEAR_API_KEY` (Linear API calls run on the host) and
+ * agent-specific credentials (which `containerForwardEnv` adds only for the
+ * active connector).
  */
-export const CONTAINER_DEFAULT_FORWARD_ENV: readonly string[] = DEFAULT_FORWARD_ENV.filter(
-  (key) => key !== "LINEAR_API_KEY",
-);
+export const CONTAINER_DEFAULT_FORWARD_ENV: readonly string[] = ["GH_TOKEN", "GITHUB_TOKEN"];
 
 /** Resolve the host env var names forwarded into a container for `agentKind` plus any operator-configured `[backend].forward_env`. */
 export function containerForwardEnv(
@@ -95,7 +94,7 @@ export function containerForwardEnv(
 ): string[] {
   const connector = getAgentConnector(agentKind);
   const defaults = Array.from(
-    new Set([...CONTAINER_DEFAULT_FORWARD_ENV, ...(connector?.capabilities.authEnvVars ?? [])]),
+    new Set([...(connector?.capabilities.authEnvVars ?? []), ...CONTAINER_DEFAULT_FORWARD_ENV]),
   ).filter((key) => key !== "LINEAR_API_KEY");
   return Array.from(new Set([...defaults, ...operatorForwardEnv]));
 }

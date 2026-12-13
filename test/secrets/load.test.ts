@@ -82,15 +82,17 @@ describe("loadEnvOverrides", () => {
     expect(env.ANTHROPIC_API_KEY).toBe("sk-ant-repo-allowed");
   });
 
-  it("loads all allowlisted credential and ghostrail keys from repo .ghostrail.env", async () => {
+  it("loads all allowlisted credential and ghostrail keys from repo .ghostrail.env and ignores deprecated ANTIGRAVITY_API_KEY", async () => {
     await writeFile(
       join(repoDir, ".ghostrail.env"),
       [
         "ANTHROPIC_API_KEY=k1",
         "CLAUDE_CODE_OAUTH_TOKEN=k2",
         "OPENAI_API_KEY=k3",
-        "MUSE_API_KEY=k4",
-        "ANTIGRAVITY_API_KEY=k5",
+        "GEMINI_API_KEY=k4",
+        "AGY_ADC_AUTH=true",
+        "MUSE_API_KEY=k5",
+        "ANTIGRAVITY_API_KEY=deprecated-should-be-ignored",
         "GH_TOKEN=k6",
         "GITHUB_TOKEN=k7",
         "LINEAR_API_KEY=k8",
@@ -104,8 +106,9 @@ describe("loadEnvOverrides", () => {
       ANTHROPIC_API_KEY: "k1",
       CLAUDE_CODE_OAUTH_TOKEN: "k2",
       OPENAI_API_KEY: "k3",
-      MUSE_API_KEY: "k4",
-      ANTIGRAVITY_API_KEY: "k5",
+      GEMINI_API_KEY: "k4",
+      AGY_ADC_AUTH: "true",
+      MUSE_API_KEY: "k5",
       GH_TOKEN: "k6",
       GITHUB_TOKEN: "k7",
       LINEAR_API_KEY: "k8",
