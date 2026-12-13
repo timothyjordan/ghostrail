@@ -176,10 +176,11 @@ ghostrail secrets-setup            # report only
 ghostrail secrets-setup --write    # create or top up, then edit
 ```
 
-On the default `local-worktree` backend (including background `systemd --user` services started with `ghostrail start`, which run as your own user rather than a separate service account), agents with an existing host CLI login (`agy`, `codex login`, `muse`, or `claude` without a `claude-setup` profile) inherit your user environment and do not require an API key in `secrets.env`. Note two exceptions:
+On the default `local-worktree` backend (including background `systemd --user` services started with `ghostrail start`, which run as your own user rather than a separate service account), agents with an existing host CLI login (`agy`, `codex login`, `muse`, or `claude` without a `claude-setup` profile) and GitHub via `gh auth login` + `git` (SSH or a credential helper such as `gh auth setup-git`) inherit your user environment and do not require tokens in `secrets.env`. Note three exceptions:
 
 - A `ghostrail claude-setup` profile redirects `HOME` and `CLAUDE_CONFIG_DIR` to an isolated profile without `.credentials.json`, so `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` is required whenever that profile is active.
-- On headless Linux hosts running lingering `systemd --user` units without an unlocked desktop session, desktop keyrings (such as Linux Secret Service) may be locked; in that case, configure an env-based credential (`GEMINI_API_KEY` with `"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json`, or `AGY_ADC_AUTH=true` after `gcloud auth application-default login` for `antigravity`).
+- On headless Linux hosts running lingering `systemd --user` units without an unlocked desktop session, desktop keyrings (such as Linux Secret Service) or an interactive `ssh-agent` may be unavailable; in that case, configure `GH_TOKEN` and env-based agent credentials (`GEMINI_API_KEY` with `"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json`, or `AGY_ADC_AUTH=true` after `gcloud auth application-default login` for `antigravity`).
+- On the `container` backend (for HTTPS pushes or `[release]` passes) or when using a dedicated GitHub bot account, set `GH_TOKEN`.
 
 Values never appear in CLI output: `secrets-setup` prints key names only, and run logs redact known secret values.
 

@@ -113,11 +113,14 @@ sub-issues during `triage`.
 
 Linear shows the key once. If you lose it, delete that key and make a new one.
 
-### `GH_TOKEN` (required for a code factory)
+### `GH_TOKEN` (optional on `local-worktree` if logged into `gh` and `git`)
 
-Used to clone the repo, push factory branches, open pull requests, label them,
-and read and post PR comments during `respond`. `GITHUB_TOKEN` is read as a
-fallback when `GH_TOKEN` is unset; set one, not both.
+On the default `local-worktree` backend, Ghostrail reuses your existing
+`gh auth login` session and `git` authentication (SSH or a credential helper
+such as `gh auth setup-git`) when `GH_TOKEN` and `GITHUB_TOKEN` are unset. Set
+`GH_TOKEN` (or `GITHUB_TOKEN` as a fallback; set one, not both) when running in
+containers (HTTPS pushes and `[release]` passes), using a dedicated bot account,
+or running on a headless host without keyring or SSH agent access.
 
 **The simple option, a classic token.** Go to
 [github.com/settings/tokens](https://github.com/settings/tokens) → **Generate
