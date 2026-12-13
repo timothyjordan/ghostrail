@@ -10,6 +10,7 @@ export {
   foldRun,
   type GateStepRow,
   IN_PROGRESS_STATE,
+  LEARN_RUN_KIND,
   needsAction,
   ROW_SCHEMA_VERSION,
   type RunEvent,

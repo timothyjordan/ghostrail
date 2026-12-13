@@ -132,7 +132,7 @@ export const COMMANDS: readonly CommandHelp[] = [
     name: "watch",
     summary: "Run ticks on an interval until interrupted (no cron needed)",
     detail:
-      'Runs the same tick as `run` on a loop until interrupted, the built-in alternative to cron. It also runs respond and triage when their config sections are present, each on its own interval (`[respond].every`, default 5m; `[triage].every`, default 30m; either can be `"off"`). A throwing pass is logged rather than fatal, and never stops the others.',
+      'Runs the same tick as `run` on a loop until interrupted, the built-in alternative to cron. It also runs respond, triage, and learn when their config sections are present, each on its own interval (`[respond].every`, default 5m; `[triage].every`, default 30m; `[learn].every`, default 30m; any can be `"off"`). A throwing pass is logged rather than fatal, and never stops the others.',
     usage: "ghostrail watch [options]",
     options: [
       ...REPO_FLAGS,
@@ -157,6 +157,18 @@ export const COMMANDS: readonly CommandHelp[] = [
       "Folds new human comments, from the pull request and from its tracker issue, back into the existing factory branch. Hidden markers plus a per-PR watermark mean it acts only on new comments and never on its own.",
     usage: "ghostrail respond [options]",
     options: REPO_FLAGS,
+  },
+  {
+    name: "learn",
+    summary: "Propose instruction updates from merged human edits and review comments",
+    detail:
+      "Scans merged base-branch history for eligible human edits after an AI baseline commit, gathers filtered human review comments, and opens or updates a PR editing only `[learn].targets`. Idempotent by GitHub-backed content hash, gated by `[gate]` when enabled, and never auto-merges. Requires a `[learn]` section in the config.",
+    usage: "ghostrail learn [options]",
+    options: [
+      ...REPO_FLAGS,
+      "      --dry-run             List candidates and keys without running the agent or opening PRs",
+      "      --once <filter>       Process only candidates matching this identifier or path substring",
+    ],
   },
   {
     name: "release",

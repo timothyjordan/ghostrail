@@ -1,6 +1,6 @@
 import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { TRIAGE_RUN_KIND, needsAction } from "../../src/store/index.js";
+import { LEARN_RUN_KIND, TRIAGE_RUN_KIND, needsAction } from "../../src/store/index.js";
 
 /**
  * Oracle: specs/review-needs-action.spec.md's state-by-kind table.
@@ -15,6 +15,7 @@ const RUN = { seed: 42, numRuns: 200 } as const;
 const knownStateArb = fc.constantFrom(
   "done",
   "responded",
+  "learned",
   "blocked",
   "failed",
   "noop",
@@ -22,13 +23,13 @@ const knownStateArb = fc.constantFrom(
   "split",
 );
 
-const kindArb = fc.constantFrom(undefined, TRIAGE_RUN_KIND);
+const kindArb = fc.constantFrom(undefined, TRIAGE_RUN_KIND, LEARN_RUN_KIND);
 
 /** A reference oracle built straight from the spec's table, independent of `needsAction`. */
 function reference(state: string | undefined, kind: string | undefined): boolean {
   if (state === undefined) return false;
   if (state === "skipped") return false;
-  if (kind === TRIAGE_RUN_KIND && state === "noop") return false;
+  if ((kind === TRIAGE_RUN_KIND || kind === LEARN_RUN_KIND) && state === "noop") return false;
   return true;
 }
 
@@ -60,24 +61,25 @@ describe("needsAction: property — matches the spec's state-by-kind table", () 
     );
   });
 
-  it("is true for a triage-kind row in any non-skipped, non-noop, non-in-progress state", () => {
+  it("is true for a triage or learn row in any non-skipped, non-noop, non-in-progress state", () => {
     fc.assert(
       fc.property(
         knownStateArb.filter((s) => s !== "skipped" && s !== "noop"),
-        (state) => {
-          expect(needsAction({ state, kind: TRIAGE_RUN_KIND })).toBe(true);
+        fc.constantFrom(TRIAGE_RUN_KIND, LEARN_RUN_KIND),
+        (state, kind) => {
+          expect(needsAction({ state, kind })).toBe(true);
         },
       ),
       RUN,
     );
   });
 
-  it("is true for a non-triage row in any non-skipped, non-in-progress state, including noop", () => {
+  it("is true for a non-triage, non-learn row in any non-skipped, non-in-progress state, including noop", () => {
     fc.assert(
       fc.property(
         knownStateArb,
         fc.option(
-          fc.string().filter((s) => s !== TRIAGE_RUN_KIND),
+          fc.string().filter((s) => s !== TRIAGE_RUN_KIND && s !== LEARN_RUN_KIND),
           { nil: undefined },
         ),
         (state, kind) => {

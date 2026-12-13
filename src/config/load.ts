@@ -19,6 +19,10 @@ import {
   DEFAULT_BRANCH_PREFIX,
   DEFAULT_COMMIT_TYPE,
   DEFAULT_GUARDRAILS,
+  DEFAULT_LEARN_BRANCH_PREFIX,
+  DEFAULT_LEARN_EVERY_MS,
+  DEFAULT_LEARN_LOOKBACK_DAYS,
+  DEFAULT_LEARN_MAX_ITEMS,
   DEFAULT_MANAGED_CHECKOUT,
   DEFAULT_MAX_ARTIFACT_BYTES,
   DEFAULT_MAX_FAILURES,
@@ -35,6 +39,7 @@ import {
   type GateConfig,
   type GhostrailConfig,
   type Guardrails,
+  type LearnConfig,
   type OutputConfig,
   type ReleaseConfig,
   type RespondConfigSection,
@@ -752,6 +757,8 @@ export function validateConfigObject(root: Record<string, unknown>): Result<Ghos
   if (respond !== undefined) config.respond = respond;
   const triage = validateTriage(ctx, root);
   if (triage !== undefined) config.triage = triage;
+  const learn = validateLearn(ctx, root);
+  if (learn !== undefined) config.learn = learn;
   const release = validateRelease(ctx, root);
   if (release !== undefined) config.release = release;
   const review = validateReview(ctx, root);
@@ -826,6 +833,114 @@ function validateTriage(ctx: Ctx, root: Record<string, unknown>): TriageConfig |
   const eligible = validateEligible(ctx, table, "triage");
   const everyMs = validateEvery(ctx, table, "triage", DEFAULT_TRIAGE_EVERY_MS);
   return everyMs === undefined ? { prompt, eligible } : { prompt, eligible, everyMs };
+}
+
+/** True when `value` is a safe git branch prefix (e.g. `"learn"` or `"improve"`). */
+function isSafeBranchPrefix(value: string): boolean {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value)) return false;
+  if (value.includes("..") || value.includes("//")) return false;
+  if (value.endsWith("/") || value.endsWith(".")) return false;
+  const segments = value.split("/");
+  if (segments.some((seg) => seg.length === 0 || seg.startsWith(".") || seg.endsWith(".lock"))) {
+    return false;
+  }
+  return true;
+}
+
+/** Validate a repo-relative glob pattern for `[learn]` (valid glob, no `..` traversal). */
+function validateLearnPathPattern(pattern: string): string | undefined {
+  if (pattern.split(/[\\/]/).includes("..")) {
+    return 'must not contain ".." path segments';
+  }
+  return validateGlobPattern(pattern);
+}
+
+/** Validate the optional `[learn]` block; undefined when absent. */
+function validateLearn(ctx: Ctx, root: Record<string, unknown>): LearnConfig | undefined {
+  const table = root.learn;
+  if (table === undefined) return undefined;
+  if (!isTable(table)) {
+    ctx.add("learn", "must be a table");
+    return undefined;
+  }
+  let prompt = ctx.requiredString(table, "prompt", "learn") ?? "";
+  if (prompt.length > 0 && !isSafeRelativePromptPath(prompt)) {
+    ctx.add("learn.prompt", 'must be a relative path without ".." segments or NUL bytes');
+    prompt = "";
+  }
+
+  let targets: string[] = [];
+  if (table.targets === undefined) {
+    ctx.add("learn.targets", "is required");
+  } else {
+    const parsedTargets = ctx.stringArray(table, "targets", "learn");
+    if (parsedTargets !== undefined) {
+      if (parsedTargets.length === 0) {
+        ctx.add("learn.targets", "must contain at least one target path or glob pattern");
+      } else {
+        for (let i = 0; i < parsedTargets.length; i++) {
+          const error = validateLearnPathPattern(parsedTargets[i] as string);
+          if (error !== undefined) ctx.add(`learn.targets[${i}]`, error);
+        }
+        targets = parsedTargets;
+      }
+    }
+  }
+
+  const includePaths = ctx.stringArray(table, "include_paths", "learn");
+  if (includePaths !== undefined) {
+    for (let i = 0; i < includePaths.length; i++) {
+      const error = validateLearnPathPattern(includePaths[i] as string);
+      if (error !== undefined) ctx.add(`learn.include_paths[${i}]`, error);
+    }
+  }
+
+  const excludePaths = ctx.stringArray(table, "exclude_paths", "learn");
+  if (excludePaths !== undefined) {
+    for (let i = 0; i < excludePaths.length; i++) {
+      const error = validateLearnPathPattern(excludePaths[i] as string);
+      if (error !== undefined) ctx.add(`learn.exclude_paths[${i}]`, error);
+    }
+  }
+
+  const lookbackDays = ctx.positiveInteger(
+    table,
+    "lookback_days",
+    "learn",
+    DEFAULT_LEARN_LOOKBACK_DAYS,
+  );
+  const everyMs = validateEvery(ctx, table, "learn", DEFAULT_LEARN_EVERY_MS);
+  const rawPrefix = ctx.optionalString(table, "branch_prefix", "learn");
+  let branchPrefix = DEFAULT_LEARN_BRANCH_PREFIX;
+  if (rawPrefix !== undefined) {
+    if (!isSafeBranchPrefix(rawPrefix)) {
+      ctx.add(
+        "learn.branch_prefix",
+        'must be a safe git branch prefix (alphanumeric start, no "..", whitespace, or trailing slash)',
+      );
+    } else {
+      branchPrefix = rawPrefix;
+    }
+  }
+  const maxItemsPerRun = ctx.positiveInteger(
+    table,
+    "max_items_per_run",
+    "learn",
+    DEFAULT_LEARN_MAX_ITEMS,
+  );
+  const runGate = ctx.optionalBool(table, "run_gate", "learn", true);
+
+  return {
+    prompt,
+    targets,
+    ...(includePaths === undefined ? {} : { includePaths }),
+    ...(excludePaths === undefined ? {} : { excludePaths }),
+    lookbackDays,
+    ...(everyMs === undefined ? {} : { everyMs }),
+    branchPrefix,
+    maxItemsPerRun,
+    runGate,
+  };
 }
 
 /**

@@ -22,11 +22,12 @@ ghostrail dashboard           # inspect runs at http://127.0.0.1:5051/
 
 Each tick acquires a single global lock, discovers eligible items from your tracker, and processes a bounded batch up to `[guardrails].max_items_per_run`. For each item, Ghostrail claims it, provisions an isolated workspace, runs the agent, executes `[gate].commands`, and routes the outcome to a pull request (`done`), back to a human with questions (`blocked` or `noop`), or a reset (`failed`). Repeated failures retry on an exponential backoff and hand back to a human once they hit `[guardrails].max_failures` (or `max_transient_failures` for provisioning errors and timeouts).
 
-Four stages cover the full lifecycle:
+Five stages cover the full lifecycle:
 
-- **`ghostrail run` / `watch` / `start`:** `run` executes one tick and exits (for cron). `watch --interval 5m` loops in the foreground, running the fix queue plus `respond` (`[respond].every`, default `5m`) and `triage` (`[triage].every`, default `30m`) one pass at a time under the global lock. `start` installs user services that run `watch` and the cross-ghostrail dashboard.
+- **`ghostrail run` / `watch` / `start`:** `run` executes one tick and exits (for cron). `watch --interval 5m` loops in the foreground, running the fix queue plus `respond` (`[respond].every`, default `5m`), `triage` (`[triage].every`, default `30m`), and `learn` (`[learn].every`, default `30m`) one pass at a time under the global lock. `start` installs user services that run `watch` and the cross-ghostrail dashboard.
 - **`ghostrail respond`:** Folds new human comments from the pull request and its tracker issue back into the branch, ignoring its own hidden-marker comments and bot logins on `[respond].ignore_authors`. A human comment containing `"resolve conflicts and merge"` is the sole per-PR exception to the human merge gate, pipelined one PR at a time so two merges never race the base branch.
 - **`ghostrail triage`:** Decomposes large issues into ordered sub-issues with dependency links (configured under `[triage]`).
+- **`ghostrail learn`:** Scans merged base-branch history for eligible human edits after an AI baseline commit, gathers filtered human review comments, and opens or updates a PR modifying only `[learn].targets`, idempotent by GitHub-backed content hash and gated by `[gate]`.
 - **`ghostrail release`:** Runs `[release].prompt` directly on the base branch on demand only, triggered from the CLI or the dashboard's **release** button (never on a schedule).
 
 ### Recurring issues

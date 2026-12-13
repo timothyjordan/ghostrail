@@ -165,7 +165,7 @@ describe("branch prune parsers", () => {
       "--state",
       "all",
       "--json",
-      "number,state,headRefName,headRefOid,mergedAt",
+      "number,state,headRefName,headRefOid,mergedAt,body,url",
       "--repo",
       "owner/repo",
     ]);

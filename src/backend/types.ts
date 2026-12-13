@@ -116,8 +116,14 @@ export interface LogLine {
 export interface PushBranchOptions {
   /** Local branch name (without `refs/heads/`) to push to the trusted `origin`. */
   branch: string;
-  /** Force-push when true. */
+  /** Force-push when true. Ignored when `forceWithLease` is set. */
   force?: boolean;
+  /**
+   * Optional expected remote commit SHA for `refs/heads/<branch>`. When set,
+   * pushes with `--force-with-lease=refs/heads/<branch>:<sha>` so concurrent
+   * remote commits are never overwritten.
+   */
+  forceWithLease?: string;
 }
 
 /** A pluggable isolation backend. */

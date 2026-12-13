@@ -970,6 +970,7 @@ async function runGreenGateForPr(
             "respond: fix CI and automated review findings",
             [],
             pathGuard,
+            ["Ghostrail-Pass: respond", "Feedback-Source: automated"],
           );
         } catch (error) {
           if (
@@ -1264,6 +1265,7 @@ async function routeRespond(
           "respond: address review feedback",
           [],
           pathGuard,
+          ["Ghostrail-Pass: respond", "Feedback-Source: human-comment"],
         );
       } catch (error) {
         if (

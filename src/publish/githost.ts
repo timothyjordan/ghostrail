@@ -194,13 +194,15 @@ export interface GitHost {
   markPrReady?(prNumber: number): Promise<void>;
   /** Request review from one or more GitHub logins on a PR. */
   requestReviewers?(prNumber: number, logins: readonly string[]): Promise<void>;
+  /** Update an existing pull request's body text. */
+  editPrBody?(prNumber: number, body: string): Promise<void>;
   /** List PRs (open, closed, or merged) whose head is `headBranch`. */
   listPrsByBranch?(headBranch: string): Promise<BranchPrSummary[]>;
   /** List recent PRs across all states in one request (for batched branch pruning). */
   listAllPrs?(limit?: number): Promise<BranchPrSummary[]>;
 }
 
-/** Summary of a PR associated with a head branch, used for branch pruning. */
+/** Summary of a PR associated with a head branch, used for branch pruning and learn idempotency. */
 export interface BranchPrSummary {
   number: number;
   state: "open" | "closed" | "merged";
@@ -209,6 +211,10 @@ export interface BranchPrSummary {
   headSha?: string;
   /** ISO-8601 timestamp when merged, present when `state === "merged"`. */
   mergedAt?: string;
+  /** Pull request description body, when fetched. */
+  body?: string;
+  /** Web URL of the pull request, when fetched. */
+  url?: string;
 }
 
 /**

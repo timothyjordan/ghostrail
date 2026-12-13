@@ -140,6 +140,7 @@ export async function commitAndPush(
   message: string,
   knownConflictedPaths: readonly string[] = [],
   pathGuard?: PathGuardRules,
+  trailers?: readonly string[],
 ): Promise<boolean> {
   // Capture conflicted paths BEFORE `git add -A`, because the agent edits
   // conflicted files in the working tree without running `git add` (and
@@ -250,7 +251,12 @@ export async function commitAndPush(
 
   await assertStagedPathsAllowed(backend, workspace, pathGuard);
 
-  const commit = await backend.exec(workspace, ["git", ...GIT_NO_HOOKS, "commit", "-m", message], {
+  const commitArgs = ["git", ...GIT_NO_HOOKS, "commit", "-m", message];
+  const cleanedTrailers = trailers?.map((t) => t.trim()).filter((t) => t.length > 0) ?? [];
+  if (cleanedTrailers.length > 0) {
+    commitArgs.push("-m", cleanedTrailers.join("\n"));
+  }
+  const commit = await backend.exec(workspace, commitArgs, {
     forwardEnv: false,
   });
   if (commit.exitCode !== 0) {

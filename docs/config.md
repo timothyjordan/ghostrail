@@ -198,7 +198,23 @@ Respond skips comments carrying Ghostrail's hidden marker, comments from ignored
 | `eligible` | inline table | same shape as [`[source.eligible]`](#sourceeligible) | `{ labels: [] }` | no |
 | `every` | string | duration, or `"off"` | `"30m"` | no |
 
-`every` controls how often `ghostrail watch` runs `respond` or `triage` alongside the fix queue, one pass at a time under the global lock. Set `every = "off"` to leave a pass out of `watch` while keeping the manual command usable.
+`every` controls how often `ghostrail watch` runs `respond`, `triage`, or `learn` alongside the fix queue, one pass at a time under the global lock. Set `every = "off"` to leave a pass out of `watch` while keeping the manual command usable.
+
+## `[learn]` (optional)
+
+`[learn]` enables `ghostrail learn`, which scans merged base-branch history for eligible human edits after an AI baseline commit, gathers filtered human review comments, and opens or updates a PR modifying only `targets`. Learn PRs carry the `ghostrail-learn` label, embed a GitHub-backed content hash for idempotency, pass `[gate]` when enabled, flag edits to privileged config sections (`[gate]`, `[guardrails]`, `[backend]`, `[output]`) or CI workflows with a warning banner, and never auto-merge.
+
+| Key | Type | Values | Default | Required |
+| --- | --- | --- | --- | --- |
+| `prompt` | string | relative path to learn prompt file | none | yes, if `[learn]` is present |
+| `targets` | string[] | repo-relative paths or glob patterns the learn pass may edit | none | yes, non-empty if `[learn]` is present |
+| `include_paths` | string[] | optional glob allowlist of repo files scanned as learning sources | all non-excluded files | no |
+| `exclude_paths` | string[] | optional glob denylist of repo files skipped as learning sources | none (`targets` are always excluded) | no |
+| `lookback_days` | integer | positive integer days of merged base-branch history to scan | `90` | no |
+| `every` | string | duration, or `"off"` | `"30m"` | no |
+| `branch_prefix` | string | safe git branch prefix for learn PRs (`<prefix>/<id>`) | `"learn"` | no |
+| `max_items_per_run` | integer | positive integer cap on candidates processed per tick | `5` | no |
+| `run_gate` | boolean | run `[gate].commands` before opening a learn PR | `true` | no |
 
 ## `[release]` (optional)
 

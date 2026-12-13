@@ -88,3 +88,16 @@ ignore_authors = ["linear"]    # comment authors respond never acts on. Respond
 every = "5m"                   # how often `watch` runs the respond pass.
                                # "off" leaves it out of the watch loop while
                                # keeping `ghostrail respond` usable by hand.
+
+# Optional: self-improvement pass (`ghostrail learn`). Diffs merged human edits
+# against the AI baseline plus review comments and opens a PR touching only `targets`.
+# [learn]
+# prompt = "prompts/learn.md"
+# targets = ["prompts/**", "reference/rules.md"]
+# include_paths = ["**/*.md"]
+# exclude_paths = ["README.md", "scripts/**"]
+# lookback_days = 90
+# every = "30m"
+# branch_prefix = "learn"
+# max_items_per_run = 5
+# run_gate = true

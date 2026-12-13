@@ -178,7 +178,7 @@ export interface AgentContext {
   agent: AgentConfig;
   guardrails: Guardrails;
   /** Which factory pass is invoking the agent. Defaults to "resolve". */
-  passKind?: "resolve" | "respond" | "triage" | "release";
+  passKind?: "resolve" | "respond" | "triage" | "learn" | "release";
   /** Present on retries after one or more failed attempts; absent on the first attempt. */
   retryContext?: RetryContext;
 }

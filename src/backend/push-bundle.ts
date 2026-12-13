@@ -80,8 +80,13 @@ export interface PushFromBundleOptions {
   originUrl: string;
   /** Branch name (without `refs/heads/`). */
   branch: string;
-  /** Force-push when true. */
+  /** Force-push when true. Ignored when `forceWithLease` is set. */
   force?: boolean;
+  /**
+   * Optional expected remote commit SHA for `refs/heads/<branch>`. When set,
+   * pushes with `--force-with-lease=refs/heads/<branch>:<sha>`.
+   */
+  forceWithLease?: string;
   /** Host environment source for `GH_TOKEN` / `GITHUB_TOKEN`; defaults to `process.env`. */
   env?: Record<string, string | undefined>;
   /**
@@ -245,6 +250,16 @@ export async function pushFromBundle(options: PushFromBundleOptions): Promise<Ex
           ...(token === undefined ? {} : { [CLONE_TOKEN_ENV]: token }),
         };
 
+    if (options.forceWithLease !== undefined && !/^[0-9a-f]{7,40}$/i.test(options.forceWithLease)) {
+      throw new Error(`Invalid forceWithLease SHA: ${options.forceWithLease}`);
+    }
+    const forceArgs =
+      options.forceWithLease !== undefined
+        ? [`--force-with-lease=refs/heads/${options.branch}:${options.forceWithLease}`]
+        : options.force === true
+          ? ["--force"]
+          : [];
+
     return await spawnCollect(
       [
         "git",
@@ -257,7 +272,7 @@ export async function pushFromBundle(options: PushFromBundleOptions): Promise<Ex
         ...(clearCredentialHelper ? ["-c", "credential.helper="] : []),
         ...credArgs,
         "push",
-        ...(options.force === true ? ["--force"] : []),
+        ...forceArgs,
         "--",
         options.originUrl,
         refspec,

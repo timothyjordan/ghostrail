@@ -6,13 +6,7 @@ import { stageArtifacts } from "../global/stage.js";
 import type { GlobalStore } from "../global/store.js";
 import { PathGuardrailError, capturePreAgentHead } from "../publish/path-guard.js";
 import { redactSecrets } from "../secrets/redact.js";
-import {
-  type EventSink,
-  type RunEvent,
-  type RunRow,
-  TRIAGE_RUN_KIND,
-  emitEvent,
-} from "../store/events.js";
+import { type EventSink, type RunEvent, type RunRow, emitEvent } from "../store/events.js";
 import type { RunStore } from "../store/port.js";
 import { branchName } from "./branch.js";
 import { type RunBudget, createRunBudget } from "./budget.js";
@@ -207,11 +201,15 @@ async function rescheduleIfRecurring(
   );
 }
 
-/** Fix-loop run rows keyed by item id, excluding triage rows so the two loops never interfere. */
+/**
+ * Fix-loop run rows keyed by item id, excluding non-fix-loop passes (such as
+ * triage, learn, and release) so their outcomes never affect fix-loop retry
+ * streaks or backoff.
+ */
 function groupByItem(rows: readonly RunRow[]): Map<string, RunRow[]> {
   const byItem = new Map<string, RunRow[]>();
   for (const row of rows) {
-    if (row.itemId === undefined || row.kind === TRIAGE_RUN_KIND) continue;
+    if (row.itemId === undefined || row.kind !== undefined) continue;
     const existing = byItem.get(row.itemId);
     if (existing === undefined) byItem.set(row.itemId, [row]);
     else existing.push(row);

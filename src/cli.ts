@@ -10,6 +10,7 @@ import {
   cmdImage,
   cmdInit,
   cmdInstall,
+  cmdLearn,
   cmdLs,
   cmdMaintain,
   cmdPrune,
@@ -110,6 +111,7 @@ async function dispatch(
   if (first === "watch") return cmdWatch(rest, streams, env, cwd);
   if (first === "triage") return cmdTriage(rest, streams, env, cwd, telemetry);
   if (first === "respond") return cmdRespond(rest, streams, env, cwd, telemetry);
+  if (first === "learn") return cmdLearn(rest, streams, env, cwd);
   if (first === "release") return cmdRelease(rest, streams, env, cwd);
   if (first === "board") return cmdBoard(rest, streams, env, cwd);
   if (first === "init") return cmdInit(rest, streams, cwd, env, telemetry);

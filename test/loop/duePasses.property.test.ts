@@ -11,9 +11,10 @@ import type { DuePassesInput, PassName } from "../../src/loop/schedule.js";
 
 const RUN = { seed: 42, numRuns: 100 } as const;
 
-// "release" is exercised separately (test/loop/schedule.test.ts): this
-// generator never sets intervals.release, so duePasses never includes it here.
-const ORDER: readonly PassName[] = ["fix", "respond", "triage", "release"];
+// "learn" and "release" are exercised separately (test/loop/schedule.test.ts,
+// test/learn/cli-watch.test.ts): this generator never sets intervals.learn or
+// intervals.release, so duePasses never includes them here.
+const ORDER: readonly PassName[] = ["fix", "respond", "triage", "learn", "release"];
 const SCHEDULABLE = ["respond", "triage"] as const;
 type Schedulable = (typeof SCHEDULABLE)[number];
 

@@ -49,10 +49,10 @@ describe("duePasses", () => {
     expect(due).toEqual(["fix", "respond"]);
   });
 
-  it("returns passes in PASS_ORDER, so a tick runs fix before respond before triage before release", () => {
+  it("returns passes in PASS_ORDER, so a tick runs fix before respond before triage before learn before release", () => {
     const due = duePasses({
       now: MINUTE,
-      intervals: { triage: 1, respond: 1, release: true },
+      intervals: { triage: 1, respond: 1, learn: 1, release: true },
       lastRunAt: {},
     });
     expect(due).toEqual([...PASS_ORDER]);

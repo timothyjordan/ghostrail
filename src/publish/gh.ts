@@ -162,7 +162,7 @@ export function parseBranchPrList(stdout: string): BranchPrSummary[] {
   for (const row of rows) {
     if (row === null || typeof row !== "object") continue;
     const record = row as Record<string, unknown>;
-    const { number, state, headRefName, headRefOid, mergedAt } = record;
+    const { number, state, headRefName, headRefOid, mergedAt, body, url } = record;
     if (typeof number !== "number" || typeof headRefName !== "string") continue;
     prs.push({
       number,
@@ -170,6 +170,8 @@ export function parseBranchPrList(stdout: string): BranchPrSummary[] {
       headBranch: headRefName,
       ...(typeof headRefOid === "string" && headRefOid.length > 0 ? { headSha: headRefOid } : {}),
       ...(typeof mergedAt === "string" && mergedAt.length > 0 ? { mergedAt } : {}),
+      ...(typeof body === "string" ? { body } : {}),
+      ...(typeof url === "string" && url.length > 0 ? { url } : {}),
     });
   }
   return prs;
@@ -706,6 +708,10 @@ export class GhHost implements GitHost {
     await this.exec(["pr", "edit", String(prNumber), "--add-reviewer", cleaned.join(",")]);
   }
 
+  async editPrBody(prNumber: number, body: string): Promise<void> {
+    await this.exec(["pr", "edit", String(prNumber), "--body", body]);
+  }
+
   async listPrsByBranch(headBranch: string): Promise<BranchPrSummary[]> {
     const result = await this.exec([
       "pr",
@@ -715,7 +721,7 @@ export class GhHost implements GitHost {
       "--state",
       "all",
       "--json",
-      "number,state,headRefName,headRefOid,mergedAt",
+      "number,state,headRefName,headRefOid,mergedAt,body,url",
     ]);
     return parseBranchPrList(result.stdout);
   }

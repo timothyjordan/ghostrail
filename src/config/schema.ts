@@ -342,6 +342,32 @@ export const DEFAULT_RETENTION: RetentionConfig = {
   maxArtifactBytes: DEFAULT_MAX_ARTIFACT_BYTES,
 };
 
+/** Optional self-improvement pass (`[learn]` in `ghostrail.toml`). */
+export interface LearnConfig {
+  /** Prompt file for the learn agent (reads `.ghostrail/learn-context.md`). */
+  prompt: string;
+  /** Repo-relative paths or glob patterns the learn agent is allowed to edit. */
+  targets: string[];
+  /** Optional glob allowlist of repo files scanned as learning sources. */
+  includePaths?: string[];
+  /** Optional glob denylist of repo files skipped as learning sources. */
+  excludePaths?: string[];
+  /** Days of merged base-branch history scanned for human edits (default 90). */
+  lookbackDays: number;
+  /**
+   * How often `watch` runs this pass, in milliseconds. Undefined when
+   * `every = "off"`, which keeps `ghostrail learn` working by hand while
+   * leaving it out of the watch loop.
+   */
+  everyMs?: number;
+  /** Branch prefix for learn PRs, e.g. `learn/<id>` (default `"learn"`). */
+  branchPrefix: string;
+  /** Maximum candidates processed in one learn tick (default 5). */
+  maxItemsPerRun: number;
+  /** Run `[gate].commands` before committing when commands are configured (default true). */
+  runGate: boolean;
+}
+
 export interface GhostrailConfig {
   factory: FactoryConfig;
   source: SourceConfig;
@@ -356,6 +382,8 @@ export interface GhostrailConfig {
   respond?: RespondConfigSection;
   /** Optional triage stage config; `ghostrail triage` requires it. */
   triage?: TriageConfig;
+  /** Optional learn stage config; `ghostrail learn` requires it. */
+  learn?: LearnConfig;
   /** Optional release stage config; `ghostrail release` requires it. */
   release?: ReleaseConfig;
   /** Optional green-gate PR review config; when set, PRs wait for CI and automated reviewers. */
@@ -402,10 +430,14 @@ export const DEFAULT_GUARDRAILS: Guardrails = {
 /**
  * How often `watch` runs each schedulable pass when its section sets no
  * `every`. Respond answers a human who is waiting, so it runs often; triage
- * costs an agent run and decomposing an issue is never urgent, so it does not.
+ * and learn cost an agent run and are not urgent, so they run less often.
  */
 export const DEFAULT_RESPOND_EVERY_MS = 5 * 60_000;
 export const DEFAULT_TRIAGE_EVERY_MS = 30 * 60_000;
+export const DEFAULT_LEARN_EVERY_MS = 30 * 60_000;
+export const DEFAULT_LEARN_LOOKBACK_DAYS = 90;
+export const DEFAULT_LEARN_BRANCH_PREFIX = "learn";
+export const DEFAULT_LEARN_MAX_ITEMS = 5;
 
 export const DEFAULT_BASE_BRANCH = "main";
 export const DEFAULT_BACKEND_KIND: BackendKind = "local-worktree";

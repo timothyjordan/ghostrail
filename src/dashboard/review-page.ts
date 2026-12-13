@@ -1,4 +1,4 @@
-import { IN_PROGRESS_STATE, TRIAGE_RUN_KIND } from "../store/events.js";
+import { IN_PROGRESS_STATE, LEARN_RUN_KIND, TRIAGE_RUN_KIND } from "../store/events.js";
 import { renderSharedClientScript } from "../ui/shared-script.js";
 import { FAVICON_DATA_URI, SHARED_THEME_CSS, renderGhostMarkSvg } from "../ui/theme.js";
 import { STABILITY_NOTICE, VERSION } from "../version.js";
@@ -135,7 +135,7 @@ const itemLink = (r, label) => extLink(r.url, esc(label));
 function needsAction(r) {
   if (!r.state) return false;
   if (r.state === "skipped") return false;
-  if (r.kind === ${JSON.stringify(TRIAGE_RUN_KIND)} && r.state === "noop") return false;
+  if ((r.kind === ${JSON.stringify(TRIAGE_RUN_KIND)} || r.kind === ${JSON.stringify(LEARN_RUN_KIND)}) && r.state === "noop") return false;
   return true;
 }
 

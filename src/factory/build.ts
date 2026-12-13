@@ -7,11 +7,13 @@ import type { Backend } from "../backend/types.js";
 import type { GhostrailConfig } from "../config/schema.js";
 import { CommandGate } from "../gate/gate.js";
 import type { GlobalStore } from "../global/store.js";
+import { FileLearnStateStore, type LearnDeps, type LearnRunConfig } from "../learn/index.js";
 import type { LoopDeps } from "../loop/engine.js";
 import type { Lock, Logger, Source } from "../loop/ports.js";
 import { GhHost, type GhRunner, parseRepoSlug } from "../publish/gh.js";
 import { GitHubPublisher } from "../publish/github-publisher.js";
 import type { ReleaseDeps, ReleaseRunConfig } from "../release/release.js";
+import { resolveIgnoredAuthors } from "../respond/authors.js";
 import { FileCiFixQueueStore } from "../respond/ci-fix-queue.js";
 import { FileGreenGateStore } from "../respond/green-gate-store.js";
 import type { RespondConfig, RespondDeps } from "../respond/respond.js";
@@ -404,4 +406,62 @@ export function buildReleaseDeps(
     guardrails: config.guardrails,
   };
   return { deps, config: releaseConfig };
+}
+
+/** Assemble the learn dependencies and config for `ghostrail learn`. */
+export function buildLearnDeps(
+  config: GhostrailConfig,
+  ctx: BuildContext,
+): { deps: LearnDeps; config: LearnRunConfig } {
+  if (config.learn === undefined) {
+    throw new Error("learn requires a [learn] config section");
+  }
+  const backend = buildBackend(config, ctx.logger);
+  const host = new GhHost(ctx.ghRunner ?? repoGhRunner(ctx.repoPath), ctx.repoSlug);
+  let trackerSource: Source | undefined;
+  if (config.source.kind !== "linear" || ctx.linearApiKey.length > 0) {
+    try {
+      trackerSource = buildSource(config, ctx);
+    } catch {
+      // Tracker comment lookup is best-effort for learn; proceed without it.
+    }
+  }
+  const deps: LearnDeps = {
+    repoPath: ctx.workRepoPath ?? ctx.repoPath,
+    ...(config.factory.source === undefined ? {} : { source: config.factory.source }),
+    backend,
+    agent: buildAgent(config, ctx),
+    host,
+    ...(trackerSource === undefined ? {} : { trackerSource }),
+    gate: new CommandGate({
+      ...(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),
+      ...(config.backend.forwardEnv === undefined ? {} : { forwardEnv: config.backend.forwardEnv }),
+    }),
+    baseBranch: config.factory.baseBranch,
+    lock: ctx.lock,
+    events: new FileStore(ctx.stateDir),
+    learnState: new FileLearnStateStore(join(ctx.stateDir, "learn-state.json")),
+    ...(config.backend.image === undefined ? {} : { image: config.backend.image }),
+    ...(ctx.globalStore === undefined ? {} : { globalStore: ctx.globalStore }),
+    ...(config.artifacts.length === 0 ? {} : { artifacts: config.artifacts }),
+    ...(ctx.claudeProfileDir === undefined ? {} : { claudeProfileDir: ctx.claudeProfileDir }),
+    ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
+    ...(ctx.secrets === undefined ? {} : { secrets: ctx.secrets }),
+  };
+  const ignoredAuthors = resolveIgnoredAuthors({
+    sourceKind: config.source.kind,
+    ...(config.respond === undefined ? {} : { configured: config.respond.ignoreAuthors }),
+    ...(config.review === undefined ? {} : { reviewers: config.review.reviewers }),
+    ...(ctx.selfLogins === undefined ? {} : { env: ctx.selfLogins.join(",") }),
+  });
+  const learnConfig: LearnRunConfig = {
+    learn: config.learn,
+    agent: { ...config.agent, prompt: config.learn.prompt },
+    guardrails: config.guardrails,
+    gateCommands: config.gate.commands,
+    sourceKind: config.source.kind,
+    ...(config.source.team.length > 0 ? { sourceTeam: config.source.team } : {}),
+    ignoredAuthors,
+  };
+  return { deps, config: learnConfig };
 }

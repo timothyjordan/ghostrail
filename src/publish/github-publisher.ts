@@ -88,7 +88,15 @@ export class GitHubPublisher implements Publisher {
     await assertStagedPathsAllowed(this.backend, workspace, guardRules);
     const commit = await this.backend.exec(
       workspace,
-      ["git", ...GIT_NO_HOOKS, "commit", "-m", commitMessage(item.id, item.title, type)],
+      [
+        "git",
+        ...GIT_NO_HOOKS,
+        "commit",
+        "-m",
+        commitMessage(item.id, item.title, type),
+        "-m",
+        `Ghostrail-Pass: run\nGhostrail-Item: ${item.id}`,
+      ],
       { forwardEnv: false },
     );
     if (commit.exitCode !== 0) {
