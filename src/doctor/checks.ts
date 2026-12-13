@@ -838,10 +838,21 @@ export function checkIsolationAdvisory(
   };
 }
 
+const AGY_ADC_AUTH_KEY = "AGY_ADC_AUTH";
+const DEPRECATED_ANTIGRAVITY_API_KEY = "ANTIGRAVITY_API_KEY";
+
+function parseBooleanFlag(value: string): "true" | "false" | "invalid" {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "true" || normalized === "1") return "true";
+  if (normalized === "false" || normalized === "0") return "false";
+  return "invalid";
+}
+
 /** Check environment credentials for the active agent connector. */
 export function checkAgentAuthCredential(
   connector: AgentConnector,
   env: Record<string, string | undefined>,
+  backendKind?: BackendKind,
 ): DoctorCheck {
   if (connector.kind === "claude-code") {
     return checkClaudeAuthCredential(env.ANTHROPIC_API_KEY, env.CLAUDE_CODE_OAUTH_TOKEN);
@@ -862,25 +873,80 @@ export function checkAgentAuthCredential(
     }
   }
 
-  const setKey = vars.find((key) => classifyCredential(env[key]) === "set");
-  if (setKey !== undefined) {
+  let invalidAdcWarning: DoctorCheck | undefined;
+  for (const key of vars) {
+    if (classifyCredential(env[key]) !== "set") continue;
+    if (key === AGY_ADC_AUTH_KEY) {
+      const parsed = parseBooleanFlag(env[key] ?? "");
+      if (parsed === "true") {
+        return {
+          id,
+          label,
+          status: "pass",
+          detail: `using ${key}`,
+        };
+      }
+      if (parsed === "invalid") {
+        invalidAdcWarning = {
+          id,
+          label,
+          status: "warn",
+          detail: `${AGY_ADC_AUTH_KEY} is set to an unrecognized value; \`agy\` expects \`true\` to enable ADC`,
+          fix: `set ${AGY_ADC_AUTH_KEY}=true or unset ${AGY_ADC_AUTH_KEY}`,
+        };
+      }
+      continue;
+    }
     return {
       id,
       label,
       status: "pass",
-      detail: `using ${setKey}`,
+      detail: `using ${key}`,
+    };
+  }
+
+  if (invalidAdcWarning !== undefined) {
+    return invalidAdcWarning;
+  }
+
+  if (
+    connector.kind === "antigravity" &&
+    classifyCredential(env[DEPRECATED_ANTIGRAVITY_API_KEY]) === "set"
+  ) {
+    return {
+      id,
+      label,
+      status: "warn",
+      detail: `${DEPRECATED_ANTIGRAVITY_API_KEY} is ignored by \`agy\``,
+      fix: `remove ${DEPRECATED_ANTIGRAVITY_API_KEY} and sign in with \`agy\` (subscription), or set GEMINI_API_KEY (with "modelProvider": "gemini" in ~/.gemini/antigravity-cli/settings.json) or ${AGY_ADC_AUTH_KEY}=true`,
+    };
+  }
+
+  const varList = vars.join(" or ");
+  if (backendKind === "container") {
+    const fix =
+      connector.kind === "antigravity"
+        ? 'set GEMINI_API_KEY (with "modelProvider": "gemini" in ~/.gemini/antigravity-cli/settings.json) or AGY_ADC_AUTH=true, or switch to local-worktree to use your host `agy` login'
+        : vars.length > 0
+          ? `set ${vars[0]}, or switch to local-worktree to use your host \`${connector.capabilities.defaultBinary}\` login`
+          : `switch to local-worktree to use your host \`${connector.capabilities.defaultBinary}\` login`;
+    return {
+      id,
+      label,
+      status: "warn",
+      detail: `no ${varList} env var set; container runs cannot access host CLI logins unless mounted`,
+      fix,
     };
   }
 
   return {
     id,
     label,
-    status: "warn",
-    detail: `no ${vars.join(" or ")} env var set (host CLI login may still work)`,
-    fix:
+    status: "pass",
+    detail:
       vars.length > 0
-        ? `set ${vars[0]} or sign in with \`${connector.capabilities.defaultBinary}\``
-        : `sign in with \`${connector.capabilities.defaultBinary}\``,
+        ? `using host \`${connector.capabilities.defaultBinary}\` login (no ${varList} env var set)`
+        : `using host \`${connector.capabilities.defaultBinary}\` login`,
   };
 }
 
