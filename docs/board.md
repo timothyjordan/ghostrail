@@ -26,6 +26,7 @@ Pass types remain distinct in the summary table:
 
 - **Fix-loop runs** link their **Item** cell to the tracker issue and finish in `done`, `blocked`, `noop`, or `failed`.
 - **Respond passes** continue the item's existing run row (or appear as "respond to PR #N"), link to the PR, and finish in `responded`, `blocked`, `noop`, or `failed`, keeping total agent spend on one row across review rounds.
+- **Learn passes** appear as separate rows (`kind: "learn"`), link to the opened or updated learn PR, and finish in `learned`, `blocked`, `noop`, or `failed`. Like `triage`, a `learn` `noop` means the pass inspected the edits and found no instruction update worth proposing, so review mode does not flag it as needing action.
 
 Inside any run detail panel that has an open PR, a **resolve conflicts and merge** button posts the same trigger comment a human typing that phrase would. The button never merges directly; the next `ghostrail respond` or `ghostrail watch` tick performs the conflict resolution and merge.
 

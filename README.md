@@ -4,7 +4,7 @@ Keep your coding agent but put it on rails. One config file turns any repo into 
 
 Ghostrail finds eligible work in your tracker, isolates each item, runs a sandboxed headless coding agent that only writes files, gates the result against a mirror of your CI, and opens a pull request. It never merges automatically. That stays your call.
 
-> **Status: pre-alpha.** The config-driven loop, GitHub Issues and Linear sources, headless coding agent connectors (`claude-code`, `codex`, `antigravity`, `muse`), `local-worktree` and `container` backends, the CI gate, the `[review]` green-gate loop, the git publisher, `respond`, `triage`, `release`, the run store, and the local board all ship today. See [`SPEC.md`](./SPEC.md) for the design.
+> **Status: pre-alpha.** The config-driven loop, GitHub Issues and Linear sources, headless coding agent connectors (`claude-code`, `codex`, `antigravity`, `muse`), `local-worktree` and `container` backends, the CI gate, the `[review]` green-gate loop, the git publisher, `respond`, `triage`, `learn`, `release`, the run store, and the local board all ship today. See [`SPEC.md`](./SPEC.md) for the design.
 
 ## Why
 
@@ -33,7 +33,7 @@ ghostrail dashboard           # watch runs at http://127.0.0.1:5051/
 
 `ghostrail.toml` is the whole factory: one file, one table per adapter seam. Configuration layers merge as `defaults < ~/.config/ghostrail/settings.toml < ghostrail.toml < ~/.config/ghostrail/repos/<repo-key>/config.toml` (with `[telemetry].enabled = false` in any layer winning). Run `ghostrail config --effective` to inspect merged values and layer provenance.
 
-For every validated table, key, type, default, and connector capability (`[factory]`, `[source]`, `[agent]`, `[backend]`, `[gate]`, `[guardrails]`, `[output]`, `[review]`, `[respond]`, `[triage]`, `[release]`, `[retention]`, `[telemetry]`, and top-level `artifacts`), see the [full configuration reference](docs/config.md).
+For every validated table, key, type, default, and connector capability (`[factory]`, `[source]`, `[agent]`, `[backend]`, `[gate]`, `[guardrails]`, `[output]`, `[review]`, `[respond]`, `[triage]`, `[learn]`, `[release]`, `[retention]`, `[telemetry]`, and top-level `artifacts`), see the [full configuration reference](docs/config.md).
 
 Here is a minimal working `ghostrail.toml` for a code factory (note that top-level keys like `artifacts` must appear before the first `[table]` header in TOML):
 
@@ -68,7 +68,7 @@ auto_merge = false
 ## Credentials
 
 Ghostrail reads its credentials from two dotenv-style files before every `run`,
-`watch`, `respond`, and `triage`:
+`watch`, `respond`, `triage`, `learn`, and `release`:
 
 | File | Scope |
 | --- | --- |
@@ -98,7 +98,7 @@ credential from your environment.
 
 ### `LINEAR_API_KEY` (required for `linear` source)
 
-The tracker credential for Linear sources (`[source].kind = "linear"`). Repositories using `[source].kind = "github-issues"` do not need `LINEAR_API_KEY` for `run`, `watch`, `respond`, `triage`, or `doctor`. Ghostrail acts as whoever owns this key: it reads
+The tracker credential for Linear sources (`[source].kind = "linear"`). Repositories using `[source].kind = "github-issues"` do not need `LINEAR_API_KEY` for `run`, `watch`, `respond`, `triage`, `learn`, or `doctor`. Ghostrail acts as whoever owns this key: it reads
 eligible issues, assigns them, moves their state, comments, and creates
 sub-issues during `triage`.
 
