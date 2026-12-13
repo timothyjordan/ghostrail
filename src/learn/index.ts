@@ -2,12 +2,14 @@ export {
   type GatherCommentsOptions,
   type GatherCommentsResult,
   gatherHumanComments,
+  isNotFoundError,
 } from "./comments.js";
 export {
   type CommitMeta,
   type EligibleDiffResult,
   buildEligibleDiff,
   findBaselineCommit,
+  findBaselinesByFile,
   isBaselineCommit,
   isEligibleHumanCommit,
 } from "./diff.js";
@@ -17,6 +19,7 @@ export {
   type LearnFileDiff,
   discoverLearnCandidates,
   extractItemIdentifier,
+  matchesOnlyFilter,
 } from "./discover.js";
 export {
   type AlreadyHandledOptions,
@@ -48,12 +51,15 @@ export {
 } from "./privileged.js";
 export {
   DEFAULT_LEARN_COMMENT_REFRESH_MS,
+  DEFAULT_LEARN_DISCOVERY_TTL_MS,
   DEFAULT_LEARN_FAILED_BACKOFF_MS,
   DEFAULT_LEARN_MAX_FAILED_ATTEMPTS,
   FileLearnStateStore,
   type LearnCandidateCache,
+  type LearnDiscoveryCache,
   type LearnStateEntry,
   type LearnStateStore,
+  MAX_DISCOVERY_CACHE_BYTES,
   MemoryLearnStateStore,
   type RecordedLearnState,
   type ShouldSkipOptions,

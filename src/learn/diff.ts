@@ -89,6 +89,15 @@ function parseCommitRecords(raw: string): CommitMeta[] {
   return commits;
 }
 
+const BASELINE_GIT_GREP_ARGS = [
+  "--no-merges",
+  "--no-renames",
+  "-i",
+  "--extended-regexp",
+  "--grep=^Ghostrail-Pass:[[:space:]]*run[[:space:]]*$",
+  "--grep=^Draft:",
+] as const;
+
 /**
  * Find the most recent non-merge AI baseline commit touching `filePath`
  * reachable from `ref`, or undefined when none exists.
@@ -100,7 +109,7 @@ export async function findBaselineCommit(
 ): Promise<CommitMeta | undefined> {
   const out = await runGit(repoPath, [
     "log",
-    "--no-merges",
+    ...BASELINE_GIT_GREP_ARGS,
     "--format=%H%x1f%s%x1f%b%x1e",
     ref,
     "--",
@@ -111,6 +120,55 @@ export async function findBaselineCommit(
     if (isBaselineCommit(commit)) return commit;
   }
   return undefined;
+}
+
+/**
+ * Resolve the most recent AI baseline commit for every file in `targetPaths`
+ * using a single git log scan instead of one full-history `git log` per file.
+ */
+export async function findBaselinesByFile(
+  repoPath: string,
+  ref: string,
+  targetPaths: ReadonlySet<string>,
+): Promise<Map<string, CommitMeta>> {
+  const baselines = new Map<string, CommitMeta>();
+  if (targetPaths.size === 0) return baselines;
+
+  const out = await runGit(repoPath, [
+    "log",
+    ...BASELINE_GIT_GREP_ARGS,
+    "--name-only",
+    "-z",
+    "--format=%x1e%H%x1f%s%x1f%b%x1f",
+    ref,
+  ]);
+  if (out === undefined || out.length === 0) return baselines;
+
+  for (const record of out.split("\x1e")) {
+    if (record.length === 0) continue;
+    const parts = record.split("\x1f");
+    const sha = (parts[0] ?? "").trim();
+    const subject = (parts[1] ?? "").trim();
+    const body = (parts[2] ?? "").trim();
+    const filesRaw = parts[3] ?? "";
+    if (sha.length === 0) continue;
+
+    const commit: CommitMeta = { sha, subject, body };
+    if (!isBaselineCommit(commit)) continue;
+
+    const paths = filesRaw
+      .replace(/^\0?\r?\n?/, "")
+      .split("\0")
+      .filter((p) => p.length > 0);
+    for (const filePath of paths) {
+      if (targetPaths.has(filePath) && !baselines.has(filePath)) {
+        baselines.set(filePath, commit);
+      }
+    }
+    if (baselines.size >= targetPaths.size) break;
+  }
+
+  return baselines;
 }
 
 const MYERS_DIFF_ARGS = [
@@ -137,8 +195,9 @@ export async function buildEligibleDiff(
   repoPath: string,
   ref: string,
   filePath: string,
+  knownBaseline?: CommitMeta,
 ): Promise<EligibleDiffResult | undefined> {
-  const baseline = await findBaselineCommit(repoPath, ref, filePath);
+  const baseline = knownBaseline ?? (await findBaselineCommit(repoPath, ref, filePath));
   if (baseline === undefined) return undefined;
 
   const rangeOut = await runGit(repoPath, [

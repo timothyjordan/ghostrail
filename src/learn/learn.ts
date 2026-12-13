@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readWorkspaceFile } from "../agent/runner.js";
 import { writeWorkspaceFile } from "../backend/fs.js";
 import { spawnCollect } from "../backend/proc.js";
@@ -21,7 +21,7 @@ import {
 import { redactSecrets } from "../secrets/redact.js";
 import { type EventSink, emitEvent } from "../store/events.js";
 import { gatherHumanComments } from "./comments.js";
-import { type LearnCandidate, discoverLearnCandidates } from "./discover.js";
+import { type LearnCandidate, discoverLearnCandidates, matchesOnlyFilter } from "./discover.js";
 import {
   computeGitFingerprint,
   computeInputsKey,
@@ -31,8 +31,10 @@ import {
 import { detectPrivilegedChanges, formatPrivilegedWarningBanner } from "./privileged.js";
 import {
   DEFAULT_LEARN_COMMENT_REFRESH_MS,
+  DEFAULT_LEARN_DISCOVERY_TTL_MS,
   type LearnStateEntry,
   type LearnStateStore,
+  MAX_DISCOVERY_CACHE_BYTES,
   type RecordedLearnState,
   shouldSkipRecordedOutcome,
 } from "./store.js";
@@ -78,6 +80,8 @@ export interface LearnDeps {
   learnState?: LearnStateStore;
   /** How long handled candidates with unchanged git diffs skip comment polling (default 6h). */
   commentRefreshMs?: number;
+  /** How long an unchanged ref-tip discovery snapshot stays cached (default 6h). */
+  discoveryCacheTtlMs?: number;
   /** Optional clock override for deterministic backoff and cache refresh tests. */
   now?: () => number;
   secrets?: readonly string[];
@@ -91,6 +95,8 @@ export interface LearnRunConfig {
   guardrails: Guardrails;
   gateCommands: readonly string[];
   sourceKind: SourceKind;
+  /** Optional configured tracker team key (e.g. `"TJ"` for Linear) to filter tracker comment lookups. */
+  sourceTeam?: string;
   ignoredAuthors: readonly string[];
 }
 
@@ -136,6 +142,44 @@ async function resolveInspectionRef(repoPath: string, baseBranch: string): Promi
     remoteRef,
   ]);
   return check.exitCode === 0 ? remoteRef : baseBranch;
+}
+
+async function resolveRefSha(repoPath: string, ref: string): Promise<string | undefined> {
+  const res = await spawnCollect([
+    "git",
+    "-C",
+    repoPath,
+    ...GIT_NO_HOOKS,
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    ref,
+  ]);
+  if (res.exitCode !== 0 || res.timedOut) return undefined;
+  const sha = res.stdout.trim();
+  return /^[0-9a-f]{7,40}$/i.test(sha) ? sha : undefined;
+}
+
+function computeDiscoveryConfigHash(learn: LearnConfig): string {
+  const normalized = {
+    version: 1,
+    lookbackDays: learn.lookbackDays,
+    branchPrefix: learn.branchPrefix,
+    targets: [...learn.targets].sort(),
+    includePaths: [...(learn.includePaths ?? [])].sort(),
+    excludePaths: [...(learn.excludePaths ?? [])].sort(),
+  };
+  return createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
+}
+
+function estimateDiscoveryBytes(candidates: readonly LearnCandidate[]): number {
+  let bytes = 0;
+  for (const candidate of candidates) {
+    for (const file of candidate.files) {
+      bytes += file.baselineBlob.length + file.diff.length + file.path.length;
+    }
+  }
+  return bytes;
 }
 
 /**
@@ -773,6 +817,7 @@ export async function learnTick(
   const dryRun = options.dryRun === true;
   const now = deps.now ?? (() => Date.now());
   const commentRefreshMs = deps.commentRefreshMs ?? DEFAULT_LEARN_COMMENT_REFRESH_MS;
+  const discoveryCacheTtlMs = deps.discoveryCacheTtlMs ?? DEFAULT_LEARN_DISCOVERY_TTL_MS;
 
   if (!dryRun && deps.lock !== undefined) {
     const acquired = await deps.lock.acquire();
@@ -784,20 +829,58 @@ export async function learnTick(
 
   try {
     const inspectionRef = await resolveInspectionRef(deps.repoPath, deps.baseBranch);
-    const candidates = await discoverLearnCandidates({
-      repoPath: deps.repoPath,
-      ref: inspectionRef,
-      lookbackDays: config.learn.lookbackDays,
-      targets: config.learn.targets,
-      ...(config.learn.includePaths === undefined
-        ? {}
-        : { includePaths: config.learn.includePaths }),
-      ...(config.learn.excludePaths === undefined
-        ? {}
-        : { excludePaths: config.learn.excludePaths }),
-      branchPrefix: config.learn.branchPrefix,
-      ...(options.only === undefined ? {} : { onlyFilter: options.only }),
-    });
+    const refSha = await resolveRefSha(deps.repoPath, inspectionRef);
+    const configHash = computeDiscoveryConfigHash(config.learn);
+
+    let allCandidates: LearnCandidate[] | undefined;
+    if (refSha !== undefined && deps.learnState?.getDiscovery !== undefined) {
+      const cachedDiscovery = await deps.learnState.getDiscovery();
+      if (
+        cachedDiscovery !== undefined &&
+        cachedDiscovery.refSha === refSha &&
+        cachedDiscovery.configHash === configHash &&
+        now() - cachedDiscovery.discoveredAt < discoveryCacheTtlMs
+      ) {
+        allCandidates = cachedDiscovery.candidates;
+      }
+    }
+
+    if (allCandidates === undefined) {
+      allCandidates = await discoverLearnCandidates({
+        repoPath: deps.repoPath,
+        ref: inspectionRef,
+        lookbackDays: config.learn.lookbackDays,
+        targets: config.learn.targets,
+        ...(config.learn.includePaths === undefined
+          ? {}
+          : { includePaths: config.learn.includePaths }),
+        ...(config.learn.excludePaths === undefined
+          ? {}
+          : { excludePaths: config.learn.excludePaths }),
+        branchPrefix: config.learn.branchPrefix,
+      });
+
+      if (
+        refSha !== undefined &&
+        deps.learnState?.setDiscovery !== undefined &&
+        estimateDiscoveryBytes(allCandidates) <= MAX_DISCOVERY_CACHE_BYTES
+      ) {
+        try {
+          await deps.learnState.setDiscovery({
+            refSha,
+            configHash,
+            discoveredAt: now(),
+            candidates: allCandidates,
+          });
+        } catch {
+          // Best-effort discovery cache write; never fails the run.
+        }
+      }
+    }
+
+    const candidates = allCandidates.filter((candidate) =>
+      matchesOnlyFilter(candidate, options.only),
+    );
 
     const items: LearnItemResult[] = [];
     let processedCount = 0;
@@ -835,6 +918,7 @@ export async function learnTick(
       const commentResult = await gatherHumanComments({
         identifier: candidate.identifier,
         sourceKind: config.sourceKind,
+        ...(config.sourceTeam === undefined ? {} : { sourceTeam: config.sourceTeam }),
         ...(deps.trackerSource === undefined ? {} : { source: deps.trackerSource }),
         host: deps.host,
         ...(candidate.mergePrNumber === undefined

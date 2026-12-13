@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { atomicWriteFile } from "../store/atomic-write.js";
+import type { LearnCandidate, LearnFileDiff } from "./discover.js";
 
 export type RecordedLearnState = "learned" | "noop" | "blocked" | "failed";
 
@@ -25,12 +26,26 @@ export interface LearnCandidateCache {
   checkedAt: number;
 }
 
-/** Persistent per-key outcome and candidate-check cache for `ghostrail learn`. */
+/**
+ * Cached discovery snapshot keyed by inspected ref tip SHA and learn config
+ * hash so repeated ticks (and `--dry-run` invocations) with no new commits on
+ * `origin/<base>` skip full git history discovery.
+ */
+export interface LearnDiscoveryCache {
+  refSha: string;
+  configHash: string;
+  discoveredAt: number;
+  candidates: LearnCandidate[];
+}
+
+/** Persistent per-key outcome, candidate-check, and discovery cache for `ghostrail learn`. */
 export interface LearnStateStore {
   get(key: string): Promise<LearnStateEntry | undefined>;
   set(key: string, entry: LearnStateEntry): Promise<void>;
   getCandidate?(identifier: string): Promise<LearnCandidateCache | undefined>;
   setCandidate?(identifier: string, cache: LearnCandidateCache): Promise<void>;
+  getDiscovery?(): Promise<LearnDiscoveryCache | undefined>;
+  setDiscovery?(cache: LearnDiscoveryCache): Promise<void>;
 }
 
 /** Retry failed keys at most this many times before skipping until inputs change. */
@@ -41,6 +56,12 @@ export const DEFAULT_LEARN_FAILED_BACKOFF_MS = 60 * 60_000;
 
 /** How long a handled candidate with unchanged git inputs skips comment polling (6 hours). */
 export const DEFAULT_LEARN_COMMENT_REFRESH_MS = 6 * 60 * 60_000;
+
+/** How long an unchanged ref-tip discovery snapshot stays valid before re-checking lookback aging (6 hours). */
+export const DEFAULT_LEARN_DISCOVERY_TTL_MS = 6 * 60 * 60_000;
+
+/** Maximum combined blob+diff byte size stored in the discovery cache (2 MiB). */
+export const MAX_DISCOVERY_CACHE_BYTES = 2 * 1024 * 1024;
 
 export interface ShouldSkipOptions {
   now: number;
@@ -75,6 +96,7 @@ export function shouldSkipRecordedOutcome(
 export class MemoryLearnStateStore implements LearnStateStore {
   private readonly entries = new Map<string, LearnStateEntry>();
   private readonly candidates = new Map<string, LearnCandidateCache>();
+  private discovery: LearnDiscoveryCache | undefined;
 
   get(key: string): Promise<LearnStateEntry | undefined> {
     return Promise.resolve(this.entries.get(key));
@@ -91,6 +113,15 @@ export class MemoryLearnStateStore implements LearnStateStore {
 
   setCandidate(identifier: string, cache: LearnCandidateCache): Promise<void> {
     this.candidates.set(identifier, cache);
+    return Promise.resolve();
+  }
+
+  getDiscovery(): Promise<LearnDiscoveryCache | undefined> {
+    return Promise.resolve(this.discovery);
+  }
+
+  setDiscovery(cache: LearnDiscoveryCache): Promise<void> {
+    this.discovery = cache;
     return Promise.resolve();
   }
 }
@@ -128,15 +159,64 @@ function isValidCandidateCache(value: unknown): value is LearnCandidateCache {
   );
 }
 
+function isValidFileDiff(value: unknown): value is LearnFileDiff {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.path === "string" &&
+    record.path.length > 0 &&
+    typeof record.baselineSha === "string" &&
+    record.baselineSha.length > 0 &&
+    typeof record.latestSha === "string" &&
+    record.latestSha.length > 0 &&
+    typeof record.baselineBlob === "string" &&
+    (record.mode === "clean" || record.mode === "filtered") &&
+    typeof record.diff === "string"
+  );
+}
+
+function isValidLearnCandidate(value: unknown): value is LearnCandidate {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  if (typeof record.identifier !== "string" || record.identifier.length === 0) return false;
+  if (typeof record.branch !== "string" || record.branch.length === 0) return false;
+  if (
+    record.mergePrNumber !== undefined &&
+    (typeof record.mergePrNumber !== "number" ||
+      !Number.isInteger(record.mergePrNumber) ||
+      record.mergePrNumber <= 0)
+  ) {
+    return false;
+  }
+  return Array.isArray(record.files) && record.files.every(isValidFileDiff);
+}
+
+function isValidDiscoveryCache(value: unknown): value is LearnDiscoveryCache {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.refSha === "string" &&
+    record.refSha.length > 0 &&
+    typeof record.configHash === "string" &&
+    record.configHash.length > 0 &&
+    typeof record.discoveredAt === "number" &&
+    Number.isFinite(record.discoveredAt) &&
+    Array.isArray(record.candidates) &&
+    record.candidates.every(isValidLearnCandidate)
+  );
+}
+
 interface PersistedLearnState {
   keys: Record<string, LearnStateEntry>;
   candidates: Record<string, LearnCandidateCache>;
+  discovery?: LearnDiscoveryCache;
 }
 
 /**
  * Atomic JSON-file learn state store keyed by inputs SHA plus per-candidate
- * git-fingerprint cache. Reads tolerate missing, legacy flat-map, or corrupt
- * files; writes are serialized via a promise chain and persisted atomically.
+ * git-fingerprint cache and ref-tip discovery snapshot. Reads tolerate missing,
+ * legacy flat-map, or corrupt files; writes are serialized via a promise chain
+ * and persisted atomically.
  */
 export class FileLearnStateStore implements LearnStateStore {
   private readonly path: string;
@@ -168,6 +248,19 @@ export class FileLearnStateStore implements LearnStateStore {
     return this.enqueue(async () => {
       const data = await this.read();
       data.candidates[identifier] = cache;
+      await atomicWriteFile(this.path, `${JSON.stringify(data, null, 2)}\n`);
+    });
+  }
+
+  async getDiscovery(): Promise<LearnDiscoveryCache | undefined> {
+    const data = await this.read();
+    return data.discovery;
+  }
+
+  setDiscovery(cache: LearnDiscoveryCache): Promise<void> {
+    return this.enqueue(async () => {
+      const data = await this.read();
+      data.discovery = cache;
       await atomicWriteFile(this.path, `${JSON.stringify(data, null, 2)}\n`);
     });
   }
@@ -206,6 +299,9 @@ export class FileLearnStateStore implements LearnStateStore {
         for (const [id, v] of Object.entries(record.candidates as Record<string, unknown>)) {
           if (isValidCandidateCache(v)) empty.candidates[id] = v;
         }
+      }
+      if (isValidDiscoveryCache(record.discovery)) {
+        empty.discovery = record.discovery;
       }
     } catch {
       // missing or malformed: start empty

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { LocalWorktreeBackend } from "../../src/backend/local-worktree.js";
 import { spawnCollect } from "../../src/backend/proc.js";
 import { DEFAULT_GUARDRAILS, type LearnConfig } from "../../src/config/schema.js";
+import { gatherHumanComments, isNotFoundError } from "../../src/learn/comments.js";
 import { discoverLearnCandidates } from "../../src/learn/discover.js";
 import { type LearnRunConfig, learnTick } from "../../src/learn/learn.js";
 import {
@@ -12,7 +13,7 @@ import {
   FileLearnStateStore,
   MemoryLearnStateStore,
 } from "../../src/learn/store.js";
-import type { Agent, Lock } from "../../src/loop/ports.js";
+import type { Agent, Lock, Source } from "../../src/loop/ports.js";
 import type { BranchPrSummary, GitHost, OpenPr, PrSpec } from "../../src/publish/githost.js";
 
 const tempDirs: string[] = [];
@@ -582,5 +583,175 @@ describe("roborev review regressions", () => {
     expect(res.items[0]?.state).toBe("learned");
     expect(res.items[0]?.privilegedChanges).toContain("ghostrail.toml ([gate])");
     expect(host.opened[0]?.body.startsWith("> [!WARNING]")).toBe(true);
+  });
+
+  it("does not query Linear or defer forever for non-tracker filename slugs like weekly-3.md (Medium)", async () => {
+    const { root, work } = await setupRepoWithRemote();
+    await commitAndPush(work, { "reports/weekly-3.md": "draft\n" }, "Draft: weekly update");
+    await commitAndPush(work, { "reports/weekly-3.md": "edited\n" }, "Human edit weekly-3");
+
+    const trackerSource: Source = {
+      listEligible: vi.fn(async () => []),
+      claim: vi.fn(async () => false),
+      comment: vi.fn(async () => {}),
+      listComments: vi.fn(async () => {
+        throw new Error("Linear GraphQL error: Entity not found: Issue");
+      }),
+      reassignToHuman: vi.fn(async () => {}),
+      reset: vi.fn(async () => {}),
+    };
+    const agent: Agent = {
+      run: vi.fn(async () => ({ status: "noop" as const, reason: "nothing general" })),
+    };
+
+    const deps = {
+      repoPath: work,
+      backend: new LocalWorktreeBackend(),
+      agent,
+      host: makeHost(),
+      trackerSource,
+      baseBranch: "main",
+      lock: makeLock(),
+      learnState: new FileLearnStateStore(join(root, "learn-state.json")),
+    };
+    const cfg: LearnRunConfig = { ...makeConfig(), sourceTeam: "TJ" };
+
+    const tick1 = await learnTick(deps, cfg);
+    expect(tick1.items).toHaveLength(1);
+    expect(tick1.items[0]?.identifier).toBe("weekly-3");
+    expect(tick1.items[0]?.state).toBe("noop");
+    expect(trackerSource.listComments).not.toHaveBeenCalled();
+    expect(agent.run).toHaveBeenCalledTimes(1);
+
+    // Tick 2 skips via cache and still never queries Linear or re-runs the agent.
+    const tick2 = await learnTick(deps, cfg);
+    expect(tick2.items[0]?.state).toBe("skipped");
+    expect(trackerSource.listComments).not.toHaveBeenCalled();
+    expect(agent.run).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats definitive not-found tracker errors as complete empty comments while still deferring transient outages (Medium)", async () => {
+    expect(isNotFoundError(new Error("Linear GraphQL error: Entity not found: Issue"))).toBe(true);
+    expect(isNotFoundError(new Error("Could not resolve to an Issue with the number of 999"))).toBe(
+      true,
+    );
+    expect(isNotFoundError(new Error("gh api failed: HTTP 404 Not Found"))).toBe(true);
+    expect(isNotFoundError(new Error("getaddrinfo ENOTFOUND api.linear.app"))).toBe(false);
+    expect(isNotFoundError(new Error("Linear HTTP 503: service unavailable"))).toBe(false);
+    expect(isNotFoundError(new Error("API rate limit exceeded"))).toBe(false);
+
+    const notFoundSource: Partial<Source> = {
+      listComments: vi.fn(async () => {
+        throw new Error("Linear GraphQL error: Entity not found: Issue");
+      }),
+    };
+    const deletedResult = await gatherHumanComments({
+      identifier: "TJ-999",
+      sourceKind: "linear",
+      sourceTeam: "TJ",
+      source: notFoundSource as Source,
+      ignoredAuthors: [],
+    });
+    expect(deletedResult).toEqual({ comments: [], complete: true });
+
+    const outageSource: Partial<Source> = {
+      listComments: vi.fn(async () => {
+        throw new Error("Linear HTTP 503: upstream unavailable");
+      }),
+    };
+    const outageResult = await gatherHumanComments({
+      identifier: "TJ-999",
+      sourceKind: "linear",
+      sourceTeam: "TJ",
+      source: outageSource as Source,
+      ignoredAuthors: [],
+    });
+    expect(outageResult).toEqual({ comments: [], complete: false });
+  });
+
+  it("caches discovery snapshot by ref SHA and config hash and invalidates on new commits or config changes (Medium)", async () => {
+    const { root, work } = await setupRepoWithRemote();
+    await commitAndPush(
+      work,
+      { "reports/TJ-101.md": "draft 1\n" },
+      "Draft: TJ-101",
+      "Ghostrail-Pass: run\nGhostrail-Item: TJ-101",
+    );
+    await commitAndPush(work, { "reports/TJ-101.md": "edited 1\n" }, "Human edit TJ-101");
+
+    const fileStore = new FileLearnStateStore(join(root, "learn-state.json"));
+    let discoveryWrites = 0;
+    let discoveryReads = 0;
+    const trackedStore: FileLearnStateStore = Object.assign(
+      Object.create(Object.getPrototypeOf(fileStore)),
+      fileStore,
+    );
+    const origGetDiscovery = fileStore.getDiscovery.bind(fileStore);
+    const origSetDiscovery = fileStore.setDiscovery.bind(fileStore);
+    trackedStore.getDiscovery = async () => {
+      discoveryReads += 1;
+      return origGetDiscovery();
+    };
+    trackedStore.setDiscovery = async (cache) => {
+      discoveryWrites += 1;
+      return origSetDiscovery(cache);
+    };
+
+    let clock = 50_000_000;
+    const deps = {
+      repoPath: work,
+      backend: new LocalWorktreeBackend(),
+      agent: { run: vi.fn() },
+      host: makeHost(),
+      baseBranch: "main",
+      lock: makeLock(),
+      learnState: trackedStore,
+      discoveryCacheTtlMs: 6 * 60 * 60_000,
+      now: () => clock,
+    };
+
+    // Dry-run 1: cold discovery populates snapshot
+    const run1 = await learnTick(deps, makeConfig(), { dryRun: true });
+    expect(run1.items).toHaveLength(1);
+    expect(run1.items[0]?.identifier).toBe("TJ-101");
+    expect(discoveryReads).toBe(1);
+    expect(discoveryWrites).toBe(1);
+
+    // Dry-run 2 (unchanged origin/main): reuses discovery cache with zero rediscovery writes
+    clock += 30 * 60_000;
+    const run2 = await learnTick(deps, makeConfig(), { dryRun: true });
+    expect(run2.items).toHaveLength(1);
+    expect(run2.items[0]?.identifier).toBe("TJ-101");
+    expect(discoveryReads).toBe(2);
+    expect(discoveryWrites).toBe(1);
+
+    // Filtered --once run also reuses cache without overwriting the unfiltered snapshot
+    const filtered = await learnTick(deps, makeConfig(), { dryRun: true, only: "nonexistent" });
+    expect(filtered.items).toHaveLength(0);
+    expect(discoveryWrites).toBe(1);
+
+    // New human edit on origin/main changes refSha -> cache invalidates and picks up new item
+    await commitAndPush(
+      work,
+      { "reports/TJ-102.md": "draft 2\n" },
+      "Draft: TJ-102",
+      "Ghostrail-Pass: run\nGhostrail-Item: TJ-102",
+    );
+    await commitAndPush(work, { "reports/TJ-102.md": "edited 2\n" }, "Human edit TJ-102");
+    clock += 1_000;
+    const run3 = await learnTick(deps, makeConfig(), { dryRun: true });
+    expect(run3.items.map((i) => i.identifier)).toEqual(["TJ-101", "TJ-102"]);
+    expect(discoveryWrites).toBe(2);
+
+    // Config change invalidates cache even when refSha is unchanged
+    const run4 = await learnTick(deps, makeConfig({ lookbackDays: 30 }), { dryRun: true });
+    expect(run4.items.map((i) => i.identifier)).toEqual(["TJ-101", "TJ-102"]);
+    expect(discoveryWrites).toBe(3);
+
+    // Discovery TTL expiration invalidates cache
+    clock += 6 * 60 * 60_000 + 1;
+    const run5 = await learnTick(deps, makeConfig({ lookbackDays: 30 }), { dryRun: true });
+    expect(run5.items.map((i) => i.identifier)).toEqual(["TJ-101", "TJ-102"]);
+    expect(discoveryWrites).toBe(4);
   });
 });

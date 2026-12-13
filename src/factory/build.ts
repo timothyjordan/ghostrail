@@ -460,6 +460,7 @@ export function buildLearnDeps(
     guardrails: config.guardrails,
     gateCommands: config.gate.commands,
     sourceKind: config.source.kind,
+    ...(config.source.team.length > 0 ? { sourceTeam: config.source.team } : {}),
     ignoredAuthors,
   };
   return { deps, config: learnConfig };

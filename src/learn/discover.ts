@@ -2,7 +2,7 @@ import { basename, extname } from "node:path";
 import { spawnCollect } from "../backend/proc.js";
 import { slugify } from "../loop/branch.js";
 import { matchesGlob } from "../publish/path-guard.js";
-import { type CommitMeta, buildEligibleDiff } from "./diff.js";
+import { type CommitMeta, buildEligibleDiff, findBaselinesByFile } from "./diff.js";
 
 const GIT_NO_HOOKS = ["-c", "core.hooksPath=/dev/null"] as const;
 
@@ -93,6 +93,7 @@ async function listChangedFilesInLookback(
   const out = await runGit(repoPath, [
     "log",
     `--since=${lookbackDays} days ago`,
+    "--no-renames",
     "--name-only",
     "-z",
     "--format=",
@@ -111,35 +112,14 @@ async function listChangedFilesInLookback(
   return paths;
 }
 
-async function fileExistsAtRef(repoPath: string, ref: string, filePath: string): Promise<boolean> {
-  const res = await spawnCollect([
-    "git",
-    "-C",
-    repoPath,
-    ...GIT_NO_HOOKS,
-    "cat-file",
-    "-e",
-    `${ref}:${filePath}`,
-  ]);
-  return res.exitCode === 0 && !res.timedOut;
-}
-
-async function isAncestor(
-  repoPath: string,
-  ancestor: string,
-  descendant: string,
-): Promise<boolean> {
-  const res = await spawnCollect([
-    "git",
-    "-C",
-    repoPath,
-    ...GIT_NO_HOOKS,
-    "merge-base",
-    "--is-ancestor",
-    ancestor,
-    descendant,
-  ]);
-  return res.exitCode === 0 && !res.timedOut;
+async function listExistingFilesAtRef(repoPath: string, ref: string): Promise<Set<string>> {
+  const out = await runGit(repoPath, ["ls-tree", "-r", "-z", "--name-only", ref]);
+  const files = new Set<string>();
+  if (out === undefined || out.length === 0) return files;
+  for (const filePath of out.split("\0")) {
+    if (filePath.length > 0) files.add(filePath);
+  }
+  return files;
 }
 
 async function findMergePrNumber(
@@ -147,33 +127,46 @@ async function findMergePrNumber(
   baselineSha: string,
   ref: string,
 ): Promise<number | undefined> {
+  // Single ancestry-path walk from baselineSha..ref yields every strict
+  // descendant of baselineSha that is an ancestor of ref. Because any parent P
+  // of a commit M in this set is also an ancestor of ref, baselineSha is an
+  // ancestor of P iff P is in {baselineSha} U ancestry-path, avoiding per-merge
+  // `git merge-base --is-ancestor` subprocesses.
   const out = await runGit(repoPath, [
     "log",
-    "--merges",
     "--ancestry-path",
     "--reverse",
     "--format=%H%x1f%P%x1f%s",
     `${baselineSha}..${ref}`,
   ]);
-  if (out === undefined) return undefined;
+  if (out === undefined || out.length === 0) return undefined;
+
+  const descendants = new Set<string>([baselineSha]);
+  const merges: Array<{ firstParent: string; secondParent: string; subject: string }> = [];
+
   for (const line of out.split(/\r?\n/)) {
     if (line.length === 0) continue;
     const parts = line.split("\x1f");
+    const sha = (parts[0] ?? "").trim();
+    if (sha.length === 0) continue;
+    descendants.add(sha);
+
     const parents = (parts[1] ?? "").trim().split(/\s+/).filter(Boolean);
-    const subject = parts[2] ?? "";
     const firstParent = parents[0];
     const secondParent = parents[1];
-    if (firstParent === undefined || secondParent === undefined) continue;
+    if (firstParent !== undefined && secondParent !== undefined) {
+      merges.push({ firstParent, secondParent, subject: parts[2] ?? "" });
+    }
+  }
 
+  for (const merge of merges) {
     // Only accept a merge commit that actually brought `baselineSha` in via its
     // merged (second) parent rather than an unrelated later PR merged after a
     // fast-forward or rebase onto main.
-    const inSecond = await isAncestor(repoPath, baselineSha, secondParent);
-    if (!inSecond) continue;
-    const inFirst = await isAncestor(repoPath, baselineSha, firstParent);
-    if (inFirst) continue;
+    if (!descendants.has(merge.secondParent)) continue;
+    if (descendants.has(merge.firstParent)) continue;
 
-    const match = MERGE_PR_RE.exec(subject);
+    const match = MERGE_PR_RE.exec(merge.subject);
     if (match?.[1] !== undefined) {
       const num = Number(match[1]);
       if (Number.isInteger(num) && num > 0) return num;
@@ -182,7 +175,8 @@ async function findMergePrNumber(
   return undefined;
 }
 
-function matchesOnlyFilter(candidate: LearnCandidate, filter: string | undefined): boolean {
+/** True when `candidate` matches the optional `--once` substring filter. */
+export function matchesOnlyFilter(candidate: LearnCandidate, filter: string | undefined): boolean {
   if (filter === undefined || filter.length === 0) return true;
   if (candidate.identifier === filter || candidate.identifier.includes(filter)) return true;
   return candidate.files.some(
@@ -200,9 +194,9 @@ export async function discoverLearnCandidates(options: DiscoverOptions): Promise
     options.ref,
     options.lookbackDays,
   );
+  if (changedPaths.length === 0) return [];
 
-  const grouped = new Map<string, LearnCandidate>();
-
+  const filteredPaths: string[] = [];
   for (const filePath of changedPaths) {
     if (matchesAny(filePath, options.targets)) continue;
     if (matchesAny(filePath, options.excludePaths)) continue;
@@ -213,9 +207,28 @@ export async function discoverLearnCandidates(options: DiscoverOptions): Promise
     ) {
       continue;
     }
-    if (!(await fileExistsAtRef(options.repoPath, options.ref, filePath))) continue;
+    filteredPaths.push(filePath);
+  }
+  if (filteredPaths.length === 0) return [];
 
-    const eligible = await buildEligibleDiff(options.repoPath, options.ref, filePath);
+  const existingFiles = await listExistingFilesAtRef(options.repoPath, options.ref);
+  const candidatePaths = filteredPaths.filter((p) => existingFiles.has(p));
+  if (candidatePaths.length === 0) return [];
+
+  const baselinesByFile = await findBaselinesByFile(
+    options.repoPath,
+    options.ref,
+    new Set(candidatePaths),
+  );
+  if (baselinesByFile.size === 0) return [];
+
+  const grouped = new Map<string, LearnCandidate>();
+
+  for (const filePath of candidatePaths) {
+    const baseline = baselinesByFile.get(filePath);
+    if (baseline === undefined) continue;
+
+    const eligible = await buildEligibleDiff(options.repoPath, options.ref, filePath, baseline);
     if (eligible === undefined) continue;
 
     const baselineBlob = await runGit(options.repoPath, [
