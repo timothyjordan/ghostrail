@@ -4,6 +4,26 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.29.0] - 2026-12-13
+
+### Added
+
+- **`ghostrail learn` self-improvement stage.** Added the `[learn]` config
+  section, `ghostrail learn` CLI command (with `--dry-run`, `--once`, `--item`,
+  `--target`, and `--reset-baseline`), scheduled `learn` pass inside
+  `ghostrail watch` and `ghostrail start`, and bundled `prompts/learn.md`
+  template. Discovers merged factory PRs, computes human-edit diffs against
+  recorded agent baselines, gathers non-bot PR review comments, and opens
+  idempotent content-hashed improvement PRs (`ghostrail/learn/<slug>`) against
+  configured prompt and doc targets without self-editing mid-run. Flags
+  privileged configuration edits in PR bodies and review output for explicit
+  human sign-off (TJ-1403, TJ-1404, TJ-1405, #196).
+- **Next-steps guide after `ghostrail install`.** Printed a non-blocking
+  `Next steps:` block on successful installs with both a coding-agent prompt
+  (`/ghostrail`) and CLI continuation commands (`ghostrail init code &&
+  ghostrail doctor`, `ghostrail start --interval 5m`), and updated
+  `ghostrail help install` (TJ-2325, #197).
+
 ## [0.28.1] - 2026-12-13
 
 ### Changed
