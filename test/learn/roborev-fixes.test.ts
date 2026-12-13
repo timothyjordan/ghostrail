@@ -2,10 +2,12 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildUnattendedPreamble } from "../../src/agent/preamble.js";
 import { LocalWorktreeBackend } from "../../src/backend/local-worktree.js";
 import { spawnCollect } from "../../src/backend/proc.js";
 import { DEFAULT_GUARDRAILS, type LearnConfig } from "../../src/config/schema.js";
 import { gatherHumanComments, isNotFoundError } from "../../src/learn/comments.js";
+import { isEligibleHumanCommit } from "../../src/learn/diff.js";
 import { discoverLearnCandidates } from "../../src/learn/discover.js";
 import { type LearnRunConfig, learnTick } from "../../src/learn/learn.js";
 import {
@@ -1033,5 +1035,138 @@ describe("roborev review regressions", () => {
     expect(agent.run).not.toHaveBeenCalled();
     expect(baseHost.opened).toHaveLength(0);
     expect(await store.get(res.items[0]?.key ?? "")).toBeUndefined();
+  });
+
+  it("ignores parallel unrelated main commits touching the same file while still picking up post-merge human edits (Medium)", async () => {
+    const { work } = await setupRepoWithRemote();
+    await commitAndPush(
+      work,
+      { "reports/shared.md": "line 1\n\n\n\nline 5\n" },
+      "chore: seed shared report",
+    );
+
+    // Cut Ghostrail PR branch and make an AI run commit on line 1
+    await git(work, ["checkout", "-b", "draft/TJ-208"]);
+    await commitAndPush(
+      work,
+      { "reports/shared.md": "ai line 1\n\n\n\nline 5\n" },
+      "Draft: TJ-208",
+      "Ghostrail-Pass: run\nGhostrail-Item: TJ-208",
+      "draft/TJ-208",
+    );
+
+    // Parallel unrelated human commit lands on main editing line 5 before PR merges
+    await git(work, ["checkout", "main"]);
+    await commitAndPush(
+      work,
+      { "reports/shared.md": "line 1\n\n\n\nparallel human line 5\n" },
+      "Unrelated human edit on main",
+    );
+
+    // Merge the Ghostrail PR cleanly without any human edit to the AI output
+    await git(work, [
+      "merge",
+      "--no-ff",
+      "draft/TJ-208",
+      "-m",
+      "Merge pull request #208 from o/draft/TJ-208",
+    ]);
+    await git(work, ["push", "origin", "main"]);
+
+    // No human has built on the AI baseline yet -> must NOT be discovered!
+    const beforePostMerge = await discoverLearnCandidates({
+      repoPath: work,
+      ref: "origin/main",
+      lookbackDays: 90,
+      targets: ["reference/rules.md"],
+      includePaths: ["reports/**"],
+      branchPrefix: "learn",
+    });
+    expect(beforePostMerge).toEqual([]);
+
+    // Now a human edits the merged file on main -> MUST be discovered!
+    await commitAndPush(
+      work,
+      { "reports/shared.md": "human post-merge line 1\n\n\n\nparallel human line 5\n" },
+      "Post-merge human edit TJ-208",
+    );
+    const afterPostMerge = await discoverLearnCandidates({
+      repoPath: work,
+      ref: "origin/main",
+      lookbackDays: 90,
+      targets: ["reference/rules.md"],
+      includePaths: ["reports/**"],
+      branchPrefix: "learn",
+    });
+    expect(afterPostMerge).toHaveLength(1);
+    expect(afterPostMerge[0]?.identifier).toBe("TJ-208");
+    expect(afterPostMerge[0]?.files[0]?.diff).toContain("human post-merge line 1");
+  });
+
+  it("reports [learn].targets rather than output.allowed_paths when agent edits an unallowed path (Low)", async () => {
+    const { work } = await setupRepoWithRemote();
+    await commitAndPush(
+      work,
+      { "reports/TJ-209.md": "draft\n" },
+      "Draft: TJ-209",
+      "Ghostrail-Pass: run\nGhostrail-Item: TJ-209",
+    );
+    await commitAndPush(work, { "reports/TJ-209.md": "edited\n" }, "Human edit TJ-209");
+
+    const host = makeHost();
+    const agent: Agent = {
+      run: vi.fn(async (ctx) => {
+        await writeFile(join(ctx.workspace.ref, "reports/TJ-209.md"), "disallowed edit\n", "utf8");
+        return { status: "done" as const, summary: "Edited report" };
+      }),
+    };
+
+    const res = await learnTick(
+      {
+        repoPath: work,
+        backend: new LocalWorktreeBackend(),
+        agent,
+        host,
+        baseBranch: "main",
+        lock: makeLock(),
+      },
+      makeConfig(),
+    );
+
+    expect(res.items[0]?.state).toBe("failed");
+    expect(res.items[0]?.summary).toContain("[learn].targets");
+    expect(res.items[0]?.summary).toContain("reports/TJ-209.md");
+    expect(res.items[0]?.summary).not.toContain("output.allowed_paths");
+  });
+
+  it("excludes Ghostrail-Pass: release commits from human diffs and instructs release passes to stamp the trailer (Low)", () => {
+    expect(
+      isEligibleHumanCommit({
+        sha: "r1",
+        subject: "chore(release): v0.29.0",
+        body: "Ghostrail-Pass: release",
+      }),
+    ).toBe(false);
+    expect(
+      isEligibleHumanCommit({
+        sha: "r2",
+        subject: "respond: untagged",
+        body: "Ghostrail-Pass: respond",
+      }),
+    ).toBe(false);
+    expect(
+      isEligibleHumanCommit({
+        sha: "r3",
+        subject: "respond: address human review",
+        body: "Ghostrail-Pass: respond\nFeedback-Source: human-comment",
+      }),
+    ).toBe(true);
+
+    const releasePreamble = buildUnattendedPreamble({
+      passKind: "release",
+      resultPath: ".ghostrail/result.json",
+      hasAgentsMd: true,
+    });
+    expect(releasePreamble).toContain("Ghostrail-Pass: release");
   });
 });

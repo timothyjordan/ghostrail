@@ -37,7 +37,7 @@ export function buildUnattendedPreamble(options: PreambleOptions): string {
   if (options.passKind === "release") {
     lines.push(
       "- Override interactive-only approval stops in AGENTS.md: do NOT pause to ask a human for approval on specs, plans, or edits.",
-      "- This is an explicit release pass: follow the release prompt's git commit, tag, and push instructions.",
+      "- This is an explicit release pass: follow the release prompt's git commit, tag, and push instructions, and include a `Ghostrail-Pass: release` trailer on any commit you create.",
     );
   } else {
     lines.push(

@@ -635,11 +635,20 @@ async function processCandidate(
       }
     }
 
-    await assertStagedPathsAllowed(deps.backend, workspace, {
-      allowedPaths: config.learn.targets,
-      baseBranch: deps.baseBranch,
-      baseRef: preAgentHead,
-    });
+    try {
+      await assertStagedPathsAllowed(deps.backend, workspace, {
+        allowedPaths: config.learn.targets,
+        baseBranch: deps.baseBranch,
+        baseRef: preAgentHead,
+      });
+    } catch (error) {
+      if (error instanceof PathGuardrailError && error.notAllowed.length > 0) {
+        throw new Error(
+          `refusing to commit staged paths violating learn path guardrails (outside [learn].targets: ${error.notAllowed.join(", ")})`,
+        );
+      }
+      throw error;
+    }
 
     const stagedQuiet = await deps.backend.exec(
       workspace,

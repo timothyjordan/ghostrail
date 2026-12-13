@@ -21,7 +21,6 @@ export interface EligibleDiffResult {
 
 const BASELINE_PASS_RE = /^Ghostrail-Pass:[ \t]*run[ \t]*$/im;
 const OTHER_GHOSTRAIL_PASS_RE = /^Ghostrail-Pass:[ \t]*(?!run[ \t]*$)\S+/im;
-const LEARN_PASS_RE = /^Ghostrail-Pass:[ \t]*learn[ \t]*$/im;
 const AUTOMATED_SOURCE_RE = /^Feedback-Source:[ \t]*automated[ \t]*$/im;
 const HUMAN_SOURCE_RE = /^Feedback-Source:[ \t]*human-comment[ \t]*$/im;
 const AUTOMATED_REVIEW_RE = /^Automated-Review:[ \t]*true[ \t]*$/im;
@@ -78,18 +77,34 @@ export function isBaselineCommit(meta: CommitMeta): boolean {
   return meta.subject.startsWith("Draft:");
 }
 
+const ANY_GHOSTRAIL_PASS_RE = /^Ghostrail-Pass:[ \t]*(\S+)[ \t]*$/gim;
+
 /**
  * True when `meta` is a genuine human hand-edit or human-comment feedback
  * revision eligible to learn from.
  *
- * Excludes AI baselines, learn commits, lint fixes, automated green-gate CI/review
- * fixes, roborev mentions, and legacy untagged feedback revisions.
+ * Excludes AI baselines, learn commits, release commits, other factory passes,
+ * lint fixes, automated green-gate CI/review fixes, roborev mentions, and
+ * legacy untagged feedback revisions.
  */
 export function isEligibleHumanCommit(meta: CommitMeta): boolean {
-  if (BASELINE_PASS_RE.test(meta.body)) return false;
-  if (LEARN_PASS_RE.test(meta.body)) return false;
   if (AUTOMATED_SOURCE_RE.test(meta.body)) return false;
   if (AUTOMATED_REVIEW_RE.test(meta.body)) return false;
+
+  // Reject any Ghostrail-Pass trailer other than a human-comment respond pass
+  // (excludes run, learn, release, triage, and untagged respond commits).
+  let sawRespondPass = false;
+  for (const match of meta.body.matchAll(ANY_GHOSTRAIL_PASS_RE)) {
+    const pass = (match[1] ?? "").toLowerCase();
+    if (pass === "respond") {
+      sawRespondPass = true;
+    } else {
+      return false;
+    }
+  }
+  if (sawRespondPass && !HUMAN_SOURCE_RE.test(meta.body)) {
+    return false;
+  }
 
   for (const prefix of EXCLUDED_SUBJECT_PREFIXES) {
     if (meta.subject.startsWith(prefix)) return false;
@@ -241,6 +256,7 @@ export async function buildEligibleDiff(
   const rangeOut = await runGit(repoPath, [
     "log",
     "--no-merges",
+    "--ancestry-path",
     "--reverse",
     "--format=%H%x1f%s%x1f%b%x1e",
     `${baseline.sha}..${ref}`,
