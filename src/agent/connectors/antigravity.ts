@@ -66,7 +66,7 @@ const CAPABILITIES: AgentCapabilities = {
   supportsDisallowedTools: false,
   supportsModel: true,
   defaultBinary: "agy",
-  authEnvVars: ["ANTIGRAVITY_API_KEY"],
+  authEnvVars: ["GEMINI_API_KEY", "AGY_ADC_AUTH"],
 };
 
 export const antigravityConnector: AgentConnector = {
@@ -143,7 +143,7 @@ export const antigravityConnector: AgentConnector = {
       return {
         status: "fail",
         detail: "agy authentication failed",
-        fix: "set a valid ANTIGRAVITY_API_KEY or sign in with `agy`",
+        fix: 'sign in with `agy`, or set GEMINI_API_KEY (with "modelProvider": "gemini" in ~/.gemini/antigravity-cli/settings.json) or AGY_ADC_AUTH=true',
       };
     }
     const detail =
