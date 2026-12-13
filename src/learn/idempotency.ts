@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawnCollect } from "../backend/proc.js";
-import type { GitHost } from "../publish/githost.js";
+import type { BranchPrSummary, GitHost } from "../publish/githost.js";
 import type { LearnCandidate } from "./discover.js";
 
 const GIT_NO_HOOKS = ["-c", "core.hooksPath=/dev/null"] as const;
@@ -54,6 +54,8 @@ export interface AlreadyHandledOptions {
   ref: string;
   branch: string;
   key: string;
+  /** Optional pre-fetched PR list for `branch` to avoid duplicate `listPrsByBranch` calls. */
+  branchPrs?: readonly BranchPrSummary[];
 }
 
 /**
@@ -95,8 +97,12 @@ export async function isAlreadyHandled(options: AlreadyHandledOptions): Promise<
     `${LEGACY_IMPROVE_MARKER_PREFIX}: ${options.key}`,
   ];
 
-  if (options.host.listPrsByBranch !== undefined) {
-    const prs = await options.host.listPrsByBranch(options.branch);
+  const prs =
+    options.branchPrs ??
+    (options.host.listPrsByBranch !== undefined
+      ? await options.host.listPrsByBranch(options.branch)
+      : undefined);
+  if (prs !== undefined) {
     for (const pr of prs) {
       if (pr.body === undefined) continue;
       if (markers.some((marker) => pr.body?.includes(marker))) {

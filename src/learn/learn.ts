@@ -8,6 +8,7 @@ import { stageArtifacts } from "../global/stage.js";
 import type { GlobalStore } from "../global/store.js";
 import type { Agent, Gate, Lock, Logger, Source, WorkItem } from "../loop/ports.js";
 import {
+  type BranchPrSummary,
   GHOSTRAIL_MARKER,
   type GitHost,
   type OpenPr,
@@ -202,6 +203,7 @@ async function inspectRemoteLearnBranch(
   inspectionRef: string,
   branch: string,
   hasOpenPr: boolean,
+  mergedHeadShas?: ReadonlySet<string>,
 ): Promise<RemoteLearnBranchCheck> {
   const lsRes = await spawnCollect([
     "git",
@@ -252,6 +254,12 @@ async function inspectRemoteLearnBranch(
       status: "unverifiable",
       reason: `could not resolve ${remoteRef}`,
     };
+  }
+  // When no open PR exists and this exact remote tip already landed via a
+  // merged PR (for example squash- or rebase-merged with branch auto-delete
+  // disabled), overwriting it with `--force-with-lease` is safe.
+  if (!hasOpenPr && mergedHeadShas?.has(remoteSha)) {
+    return { status: "clean", remoteSha };
   }
   const logRes = await spawnCollect([
     "git",
@@ -460,6 +468,7 @@ async function processCandidate(
   key: string,
   inspectionRef: string,
   existingPr: OpenPr | undefined,
+  mergedHeadShas?: ReadonlySet<string>,
 ): Promise<LearnItemResult> {
   const logger = deps.logger ?? nullLogger;
   let expectedRemoteSha: string | undefined;
@@ -469,6 +478,7 @@ async function processCandidate(
     inspectionRef,
     candidate.branch,
     existingPr !== undefined,
+    mergedHeadShas,
   );
   if (remoteCheck.status === "unverifiable") {
     const detail = redact(remoteCheck.reason, deps.secrets);
@@ -1042,15 +1052,20 @@ export async function learnTick(
 
       const comments = commentResult.comments;
       const key = computeInputsKey(candidate, comments);
+      let branchPrs: readonly BranchPrSummary[] | undefined;
       let handled: boolean;
       let forgeCheckUnavailable = false;
       try {
+        if (deps.host.listPrsByBranch !== undefined) {
+          branchPrs = await deps.host.listPrsByBranch(candidate.branch);
+        }
         handled = await isAlreadyHandled({
           host: deps.host,
           repoPath: deps.repoPath,
           ref: inspectionRef,
           branch: candidate.branch,
           key,
+          ...(branchPrs === undefined ? {} : { branchPrs }),
         });
       } catch (error) {
         const detail = redact(error instanceof Error ? error.message : String(error), deps.secrets);
@@ -1163,6 +1178,14 @@ export async function learnTick(
         });
         continue;
       }
+      const mergedHeadShas = new Set<string>();
+      if (branchPrs !== undefined) {
+        for (const pr of branchPrs) {
+          if (pr.state === "merged" && pr.headSha !== undefined && pr.headSha.length > 0) {
+            mergedHeadShas.add(pr.headSha);
+          }
+        }
+      }
       const result = await processCandidate(
         deps,
         config,
@@ -1171,6 +1194,7 @@ export async function learnTick(
         key,
         inspectionRef,
         existingPr,
+        mergedHeadShas,
       );
       const finishedAt = now();
       if (result.state !== "skipped") {

@@ -1268,4 +1268,75 @@ describe("roborev review regressions", () => {
     const remoteTip = await git(origin, ["rev-parse", "refs/heads/learn/TJ-211"]);
     expect(remoteTip).toBe(manualSha);
   });
+
+  it("refreshes and opens a new PR when a stale remote learn branch tip matches a merged PR headSha (Low)", async () => {
+    const { origin, work } = await setupRepoWithRemote();
+    await commitAndPush(
+      work,
+      { "reports/TJ-212.md": "draft\n" },
+      "Draft: TJ-212",
+      "Ghostrail-Pass: run\nGhostrail-Item: TJ-212",
+    );
+    await commitAndPush(work, { "reports/TJ-212.md": "edited 1\n" }, "Human edit 1");
+
+    // Stale remote branch from an earlier learn PR that received a reviewer
+    // wording fix and was squash-merged (so its tip is NOT an ancestor of main).
+    await git(work, ["checkout", "-b", "learn/TJ-212"]);
+    await commitAndPush(
+      work,
+      { "reference/rules.md": "# Rules\n\n- Old rule\n" },
+      "learn: improve factory instructions from TJ-212",
+      "Ghostrail-Pass: learn\nGhostrail-Item: TJ-212\nInputs-SHA: v1:old",
+      "learn/TJ-212",
+    );
+    const mergedTipSha = await commitAndPush(
+      work,
+      { "reference/rules.md": "# Rules\n\n- Old rule wording fix\n" },
+      "Reviewer wording fix before squash-merge",
+      undefined,
+      "learn/TJ-212",
+    );
+    await git(work, ["checkout", "main"]);
+
+    // Subsequent human edit produces a new key.
+    await commitAndPush(work, { "reports/TJ-212.md": "edited 2\n" }, "Human edit 2");
+
+    const host = makeHost([
+      {
+        number: 95,
+        state: "merged",
+        headBranch: "learn/TJ-212",
+        headSha: mergedTipSha,
+        body: "Old proposal\n<!-- ghostrail-learn-inputs-sha: v1:old -->",
+      },
+    ]);
+    const agent: Agent = {
+      run: vi.fn(async (ctx) => {
+        await writeFile(
+          join(ctx.workspace.ref, "reference/rules.md"),
+          "# Rules\n\n- New rule from edit 2\n",
+          "utf8",
+        );
+        return { status: "done" as const, summary: "Added rule from edit 2" };
+      }),
+    };
+
+    const res = await learnTick(
+      {
+        repoPath: work,
+        backend: new LocalWorktreeBackend(),
+        agent,
+        host,
+        baseBranch: "main",
+        lock: makeLock(),
+      },
+      makeConfig(),
+    );
+
+    expect(res.items).toHaveLength(1);
+    expect(res.items[0]?.state).toBe("learned");
+    expect(host.opened).toHaveLength(1);
+    const newRemoteTip = await git(origin, ["rev-parse", "refs/heads/learn/TJ-212"]);
+    expect(newRemoteTip).not.toBe(mergedTipSha);
+  });
 });
