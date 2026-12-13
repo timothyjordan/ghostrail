@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { Backend, ExecResult, ProvisionSpec, Workspace } from "../../src/backend/types.js";
 import type { GhostrailConfig } from "../../src/config/index.js";
 import { type LoopDeps, type RetryContext, type WorkItem, runTick } from "../../src/loop/index.js";
-import { type RunEvent, type RunRow, TRIAGE_RUN_KIND } from "../../src/store/events.js";
+import {
+  LEARN_RUN_KIND,
+  type RunEvent,
+  type RunRow,
+  TRIAGE_RUN_KIND,
+} from "../../src/store/events.js";
 
 // Written from specs/failing-item-backoff.spec.md's discovery-time behavior:
 // waiting items are left untouched, give-ups are cheap and unconditional, and
@@ -420,6 +425,90 @@ describe("runTick — backoff and give-up at discovery time", () => {
         artifacts: [],
         events: 1,
         state: "noop",
+        startedAt: now - 510,
+        finishedAt: now - 500,
+      },
+    ];
+    let agentRan = false;
+    const deps: LoopDeps = {
+      repoPath: "/repo",
+      source: makeSource(items, recorder),
+      backend: fakeBackend(),
+      agent: {
+        run: async () => {
+          agentRan = true;
+          return { status: "noop" };
+        },
+      },
+      gate: { run: async () => ({ passed: true, steps: [] }) },
+      publisher: { openPullRequest: async () => ({ number: 1, url: "https://x/pull/1" }) },
+      lock: { acquire: async () => true, release: async () => {} },
+      history: { listRuns: async () => rows },
+    };
+
+    const out = await runTick(deps, makeConfig({ maxFailures: 2 }));
+    expect(agentRan).toBe(false);
+    expect(out.results).toHaveLength(1);
+    expect(out.results[0]?.state).toBe("abandoned");
+  });
+
+  it("ignores LEARN_RUN_KIND rows for failure streaks and retryContext", async () => {
+    const items = [{ id: "TJ-1", title: "one" }];
+    const recorder = makeRecorder();
+    const now = Date.now();
+    const rows: RunRow[] = [
+      {
+        ...failedRow("TJ-1", now - 20_000, "persistent"),
+        runId: "learn-1",
+        kind: LEARN_RUN_KIND,
+        error: "learn gate failure 1",
+      },
+      {
+        ...failedRow("TJ-1", now - 1000, "persistent"),
+        runId: "learn-2",
+        kind: LEARN_RUN_KIND,
+        error: "learn gate failure 2",
+      },
+    ];
+    let seenRetryContext: RetryContext | undefined = { attemptNumber: 99, priorAttempts: [] };
+    const deps: LoopDeps = {
+      repoPath: "/repo",
+      source: makeSource(items, recorder),
+      backend: fakeBackend(),
+      agent: {
+        run: async ({ retryContext }) => {
+          seenRetryContext = retryContext;
+          return { status: "noop" };
+        },
+      },
+      gate: { run: async () => ({ passed: true, steps: [] }) },
+      publisher: { openPullRequest: async () => ({ number: 1, url: "https://x/pull/1" }) },
+      lock: { acquire: async () => true, release: async () => {} },
+      history: { listRuns: async () => rows },
+    };
+
+    const out = await runTick(deps, makeConfig({ maxFailures: 2 }));
+    expect(out.results).toEqual([{ itemId: "TJ-1", state: "noop" }]);
+    expect(recorder.claimed).toEqual(["TJ-1"]);
+    expect(seenRetryContext).toBeUndefined();
+  });
+
+  it("does not let a newer LEARN_RUN_KIND row reset a fix-loop failure streak", async () => {
+    const items = [{ id: "TJ-1", title: "one" }];
+    const recorder = makeRecorder();
+    const now = Date.now();
+    const rows: RunRow[] = [
+      failedRow("TJ-1", now - 2000, "persistent"),
+      failedRow("TJ-1", now - 1000, "persistent"),
+      {
+        schemaVersion: 1,
+        runId: "learn-done",
+        itemId: "TJ-1",
+        kind: LEARN_RUN_KIND,
+        gate: [],
+        artifacts: [],
+        events: 1,
+        state: "learned",
         startedAt: now - 510,
         finishedAt: now - 500,
       },

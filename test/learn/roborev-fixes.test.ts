@@ -1221,4 +1221,51 @@ describe("roborev review regressions", () => {
     expect(candidates[0]?.files[0]?.diff).toContain("-ai unwanted change");
     expect(candidates[0]?.files[0]?.diff).toContain("+original content");
   });
+
+  it("refuses to overwrite manual commits on an existing remote learn branch even when no PR is open (Low)", async () => {
+    const { origin, work } = await setupRepoWithRemote();
+    await commitAndPush(
+      work,
+      { "reports/TJ-211.md": "draft\n" },
+      "Draft: TJ-211",
+      "Ghostrail-Pass: run\nGhostrail-Item: TJ-211",
+    );
+    await commitAndPush(work, { "reports/TJ-211.md": "edited\n" }, "Human edit TJ-211");
+
+    // Simulate a closed learn PR whose branch still exists on origin with a
+    // manual reviewer commit, while findOpenPrByBranch returns undefined.
+    await git(work, ["checkout", "-b", "learn/TJ-211"]);
+    const manualSha = await commitAndPush(
+      work,
+      { "reference/rules.md": "# Rules\n\n- Manual commit on closed PR branch\n" },
+      "Reviewer manual edit on closed branch",
+      undefined,
+      "learn/TJ-211",
+    );
+    await git(work, ["checkout", "main"]);
+
+    const host = makeHost([]); // No open PRs
+    const agent: Agent = { run: vi.fn() };
+
+    const res = await learnTick(
+      {
+        repoPath: work,
+        backend: new LocalWorktreeBackend(),
+        agent,
+        host,
+        baseBranch: "main",
+        lock: makeLock(),
+      },
+      makeConfig(),
+    );
+
+    expect(res.items).toHaveLength(1);
+    expect(res.items[0]?.state).toBe("blocked");
+    expect(res.items[0]?.summary).toContain("manual commits");
+    expect(agent.run).not.toHaveBeenCalled();
+    expect(host.opened).toHaveLength(0);
+
+    const remoteTip = await git(origin, ["rev-parse", "refs/heads/learn/TJ-211"]);
+    expect(remoteTip).toBe(manualSha);
+  });
 });

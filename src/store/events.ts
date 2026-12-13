@@ -177,6 +177,9 @@ export function displayState(state: string | undefined): string {
  */
 export const TRIAGE_RUN_KIND = "triage";
 
+/** `RunRow.kind` value for runs emitted by the `ghostrail learn` self-improvement pass. */
+export const LEARN_RUN_KIND = "learn";
+
 /**
  * Whether a run row is something a person should look at right now: an open
  * PR ready for review or merge, a triage split waiting for someone to assign
