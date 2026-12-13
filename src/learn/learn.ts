@@ -655,38 +655,70 @@ async function processCandidate(
       );
     }
 
-    for (const args of gitStageAllArgs()) {
-      const staged = await deps.backend.exec(workspace, ["git", ...GIT_NO_HOOKS, ...args], {
-        forwardEnv: false,
-      });
-      if (staged.exitCode !== 0) {
+    const ws = workspace;
+    const stageAndGuard = async (): Promise<{ empty: boolean; changedPaths: string[] }> => {
+      const currentHead = await readWorkspaceHead(deps.backend, ws);
+      if (currentHead !== preAgentHead) {
         throw new Error(
-          `git ${args.join(" ")} failed: ${staged.stderr.trim() || staged.stdout.trim()}`,
+          `refusing to publish: HEAD moved from ${preAgentHead.slice(0, 9)} to ${currentHead?.slice(0, 9) ?? "unknown"}; Ghostrail owns commits`,
         );
       }
-    }
 
-    try {
-      await assertStagedPathsAllowed(deps.backend, workspace, {
-        allowedPaths: config.learn.targets,
-        baseBranch: deps.baseBranch,
-        baseRef: preAgentHead,
-      });
-    } catch (error) {
-      if (error instanceof PathGuardrailError && error.notAllowed.length > 0) {
+      for (const args of gitStageAllArgs()) {
+        const staged = await deps.backend.exec(ws, ["git", ...GIT_NO_HOOKS, ...args], {
+          forwardEnv: false,
+        });
+        if (staged.exitCode !== 0) {
+          throw new Error(
+            `git ${args.join(" ")} failed: ${staged.stderr.trim() || staged.stdout.trim()}`,
+          );
+        }
+      }
+
+      try {
+        await assertStagedPathsAllowed(deps.backend, ws, {
+          allowedPaths: config.learn.targets,
+          baseBranch: deps.baseBranch,
+          baseRef: preAgentHead,
+        });
+      } catch (error) {
+        if (error instanceof PathGuardrailError && error.notAllowed.length > 0) {
+          throw new Error(
+            `refusing to commit staged paths violating learn path guardrails (outside [learn].targets: ${error.notAllowed.join(", ")})`,
+          );
+        }
+        throw error;
+      }
+
+      const stagedQuiet = await deps.backend.exec(
+        ws,
+        ["git", ...GIT_NO_HOOKS, "diff", "--cached", "--quiet"],
+        { forwardEnv: false },
+      );
+      if (stagedQuiet.exitCode === 0) {
+        return { empty: true, changedPaths: [] };
+      }
+      if (stagedQuiet.exitCode !== 1) {
         throw new Error(
-          `refusing to commit staged paths violating learn path guardrails (outside [learn].targets: ${error.notAllowed.join(", ")})`,
+          `git diff --cached --quiet failed: ${stagedQuiet.stderr.trim() || stagedQuiet.stdout.trim()}`,
         );
       }
-      throw error;
-    }
 
-    const stagedQuiet = await deps.backend.exec(
-      workspace,
-      ["git", ...GIT_NO_HOOKS, "diff", "--cached", "--quiet"],
-      { forwardEnv: false },
-    );
-    if (stagedQuiet.exitCode === 0) {
+      const stagedNamesRes = await deps.backend.exec(
+        ws,
+        ["git", ...GIT_NO_HOOKS, "diff", "-z", "--cached", "--name-only", "--no-renames"],
+        { forwardEnv: false },
+      );
+      if (stagedNamesRes.exitCode !== 0) {
+        throw new Error(
+          `git diff --cached --name-only failed: ${stagedNamesRes.stderr.trim() || stagedNamesRes.stdout.trim()}`,
+        );
+      }
+      return { empty: false, changedPaths: parseStagedPathsOutput(stagedNamesRes.stdout) };
+    };
+
+    let staged = await stageAndGuard();
+    if (staged.empty) {
       const summary = "no target changes proposed";
       await emitEvent(deps.events, {
         type: "outcome",
@@ -704,30 +736,6 @@ async function processCandidate(
         summary,
       };
     }
-    if (stagedQuiet.exitCode !== 1) {
-      throw new Error(
-        `git diff --cached --quiet failed: ${stagedQuiet.stderr.trim() || stagedQuiet.stdout.trim()}`,
-      );
-    }
-
-    const stagedNamesRes = await deps.backend.exec(
-      workspace,
-      ["git", ...GIT_NO_HOOKS, "diff", "-z", "--cached", "--name-only", "--no-renames"],
-      { forwardEnv: false },
-    );
-    if (stagedNamesRes.exitCode !== 0) {
-      throw new Error(
-        `git diff --cached --name-only failed: ${stagedNamesRes.stderr.trim() || stagedNamesRes.stdout.trim()}`,
-      );
-    }
-    const changedPaths = parseStagedPathsOutput(stagedNamesRes.stdout);
-
-    const ws = workspace;
-    const privilegedChanges = await detectPrivilegedChanges({
-      changedPaths,
-      readBaseFile: (filePath) => readGitObject(deps.backend, ws, `${preAgentHead}:${filePath}`),
-      readStagedFile: (filePath) => readGitObject(deps.backend, ws, `:${filePath}`),
-    });
 
     if (config.learn.runGate && deps.gate !== undefined && config.gateCommands.length > 0) {
       const gateResult = await deps.gate.run({
@@ -771,7 +779,35 @@ async function processCandidate(
           summary: error,
         };
       }
+
+      // Re-stage and re-validate after the gate passes so formatter/linter
+      // auto-fixes are included in the commit and any out-of-target writes fail closed.
+      staged = await stageAndGuard();
+      if (staged.empty) {
+        const summary = "no target changes remaining after gate";
+        await emitEvent(deps.events, {
+          type: "outcome",
+          runId,
+          ts: Date.now(),
+          state: "noop",
+          summary,
+        });
+        return {
+          identifier: candidate.identifier,
+          branch: candidate.branch,
+          key,
+          state: "noop",
+          runId,
+          summary,
+        };
+      }
     }
+
+    const privilegedChanges = await detectPrivilegedChanges({
+      changedPaths: staged.changedPaths,
+      readBaseFile: (filePath) => readGitObject(deps.backend, ws, `${preAgentHead}:${filePath}`),
+      readStagedFile: (filePath) => readGitObject(deps.backend, ws, `:${filePath}`),
+    });
 
     const commitTitle = `learn: improve factory instructions from ${candidate.identifier}`;
     const commitTrailers = [
@@ -809,6 +845,13 @@ async function processCandidate(
       await deps.host.editPrBody(existingPr.number, prBody);
       prNumber = existingPr.number;
       prUrl = existingPr.url;
+      await emitEvent(deps.events, {
+        type: "pr_opened",
+        runId,
+        ts: Date.now(),
+        prNumber,
+        prUrl,
+      });
       logger.info(`learn [${candidate.identifier}]: updated PR #${prNumber} (${prUrl})`);
     } else {
       const opened = await deps.host.openPr({

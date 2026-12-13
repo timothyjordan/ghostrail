@@ -1515,4 +1515,95 @@ describe("roborev review regressions", () => {
     expect(candidates[0]?.files[0]?.diff).toContain("section 1 human X edit");
     expect(candidates[0]?.files[0]?.diff).toContain("section 2 human Y edit");
   });
+
+  it("commits gate formatter rewrites inside targets and emits pr_opened when refreshing an open learn PR (Low)", async () => {
+    const { origin, work } = await setupRepoWithRemote();
+    await commitAndPush(
+      work,
+      { "reports/TJ-215.md": "draft\n" },
+      "Draft: TJ-215",
+      "Ghostrail-Pass: run\nGhostrail-Item: TJ-215",
+    );
+    await commitAndPush(work, { "reports/TJ-215.md": "edited\n" }, "Human edit TJ-215");
+
+    // Existing open learn PR #98 with a clean Ghostrail learn commit
+    await git(work, ["checkout", "-b", "learn/TJ-215"]);
+    await commitAndPush(
+      work,
+      { "reference/rules.md": "# Rules\n\n- Old rule\n" },
+      "learn: improve factory instructions from TJ-215",
+      "Ghostrail-Pass: learn\nGhostrail-Item: TJ-215\nInputs-SHA: v1:old",
+      "learn/TJ-215",
+    );
+    await git(work, ["checkout", "main"]);
+
+    const host = makeHost([
+      {
+        number: 98,
+        state: "open",
+        headBranch: "learn/TJ-215",
+        url: "https://github.com/o/r/pull/98",
+        body: "Old proposal\n<!-- ghostrail-learn-inputs-sha: v1:old -->",
+      },
+    ]);
+    const agent: Agent = {
+      run: vi.fn(async (ctx) => {
+        await writeFile(
+          join(ctx.workspace.ref, "reference/rules.md"),
+          "# Rules\n\n- Agent line\n",
+          "utf8",
+        );
+        return { status: "done" as const, summary: "Added agent line" };
+      }),
+    };
+    const gate = {
+      run: vi.fn(async (ctx: { workspace: { ref: string } }) => {
+        // Simulate a formatter/linter gate rewriting the target file in place.
+        await writeFile(
+          join(ctx.workspace.ref, "reference/rules.md"),
+          "# Rules\n\n- Agent line\n- Formatted by gate\n",
+          "utf8",
+        );
+        return {
+          passed: true,
+          steps: [{ name: "format", exitCode: 0, durationMs: 5 }],
+        };
+      }),
+    };
+    const emitted: Array<{ type: string; prNumber?: number; prUrl?: string }> = [];
+    const events = {
+      emit: async (event: { type: string; prNumber?: number; prUrl?: string }) => {
+        emitted.push(event);
+      },
+    };
+
+    const res = await learnTick(
+      {
+        repoPath: work,
+        backend: new LocalWorktreeBackend(),
+        agent,
+        host,
+        gate,
+        events,
+        baseBranch: "main",
+        lock: makeLock(),
+      },
+      { ...makeConfig({ runGate: true }), gateCommands: ["format"] },
+    );
+
+    expect(res.items[0]?.state).toBe("learned");
+    expect(res.items[0]?.prNumber).toBe(98);
+    expect(
+      emitted.some(
+        (e) =>
+          e.type === "pr_opened" &&
+          e.prNumber === 98 &&
+          e.prUrl === "https://github.com/o/r/pull/98",
+      ),
+    ).toBe(true);
+
+    // The pushed commit on origin/learn/TJ-215 must include the gate's rewrite.
+    const pushedBlob = await git(origin, ["show", "refs/heads/learn/TJ-215:reference/rules.md"]);
+    expect(pushedBlob).toContain("Formatted by gate");
+  });
 });

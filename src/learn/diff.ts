@@ -29,13 +29,9 @@ const TRAILER_LINE_RE = /^[A-Za-z][A-Za-z0-9-]*:[ \t]*.*$/;
 const TRAILER_CONT_RE = /^[ \t]+\S/;
 const SQUASH_BODY_RE = /^(?:\* |Squashed commit of the following:)/m;
 
-const EXCLUDED_SUBJECT_PREFIXES = [
-  "Draft:",
-  "Improve ",
-  "Lint fix:",
-  "learn:",
-  "respond: fix CI",
-] as const;
+const LEGACY_IMPROVE_SUBJECT_RE = /^Improve .+ instructions from /;
+
+const EXCLUDED_SUBJECT_PREFIXES = ["Draft:", "Lint fix:", "learn:", "respond: fix CI"] as const;
 
 /**
  * Extract the final blank-line-separated paragraph of a commit body when every
@@ -108,6 +104,9 @@ export function isEligibleHumanCommit(meta: CommitMeta): boolean {
 
   for (const prefix of EXCLUDED_SUBJECT_PREFIXES) {
     if (meta.subject.startsWith(prefix)) return false;
+  }
+  if (LEGACY_IMPROVE_SUBJECT_RE.test(meta.subject)) {
+    return false;
   }
 
   if (ROBOREV_RE.test(meta.subject) || ROBOREV_RE.test(meta.body)) {

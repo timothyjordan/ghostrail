@@ -69,6 +69,9 @@ describe("isEligibleHumanCommit", () => {
         body: "Feedback-Source: human-comment",
       }),
     ).toBe(true);
+    expect(isEligibleHumanCommit({ sha: "4", subject: "Improve error messages", body: "" })).toBe(
+      true,
+    );
   });
 
   it("rejects AI baselines, learn commits, automated fixes, roborev, and untagged legacy feedback", () => {
