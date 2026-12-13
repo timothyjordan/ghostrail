@@ -80,7 +80,9 @@ test.beforeAll(async () => {
     const headers: Record<string, string> = {
       "Content-Type": MIME_TYPES[ext] ?? "application/octet-stream",
     };
-    if (urlPath.startsWith("/fonts/") || urlPath.startsWith("/_astro/")) {
+    if (urlPath.startsWith("/fonts/")) {
+      headers["Cache-Control"] = "public, max-age=86400, stale-while-revalidate=604800";
+    } else if (urlPath.startsWith("/_astro/")) {
       headers["Cache-Control"] = "public, max-age=31536000, immutable";
     } else {
       headers["Cache-Control"] = "public, max-age=0, must-revalidate";
@@ -208,7 +210,7 @@ test("rendered docs, legal pages, and agent-readable endpoints resolve cleanly",
   await expect(page.getByRole("main")).toContainText("Google Analytics 4");
   await expect(
     page.getByRole("main").getByRole("link", { name: "Telemetry & Privacy" }),
-  ).toHaveAttribute("href", "/docs/privacy");
+  ).toHaveAttribute("href", "/docs/privacy/");
 
   const rawPrivacy = await request.get(`${baseUrl}/privacy.md`);
   expect(rawPrivacy.status()).toBe(200);
@@ -267,10 +269,35 @@ test("docs navigation avoids FOUS, 307 redirects, font revalidation, and layout 
     expect(html).toContain('href="/fonts/jetbrains-mono-latin.woff2" as="font"');
   }
 
-  // 2. Cloudflare Workers Static Assets _headers configures immutable caching for fonts and Astro assets.
+  // Every built HTML page uses trailing-slash /docs/ hrefs so clicks never trigger Cloudflare 307s.
+  const htmlFiles = [
+    "index.html",
+    "404.html",
+    "privacy/index.html",
+    "terms/index.html",
+    "docs/index.html",
+    "docs/setup/index.html",
+    "docs/config/index.html",
+    "docs/ticks/index.html",
+    "docs/backends/index.html",
+    "docs/board/index.html",
+    "docs/factory-research/index.html",
+    "docs/privacy/index.html",
+  ];
+  for (const rel of htmlFiles) {
+    const html = fs.readFileSync(path.join(DIST_DIR, rel), "utf8");
+    const docsHrefs = [...html.matchAll(/href="(\/docs[^"]*)"/g)].map((m) => m[1] ?? "");
+    const unslashed = docsHrefs.filter((href) => {
+      const pathPart = href.split("#")[0] ?? "";
+      return !pathPart.endsWith("/");
+    });
+    expect(unslashed, `non-trailing-slash /docs hrefs in ${rel}`).toEqual([]);
+  }
+
+  // 2. Cloudflare Workers Static Assets _headers configures browser caching for fonts and Astro assets.
   const headersFile = fs.readFileSync(path.join(DIST_DIR, "_headers"), "utf8");
   expect(headersFile).toMatch(
-    /\/fonts\/\*\s+Cache-Control:\s*public,\s*max-age=31536000,\s*immutable/,
+    /\/fonts\/\*\s+Cache-Control:\s*public,\s*max-age=86400,\s*stale-while-revalidate=604800/,
   );
   expect(headersFile).toMatch(
     /\/_astro\/\*\s+Cache-Control:\s*public,\s*max-age=31536000,\s*immutable/,
