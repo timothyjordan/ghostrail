@@ -57,9 +57,37 @@ export interface AlreadyHandledOptions {
 }
 
 /**
+ * True when `key` is already recorded in a merged `Inputs-SHA:` commit trailer
+ * on `ref`. Local-only fallback used after forge checks succeed (or during
+ * offline `--dry-run` inspections).
+ */
+export async function isAlreadyHandledInGit(
+  repoPath: string,
+  ref: string,
+  key: string,
+): Promise<boolean> {
+  const gitRes = await spawnCollect([
+    "git",
+    "-C",
+    repoPath,
+    ...GIT_NO_HOOKS,
+    "log",
+    "-1",
+    "--format=%H",
+    ref,
+    "--grep",
+    `Inputs-SHA: ${key}`,
+  ]);
+  return gitRes.exitCode === 0 && !gitRes.timedOut && gitRes.stdout.trim().length > 0;
+}
+
+/**
  * True when `key` is already reflected in any PR (open, closed, or merged) for
  * `branch` or in a merged commit trailer on `ref`. GitHub and git history are
  * the source of truth, so local state loss never causes duplicate learn PRs.
+ *
+ * Propagates forge errors from `listPrsByBranch` so callers can defer rather
+ * than risking duplicate PRs during transient GitHub outages.
  */
 export async function isAlreadyHandled(options: AlreadyHandledOptions): Promise<boolean> {
   const markers = [
@@ -68,34 +96,14 @@ export async function isAlreadyHandled(options: AlreadyHandledOptions): Promise<
   ];
 
   if (options.host.listPrsByBranch !== undefined) {
-    try {
-      const prs = await options.host.listPrsByBranch(options.branch);
-      for (const pr of prs) {
-        if (pr.body === undefined) continue;
-        if (markers.some((marker) => pr.body?.includes(marker))) {
-          return true;
-        }
+    const prs = await options.host.listPrsByBranch(options.branch);
+    for (const pr of prs) {
+      if (pr.body === undefined) continue;
+      if (markers.some((marker) => pr.body?.includes(marker))) {
+        return true;
       }
-    } catch {
-      // Fall through to git trailer check when forge query fails transiently.
     }
   }
 
-  const gitRes = await spawnCollect([
-    "git",
-    "-C",
-    options.repoPath,
-    ...GIT_NO_HOOKS,
-    "log",
-    "-1",
-    "--format=%H",
-    options.ref,
-    "--grep",
-    `Inputs-SHA: ${options.key}`,
-  ]);
-  if (gitRes.exitCode === 0 && !gitRes.timedOut && gitRes.stdout.trim().length > 0) {
-    return true;
-  }
-
-  return false;
+  return isAlreadyHandledInGit(options.repoPath, options.ref, options.key);
 }

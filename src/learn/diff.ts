@@ -20,11 +20,15 @@ export interface EligibleDiffResult {
 }
 
 const BASELINE_PASS_RE = /^Ghostrail-Pass:[ \t]*run[ \t]*$/im;
+const OTHER_GHOSTRAIL_PASS_RE = /^Ghostrail-Pass:[ \t]*(?!run[ \t]*$)\S+/im;
 const LEARN_PASS_RE = /^Ghostrail-Pass:[ \t]*learn[ \t]*$/im;
 const AUTOMATED_SOURCE_RE = /^Feedback-Source:[ \t]*automated[ \t]*$/im;
 const HUMAN_SOURCE_RE = /^Feedback-Source:[ \t]*human-comment[ \t]*$/im;
 const AUTOMATED_REVIEW_RE = /^Automated-Review:[ \t]*true[ \t]*$/im;
 const ROBOREV_RE = /roborev/i;
+const TRAILER_LINE_RE = /^[A-Za-z][A-Za-z0-9-]*:[ \t]*.*$/;
+const TRAILER_CONT_RE = /^[ \t]+\S/;
+const SQUASH_BODY_RE = /^(?:\* |Squashed commit of the following:)/m;
 
 const EXCLUDED_SUBJECT_PREFIXES = [
   "Draft:",
@@ -34,9 +38,43 @@ const EXCLUDED_SUBJECT_PREFIXES = [
   "respond: fix CI",
 ] as const;
 
-/** True when `meta` is an AI-authored initial baseline commit (`Ghostrail-Pass: run` or `Draft:`). */
+/**
+ * Extract the final blank-line-separated paragraph of a commit body when every
+ * non-empty line in that paragraph is a git trailer (or folded continuation).
+ */
+function extractFinalTrailerBlock(body: string): string | undefined {
+  const trimmed = body.trim();
+  if (trimmed.length === 0) return undefined;
+  const paragraphs = trimmed.split(/\r?\n[ \t]*\r?\n/);
+  const last = paragraphs[paragraphs.length - 1];
+  if (last === undefined || last.length === 0) return undefined;
+  const lines = last.split(/\r?\n/).filter((line) => line.length > 0);
+  if (lines.length === 0) return undefined;
+  let sawTrailer = false;
+  for (const line of lines) {
+    if (TRAILER_LINE_RE.test(line)) {
+      sawTrailer = true;
+      continue;
+    }
+    if (sawTrailer && TRAILER_CONT_RE.test(line)) {
+      continue;
+    }
+    return undefined;
+  }
+  return sawTrailer ? last : undefined;
+}
+
+/**
+ * True when `meta` is a pure AI-authored initial baseline commit
+ * (`Ghostrail-Pass: run` in the final trailer paragraph, or legacy `Draft:`).
+ * Rejects multi-commit squash merges that mix run commits with human edits or
+ * respond/learn passes.
+ */
 export function isBaselineCommit(meta: CommitMeta): boolean {
-  if (BASELINE_PASS_RE.test(meta.body)) return true;
+  if (OTHER_GHOSTRAIL_PASS_RE.test(meta.body)) return false;
+  if (SQUASH_BODY_RE.test(meta.body)) return false;
+  const trailerBlock = extractFinalTrailerBlock(meta.body);
+  if (trailerBlock !== undefined && BASELINE_PASS_RE.test(trailerBlock)) return true;
   return meta.subject.startsWith("Draft:");
 }
 

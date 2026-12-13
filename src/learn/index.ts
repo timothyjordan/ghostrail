@@ -30,6 +30,7 @@ export {
   computeInputsKey,
   formatLearnInputsMarker,
   isAlreadyHandled,
+  isAlreadyHandledInGit,
 } from "./idempotency.js";
 export {
   LEARN_CONTEXT_PATH,
@@ -46,6 +47,7 @@ export {
 export {
   type DetectPrivilegedOptions,
   PRIVILEGED_CONFIG_SECTIONS,
+  PRIVILEGED_LEARN_KEYS,
   detectPrivilegedChanges,
   formatPrivilegedWarningBanner,
 } from "./privileged.js";

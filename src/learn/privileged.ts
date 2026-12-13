@@ -5,6 +5,15 @@ import { matchesGlob } from "../publish/path-guard.js";
 /** Config tables in `ghostrail.toml` that control verification, budgets, isolation, or publishing. */
 export const PRIVILEGED_CONFIG_SECTIONS = ["gate", "guardrails", "backend", "output"] as const;
 
+/** Keys inside `[learn]` that control target confinement, prompt instructions, or gate enforcement. */
+export const PRIVILEGED_LEARN_KEYS = [
+  "targets",
+  "run_gate",
+  "include_paths",
+  "exclude_paths",
+  "prompt",
+] as const;
+
 export interface DetectPrivilegedOptions {
   changedPaths: readonly string[];
   readBaseFile: (filePath: string) => Promise<string | undefined>;
@@ -44,6 +53,10 @@ function deepEqual(a: unknown, b: unknown): boolean {
   return JSON.stringify(canonicalValue(a)) === JSON.stringify(canonicalValue(b));
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function parseTableSafe(
   content: string | undefined,
 ): Record<string, unknown> | undefined | "error" {
@@ -62,7 +75,9 @@ function parseTableSafe(
 /**
  * Inspect staged changes for modifications to privileged factory controls:
  * `[gate]`, `[guardrails]`, `[backend]`, or `[output]` in any `ghostrail.toml`,
- * unparseable `ghostrail.toml` (fail-closed), or CI workflows under `.github/workflows/`.
+ * confinement/gating keys inside `[learn]` (`targets`, `run_gate`,
+ * `include_paths`, `exclude_paths`, `prompt`), unparseable `ghostrail.toml`
+ * (fail-closed), or CI workflows under `.github/workflows/`.
  */
 export async function detectPrivilegedChanges(options: DetectPrivilegedOptions): Promise<string[]> {
   const flagged: string[] = [];
@@ -98,6 +113,25 @@ export async function detectPrivilegedChanges(options: DetectPrivilegedOptions):
         flagged.push(`${filePath} ([${section}])`);
       }
     }
+
+    const beforeLearn = baseTable?.learn;
+    const afterLearn = stagedTable?.learn;
+    if (!deepEqual(beforeLearn, afterLearn)) {
+      const beforeRec = isPlainRecord(beforeLearn) ? beforeLearn : undefined;
+      const afterRec = isPlainRecord(afterLearn) ? afterLearn : undefined;
+      if (
+        (beforeLearn !== undefined && beforeRec === undefined) ||
+        (afterLearn !== undefined && afterRec === undefined)
+      ) {
+        flagged.push(`${filePath} ([learn])`);
+      } else {
+        for (const key of PRIVILEGED_LEARN_KEYS) {
+          if (!deepEqual(beforeRec?.[key], afterRec?.[key])) {
+            flagged.push(`${filePath} ([learn].${key})`);
+          }
+        }
+      }
+    }
   }
 
   return flagged;
@@ -112,7 +146,7 @@ export function formatPrivilegedWarningBanner(flagged: readonly string[]): strin
   const items = flagged.map((item) => `> - \`${item}\``).join("\n");
   return [
     "> [!WARNING]",
-    "> **Privileged factory controls modified.** This learn proposal changes verification, budget, isolation, output, or CI configuration. Review every line carefully before merging:",
+    "> **Privileged factory controls modified.** This learn proposal changes verification, budget, isolation, output, learn confinement, or CI configuration. Review every line carefully before merging:",
     items,
   ].join("\n");
 }

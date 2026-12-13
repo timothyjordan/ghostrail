@@ -27,6 +27,7 @@ import {
   computeInputsKey,
   formatLearnInputsMarker,
   isAlreadyHandled,
+  isAlreadyHandledInGit,
 } from "./idempotency.js";
 import { detectPrivilegedChanges, formatPrivilegedWarningBanner } from "./privileged.js";
 import {
@@ -996,13 +997,36 @@ export async function learnTick(
 
       const comments = commentResult.comments;
       const key = computeInputsKey(candidate, comments);
-      const handled = await isAlreadyHandled({
-        host: deps.host,
-        repoPath: deps.repoPath,
-        ref: inspectionRef,
-        branch: candidate.branch,
-        key,
-      });
+      let handled: boolean;
+      let forgeCheckUnavailable = false;
+      try {
+        handled = await isAlreadyHandled({
+          host: deps.host,
+          repoPath: deps.repoPath,
+          ref: inspectionRef,
+          branch: candidate.branch,
+          key,
+        });
+      } catch (error) {
+        const detail = redact(error instanceof Error ? error.message : String(error), deps.secrets);
+        if (!dryRun) {
+          const reason = `deferred: idempotency PR check failed (${detail})`;
+          logger.warn(`learn [${candidate.identifier}]: ${reason}; retrying on a later tick`);
+          items.push({
+            identifier: candidate.identifier,
+            branch: candidate.branch,
+            key,
+            state: "skipped",
+            summary: reason,
+          });
+          continue;
+        }
+        forgeCheckUnavailable = true;
+        logger.warn(
+          `learn [${candidate.identifier}]: forge PR check unavailable during dry-run (${detail}); checking git trailers only`,
+        );
+        handled = await isAlreadyHandledInGit(deps.repoPath, inspectionRef, key);
+      }
 
       if (handled) {
         if (!dryRun) {
@@ -1058,7 +1082,8 @@ export async function learnTick(
       }
 
       if (dryRun) {
-        const summary = `dry-run: would analyze ${candidate.files.length} file(s) and ${comments.length} comment(s)`;
+        const suffix = forgeCheckUnavailable ? " (forge PR check unavailable)" : "";
+        const summary = `dry-run: would analyze ${candidate.files.length} file(s) and ${comments.length} comment(s)${suffix}`;
         logger.info(`learn [${candidate.identifier}]: ${summary}`);
         items.push({
           identifier: candidate.identifier,

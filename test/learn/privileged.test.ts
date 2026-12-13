@@ -92,4 +92,38 @@ describe("detectPrivilegedChanges and formatPrivilegedWarningBanner", () => {
     });
     expect(flagged).toEqual([".github/workflows/ci.yml (CI workflow)"]);
   });
+
+  it("flags [learn] confinement and gating keys while leaving benign [learn] tuning keys unflagged", async () => {
+    const baseWithLearn = `${BASE_CONFIG}
+[learn]
+prompt = "prompts/learn.md"
+targets = ["prompts/**", "ghostrail.toml"]
+include_paths = ["reports/**"]
+run_gate = true
+every = "30m"
+`;
+    // Benign tuning edit stays unflagged
+    const benign = baseWithLearn.replace('every = "30m"', 'every = "1h"');
+    expect(
+      await detectPrivilegedChanges({
+        changedPaths: ["ghostrail.toml"],
+        readBaseFile: async () => baseWithLearn,
+        readStagedFile: async () => benign,
+      }),
+    ).toEqual([]);
+
+    // Widening targets and disabling run_gate are flagged
+    const escalated = baseWithLearn
+      .replace('targets = ["prompts/**", "ghostrail.toml"]', 'targets = ["**"]')
+      .replace("run_gate = true", "run_gate = false");
+    const flagged = await detectPrivilegedChanges({
+      changedPaths: ["ghostrail.toml"],
+      readBaseFile: async () => baseWithLearn,
+      readStagedFile: async () => escalated,
+    });
+    expect(flagged).toEqual([
+      "ghostrail.toml ([learn].targets)",
+      "ghostrail.toml ([learn].run_gate)",
+    ]);
+  });
 });

@@ -950,4 +950,88 @@ describe("roborev review regressions", () => {
     // Transient verification failure is not recorded as terminal.
     expect(await store.get(res.items[0]?.key ?? "")).toBeUndefined();
   });
+
+  it("skips files whose only baseline is a multi-commit squash merge mixing run and human edits (Medium)", async () => {
+    const { work } = await setupRepoWithRemote();
+
+    // Simulate a GitHub squash merge of a multi-commit PR containing both the
+    // AI run commit and a human review edit (followed by a later post-merge edit).
+    const squashBody = [
+      "* Draft: TJ-205",
+      "",
+      "Ghostrail-Pass: run",
+      "Ghostrail-Item: TJ-205",
+      "",
+      "* Human review edits during PR",
+    ].join("\n");
+    await commitAndPush(
+      work,
+      { "reports/TJ-205.md": "ai draft + human review edits\n" },
+      "Draft: TJ-205 (#205)",
+      squashBody,
+    );
+    await commitAndPush(work, { "reports/TJ-205.md": "later tweak\n" }, "Post-merge tweak");
+
+    // Also test a single-commit squash whose final trailer paragraph is pure
+    // Ghostrail-Pass: run; this one SHOULD still qualify as a pure baseline.
+    await commitAndPush(
+      work,
+      { "reports/TJ-206.md": "pure ai draft\n" },
+      "feat: draft TJ-206 (#206)",
+      "Ghostrail-Pass: run\nGhostrail-Item: TJ-206",
+    );
+    await commitAndPush(work, { "reports/TJ-206.md": "human edited\n" }, "Human edit TJ-206");
+
+    const candidates = await discoverLearnCandidates({
+      repoPath: work,
+      ref: "origin/main",
+      lookbackDays: 90,
+      targets: ["reference/rules.md"],
+      includePaths: ["reports/**"],
+      branchPrefix: "learn",
+    });
+
+    expect(candidates.map((c) => c.identifier)).toEqual(["TJ-206"]);
+  });
+
+  it("defers candidate when listPrsByBranch fails transiently so closed/open PRs are never duplicated (Low)", async () => {
+    const { work } = await setupRepoWithRemote();
+    await commitAndPush(
+      work,
+      { "reports/TJ-207.md": "draft\n" },
+      "Draft: TJ-207",
+      "Ghostrail-Pass: run\nGhostrail-Item: TJ-207",
+    );
+    await commitAndPush(work, { "reports/TJ-207.md": "edited\n" }, "Human edit TJ-207");
+
+    const baseHost = makeHost();
+    const host: GitHost = {
+      ...baseHost,
+      listPrsByBranch: vi.fn(async () => {
+        throw new Error("GitHub API rate limit exceeded");
+      }),
+    };
+    const agent: Agent = { run: vi.fn() };
+    const store = new MemoryLearnStateStore();
+
+    const res = await learnTick(
+      {
+        repoPath: work,
+        backend: new LocalWorktreeBackend(),
+        agent,
+        host,
+        baseBranch: "main",
+        lock: makeLock(),
+        learnState: store,
+      },
+      makeConfig(),
+    );
+
+    expect(res.items).toHaveLength(1);
+    expect(res.items[0]?.state).toBe("skipped");
+    expect(res.items[0]?.summary).toContain("deferred: idempotency PR check failed");
+    expect(agent.run).not.toHaveBeenCalled();
+    expect(baseHost.opened).toHaveLength(0);
+    expect(await store.get(res.items[0]?.key ?? "")).toBeUndefined();
+  });
 });
