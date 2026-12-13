@@ -14,6 +14,7 @@ export {
   writeSecretsFile,
 } from "./setup.js";
 export {
+  ALLOWED_REPO_ENV_KEYS,
   applyOverrides,
   GLOBAL_SECRETS_FILE,
   type LoadedEnv,

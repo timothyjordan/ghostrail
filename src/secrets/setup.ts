@@ -23,9 +23,17 @@ export const SECRETS_DIR_MODE = 0o700;
  */
 const DESCRIPTIONS: Record<CredentialKey, string> = {
   ANTHROPIC_API_KEY:
-    "Anthropic API key. Bills metered API usage, and wins over CLAUDE_CODE_OAUTH_TOKEN when both are set.",
+    "Claude Code (claude-code) metered API key. Wins over CLAUDE_CODE_OAUTH_TOKEN when both are set.",
   CLAUDE_CODE_OAUTH_TOKEN:
-    "From `claude setup-token`. Bills a Claude Pro/Max subscription; leave ANTHROPIC_API_KEY unset to use it.",
+    "Claude Code (claude-code) Pro/Max subscription token from `claude setup-token`. Required for `claude-setup` profiles or containers; leave ANTHROPIC_API_KEY unset to use it.",
+  OPENAI_API_KEY:
+    "Codex (codex) OpenAI API key. Optional on local-worktree if signed in with `codex login`; required in containers.",
+  GEMINI_API_KEY:
+    'Antigravity (antigravity / agy) Gemini API key. Requires `"modelProvider": "gemini"` in ~/.gemini/antigravity-cli/settings.json; optional on local-worktree when signed in with `agy` or Antigravity App.',
+  AGY_ADC_AUTH:
+    "Antigravity (antigravity / agy) Google Cloud ADC toggle. Set to `true` after `gcloud auth application-default login`; optional when signed in with `agy`.",
+  MUSE_API_KEY:
+    "Muse (muse) API key. Optional on local-worktree if signed in with `muse`; required in containers.",
   GH_TOKEN:
     "GitHub token with repo + pull-request write. Used to push factory branches and open PRs.",
   GITHUB_TOKEN: "Alternative name for the GitHub token, read when GH_TOKEN is unset.",
@@ -82,6 +90,12 @@ const HEADER = [
   "# ghostrail reads this file on every run, watch, respond, and triage. A value",
   "# set here overrides the same variable in your environment (precedence: a",
   "# repo's .ghostrail.env, then this file, then the ambient environment).",
+  "#",
+  "# On the default local-worktree backend, agents with an existing host CLI login",
+  "# (`agy`, `codex login`, `muse`, or `claude` without a `claude-setup` profile)",
+  "# do not need an API key here. Set agent credentials below when using metered",
+  "# API keys, a `claude-setup` profile, containers, or a headless host without",
+  "# keyring access.",
   "#",
   "# Uncomment a line and fill in the value. Leave the rest commented: an",
   "# uncommented empty value would blank out a working credential from your",
