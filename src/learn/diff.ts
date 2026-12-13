@@ -281,17 +281,46 @@ export async function buildEligibleDiff(
   if (latest === undefined) return undefined;
 
   const eligibleCommits: CommitMeta[] = [];
-  let hadExcluded = false;
+  const windowShas = new Set<string>();
+  let useFiltered = false;
   for (const commit of window) {
+    windowShas.add(commit.sha);
     if (isEligibleHumanCommit(commit)) {
       eligibleCommits.push(commit);
     } else {
-      hadExcluded = true;
+      useFiltered = true;
+    }
+  }
+
+  // Only use clean two-endpoint `git diff baseline..latest` when every commit
+  // touching `filePath` in `baseline..latest` lies on the ancestry path. If a
+  // parallel branch edited the same file and merged into `latest`'s history,
+  // switch to `filtered` per-commit patches so unrelated parallel edits never
+  // leak into the diff.
+  if (!useFiltered) {
+    const allTouchingOut = await runGit(repoPath, [
+      "log",
+      "--no-merges",
+      "--format=%H",
+      `${baseline.sha}..${latest.sha}`,
+      "--",
+      filePath,
+    ]);
+    if (allTouchingOut === undefined) {
+      useFiltered = true;
+    } else {
+      for (const line of allTouchingOut.split(/\r?\n/)) {
+        const sha = line.trim();
+        if (sha.length > 0 && !windowShas.has(sha)) {
+          useFiltered = true;
+          break;
+        }
+      }
     }
   }
 
   let diff = "";
-  if (!hadExcluded) {
+  if (!useFiltered) {
     diff =
       (await runGit(repoPath, [
         ...MYERS_DIFF_ARGS,
@@ -318,7 +347,7 @@ export async function buildEligibleDiff(
   return {
     baselineSha: baseline.sha,
     latestSha: latest.sha,
-    mode: hadExcluded ? "filtered" : "clean",
+    mode: useFiltered ? "filtered" : "clean",
     diff,
     baselineSubject: baseline.subject,
     baselineBody: baseline.body,

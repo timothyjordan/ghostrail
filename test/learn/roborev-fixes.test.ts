@@ -1100,7 +1100,9 @@ describe("roborev review regressions", () => {
     });
     expect(afterPostMerge).toHaveLength(1);
     expect(afterPostMerge[0]?.identifier).toBe("TJ-208");
+    expect(afterPostMerge[0]?.files[0]?.mode).toBe("filtered");
     expect(afterPostMerge[0]?.files[0]?.diff).toContain("human post-merge line 1");
+    expect(afterPostMerge[0]?.files[0]?.diff).not.toContain("parallel human line 5");
   });
 
   it("reports [learn].targets rather than output.allowed_paths when agent edits an unallowed path (Low)", async () => {
