@@ -1,0 +1,213 @@
+import { spawnCollect } from "../backend/proc.js";
+
+const GIT_NO_HOOKS = ["-c", "core.hooksPath=/dev/null"] as const;
+
+/** Minimal metadata for one git commit used during learn diff classification. */
+export interface CommitMeta {
+  sha: string;
+  subject: string;
+  body: string;
+}
+
+/** Extracted diff between an AI baseline commit and the latest human-eligible commit. */
+export interface EligibleDiffResult {
+  baselineSha: string;
+  latestSha: string;
+  mode: "clean" | "filtered";
+  diff: string;
+  baselineSubject: string;
+  baselineBody: string;
+}
+
+const BASELINE_PASS_RE = /^Ghostrail-Pass:[ \t]*run[ \t]*$/im;
+const LEARN_PASS_RE = /^Ghostrail-Pass:[ \t]*learn[ \t]*$/im;
+const AUTOMATED_SOURCE_RE = /^Feedback-Source:[ \t]*automated[ \t]*$/im;
+const HUMAN_SOURCE_RE = /^Feedback-Source:[ \t]*human-comment[ \t]*$/im;
+const AUTOMATED_REVIEW_RE = /^Automated-Review:[ \t]*true[ \t]*$/im;
+const ROBOREV_RE = /roborev/i;
+
+const EXCLUDED_SUBJECT_PREFIXES = [
+  "Draft:",
+  "Improve ",
+  "Lint fix:",
+  "learn:",
+  "respond: fix CI",
+] as const;
+
+/** True when `meta` is an AI-authored initial baseline commit (`Ghostrail-Pass: run` or `Draft:`). */
+export function isBaselineCommit(meta: CommitMeta): boolean {
+  if (BASELINE_PASS_RE.test(meta.body)) return true;
+  return meta.subject.startsWith("Draft:");
+}
+
+/**
+ * True when `meta` is a genuine human hand-edit or human-comment feedback
+ * revision eligible to learn from.
+ *
+ * Excludes AI baselines, learn commits, lint fixes, automated green-gate CI/review
+ * fixes, roborev mentions, and legacy untagged feedback revisions.
+ */
+export function isEligibleHumanCommit(meta: CommitMeta): boolean {
+  if (BASELINE_PASS_RE.test(meta.body)) return false;
+  if (LEARN_PASS_RE.test(meta.body)) return false;
+  if (AUTOMATED_SOURCE_RE.test(meta.body)) return false;
+  if (AUTOMATED_REVIEW_RE.test(meta.body)) return false;
+
+  for (const prefix of EXCLUDED_SUBJECT_PREFIXES) {
+    if (meta.subject.startsWith(prefix)) return false;
+  }
+
+  if (ROBOREV_RE.test(meta.subject) || ROBOREV_RE.test(meta.body)) {
+    return false;
+  }
+
+  if (meta.subject.startsWith("Revise report from feedback") && !HUMAN_SOURCE_RE.test(meta.body)) {
+    return false;
+  }
+
+  return true;
+}
+
+async function runGit(repoPath: string, args: readonly string[]): Promise<string | undefined> {
+  const result = await spawnCollect(["git", "-C", repoPath, ...GIT_NO_HOOKS, ...args]);
+  if (result.exitCode !== 0 || result.timedOut) return undefined;
+  return result.stdout;
+}
+
+function parseCommitRecords(raw: string): CommitMeta[] {
+  const commits: CommitMeta[] = [];
+  for (const record of raw.split("\x1e")) {
+    const trimmed = record.replace(/^\r?\n/, "");
+    if (trimmed.length === 0) continue;
+    const parts = trimmed.split("\x1f");
+    const sha = parts[0]?.trim() ?? "";
+    const subject = (parts[1] ?? "").trim();
+    const body = (parts[2] ?? "").trim();
+    if (sha.length === 0) continue;
+    commits.push({ sha, subject, body });
+  }
+  return commits;
+}
+
+/**
+ * Find the most recent non-merge AI baseline commit touching `filePath`
+ * reachable from `ref`, or undefined when none exists.
+ */
+export async function findBaselineCommit(
+  repoPath: string,
+  ref: string,
+  filePath: string,
+): Promise<CommitMeta | undefined> {
+  const out = await runGit(repoPath, [
+    "log",
+    "--no-merges",
+    "--format=%H%x1f%s%x1f%b%x1e",
+    ref,
+    "--",
+    filePath,
+  ]);
+  if (out === undefined) return undefined;
+  for (const commit of parseCommitRecords(out)) {
+    if (isBaselineCommit(commit)) return commit;
+  }
+  return undefined;
+}
+
+const MYERS_DIFF_ARGS = [
+  "-c",
+  "diff.algorithm=myers",
+  "diff",
+  "--full-index",
+  "--no-color",
+  "--no-ext-diff",
+  "--src-prefix=a/",
+  "--dst-prefix=b/",
+  "-U3",
+] as const;
+
+/**
+ * Extract the eligible human diff for `filePath` reachable from `ref`.
+ *
+ * Returns undefined if there is no AI baseline commit or no eligible human
+ * commit after it. When automated commits intervene between the baseline and
+ * the latest human edit, concatenates per-commit patches of eligible commits
+ * only (`mode: "filtered"`) so automated rewrites never leak into the diff.
+ */
+export async function buildEligibleDiff(
+  repoPath: string,
+  ref: string,
+  filePath: string,
+): Promise<EligibleDiffResult | undefined> {
+  const baseline = await findBaselineCommit(repoPath, ref, filePath);
+  if (baseline === undefined) return undefined;
+
+  const rangeOut = await runGit(repoPath, [
+    "log",
+    "--no-merges",
+    "--reverse",
+    "--format=%H%x1f%s%x1f%b%x1e",
+    `${baseline.sha}..${ref}`,
+    "--",
+    filePath,
+  ]);
+  if (rangeOut === undefined) return undefined;
+
+  const afterBaseline = parseCommitRecords(rangeOut);
+  let lastEligibleIndex = -1;
+  for (let i = afterBaseline.length - 1; i >= 0; i--) {
+    const commit = afterBaseline[i];
+    if (commit !== undefined && isEligibleHumanCommit(commit)) {
+      lastEligibleIndex = i;
+      break;
+    }
+  }
+  if (lastEligibleIndex === -1) return undefined;
+
+  const window = afterBaseline.slice(0, lastEligibleIndex + 1);
+  const latest = window[window.length - 1];
+  if (latest === undefined) return undefined;
+
+  const eligibleCommits: CommitMeta[] = [];
+  let hadExcluded = false;
+  for (const commit of window) {
+    if (isEligibleHumanCommit(commit)) {
+      eligibleCommits.push(commit);
+    } else {
+      hadExcluded = true;
+    }
+  }
+
+  let diff = "";
+  if (!hadExcluded) {
+    diff =
+      (await runGit(repoPath, [
+        ...MYERS_DIFF_ARGS,
+        `${baseline.sha}..${latest.sha}`,
+        "--",
+        filePath,
+      ])) ?? "";
+  } else {
+    const chunks: string[] = [];
+    for (const commit of eligibleCommits) {
+      const patch = await runGit(repoPath, [
+        ...MYERS_DIFF_ARGS,
+        `${commit.sha}^..${commit.sha}`,
+        "--",
+        filePath,
+      ]);
+      if (patch !== undefined && patch.length > 0) {
+        chunks.push(patch);
+      }
+    }
+    diff = chunks.join("");
+  }
+
+  return {
+    baselineSha: baseline.sha,
+    latestSha: latest.sha,
+    mode: hadExcluded ? "filtered" : "clean",
+    diff,
+    baselineSubject: baseline.subject,
+    baselineBody: baseline.body,
+  };
+}
