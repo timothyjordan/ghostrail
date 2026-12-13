@@ -4,6 +4,43 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.28.0] - 2026-12-12
+
+### Added
+
+- **Multi-agent `secrets-setup` stubs.** Expanded `DEFAULT_FORWARD_ENV`,
+  `KNOWN_SECRETS`, and `ALLOWED_REPO_ENV_KEYS` so `ghostrail install` and
+  `ghostrail secrets-setup` scaffold commented placeholders for every compatible
+  agent connector (`claude-code`, `codex`, `antigravity`, and `muse`) alongside
+  GitHub and Linear, with header and per-key comments explaining when host CLI
+  login works on `local-worktree` without an API key (TJ-2315, #192).
+- **Host-login awareness in `ghostrail doctor`.** Updated
+  `checkAgentAuthCredential` so non-Claude connectors pass cleanly on
+  `local-worktree` using host CLI login, validate `AGY_ADC_AUTH` values, warn on
+  deprecated `ANTIGRAVITY_API_KEY`, and warn on `container` runs that lack
+  forwarded credentials or mounted Google Cloud ADC files (TJ-2315, #192).
+
+### Security
+
+- **Per-connector container credential forwarding.** Narrowed
+  `CONTAINER_DEFAULT_FORWARD_ENV` to shared GitHub credentials (`GH_TOKEN`,
+  `GITHUB_TOKEN`) so `containerForwardEnv` forwards only the active connector's
+  `authEnvVars` plus shared GitHub vars, excluding `LINEAR_API_KEY` and
+  unrelated agents' keys (TJ-2315, #192).
+
+### Fixed
+
+- **Antigravity CLI (`agy`) authentication.** Replaced the unused
+  `ANTIGRAVITY_API_KEY` env var on `antigravityConnector` with `agy`'s actual
+  headless env vars (`GEMINI_API_KEY` and `AGY_ADC_AUTH`) and updated probe
+  guidance, `ALLOWED_REPO_ENV_KEYS`, docs, and bundled skill instructions to
+  reflect cached `agy` subscription login, Gemini API key setup, and Google
+  Cloud ADC (TJ-2315, #192).
+- **Website docs navigation layout shift and FOUS.** Eliminated flash of
+  unstyled content and layout shift on `ghostrail.dev` docs navigation, added
+  trailing slashes to remaining docs links, and bounded `/fonts/*` cache
+  `max-age` (TJ-2314, #191).
+
 ## [0.27.0] - 2026-12-12
 
 ### Added
