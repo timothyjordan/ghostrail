@@ -53,6 +53,7 @@ function noopDeps() {
     probeCiWorkflows: vi.fn(async () => [".github/workflows/ci.yml"]),
     probeRecentCheckRuns: vi.fn(async () => false),
     probePrReviewers: vi.fn(async () => []),
+    probePrCommentAuthors: vi.fn(async () => []),
     probeAgentsMd: vi.fn(async () => ({
       hasAgentsMd: true,
       hasReporig: true,
@@ -609,9 +610,11 @@ commands = ["pnpm lint"]
       }),
     );
 
-    // Missing GitHub token fails credential:github and marks probe:github-auth as not-run
+    // Host `gh auth login` (no GH_TOKEN, githubAuthAvailable: true) passes credential:github
+    // and runs both probe:github-auth and probePrCommentAuthors on local-worktree.
     probeGitHubAuth.mockClear();
-    const missingToken = await runDoctor(
+    deps.probePrCommentAuthors.mockClear();
+    const hostGhLogin = await runDoctor(
       {
         repoPath,
         config: parsedConfig(githubToml),
@@ -622,6 +625,36 @@ commands = ["pnpm lint"]
       },
       deps,
     );
+    const hostGhCred = hostGhLogin.checks.find((c) => c.id === "credential:github");
+    const hostGhProbe = hostGhLogin.checks.find((c) => c.id === "probe:github-auth");
+    expect(hostGhCred?.status).toBe("pass");
+    expect(hostGhCred?.detail).toContain("host `gh` login");
+    expect(hostGhProbe?.status).toBe("pass");
+    expect(probeGitHubAuth).toHaveBeenCalledTimes(1);
+    expect(deps.probePrCommentAuthors).toHaveBeenCalledTimes(1);
+
+    // Neither GH_TOKEN nor host `gh` login fails credential:github and marks probe:github-auth as not-run
+    probeGitHubAuth.mockClear();
+    const unauthDeps = {
+      ...deps,
+      probeVcs: vi.fn(async () => ({
+        gitAvailable: true,
+        hasOriginRemote: true,
+        worktreeDirWritable: true,
+        githubAuthAvailable: false,
+      })),
+    };
+    const missingToken = await runDoctor(
+      {
+        repoPath,
+        config: parsedConfig(githubToml),
+        env: { ANTHROPIC_API_KEY: "sk-real" },
+        quick: false,
+        claudeSourceHome: "/home/op",
+        historyRows: [],
+      },
+      unauthDeps,
+    );
     const ghCred = missingToken.checks.find((c) => c.id === "credential:github");
     const ghProbe = missingToken.checks.find((c) => c.id === "probe:github-auth");
     expect(ghCred?.status).toBe("fail");
@@ -629,7 +662,25 @@ commands = ["pnpm lint"]
     expect(ghProbe?.detail).toContain("not run");
     expect(probeGitHubAuth).not.toHaveBeenCalled();
 
-    // --quick skips probe:github-auth with warn
+    // Blank GH_TOKEN fails credential:github and blocks probe:github-auth even if hostGhAuth is true
+    const blankToken = await runDoctor(
+      {
+        repoPath,
+        config: parsedConfig(githubToml),
+        env: { ANTHROPIC_API_KEY: "sk-real", GH_TOKEN: "   " },
+        quick: false,
+        claudeSourceHome: "/home/op",
+        historyRows: [],
+      },
+      deps,
+    );
+    expect(blankToken.checks.find((c) => c.id === "credential:github")?.status).toBe("fail");
+    expect(blankToken.checks.find((c) => c.id === "probe:github-auth")?.detail).toContain(
+      "not run",
+    );
+    expect(probeGitHubAuth).not.toHaveBeenCalled();
+
+    // --quick skips probe:github-auth with warn (both with and without GH_TOKEN)
     const quickReport = await runDoctor(
       {
         repoPath,
@@ -644,6 +695,23 @@ commands = ["pnpm lint"]
     const quickProbe = quickReport.checks.find((c) => c.id === "probe:github-auth");
     expect(quickProbe?.status).toBe("warn");
     expect(quickProbe?.detail).toContain("--quick");
+    expect(probeGitHubAuth).not.toHaveBeenCalled();
+
+    const quickNoToken = await runDoctor(
+      {
+        repoPath,
+        config: parsedConfig(githubToml),
+        env: { ANTHROPIC_API_KEY: "sk-real" },
+        quick: true,
+        claudeSourceHome: "/home/op",
+        historyRows: [],
+      },
+      unauthDeps,
+    );
+    expect(quickNoToken.checks.find((c) => c.id === "credential:github")?.status).toBe("warn");
+    expect(quickNoToken.checks.find((c) => c.id === "probe:github-auth")?.detail).toContain(
+      "--quick",
+    );
     expect(probeGitHubAuth).not.toHaveBeenCalled();
   });
 });

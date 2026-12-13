@@ -274,20 +274,53 @@ describe("checkLinearCredential", () => {
 });
 
 describe("checkGithubCredential", () => {
-  it("warns when neither GH_TOKEN nor GITHUB_TOKEN is set", () => {
+  it("warns when neither GH_TOKEN nor GITHUB_TOKEN is set and gh is not authenticated", () => {
     const check = checkGithubCredential(undefined, undefined);
     expect(check.status).toBe("warn");
+    expect(check.fix).toContain("gh auth login");
   });
 
-  it("fails when required is true and neither GH_TOKEN nor GITHUB_TOKEN is set", () => {
+  it("fails when required is true and neither GH_TOKEN nor GITHUB_TOKEN is set and gh is not authenticated", () => {
     const check = checkGithubCredential(undefined, undefined, { required: true });
     expect(check.status).toBe("fail");
     expect(check.detail).toContain("github-issues");
+    expect(check.fix).toContain("gh auth login");
     expect(check.fix).toContain("secrets-setup");
   });
 
-  it("fails when GH_TOKEN is set but blank", () => {
-    expect(checkGithubCredential("  ", undefined).status).toBe("fail");
+  it("passes on local-worktree when hostGhAuth is true even without GH_TOKEN", () => {
+    const check = checkGithubCredential(undefined, undefined, {
+      required: true,
+      hostGhAuth: true,
+      backendKind: "local-worktree",
+    });
+    expect(check.status).toBe("pass");
+    expect(check.detail).toContain("host `gh` login");
+  });
+
+  it("warns on container when hostGhAuth is true without GH_TOKEN", () => {
+    const check = checkGithubCredential(undefined, undefined, {
+      required: true,
+      hostGhAuth: true,
+      backendKind: "container",
+    });
+    expect(check.status).toBe("warn");
+    expect(check.detail).toContain("container");
+    expect(check.fix).toContain("GH_TOKEN");
+  });
+
+  it("warns rather than failing under --quick when neither token is set", () => {
+    const check = checkGithubCredential(undefined, undefined, {
+      required: true,
+      hostGhAuth: false,
+      quick: true,
+    });
+    expect(check.status).toBe("warn");
+    expect(check.detail).toContain("--quick");
+  });
+
+  it("fails when GH_TOKEN is set but blank even if hostGhAuth is true", () => {
+    expect(checkGithubCredential("  ", undefined, { hostGhAuth: true }).status).toBe("fail");
   });
 
   it("passes when one is set to a real value", () => {
