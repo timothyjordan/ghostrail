@@ -1,4 +1,8 @@
-export { type GatherCommentsOptions, gatherHumanComments } from "./comments.js";
+export {
+  type GatherCommentsOptions,
+  type GatherCommentsResult,
+  gatherHumanComments,
+} from "./comments.js";
 export {
   type CommitMeta,
   type EligibleDiffResult,

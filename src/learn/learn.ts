@@ -575,7 +575,7 @@ async function processCandidate(
 
     const stagedNamesRes = await deps.backend.exec(
       workspace,
-      ["git", ...GIT_NO_HOOKS, "diff", "-z", "--cached", "--name-only"],
+      ["git", ...GIT_NO_HOOKS, "diff", "-z", "--cached", "--name-only", "--no-renames"],
       { forwardEnv: false },
     );
     if (stagedNamesRes.exitCode !== 0) {
@@ -832,7 +832,7 @@ export async function learnTick(
         }
       }
 
-      const comments = await gatherHumanComments({
+      const commentResult = await gatherHumanComments({
         identifier: candidate.identifier,
         sourceKind: config.sourceKind,
         ...(deps.trackerSource === undefined ? {} : { source: deps.trackerSource }),
@@ -844,6 +844,20 @@ export async function learnTick(
         logger,
       });
 
+      if (!commentResult.complete) {
+        const reason = "deferred: incomplete comment fetch";
+        logger.warn(`learn [${candidate.identifier}]: ${reason}; retrying on a later tick`);
+        items.push({
+          identifier: candidate.identifier,
+          branch: candidate.branch,
+          key: "",
+          state: "skipped",
+          summary: reason,
+        });
+        continue;
+      }
+
+      const comments = commentResult.comments;
       const key = computeInputsKey(candidate, comments);
       const handled = await isAlreadyHandled({
         host: deps.host,

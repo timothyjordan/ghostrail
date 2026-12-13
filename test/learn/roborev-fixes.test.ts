@@ -490,4 +490,97 @@ describe("roborev review regressions", () => {
     expect(prListCalls).toBe(3);
     expect(agent.run).toHaveBeenCalledTimes(3);
   });
+
+  it("defers candidate without running agent or degrading PR when a comment source throws (Medium)", async () => {
+    const { work } = await setupRepoWithRemote();
+    await git(work, ["checkout", "-b", "draft/TJ-91"]);
+    await commitAndPush(
+      work,
+      { "reports/TJ-91.md": "v1\n" },
+      "Draft: TJ-91",
+      "Ghostrail-Pass: run\nGhostrail-Item: TJ-91",
+      "draft/TJ-91",
+    );
+    await commitAndPush(
+      work,
+      { "reports/TJ-91.md": "v2\n" },
+      "Human edit",
+      undefined,
+      "draft/TJ-91",
+    );
+    await git(work, ["checkout", "main"]);
+    await git(work, [
+      "merge",
+      "--no-ff",
+      "draft/TJ-91",
+      "-m",
+      "Merge pull request #91 from o/draft/TJ-91",
+    ]);
+    await git(work, ["push", "origin", "main"]);
+
+    const baseHost = makeHost();
+    const host: GitHost = {
+      ...baseHost,
+      listComments: vi.fn(async () => {
+        throw new Error("GitHub 502");
+      }),
+    };
+    const agent: Agent = { run: vi.fn() };
+
+    const res = await learnTick(
+      {
+        repoPath: work,
+        backend: new LocalWorktreeBackend(),
+        agent,
+        host,
+        baseBranch: "main",
+        lock: makeLock(),
+        learnState: new MemoryLearnStateStore(),
+      },
+      makeConfig(),
+    );
+
+    expect(res.items).toHaveLength(1);
+    expect(res.items[0]?.state).toBe("skipped");
+    expect(res.items[0]?.summary).toContain("incomplete comment fetch");
+    expect(agent.run).not.toHaveBeenCalled();
+    expect(baseHost.opened).toHaveLength(0);
+  });
+
+  it("flags privileged deletion when agent renames ghostrail.toml under another target path (Low)", async () => {
+    const { work } = await setupRepoWithRemote();
+    await commitAndPush(work, { "reports/TJ-92.md": "v1\n" }, "Draft: TJ-92");
+    await commitAndPush(work, { "reports/TJ-92.md": "v2\n" }, "Human edit");
+
+    const host = makeHost();
+    const agent: Agent = {
+      run: vi.fn(async (ctx) => {
+        // Rename root ghostrail.toml into prompts/archived-config.toml (both in targets)
+        await mkdir(join(ctx.workspace.ref, "prompts"), { recursive: true });
+        await writeFile(
+          join(ctx.workspace.ref, "prompts/archived-config.toml"),
+          '[factory]\nname = "demo"\nbase_branch = "main"\n\n[gate]\ncommands = ["echo ok"]\n',
+          "utf8",
+        );
+        await rm(join(ctx.workspace.ref, "ghostrail.toml"));
+        return { status: "done" as const, summary: "Moved config" };
+      }),
+    };
+
+    const res = await learnTick(
+      {
+        repoPath: work,
+        backend: new LocalWorktreeBackend(),
+        agent,
+        host,
+        baseBranch: "main",
+        lock: makeLock(),
+      },
+      makeConfig({ targets: ["ghostrail.toml", "prompts/**"] }),
+    );
+
+    expect(res.items[0]?.state).toBe("learned");
+    expect(res.items[0]?.privilegedChanges).toContain("ghostrail.toml ([gate])");
+    expect(host.opened[0]?.body.startsWith("> [!WARNING]")).toBe(true);
+  });
 });

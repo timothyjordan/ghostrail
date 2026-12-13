@@ -229,13 +229,14 @@ describe("gatherHumanComments", () => {
       ignoredAuthors: ["linear"],
     });
 
-    expect(result).toHaveLength(3);
-    expect(result[0]).toContain("Please cite primary sources");
-    expect(result[1]).toContain("Cut the fluff in section 2");
-    expect(result[2]).toContain("Avoid vague adjectives here");
+    expect(result.complete).toBe(true);
+    expect(result.comments).toHaveLength(3);
+    expect(result.comments[0]).toContain("Please cite primary sources");
+    expect(result.comments[1]).toContain("Cut the fluff in section 2");
+    expect(result.comments[2]).toContain("Avoid vague adjectives here");
   });
 
-  it("survives tracker and host errors without throwing", async () => {
+  it("reports complete=false on tracker and host errors without throwing", async () => {
     const source: Partial<Source> = {
       listComments: vi.fn(async () => {
         throw new Error("Linear unreachable");
@@ -254,6 +255,6 @@ describe("gatherHumanComments", () => {
       mergePrNumber: 10,
       ignoredAuthors: [],
     });
-    expect(result).toEqual([]);
+    expect(result).toEqual({ comments: [], complete: false });
   });
 });

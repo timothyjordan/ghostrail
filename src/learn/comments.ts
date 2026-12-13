@@ -23,6 +23,17 @@ export interface GatherCommentsOptions {
   logger?: Logger;
 }
 
+/** Result of gathering human comments, including whether every queried source succeeded. */
+export interface GatherCommentsResult {
+  comments: string[];
+  /**
+   * False when at least one queried tracker or PR comment source threw an
+   * error. Callers must defer hashing and running the agent when incomplete so
+   * a transient outage never hashes a degraded comment list into a false new key.
+   */
+  complete: boolean;
+}
+
 function isBotOrIgnoredComment(
   author: string,
   body: string,
@@ -63,24 +74,28 @@ function formatPrComment(comment: PrComment): string {
 }
 
 /**
- * Best-effort gather human review comments from the tracker issue and merged PR.
- * Failures are logged as warnings and never abort the learn candidate.
+ * Gather human review comments from the tracker issue and merged PR, reporting
+ * whether every queried source succeeded.
  */
-export async function gatherHumanComments(options: GatherCommentsOptions): Promise<string[]> {
+export async function gatherHumanComments(
+  options: GatherCommentsOptions,
+): Promise<GatherCommentsResult> {
   const ignoredSet = new Set(options.ignoredAuthors.map((a) => a.trim().toLowerCase()));
-  const collected: string[] = [];
+  const comments: string[] = [];
+  let complete = true;
 
   if (options.source !== undefined && isTrackerIdentifier(options.identifier, options.sourceKind)) {
     try {
-      const comments = await options.source.listComments({
+      const trackerComments = await options.source.listComments({
         id: options.identifier,
         title: options.identifier,
       });
-      for (const comment of comments) {
+      for (const comment of trackerComments) {
         if (isBotOrIgnoredComment(comment.author, comment.body, ignoredSet)) continue;
-        collected.push(`[Tracker comment by ${comment.author}]\n${comment.body.trim()}`);
+        comments.push(`[Tracker comment by ${comment.author}]\n${comment.body.trim()}`);
       }
     } catch (error) {
+      complete = false;
       const detail = error instanceof Error ? error.message : String(error);
       options.logger?.warn(
         `learn [${options.identifier}]: could not read tracker comments: ${detail}`,
@@ -93,9 +108,10 @@ export async function gatherHumanComments(options: GatherCommentsOptions): Promi
       const prComments = await options.host.listComments(options.mergePrNumber);
       for (const comment of prComments) {
         if (isBotOrIgnoredComment(comment.author, comment.body, ignoredSet)) continue;
-        collected.push(formatPrComment(comment));
+        comments.push(formatPrComment(comment));
       }
     } catch (error) {
+      complete = false;
       const detail = error instanceof Error ? error.message : String(error);
       options.logger?.warn(
         `learn [${options.identifier}]: could not read PR #${options.mergePrNumber} comments: ${detail}`,
@@ -107,9 +123,10 @@ export async function gatherHumanComments(options: GatherCommentsOptions): Promi
         const inlineComments = await options.host.listReviewComments(options.mergePrNumber);
         for (const comment of inlineComments) {
           if (isBotOrIgnoredComment(comment.author, comment.body, ignoredSet)) continue;
-          collected.push(formatPrComment(comment));
+          comments.push(formatPrComment(comment));
         }
       } catch (error) {
+        complete = false;
         const detail = error instanceof Error ? error.message : String(error);
         options.logger?.warn(
           `learn [${options.identifier}]: could not read PR #${options.mergePrNumber} inline comments: ${detail}`,
@@ -118,5 +135,5 @@ export async function gatherHumanComments(options: GatherCommentsOptions): Promi
     }
   }
 
-  return collected;
+  return { comments, complete };
 }
