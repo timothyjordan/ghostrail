@@ -136,5 +136,4 @@ store modes share one schema.
 Tracked in the "Research & direction" epic: Claude-only vs agent-agnostic scope;
 default backend for the quickstart; labels vs a graph queue; how deep the
 aistacks integration goes; whether a dark-factory (auto-merge) path ever ships;
-how far the self-improvement loop reaches; whether the hosted board ever takes
-redacted artifacts.
+how far the self-improvement loop reaches.
