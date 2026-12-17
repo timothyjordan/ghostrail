@@ -13,7 +13,7 @@ A software factory is thin glue over three primitive layers: where work comes fr
 - **Config-driven.** A [`ghostrail.toml`](./docs/config.md) plus a prompt file is the whole factory.
 - **Pluggable backends.** `local-worktree` and `container` (one disposable container per run) ship first-class; Firecracker, E2B, and remote sandboxes are planned adapters behind the same five-verb interface.
 - **Pluggable agents.** Headless `claude-code`, `codex`, `antigravity`, and `muse` connectors ship behind the `[agent]` seam.
-- **Local by default.** The quickstart runs on your own hardware with zero cloud infrastructure and no additional cost. Cloud backends and a hosted board are opt-in.
+- **Local by default.** The quickstart runs on your own hardware with zero cloud infrastructure. Remote isolation backends are opt-in.
 - **Human merge gate.** `auto_merge` defaults to false. A person owns every merge.
 
 ## Quickstart
@@ -328,7 +328,7 @@ Ghostrail collects minimal, anonymous usage metrics (command names, adapter kind
 
 ## Contributing
 
-Contributions are welcome. Please read [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup, the Apache-2.0 open-core boundary, and the DCO `Signed-off-by` policy. To report a security issue privately, see [SECURITY.md](./SECURITY.md).
+Contributions are welcome. Please read [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup, the Apache-2.0 license, and the DCO `Signed-off-by` policy. To report a security issue privately, see [SECURITY.md](./SECURITY.md).
 
 ## License
 

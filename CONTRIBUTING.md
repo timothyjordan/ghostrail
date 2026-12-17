@@ -2,9 +2,9 @@
 
 Thanks for your interest in contributing to Ghostrail.
 
-## License and open-core boundary
+## License
 
-This repository is licensed under the [Apache License, Version 2.0](./LICENSE) (see also [NOTICE](./NOTICE)). The core CLI, config schema, built-in tracker and agent adapters, isolation backends, run store, and local board all live here under Apache-2.0. Any future hosted, paid, or internal components live in a separate private repository so this repository stays cleanly permissive.
+This repository is licensed under the [Apache License, Version 2.0](./LICENSE) (see also [NOTICE](./NOTICE)).
 
 ## Developer Certificate of Origin (DCO)
 
