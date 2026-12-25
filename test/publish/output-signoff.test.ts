@@ -4,11 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { spawnCollect } from "../../src/backend/proc.js";
 import type { Backend, ExecResult, ProvisionSpec, Workspace } from "../../src/backend/types.js";
-import {
-  type AgentConfig,
-  DEFAULT_REVIEW_GATE,
-  type Guardrails,
-} from "../../src/config/index.js";
+import { type AgentConfig, DEFAULT_REVIEW_GATE, type Guardrails } from "../../src/config/index.js";
 import type { AgentOutcome } from "../../src/loop/index.js";
 import {
   type GitHost,
@@ -165,7 +161,9 @@ describe("GitHubPublisher signoff option", () => {
 
       const log = await git(["log", "-1", "--format=%B"]);
       expect(log.stdout).toContain("feat: DCO commit (TJ-2311)");
-      expect(log.stdout).toContain("Ghostrail-Pass: run\nGhostrail-Item: TJ-2311\nSigned-off-by: Ghostrail Bot <ghostrail@example.com>");
+      expect(log.stdout).toContain(
+        "Ghostrail-Pass: run\nGhostrail-Item: TJ-2311\nSigned-off-by: Ghostrail Bot <ghostrail@example.com>",
+      );
     } finally {
       await rm(repoDir, { recursive: true, force: true });
     }
@@ -214,7 +212,11 @@ describe("commitAndPush signoff option", () => {
 });
 
 describe("respondTick signoff forwarding", () => {
-  const pr: OpenPr = { number: 27, url: "https://github.com/o/r/pull/27", headBranch: "ghostrail/tj-2311" };
+  const pr: OpenPr = {
+    number: 27,
+    url: "https://github.com/o/r/pull/27",
+    headBranch: "ghostrail/tj-2311",
+  };
   const doneAgent = {
     run: vi.fn(async (): Promise<AgentOutcome> => ({ status: "done", summary: "Fixed." })),
   };
