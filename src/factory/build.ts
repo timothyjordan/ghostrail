@@ -211,6 +211,7 @@ export function buildLoopDeps(config: GhostrailConfig, ctx: BuildContext): LoopD
       ? {}
       : { openAsDraftThenReady: config.output.openAsDraftThenReady }),
     commitType: config.output.commitType,
+    signoff: config.output.signoff ?? false,
     ...(config.output.allowedPaths === undefined
       ? {}
       : { allowedPaths: config.output.allowedPaths }),
@@ -371,6 +372,7 @@ export function buildRespondDeps(
     ...(config.output.forbiddenPaths === undefined
       ? {}
       : { forbiddenPaths: config.output.forbiddenPaths }),
+    signoff: config.output.signoff ?? false,
   };
   return { deps, config: respondConfig };
 }
@@ -462,6 +464,7 @@ export function buildLearnDeps(
     sourceKind: config.source.kind,
     ...(config.source.team.length > 0 ? { sourceTeam: config.source.team } : {}),
     ignoredAuthors,
+    signoff: config.output.signoff ?? false,
   };
   return { deps, config: learnConfig };
 }

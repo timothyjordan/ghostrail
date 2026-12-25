@@ -441,6 +441,7 @@ export function formatEffectiveConfig(effective: EffectiveConfig): string {
   lines.push(fmt("output.auto_merge", c.output.autoMerge));
   lines.push(fmt("output.branch_prefix", c.output.branchPrefix));
   lines.push(fmt("output.commit_type", c.output.commitType));
+  lines.push(fmt("output.signoff", c.output.signoff ?? false));
   if (c.output.retainMergedBranchesMs !== undefined) {
     lines.push(
       fmt(

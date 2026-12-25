@@ -96,6 +96,13 @@ export interface RespondConfig {
   allowedPaths?: readonly string[];
   /** Optional glob denylist enforced against staged files before committing. */
   forbiddenPaths?: readonly string[];
+  /** When true, pass `-s` / `--signoff` to git commits and merge commits (for DCO repos). */
+  signoff?: boolean;
+}
+
+export interface CommitOptions {
+  /** When true, pass `-s` to `git commit` so git appends a `Signed-off-by` trailer. */
+  signoff?: boolean;
 }
 
 export type RespondState = "responded" | "blocked" | "noop" | "failed";
@@ -141,6 +148,7 @@ export async function commitAndPush(
   knownConflictedPaths: readonly string[] = [],
   pathGuard?: PathGuardRules,
   trailers?: readonly string[],
+  options?: CommitOptions,
 ): Promise<boolean> {
   // Capture conflicted paths BEFORE `git add -A`, because the agent edits
   // conflicted files in the working tree without running `git add` (and
@@ -251,7 +259,14 @@ export async function commitAndPush(
 
   await assertStagedPathsAllowed(backend, workspace, pathGuard);
 
-  const commitArgs = ["git", ...GIT_NO_HOOKS, "commit", "-m", message];
+  const commitArgs = [
+    "git",
+    ...GIT_NO_HOOKS,
+    "commit",
+    ...(options?.signoff === true ? ["-s"] : []),
+    "-m",
+    message,
+  ];
   const cleanedTrailers = trailers?.map((t) => t.trim()).filter((t) => t.length > 0) ?? [];
   if (cleanedTrailers.length > 0) {
     commitArgs.push("-m", cleanedTrailers.join("\n"));

@@ -150,11 +150,14 @@ Each connector runs headless inside the isolated workspace and forwards its own 
 | `auto_merge` | boolean | `true` \| `false` | `false` | no |
 | `branch_prefix` | string | any non-empty string | `"ghostrail"` | no |
 | `commit_type` | string | conventional-commit type (e.g. `"feat"`, `"fix"`, `"chore"`) | `"chore"` | no |
+| `signoff` | boolean | `true` \| `false` (passes `-s` / `--signoff` for DCO-enforced repos) | `false` | no |
 | `retain_merged_branches` | duration string | non-negative duration (`s`, `m`, `h`, `d`; e.g. `"0h"`, `"24h"`, `"7d"`) | none (prune immediately) | no |
 | `allowed_paths` | array of strings | repo-root-anchored glob patterns; when non-empty, every touched path must match at least one pattern | `[]` (no allowlist) | no |
 | `forbidden_paths` | array of strings | repo-root-anchored glob patterns; no touched path may match any pattern | `[]` (no denylist) | no |
 
 `auto_merge` hard-defaults to `false` because a human owns every merge. Setting `open_as_draft_then_ready = true` opens the PR as a draft and immediately calls `gh pr ready` so automations listening for the draft-to-ready event (such as Linear status transitions) fire without leaving the PR in draft state.
+
+Setting `signoff = true` passes `-s` to every Ghostrail `git commit` (`run`, `respond`, conflict resolution, and `learn`) and `--signoff` to clean `git merge` commits so git appends a `Signed-off-by: Name <email>` trailer using the workspace's configured git identity. Enable this on repositories that enforce Developer Certificate of Origin (DCO) sign-off in CI.
 
 `allowed_paths` and `forbidden_paths` are enforced before committing and pushing in `ghostrail run` and `ghostrail respond` (including conflict resolution), checking both staged changes and commits made during the run; offending paths fail cleanly without pushing. Patterns match against the full repo-relative path from the repo root (a leading `/` is normalized to the root): `*` and `?` do not match `/`, `**/` matches any directory depth including zero directories, and a plain path with no glob characters (`.github`) or a trailing `/` (`.github/`) matches that entire directory tree. To block matching filenames at any depth, prefix them with `**/` (for example, `forbidden_paths = ["**/*.pem", "**/*.env", ".github/"]`).
 

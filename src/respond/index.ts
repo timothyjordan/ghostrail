@@ -1,4 +1,5 @@
 export {
+  type CommitOptions,
   FEEDBACK_PATH,
   commitAndPush,
   markedComment,

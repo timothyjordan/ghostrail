@@ -100,6 +100,8 @@ export interface LearnRunConfig {
   /** Optional configured tracker team key (e.g. `"TJ"` for Linear) to filter tracker comment lookups. */
   sourceTeam?: string;
   ignoredAuthors: readonly string[];
+  /** When true, pass `-s` to `git commit` so git appends a `Signed-off-by` trailer (for DCO repos). */
+  signoff?: boolean;
 }
 
 export interface LearnTickOptions {
@@ -817,7 +819,16 @@ async function processCandidate(
     ].join("\n");
     const commitRes = await deps.backend.exec(
       workspace,
-      ["git", ...GIT_NO_HOOKS, "commit", "-m", commitTitle, "-m", commitTrailers],
+      [
+        "git",
+        ...GIT_NO_HOOKS,
+        "commit",
+        ...(config.signoff === true ? ["-s"] : []),
+        "-m",
+        commitTitle,
+        "-m",
+        commitTrailers,
+      ],
       { forwardEnv: false },
     );
     if (commitRes.exitCode !== 0) {

@@ -22,6 +22,8 @@ export interface PublisherOptions {
   onWarn?: (message: string) => void;
   /** `owner/repo` slug of the target repository, used for same-repo vs cross-repo closing keywords. */
   repoSlug?: string;
+  /** When true, pass `-s` to `git commit` so git appends a `Signed-off-by` trailer (for DCO repos). */
+  signoff?: boolean;
 }
 
 const GIT_NO_HOOKS = ["-c", "core.hooksPath=/dev/null"] as const;
@@ -45,6 +47,7 @@ export class GitHubPublisher implements Publisher {
   private readonly commitType: string;
   private readonly draft: boolean;
   private readonly openAsDraftThenReady: boolean;
+  private readonly signoff: boolean;
   private readonly pathGuard?: PathGuardRules;
   private readonly onWarn: (message: string) => void;
   private readonly repoSlug?: string;
@@ -57,6 +60,7 @@ export class GitHubPublisher implements Publisher {
     this.commitType = options.commitType ?? "fix";
     this.draft = options.draft ?? false;
     this.openAsDraftThenReady = options.openAsDraftThenReady ?? false;
+    this.signoff = options.signoff ?? false;
     this.onWarn = options.onWarn ?? defaultWarn;
     if (options.allowedPaths !== undefined || options.forbiddenPaths !== undefined) {
       this.pathGuard = {
@@ -92,6 +96,7 @@ export class GitHubPublisher implements Publisher {
         "git",
         ...GIT_NO_HOOKS,
         "commit",
+        ...(this.signoff ? ["-s"] : []),
         "-m",
         commitMessage(item.id, item.title, type),
         "-m",

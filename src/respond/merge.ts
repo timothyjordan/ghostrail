@@ -84,6 +84,7 @@ async function mergeBaseIntoBranch(
   backend: Backend,
   workspace: Workspace,
   baseBranch: string,
+  signoff = false,
 ): Promise<MergeOutcome> {
   const fetch = await backend.exec(
     workspace,
@@ -101,7 +102,14 @@ async function mergeBaseIntoBranch(
   });
   const merge = await backend.exec(
     workspace,
-    ["git", ...GIT_NO_HOOKS, "merge", `origin/${baseBranch}`, "--no-edit"],
+    [
+      "git",
+      ...GIT_NO_HOOKS,
+      "merge",
+      `origin/${baseBranch}`,
+      "--no-edit",
+      ...(signoff ? ["--signoff"] : []),
+    ],
     { forwardEnv: false },
   );
   if (merge.exitCode === 0) {
@@ -277,7 +285,12 @@ async function runMerge(
   runId: string,
   logger: Logger,
 ): Promise<RespondResult> {
-  const merge = await mergeBaseIntoBranch(deps.backend, workspace, deps.baseBranch);
+  const merge = await mergeBaseIntoBranch(
+    deps.backend,
+    workspace,
+    deps.baseBranch,
+    config.signoff === true,
+  );
 
   if (merge.status === "conflict") {
     const baseGuardRules: PathGuardRules = {
@@ -338,6 +351,8 @@ async function runMerge(
         `merge: resolve conflicts with ${deps.baseBranch}`,
         merge.files,
         pathGuard,
+        undefined,
+        { signoff: config.signoff === true },
       );
     } catch (error) {
       if (
