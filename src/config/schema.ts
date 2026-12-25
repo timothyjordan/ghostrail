@@ -257,6 +257,8 @@ export interface OutputConfig {
   branchPrefix: string;
   /** Default conventional-commit type when the agent does not declare one. */
   commitType: string;
+  /** When true, pass `-s` / `--signoff` to git commits and merge commits for DCO-enforced repos. Defaults to false. */
+  signoff?: boolean;
   /** Optional grace period (ms) after merge before a factory branch is pruned. */
   retainMergedBranchesMs?: number;
   /** Optional glob allowlist: when non-empty, every staged path must match at least one pattern. */

@@ -649,6 +649,7 @@ function validateOutput(ctx: Ctx, root: Record<string, unknown>): OutputConfig {
     autoMerge: false,
     branchPrefix: DEFAULT_BRANCH_PREFIX,
     commitType: DEFAULT_COMMIT_TYPE,
+    signoff: false,
   };
   if (table === undefined) return defaults;
   if (!isTable(table)) {
@@ -694,6 +695,7 @@ function validateOutput(ctx: Ctx, root: Record<string, unknown>): OutputConfig {
     autoMerge: ctx.optionalBool(table, "auto_merge", "output", false),
     branchPrefix: ctx.optionalString(table, "branch_prefix", "output") ?? DEFAULT_BRANCH_PREFIX,
     commitType: ctx.optionalString(table, "commit_type", "output") ?? DEFAULT_COMMIT_TYPE,
+    signoff: ctx.optionalBool(table, "signoff", "output", false),
     ...(retainMergedBranchesMs === undefined ? {} : { retainMergedBranchesMs }),
     ...(allowedPaths === undefined ? {} : { allowedPaths }),
     ...(forbiddenPaths === undefined ? {} : { forbiddenPaths }),
