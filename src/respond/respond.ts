@@ -36,6 +36,7 @@ import { resolveConflictsAndMergeSafely } from "./merge.js";
 import { findExistingRunId } from "./run-id.js";
 import { isMergeCommand, latestTimestamp, selectNewComments } from "./select.js";
 import {
+  type CommitOptions,
   FEEDBACK_PATH,
   GitCommitError,
   type RespondConfig,
@@ -48,6 +49,7 @@ import {
 } from "./shared.js";
 
 export {
+  type CommitOptions,
   FEEDBACK_PATH,
   GitCommitError,
   UnresolvedConflictError,
@@ -971,6 +973,7 @@ async function runGreenGateForPr(
             [],
             pathGuard,
             ["Ghostrail-Pass: respond", "Feedback-Source: automated"],
+            { signoff: config.signoff === true },
           );
         } catch (error) {
           if (
@@ -1266,6 +1269,7 @@ async function routeRespond(
           [],
           pathGuard,
           ["Ghostrail-Pass: respond", "Feedback-Source: human-comment"],
+          { signoff: config.signoff === true },
         );
       } catch (error) {
         if (
