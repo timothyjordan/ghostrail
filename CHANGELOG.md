@@ -4,6 +4,32 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.30.0] - 2026-12-24
+
+### Added
+
+- **DCO commit and merge sign-off via `[output].signoff`.** Added the optional
+  boolean `[output].signoff` config setting (default `false`) and displayed
+  `output.signoff` in effective config output (`formatEffectiveConfig`). When
+  enabled, Ghostrail passes `-s` to `git commit` across `run`
+  (`GitHubPublisher`), `respond` (human feedback, green-gate fixes, and conflict
+  resolution via `commitAndPush`), and `learn`, and passes `--signoff` to clean
+  `git merge --no-edit` commits so git appends a `Signed-off-by` trailer for
+  DCO-enforced repositories (TJ-2311, #201).
+
+### Changed
+
+- **`ghostrail learn` documentation across docs, README, and skill.** Documented
+  the `[learn]` config section, privileged-change keys and paths, `watch` and
+  `cron` scheduling, `board` pass rows, and `/ghostrail` skill guidance across
+  `docs/config.md`, `docs/setup.md`, `docs/index.md`, `docs/board.md`,
+  `docs/factory-research.md`, `README.md`, and `skill/ghostrail/SKILL.md`
+  (#199).
+- **Apache-2.0 open-source positioning in docs and PR template.** Removed
+  open-core, hosted/paid component, and hosted-board wording from
+  `CONTRIBUTING.md`, `README.md`, `SPEC.md`, and
+  `.github/PULL_REQUEST_TEMPLATE.md` (TJ-2345, #200).
+
 ## [0.29.0] - 2026-12-13
 
 ### Added
