@@ -30,6 +30,12 @@
 
 - Protected or generated paths: none listed yet (document generated, vendor, or migration directories here).
 
+## Harness Terms of Service
+
+- Before designing or adding features that affect how `ghostrail` invokes, authenticates, scales, or orchestrates coding agents, check the current Terms of Service and acceptable use policies of every supported harness (Claude Code, Antigravity, Codex, Muse, and any new connector) to confirm the behavior is permitted.
+- Keep all connectors on official, unmodified runtimes and supported interfaces (such as headless CLI modes and documented auth paths). Never extract or proxy OAuth or subscription credentials outside the official runtime, repurpose an agent harness as a raw model proxy for an external loop, or add account sharing, pooling, or rotation features.
+- Record any relevant TOS constraints or operator guardrails in the feature spec (`specs/<slug>.spec.md`) before implementation.
+
 <!-- reporig:start -->
 <!-- Managed by /reporig (.agents/reporig.json). Edit outside this fence or run /reporig to reconfigure. -->
 
