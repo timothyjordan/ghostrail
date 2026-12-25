@@ -297,16 +297,38 @@ pnpm build       # compile to dist/
 
 ## Releasing
 
-Releases publish from CI on a tag, so `main` and npm cannot drift.
+Releases are automated with [`release-please`](release-please-config.json) inside
+[`.github/workflows/release.yml`](.github/workflows/release.yml), so `main`,
+GitHub Releases, and npm stay in sync.
 
-1. Bump `version` in `package.json` and add the release to [`CHANGELOG.md`](CHANGELOG.md).
-2. Merge that to `main`.
-3. Tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
+1. Merge conventional commits (`feat:` or `fix:`) that touch shipped CLI files
+   to `main`. Merges limited to non-CLI directories (such as `website/`,
+   `docs/`, `specs/`, `test/`, and `e2e/`, listed in `exclude-paths` in
+   [`release-please-config.json`](release-please-config.json)) do not open a
+   release PR.
+2. Review and merge the Release PR that `release-please` opens (bumping
+   `package.json`, `.release-please-manifest.json`, and
+   [`CHANGELOG.md`](CHANGELOG.md)).
+3. On merge, [`.github/workflows/release.yml`](.github/workflows/release.yml)
+   creates the `vX.Y.Z` tag and GitHub Release, verifies the tag matches
+   `package.json`, runs lint/typecheck/tests/build, checks the package contents
+   (the `bin` shebang, both templates and their prompts, the Dockerfile, and
+   that every advertised command appears in `help`), and publishes to npm with
+   provenance.
 
-[`.github/workflows/release.yml`](.github/workflows/release.yml) then verifies the
-tag matches `package.json`, runs lint/typecheck/tests/build, checks the package
-contents (the `bin` shebang, both templates and their prompts, the Dockerfile, and
-that every advertised command appears in `help`), and publishes with provenance.
+To publish an existing `vX.Y.Z` tag manually as a fallback, trigger the workflow
+directly (`release.yml` does not trigger on `push: tags` to avoid duplicate
+publish runs when `RELEASE_PLEASE_TOKEN` creates a tag):
+
+```bash
+gh workflow run release.yml -f tag=v0.30.0
+```
+
+One-time repository setup on GitHub: add an Actions secret named
+`RELEASE_PLEASE_TOKEN` containing a fine-grained personal access token scoped to
+this repository with **Contents: Read and write** and **Pull requests: Read and
+write**, so CI and `roborev` run automatically on Release PRs without bypassing
+branch protection.
 
 Auth is npm **Trusted Publishing** (OIDC): the workflow exchanges its GitHub
 Actions OIDC token for a short-lived registry token at publish time, so there is
