@@ -118,4 +118,40 @@ describe("writeCommentThread", () => {
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]?.[0]).toContain("TJ-1");
   });
+
+  it("merges comments from additional items after the primary item in order", async () => {
+    const parent: WorkItem = { id: "TJ-2312", title: "Weekly check #weekly" };
+    const child: WorkItem = { id: "TJ-2315", title: "Weekly check (2026-12-27)" };
+    const source: Source = {
+      listEligible: vi.fn(),
+      claim: vi.fn(),
+      comment: vi.fn(),
+      listComments: vi.fn(async (target: WorkItem) => {
+        if (target.id === parent.id) {
+          return [comment({ author: "alice", body: "Please check provider-foo" })];
+        }
+        return [comment({ author: "bot", body: "Prior retry failed on lint" })];
+      }),
+      reassignToHuman: vi.fn(),
+      reset: vi.fn(),
+    };
+    let written = "";
+    const exec = vi.fn(async (_ws: Workspace, args: readonly string[]) => {
+      const script = args[2] ?? "";
+      const match = /printf %s '([^']+)' \| base64 -d/.exec(script);
+      written = match?.[1] === undefined ? script : Buffer.from(match[1], "base64").toString("utf8");
+      return { exitCode: 0, stdout: "", stderr: "", durationMs: 0, timedOut: false };
+    });
+    const backend = { exec } as unknown as Backend;
+
+    await writeCommentThread(source, backend, makeWorkspace(), parent, nullLogger, [child]);
+
+    expect(source.listComments).toHaveBeenCalledTimes(2);
+    expect(exec).toHaveBeenCalledTimes(1);
+    const parentIdx = written.indexOf("Please check provider-foo");
+    const childIdx = written.indexOf("Prior retry failed on lint");
+    expect(parentIdx).toBeGreaterThan(-1);
+    expect(childIdx).toBeGreaterThan(parentIdx);
+  });
 });
+
