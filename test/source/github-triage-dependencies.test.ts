@@ -1819,4 +1819,86 @@ describe("GitHubIssuesSource epic and dependency resolution", () => {
 
     expect(await source.listEligible()).toEqual([]);
   });
+
+  it("returns a recurring parent issue directly even when it has open cycle sub-issues", async () => {
+    const { runner, calls } = makeFakeGh({
+      viewer: "factory-bot",
+      issues: [
+        {
+          id: 1000,
+          number: 10,
+          title: "Weekly provider freshness check #weekly",
+          body: "Check all providers",
+          state: "open",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          repository_url: "https://api.github.com/repos/owner/repo",
+          author_association: "OWNER",
+          sub_issues_summary: { total: 1 },
+        },
+      ],
+      subIssuesByParent: {
+        10: [
+          {
+            id: 1001,
+            number: 11,
+            title: "Weekly provider freshness check (2026-12-20)",
+            body: "Check all providers\n\n<!-- ghostrail:cycle key=initial -->",
+            state: "open",
+            assignees: [],
+            labels: [],
+            repository_url: "https://api.github.com/repos/owner/repo",
+            author_association: "OWNER",
+          },
+        ],
+      },
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"] },
+    });
+
+    const items = await source.listEligible();
+    expect(items.map((i) => i.id)).toEqual(["GH-10"]);
+    expect(calls.some((c) => c[0] === "api" && c[1]?.includes("/issues/10/sub_issues"))).toBe(false);
+  });
+
+  it("skips top-level open cycle child sub-issues even when eligible.labels is empty", async () => {
+    const { runner } = makeFakeGh({
+      viewer: "factory-bot",
+      issues: [
+        {
+          id: 1001,
+          number: 11,
+          title: "Weekly provider freshness check (2026-12-27)",
+          body: "Check all providers\n\n<!-- ghostrail:cycle key=20261227-1430 -->",
+          state: "open",
+          assignees: [],
+          labels: [],
+          repository_url: "https://api.github.com/repos/owner/repo",
+          author_association: "OWNER",
+        },
+        {
+          id: 1002,
+          number: 12,
+          title: "Normal task",
+          state: "open",
+          assignees: [],
+          labels: [],
+          repository_url: "https://api.github.com/repos/owner/repo",
+          author_association: "OWNER",
+        },
+      ],
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: [] },
+    });
+
+    const items = await source.listEligible();
+    expect(items.map((i) => i.id)).toEqual(["GH-12"]);
+  });
 });
+

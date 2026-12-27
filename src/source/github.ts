@@ -1,5 +1,6 @@
 import type { EligibleFilter } from "../config/schema.js";
 import type { Comment, Source, SubIssueSpec, TriageSource, WorkItem } from "../loop/ports.js";
+import { isCycleChild, issueText, parseRecurrence } from "../loop/recurrence.js";
 import type { GhRunner } from "../publish/gh.js";
 import { GHOSTRAIL_MARKER } from "../publish/githost.js";
 import {
@@ -545,9 +546,15 @@ export class GitHubIssuesSource implements Source, TriageSource {
           skippedUntrusted += 1;
           continue;
         }
+        if (isCycleChild({ title: issue.title, description: issue.body })) {
+          continue;
+        }
         this.rememberDatabaseId(issue);
 
-        const hasSubIssues = issue.subIssuesTotal !== undefined && issue.subIssuesTotal > 0;
+        const isRecurringParent =
+          parseRecurrence(issueText({ title: issue.title, description: issue.body })) !== undefined;
+        const hasSubIssues =
+          !isRecurringParent && issue.subIssuesTotal !== undefined && issue.subIssuesTotal > 0;
         const hasBlockers = issue.blockedByCount !== undefined && issue.blockedByCount > 0;
         if (!hasSubIssues && !hasBlockers) {
           workable.push(this.toWorkItem(issue));
@@ -602,7 +609,10 @@ export class GitHubIssuesSource implements Source, TriageSource {
     parentLabelsCache: Map<string, string[]>,
     blockerCommentCache: Map<number, boolean>,
   ): Promise<DependencyRoot | undefined> {
-    const hasSubIssues = root.subIssuesTotal !== undefined && root.subIssuesTotal > 0;
+    const isRecurringParent =
+      parseRecurrence(issueText({ title: root.title, description: root.body })) !== undefined;
+    const hasSubIssues =
+      !isRecurringParent && root.subIssuesTotal !== undefined && root.subIssuesTotal > 0;
     if (hasSubIssues) {
       const subNodes = await this.fetchSubIssues(root.number, root.repoSlug ?? this.opts.repo);
       // An issue with sub-issues is an epic and must never be worked directly,

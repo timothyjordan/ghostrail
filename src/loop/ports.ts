@@ -67,6 +67,14 @@ export interface Source {
    * account whose recurrence markers on tracker comments are trusted.
    */
   getTrustedAuthors?(): Promise<readonly string[]>;
+  /**
+   * Optional sub-issue listing under `parent`. When both `listSubIssues` and
+   * `createSubIssue` are present, recurring items spawn an idempotent per-cycle
+   * child sub-issue instead of linking PRs directly to the standing parent.
+   */
+  listSubIssues?(parent: WorkItem): Promise<WorkItem[]>;
+  /** Optional sub-issue creation under `parent`. See {@link listSubIssues}. */
+  createSubIssue?(parent: WorkItem, spec: SubIssueSpec): Promise<WorkItem>;
 }
 
 /** A sub-issue to create under a parent during triage. */

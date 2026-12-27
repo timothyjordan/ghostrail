@@ -146,6 +146,7 @@ query EligibleIssues($filter: IssueFilter!, $first: Int!) {
   issues(filter: $filter, first: $first, orderBy: updatedAt) {
     nodes {
       id identifier title url description
+      project { id }
       labels { nodes { name } }
       inverseRelations(first: 50) {
         nodes {
@@ -509,6 +510,7 @@ export class LinearSource implements TriageSource {
   private readonly opts: ResolvedOptions;
   private bootstrap?: Bootstrap;
   private readonly uuidByIdentifier = new Map<string, string>();
+  private readonly projectIdByIdentifier = new Map<string, string>();
 
   constructor(request: LinearRequester, opts: LinearSourceOptions) {
     this.request = request;
@@ -552,6 +554,9 @@ export class LinearSource implements TriageSource {
     const roots = parseDependencyRoots(data, this.opts.eligible.labels);
     for (const root of roots) {
       this.uuidByIdentifier.set(root.identifier, root.id);
+      if (root.projectId !== undefined) {
+        this.projectIdByIdentifier.set(root.identifier, root.projectId);
+      }
       for (const child of root.children) this.uuidByIdentifier.set(child.identifier, child.id);
     }
     const discovery = resolveEpicDependencies(roots, this.opts.eligible, viewerId);
@@ -729,10 +734,12 @@ export class LinearSource implements TriageSource {
   async createSubIssue(parent: WorkItem, spec: SubIssueSpec): Promise<WorkItem> {
     const { teamId } = await this.ensureBootstrap();
     const parentId = await this.uuidFor(parent);
+    const projectId = this.projectIdByIdentifier.get(parent.id);
     const input = {
       teamId,
       title: spec.title,
       parentId,
+      ...(projectId === undefined ? {} : { projectId }),
       ...(spec.description === undefined ? {} : { description: spec.description }),
     };
     const data = await this.request(ISSUE_CREATE, { input });

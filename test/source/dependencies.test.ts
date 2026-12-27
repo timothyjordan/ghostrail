@@ -429,4 +429,87 @@ describe("resolveEpicDependencies", () => {
       ),
     ).toEqual(["TJ-3"]);
   });
+
+  it("treats a recurring root with child sub-issues as directly workable instead of an epic", () => {
+    const roots: DependencyRoot[] = [
+      {
+        id: "u-recur",
+        identifier: "TJ-2312",
+        title: "Weekly provider freshness check #weekly",
+        blockers: [],
+        children: [
+          {
+            id: "u-cycle-1",
+            identifier: "TJ-2315",
+            title: "Weekly provider freshness check (2026-12-20)",
+            description: "Check providers\n\n<!-- ghostrail:cycle key=initial -->",
+            stateName: "Todo",
+            stateType: "unstarted",
+            assigneeId: null,
+            blockers: [],
+          },
+        ],
+      },
+    ];
+
+    const result = resolveEpicDependencies(roots, { labels: ["factory"], state: "Todo" });
+    expect(result.workable.map((item) => item.identifier)).toEqual(["TJ-2312"]);
+    expect(result.blockedOutOfScope).toEqual([]);
+  });
+
+  it("still gates a recurring root with children on its own blockers", () => {
+    const roots: DependencyRoot[] = [
+      {
+        id: "u-recur",
+        identifier: "TJ-2312",
+        title: "Weekly report",
+        description: "Run #weekly",
+        blockers: [{ identifier: "OTHER-9", done: false, inScope: false }],
+        children: [
+          {
+            id: "u-cycle-1",
+            identifier: "TJ-2315",
+            title: "Weekly report (2026-12-20)",
+            description: "<!-- ghostrail:cycle key=initial -->",
+            stateType: "unstarted",
+            assigneeId: null,
+            blockers: [],
+          },
+        ],
+      },
+    ];
+
+    const result = resolveEpicDependencies(roots, baseEligible);
+    expect(result.workable).toEqual([]);
+    expect(result.blockedOutOfScope).toEqual([
+      {
+        item: { identifier: "TJ-2312", title: "Weekly report", description: "Run #weekly" },
+        blockerIdentifier: "OTHER-9",
+      },
+    ]);
+  });
+
+  it("excludes top-level cycle child sub-issues from eligibility even when eligible.labels is empty", () => {
+    const roots: DependencyRoot[] = [
+      {
+        id: "u-cycle-1",
+        identifier: "TJ-2315",
+        title: "Weekly provider freshness check (2026-12-27)",
+        description: "Check providers\n\n<!-- ghostrail:cycle key=20261227-1430 -->",
+        blockers: [],
+        children: [],
+      },
+      {
+        id: "u-normal",
+        identifier: "TJ-2316",
+        title: "Normal task",
+        blockers: [],
+        children: [],
+      },
+    ];
+
+    const result = resolveEpicDependencies(roots, { labels: [] });
+    expect(result.workable.map((item) => item.identifier)).toEqual(["TJ-2316"]);
+  });
 });
+

@@ -474,6 +474,7 @@ input InitiativeUpdatesFilter {
 type Issue {
   id: ID!
   title: String!
+  project: Project
   assignee: User
   state: WorkflowState!
   identifier: String!
@@ -498,10 +499,12 @@ input IssueCollectionFilter {
   estimate: EstimateComparator
   startedAt: NullableDateComparator
   triagedAt: NullableDateComparator
+  triagedFromTeam: NullableTeamFilter
   completedAt: NullableDateComparator
   canceledAt: NullableDateComparator
   slaBreachesAt: NullableDateComparator
   archivedAt: NullableDateComparator
+  trashed: BooleanComparator
   autoClosedAt: NullableDateComparator
   autoArchivedAt: NullableDateComparator
   addedToCycleAt: NullableDateComparator
@@ -615,10 +618,12 @@ input IssueFilter {
   estimate: EstimateComparator
   startedAt: NullableDateComparator
   triagedAt: NullableDateComparator
+  triagedFromTeam: NullableTeamFilter
   completedAt: NullableDateComparator
   canceledAt: NullableDateComparator
   slaBreachesAt: NullableDateComparator
   archivedAt: NullableDateComparator
+  trashed: BooleanComparator
   autoClosedAt: NullableDateComparator
   autoArchivedAt: NullableDateComparator
   addedToCycleAt: NullableDateComparator
@@ -1073,10 +1078,12 @@ input NullableIssueFilter {
   estimate: EstimateComparator
   startedAt: NullableDateComparator
   triagedAt: NullableDateComparator
+  triagedFromTeam: NullableTeamFilter
   completedAt: NullableDateComparator
   canceledAt: NullableDateComparator
   slaBreachesAt: NullableDateComparator
   archivedAt: NullableDateComparator
+  trashed: BooleanComparator
   autoClosedAt: NullableDateComparator
   autoArchivedAt: NullableDateComparator
   addedToCycleAt: NullableDateComparator
@@ -1341,6 +1348,10 @@ input PrioritySort {
   order: PaginationSortOrder
   noPriorityFirst: Boolean
   usePrioritySortOrderTiebreaker: Boolean
+}
+
+type Project {
+  id: ID!
 }
 
 input ProjectCollectionFilter {
