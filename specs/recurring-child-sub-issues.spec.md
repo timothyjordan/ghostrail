@@ -68,7 +68,7 @@ When a `Source` implements sub-issue operations (`listSubIssues` and `createSubI
 - When a `Source` implementation omits either method, `runTick` falls back to the existing single-issue recurrence behavior (same item ID, `cycleTag` branch suffix on Cycle 2+, comments/reset directly on the recurring item).
 - `LinearSource.listSubIssues` paginates `IssueChildren` across `pageInfo.endCursor` so recurring parents with more than 100 historical children still find the current cycle's child idempotently.
 - On GitHub Issues, if attaching a newly created sub-issue fails with a sub-issue cap error (HTTP 422), `GitHubIssuesSource.createSubIssue` detaches the oldest closed factory cycle child (keeping the closed issue and its PR history intact) and retries attach once.
-- If `createSubIssue` still fails due to a permanent sub-issue limit or unsupported attach error (or when 100+ children already exist), `resolveOrCreateCycleChild` logs a warning and falls back to the single-issue cycle-tagged branch for that cycle instead of failing every tick. Transient 5xx errors with fewer than 100 children still reset and retry normally.
+- If `createSubIssue` still fails with a typed `SubIssueLimitError` (for example, GitHub's 100-sub-issue cap when no closed cycle child can be detached), `resolveOrCreateCycleChild` logs a warning and falls back to the single-issue cycle-tagged branch for that cycle instead of failing every tick. All other errors (5xx, timeouts, rate limits) reset and retry normally so transient failures never publish a PR against the standing parent.
 
 ## Unaffected
 

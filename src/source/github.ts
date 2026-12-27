@@ -1,5 +1,12 @@
 import type { EligibleFilter } from "../config/schema.js";
-import type { Comment, Source, SubIssueSpec, TriageSource, WorkItem } from "../loop/ports.js";
+import {
+  type Comment,
+  type Source,
+  SubIssueLimitError,
+  type SubIssueSpec,
+  type TriageSource,
+  type WorkItem,
+} from "../loop/ports.js";
 import { isCycleChild, issueText, parseRecurrence } from "../loop/recurrence.js";
 import type { GhRunner } from "../publish/gh.js";
 import { GHOSTRAIL_MARKER } from "../publish/githost.js";
@@ -428,21 +435,26 @@ export function parseViewerLogin(stdout: string): string | undefined {
   return trimmed;
 }
 
-function isNotFoundOrGoneError(error: unknown): boolean {
+function extractGhErrorDetail(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
   const sep = raw.indexOf(" failed: ");
-  const detail = sep >= 0 ? raw.slice(sep + " failed: ".length) : raw;
+  return sep >= 0 ? raw.slice(sep + " failed: ".length) : raw;
+}
+
+function isNotFoundOrGoneError(error: unknown): boolean {
+  const detail = extractGhErrorDetail(error);
   return /\bHTTP\s*(?:404|410)\b|\b(?:not found|gone)\b/i.test(detail);
 }
 
 function isDuplicateDependencyError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /already exists|duplicate|already blocked by/i.test(message);
+  const detail = extractGhErrorDetail(error);
+  return /already exists|duplicate|already blocked by/i.test(detail);
 }
 
 function isSubIssueLimitError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /\bHTTP\s*422\b|limit|maximum|cannot add|sub[_ -]?issue/i.test(message);
+  const detail = extractGhErrorDetail(error);
+  if (/\brate\s*limit\b/i.test(detail)) return false;
+  return /\bHTTP\s*422\b/i.test(detail) && /sub[_ -]?issue|maximum|limit|cannot add/i.test(detail);
 }
 
 function resolveGitHubAssigneeForFilter(
@@ -1006,8 +1018,17 @@ export class GitHubIssuesSource implements Source, TriageSource {
       // detaching the oldest closed factory cycle child to keep recurring
       // parents below the cap without losing closed issue/PR history.
       const detached = await this.detachOldestClosedCycleChild(repoPath, parentNumber, parent);
-      if (!detached) throw attachError;
-      await this.execRaw(attachArgs);
+      if (!detached) {
+        throw new SubIssueLimitError(extractGhErrorDetail(attachError), { cause: attachError });
+      }
+      try {
+        await this.execRaw(attachArgs);
+      } catch (retryError) {
+        if (isSubIssueLimitError(retryError)) {
+          throw new SubIssueLimitError(extractGhErrorDetail(retryError), { cause: retryError });
+        }
+        throw retryError;
+      }
     }
   }
 

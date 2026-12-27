@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { GhostrailConfig } from "../../src/config/index.js";
 import { type LoopDeps, runTick } from "../../src/loop/index.js";
-import type { Comment } from "../../src/loop/ports.js";
+import { type Comment, SubIssueLimitError } from "../../src/loop/ports.js";
 import { recurrenceComment } from "../../src/loop/recurrence.js";
 
 // ---------------------------------------------------------------------------
@@ -769,7 +769,7 @@ describe("runTick — recurring child sub-issues", () => {
     expect(spies.comment.mock.calls[0]?.[1]).toMatch(/ghostrail:recur next=/);
   });
 
-  it("falls back to single-issue cycle-tagged branch when 100 children exist and createSubIssue attach fails", async () => {
+  it("falls back to single-issue cycle-tagged branch when createSubIssue throws SubIssueLimitError", async () => {
     const past = new Date(Date.now() - 3 * 24 * 3_600_000);
     const parent = item("GH-10", "Daily check #daily", "Check freshness.");
     const hundredOldChildren: WorkItem[] = Array.from({ length: 100 }, (_, i) => ({
@@ -785,9 +785,7 @@ describe("runTick — recurring child sub-issues", () => {
     const warnings: string[] = [];
     deps.logger = { info: () => {}, warn: (m) => warnings.push(m) };
     deps.source.createSubIssue = vi.fn(async () => {
-      throw new Error(
-        "gh api POST repos/o/r/issues/10/sub_issues failed: HTTP 422 sub-issue limit reached",
-      );
+      throw new SubIssueLimitError("HTTP 422: Parent issue has reached the sub-issue limit");
     });
 
     const out = await runTick(deps, makeConfig());
@@ -803,21 +801,55 @@ describe("runTick — recurring child sub-issues", () => {
     );
   });
 
-  it("retries transiently instead of falling back when createSubIssue hits a 503 with fewer than 100 children", async () => {
+  it("retries transiently instead of falling back on 502 or API rate limit errors even with 100+ existing children", async () => {
+    const parent = item("TJ-2312", "Daily check #daily", "Capture provider capabilities");
+    const hundredChildren: WorkItem[] = Array.from({ length: 105 }, (_, i) => ({
+      id: `TJ-${3000 + i}`,
+      title: "Daily check (2026-01-01)",
+      description: `<!-- ghostrail:cycle key=20260101-${String(i).padStart(4, "0")} -->`,
+    }));
+
+    for (const errorMessage of [
+      "gh api --method POST repos/o/r/issues/10/sub_issues failed: HTTP 502 Bad Gateway",
+      "API rate limit exceeded",
+      "Linear HTTP 503: Service Unavailable",
+    ]) {
+      const { deps, spies } = makeSubIssueDeps({
+        eligible: [parent],
+        existingSubIssues: { "TJ-2312": hundredChildren },
+      });
+      deps.source.createSubIssue = vi.fn(async () => {
+        throw new Error(errorMessage);
+      });
+
+      const out = await runTick(deps, makeConfig());
+
+      expect(out.results[0]?.state).toBe("failed");
+      expect(out.results[0]?.failureKind).toBe("transient");
+      expect(spies.openPullRequest).not.toHaveBeenCalled();
+      expect(spies.reset).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("posts a redacted error comment on the cycle child and resets the parent on unexpected error after child resolution", async () => {
     const parent = item("TJ-2312", "Weekly check #weekly");
     const { deps, spies } = makeSubIssueDeps({
       eligible: [parent],
-      existingSubIssues: { "TJ-2312": [] },
     });
-    deps.source.createSubIssue = vi.fn(async () => {
-      throw new Error("Linear HTTP 503: Service Unavailable");
+    deps.secrets = ["super-secret-token"];
+    deps.backend.provision = vi.fn(async () => {
+      throw new Error("worktree failed with super-secret-token");
     });
 
     const out = await runTick(deps, makeConfig());
 
     expect(out.results[0]?.state).toBe("failed");
     expect(out.results[0]?.failureKind).toBe("transient");
-    expect(spies.openPullRequest).not.toHaveBeenCalled();
+    expect(spies.comment).toHaveBeenCalledTimes(1);
+    expect((spies.comment.mock.calls[0]?.[0] as WorkItem).id).toBe("TJ-501");
+    expect(spies.comment.mock.calls[0]?.[1]).toContain("worktree failed");
+    expect(spies.comment.mock.calls[0]?.[1]).not.toContain("super-secret-token");
     expect(spies.reset).toHaveBeenCalledTimes(1);
+    expect((spies.reset.mock.calls[0]?.[0] as WorkItem).id).toBe("TJ-2312");
   });
 });

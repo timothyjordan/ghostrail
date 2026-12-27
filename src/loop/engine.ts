@@ -12,18 +12,19 @@ import { branchName } from "./branch.js";
 import { type RunBudget, createRunBudget } from "./budget.js";
 import { writeCommentThread } from "./comments.js";
 import { mapWithConcurrency } from "./concurrency.js";
-import type {
-  Agent,
-  AgentOutcome,
-  Gate,
-  GateResult,
-  Lock,
-  Logger,
-  Publisher,
-  PullRequestContent,
-  RetryContext,
-  Source,
-  WorkItem,
+import {
+  type Agent,
+  type AgentOutcome,
+  type Gate,
+  type GateResult,
+  type Lock,
+  type Logger,
+  type Publisher,
+  type PullRequestContent,
+  type RetryContext,
+  type Source,
+  SubIssueLimitError,
+  type WorkItem,
 } from "./ports.js";
 import type { RunResult, TickResult } from "./record.js";
 import {
@@ -174,27 +175,12 @@ interface ResolvedCycleChild {
   reused: boolean;
 }
 
-const SUB_ISSUE_CAP_HINT = 100;
-
-/**
- * True when a `createSubIssue` failure indicates a permanent sub-issue limit,
- * attach rejection, or unsupported feature (for example GitHub's 100-sub-issue
- * cap) rather than a brief transient outage.
- */
-function shouldFallbackFromSubIssueError(error: unknown, existingCount: number): boolean {
-  if (existingCount >= SUB_ISSUE_CAP_HINT) return true;
-  const message = error instanceof Error ? error.message : String(error);
-  return /sub[_ -]?issue|limit|maximum|cap|cannot add|unprocessable|\b422\b|\b403\b|\b404\b|\b410\b|not supported|attach/i.test(
-    message,
-  );
-}
-
 /**
  * Find an existing cycle child sub-issue under `parent` matching `key`, or
  * create a fresh one with recurrence tags stripped and `<!-- ghostrail:cycle key=... -->`
  * embedded in its description. Returns `undefined` (falling back to the
- * single-issue cycle-tagged branch) when creating/attaching hits a tracker
- * sub-issue cap or unsupported-feature error.
+ * single-issue cycle-tagged branch) only when `createSubIssue` throws a typed
+ * {@link SubIssueLimitError}.
  */
 async function resolveOrCreateCycleChild(
   source: SubIssueCapableSource,
@@ -218,9 +204,8 @@ async function resolveOrCreateCycleChild(
     try {
       child = await source.createSubIssue(parent, { title, description });
     } catch (error) {
-      if (!shouldFallbackFromSubIssueError(error, existing.length)) throw error;
-      const rawMessage = error instanceof Error ? error.message : String(error);
-      const message = redact(rawMessage, secrets);
+      if (!(error instanceof SubIssueLimitError)) throw error;
+      const message = redact(error.message, secrets);
       logger.warn(
         `${parent.id}: could not spawn cycle child (${message}); falling back to single-issue cycle branch`,
       );
@@ -546,6 +531,7 @@ async function runItem(
   recurringKey?: string,
 ): Promise<RunResult> {
   let workspace: Workspace | undefined;
+  let cycleChild: ResolvedCycleChild | undefined;
   const runId = randomUUID();
   try {
     // Before the claim, deliberately. An item left in Todo needs no rollback,
@@ -574,7 +560,7 @@ async function runItem(
       ...(item.url === undefined ? {} : { url: item.url }),
     });
 
-    const cycleChild =
+    cycleChild =
       recurringKey !== undefined && supportsSubIssues(deps.source)
         ? await resolveOrCreateCycleChild(
             deps.source,
@@ -677,6 +663,10 @@ async function runItem(
     const rawMessage = error instanceof Error ? error.message : String(error);
     const message = redact(rawMessage, deps.secrets);
     logger.warn(`${item.id}: errored, resetting: ${message}`);
+    if (cycleChild !== undefined) {
+      const resolvedChild = cycleChild.child;
+      await ignoreErrors(() => deps.source.comment(resolvedChild, message));
+    }
     await ignoreErrors(() => deps.source.reset(item));
     // Everything that lands here happened outside the agent's own work
     // (provisioning, staging, an unexpected port throw), so it counts against

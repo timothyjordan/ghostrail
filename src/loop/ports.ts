@@ -84,6 +84,20 @@ export interface SubIssueSpec {
 }
 
 /**
+ * Thrown by `Source.createSubIssue` when a tracker permanently refuses to
+ * attach another sub-issue because the parent reached a hard sub-issue cap
+ * (for example, GitHub's 100-sub-issue limit when no closed cycle child can be
+ * detached). Transient errors (5xx, timeouts, rate limits) must never throw
+ * this error so the engine retries instead of falling back to the parent.
+ */
+export class SubIssueLimitError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "SubIssueLimitError";
+  }
+}
+
+/**
  * A source that also supports the triage write operations. Kept separate from
  * {@link Source} so the run/respond loops never depend on issue-mutation verbs;
  * only `ghostrail triage` requires it.
