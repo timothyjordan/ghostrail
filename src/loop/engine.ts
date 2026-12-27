@@ -162,9 +162,7 @@ interface DueItems {
 type SubIssueCapableSource = Source & Required<Pick<Source, "listSubIssues" | "createSubIssue">>;
 
 function supportsSubIssues(source: Source): source is SubIssueCapableSource {
-  return (
-    typeof source.listSubIssues === "function" && typeof source.createSubIssue === "function"
-  );
+  return typeof source.listSubIssues === "function" && typeof source.createSubIssue === "function";
 }
 
 interface ResolvedCycleChild {
@@ -816,7 +814,16 @@ async function routeDone(
     if (!config.output.openPr) {
       return { itemId: item.id, state: "done", summary, gate };
     }
-    return publishWithPathGuardHandling(deps, item, child, workspace, summary, content, logger, gate);
+    return publishWithPathGuardHandling(
+      deps,
+      item,
+      child,
+      workspace,
+      summary,
+      content,
+      logger,
+      gate,
+    );
   }
 
   if (!config.output.openPr) {

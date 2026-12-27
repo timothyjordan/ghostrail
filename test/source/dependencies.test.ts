@@ -512,4 +512,3 @@ describe("resolveEpicDependencies", () => {
     expect(result.workable.map((item) => item.identifier)).toEqual(["TJ-2316"]);
   });
 });
-

@@ -139,7 +139,8 @@ describe("writeCommentThread", () => {
     const exec = vi.fn(async (_ws: Workspace, args: readonly string[]) => {
       const script = args[2] ?? "";
       const match = /printf %s '([^']+)' \| base64 -d/.exec(script);
-      written = match?.[1] === undefined ? script : Buffer.from(match[1], "base64").toString("utf8");
+      written =
+        match?.[1] === undefined ? script : Buffer.from(match[1], "base64").toString("utf8");
       return { exitCode: 0, stdout: "", stderr: "", durationMs: 0, timedOut: false };
     });
     const backend = { exec } as unknown as Backend;
@@ -154,4 +155,3 @@ describe("writeCommentThread", () => {
     expect(childIdx).toBeGreaterThan(parentIdx);
   });
 });
-

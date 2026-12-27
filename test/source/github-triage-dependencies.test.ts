@@ -1861,7 +1861,9 @@ describe("GitHubIssuesSource epic and dependency resolution", () => {
 
     const items = await source.listEligible();
     expect(items.map((i) => i.id)).toEqual(["GH-10"]);
-    expect(calls.some((c) => c[0] === "api" && c[1]?.includes("/issues/10/sub_issues"))).toBe(false);
+    expect(calls.some((c) => c[0] === "api" && c[1]?.includes("/issues/10/sub_issues"))).toBe(
+      false,
+    );
   });
 
   it("skips top-level open cycle child sub-issues even when eligible.labels is empty", async () => {
@@ -1901,4 +1903,3 @@ describe("GitHubIssuesSource epic and dependency resolution", () => {
     expect(items.map((i) => i.id)).toEqual(["GH-12"]);
   });
 });
-

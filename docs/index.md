@@ -32,7 +32,7 @@ Five stages cover the full lifecycle:
 
 ### Recurring issues
 
-Tag an issue's title or description with `#daily`, `#weekly`, `#monthly`, or `#every-3d` (any `#every-<n><h|d|w>`) to re-run it on a cadence even if its pull request stays open. On a `done` outcome, Ghostrail comments when the item is next eligible and returns it to the queue; no extra config is required.
+Tag an issue's title or description with `#daily`, `#weekly`, `#monthly`, or `#every-3d` (any `#every-<n><h|d|w>`) to re-run it on a cadence even if an earlier cycle's pull request stays open. On trackers that support sub-issues (Linear and GitHub Issues), Ghostrail keeps the recurring issue as a standing parent schedule item and spawns an idempotent child sub-issue per due cycle (stripping the recurrence hashtag, forwarding the parent's description and comment thread to the agent, and opening the branch and pull request against the child). Tracker PR automations (`Todo -> In Progress -> Done` or `Closes #`) and `ghostrail respond` track the cycle child through merge while Ghostrail posts the next-eligible timestamp on the parent and returns the parent to the queue. Trackers without sub-issue support fall back to single-issue cycle-tagged branches. No extra config is required.
 
 ## The four seams
 

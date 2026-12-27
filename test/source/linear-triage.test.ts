@@ -22,6 +22,7 @@ interface IssueNode {
   identifier: string;
   title: string;
   url?: string;
+  project?: { id: string };
 }
 
 interface FakeOptions {

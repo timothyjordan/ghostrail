@@ -287,7 +287,10 @@ describe("formatCycleChildTitle / formatCycleChildDescription", () => {
   });
 
   it("strips recurrence tags from description and appends the cycle marker", () => {
-    const desc = formatCycleChildDescription("Run freshness checks #every-7d\n\nDetails", "initial");
+    const desc = formatCycleChildDescription(
+      "Run freshness checks #every-7d\n\nDetails",
+      "initial",
+    );
     expect(desc).toBe("Run freshness checks\n\nDetails\n\n<!-- ghostrail:cycle key=initial -->");
     expect(parseRecurrence(desc)).toBeUndefined();
     expect(parseCycleKey(desc)).toBe("initial");
@@ -302,4 +305,3 @@ describe("formatCycleChildTitle / formatCycleChildDescription", () => {
     );
   });
 });
-

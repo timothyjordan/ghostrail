@@ -315,4 +315,42 @@ describe("LinearSource.listEligible: epics and dependencies", () => {
 
     expect(items).toEqual([{ id: "TJ-1", title: "Atomic fix", url: "https://x/TJ-1" }]);
   });
+
+  it("returns a recurring parent directly even with open cycle children and skips top-level cycle children", async () => {
+    const fake = makeFakeRequester([
+      {
+        id: "u-parent",
+        identifier: "TJ-2312",
+        title: "Weekly provider freshness check #weekly",
+        url: "https://x/TJ-2312",
+        labels: { nodes: [{ name: "factory" }] },
+        inverseRelations: { nodes: [] },
+        children: {
+          nodes: [
+            childNode({
+              identifier: "TJ-2315",
+            }),
+          ],
+        },
+      },
+      {
+        id: "u-cycle-top",
+        identifier: "TJ-2316",
+        title: "Weekly provider freshness check (2026-12-27)",
+        description: "Check providers\n\n<!-- ghostrail:cycle key=20261227-1430 -->",
+        url: "https://x/TJ-2316",
+        labels: { nodes: [] },
+        inverseRelations: { nodes: [] },
+        children: { nodes: [] },
+      },
+    ]);
+    const source = new LinearSource(fake.requester, {
+      team: "TJ",
+      eligible: { labels: [], state: "Todo" },
+    });
+
+    const items = await source.listEligible();
+
+    expect(items.map((i) => i.id)).toEqual(["TJ-2312"]);
+  });
 });

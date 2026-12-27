@@ -156,8 +156,7 @@ export function formatCycleChildDescription(
   parentDescription: string | undefined,
   key: string,
 ): string {
-  const stripped =
-    parentDescription === undefined ? "" : stripRecurrenceTags(parentDescription);
+  const stripped = parentDescription === undefined ? "" : stripRecurrenceTags(parentDescription);
   const marker = cycleMarker(key);
   return stripped.length > 0 ? `${stripped}\n\n${marker}` : marker;
 }

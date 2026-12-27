@@ -2,6 +2,8 @@
 
 Source of intent: TJ-1599. Written before the implementation.
 
+> Note: extended by `specs/recurring-child-sub-issues.spec.md` (TJ-2373), which spawns an idempotent per-cycle child sub-issue on trackers that support sub-issues (`LinearSource`, `GitHubIssuesSource`) while keeping single-issue cycle-tagged branches as the fallback when sub-issues are unavailable.
+
 ## Problem
 
 Today an issue the factory picks up runs at most once: on a `done` outcome

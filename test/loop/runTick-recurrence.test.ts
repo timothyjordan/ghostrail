@@ -12,7 +12,7 @@ import { recurrenceComment } from "../../src/loop/recurrence.js";
 // untouched.
 // ---------------------------------------------------------------------------
 
-type WorkItem = { id: string; title: string; description?: string };
+type WorkItem = { id: string; title: string; url?: string; description?: string };
 type Workspace = { id: string; backend: string; ref: string; branch: string; dir: string };
 type AgentOutcome =
   | { status: "done"; summary: string }
@@ -450,7 +450,10 @@ function makeSubIssueDeps(opts: SubIssueDepsOptions = {}) {
       };
     },
   );
-  const openPullRequest = vi.fn(async () => ({ number: 7, url: "https://example.test/pr/7" }));
+  const openPullRequest = vi.fn(async (_item: WorkItem) => ({
+    number: 7,
+    url: "https://example.test/pr/7",
+  }));
   base.deps.source.listSubIssues = listSubIssues;
   base.deps.source.createSubIssue = createSubIssue;
   base.deps.publisher.openPullRequest = openPullRequest;
@@ -571,7 +574,9 @@ describe("runTick — recurring child sub-issues", () => {
 
     expect(out.results[0]?.state).toBe("done");
     expect(spies.createSubIssue).toHaveBeenCalledTimes(1);
-    expect(provisionedBranch(spies.provision)).toMatch(/^gr\/gh-501-monthly-audit-\d{4}-\d{2}-\d{2}$/);
+    expect(provisionedBranch(spies.provision)).toMatch(
+      /^gr\/gh-501-monthly-audit-\d{4}-\d{2}-\d{2}$/,
+    );
     const publishedItem = spies.openPullRequest.mock.calls[0]?.[0] as WorkItem;
     expect(publishedItem.id).toBe("GH-501");
     expect(writtenFiles.some((cmd) => cmd.includes("Include transitive packages"))).toBe(true);
@@ -764,4 +769,3 @@ describe("runTick — recurring child sub-issues", () => {
     expect(spies.comment.mock.calls[0]?.[1]).toMatch(/ghostrail:recur next=/);
   });
 });
-
