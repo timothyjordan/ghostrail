@@ -174,10 +174,27 @@ interface ResolvedCycleChild {
   reused: boolean;
 }
 
+const SUB_ISSUE_CAP_HINT = 100;
+
+/**
+ * True when a `createSubIssue` failure indicates a permanent sub-issue limit,
+ * attach rejection, or unsupported feature (for example GitHub's 100-sub-issue
+ * cap) rather than a brief transient outage.
+ */
+function shouldFallbackFromSubIssueError(error: unknown, existingCount: number): boolean {
+  if (existingCount >= SUB_ISSUE_CAP_HINT) return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /sub[_ -]?issue|limit|maximum|cap|cannot add|unprocessable|\b422\b|\b403\b|\b404\b|\b410\b|not supported|attach/i.test(
+    message,
+  );
+}
+
 /**
  * Find an existing cycle child sub-issue under `parent` matching `key`, or
  * create a fresh one with recurrence tags stripped and `<!-- ghostrail:cycle key=... -->`
- * embedded in its description.
+ * embedded in its description. Returns `undefined` (falling back to the
+ * single-issue cycle-tagged branch) when creating/attaching hits a tracker
+ * sub-issue cap or unsupported-feature error.
  */
 async function resolveOrCreateCycleChild(
   source: SubIssueCapableSource,
@@ -185,7 +202,8 @@ async function resolveOrCreateCycleChild(
   key: string,
   now: Date,
   logger: Logger,
-): Promise<ResolvedCycleChild> {
+  secrets?: readonly string[],
+): Promise<ResolvedCycleChild | undefined> {
   const existing = await source.listSubIssues(parent);
   const match = existing.find((sub) => parseCycleKey(sub.description) === key);
   let child: WorkItem;
@@ -197,7 +215,17 @@ async function resolveOrCreateCycleChild(
   } else {
     const title = formatCycleChildTitle(parent.title, now);
     const description = formatCycleChildDescription(parent.description, key);
-    child = await source.createSubIssue(parent, { title, description });
+    try {
+      child = await source.createSubIssue(parent, { title, description });
+    } catch (error) {
+      if (!shouldFallbackFromSubIssueError(error, existing.length)) throw error;
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      const message = redact(rawMessage, secrets);
+      logger.warn(
+        `${parent.id}: could not spawn cycle child (${message}); falling back to single-issue cycle branch`,
+      );
+      return undefined;
+    }
     reused = false;
     logger.info(`${parent.id}: spawned cycle child ${child.id} (cycle ${key})`);
   }
@@ -548,7 +576,14 @@ async function runItem(
 
     const cycleChild =
       recurringKey !== undefined && supportsSubIssues(deps.source)
-        ? await resolveOrCreateCycleChild(deps.source, item, recurringKey, new Date(), logger)
+        ? await resolveOrCreateCycleChild(
+            deps.source,
+            item,
+            recurringKey,
+            new Date(),
+            logger,
+            deps.secrets,
+          )
         : undefined;
     const workItem = cycleChild?.agentItem ?? item;
     const branch =

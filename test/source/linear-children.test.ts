@@ -218,4 +218,51 @@ describe("LinearSource.listSubIssues", () => {
     expect(result).toEqual([]);
     expect(fake.callFor("IssueChildren")?.variables.id).toBe("TJ-1");
   });
+
+  it("paginates through all IssueChildren pages when pageInfo.hasNextPage is true", async () => {
+    const calls: RecordedCall[] = [];
+    const requester: LinearRequester = async (query, variables) => {
+      calls.push({ query, variables });
+      if (variables.after === undefined) {
+        return {
+          issue: {
+            children: {
+              nodes: [
+                {
+                  id: "uuid-1",
+                  identifier: "TJ-101",
+                  title: "Old cycle",
+                  description: "<!-- ghostrail:cycle key=initial -->",
+                },
+              ],
+              pageInfo: { hasNextPage: true, endCursor: "cursor-page-2" },
+            },
+          },
+        };
+      }
+      return {
+        issue: {
+          children: {
+            nodes: [
+              {
+                id: "uuid-2",
+                identifier: "TJ-202",
+                title: "Current cycle",
+                description: "<!-- ghostrail:cycle key=20261227-1430 -->",
+              },
+            ],
+            pageInfo: { hasNextPage: false, endCursor: null },
+          },
+        },
+      };
+    };
+
+    const source = newSource(requester);
+    const result = await source.listSubIssues({ id: "TJ-1", title: "Parent #daily" });
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.variables).toEqual({ id: "TJ-1" });
+    expect(calls[1]?.variables).toEqual({ id: "TJ-1", after: "cursor-page-2" });
+    expect(result.map((i) => i.id)).toEqual(["TJ-101", "TJ-202"]);
+  });
 });

@@ -768,4 +768,56 @@ describe("runTick — recurring child sub-issues", () => {
     expect(spies.reset).toHaveBeenCalledTimes(1);
     expect(spies.comment.mock.calls[0]?.[1]).toMatch(/ghostrail:recur next=/);
   });
+
+  it("falls back to single-issue cycle-tagged branch when 100 children exist and createSubIssue attach fails", async () => {
+    const past = new Date(Date.now() - 3 * 24 * 3_600_000);
+    const parent = item("GH-10", "Daily check #daily", "Check freshness.");
+    const hundredOldChildren: WorkItem[] = Array.from({ length: 100 }, (_, i) => ({
+      id: `GH-${100 + i}`,
+      title: `Daily check (2026-01-${String((i % 28) + 1).padStart(2, "0")})`,
+      description: `Check freshness.\n\n<!-- ghostrail:cycle key=20260101-${String(i).padStart(4, "0")} -->`,
+    }));
+    const { deps, spies } = makeSubIssueDeps({
+      eligible: [parent],
+      existingSubIssues: { "GH-10": hundredOldChildren },
+      commentsByItem: { "GH-10": [dueMarker(past)] },
+    });
+    const warnings: string[] = [];
+    deps.logger = { info: () => {}, warn: (m) => warnings.push(m) };
+    deps.source.createSubIssue = vi.fn(async () => {
+      throw new Error(
+        "gh api POST repos/o/r/issues/10/sub_issues failed: HTTP 422 sub-issue limit reached",
+      );
+    });
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(out.results[0]?.state).toBe("done");
+    expect(provisionedBranch(spies.provision)).toBe(
+      `gr/gh-10-daily-check-daily-${expectedTag(past)}`,
+    );
+    expect((spies.openPullRequest.mock.calls[0]?.[0] as WorkItem).id).toBe("GH-10");
+    expect(spies.reset).toHaveBeenCalledTimes(1);
+    expect(warnings.some((w) => w.includes("falling back to single-issue cycle branch"))).toBe(
+      true,
+    );
+  });
+
+  it("retries transiently instead of falling back when createSubIssue hits a 503 with fewer than 100 children", async () => {
+    const parent = item("TJ-2312", "Weekly check #weekly");
+    const { deps, spies } = makeSubIssueDeps({
+      eligible: [parent],
+      existingSubIssues: { "TJ-2312": [] },
+    });
+    deps.source.createSubIssue = vi.fn(async () => {
+      throw new Error("Linear HTTP 503: Service Unavailable");
+    });
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(out.results[0]?.state).toBe("failed");
+    expect(out.results[0]?.failureKind).toBe("transient");
+    expect(spies.openPullRequest).not.toHaveBeenCalled();
+    expect(spies.reset).toHaveBeenCalledTimes(1);
+  });
 });

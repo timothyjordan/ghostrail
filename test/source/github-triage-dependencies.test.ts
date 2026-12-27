@@ -1902,4 +1902,97 @@ describe("GitHubIssuesSource epic and dependency resolution", () => {
     const items = await source.listEligible();
     expect(items.map((i) => i.id)).toEqual(["GH-12"]);
   });
+
+  it("detaches the oldest closed cycle sub-issue and retries attach when GitHub returns a 422 sub-issue cap error", async () => {
+    const calls: string[][] = [];
+    let attachAttempts = 0;
+    const runner: GhRunner = async (args) => {
+      const argv = [...args];
+      calls.push(argv);
+      if (argv[0] === "api" && argv[2] === "POST" && argv[3] === "repos/owner/repo/issues") {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            id: 9999,
+            number: 150,
+            title: "Daily check (2026-12-27)",
+            html_url: "https://github.com/owner/repo/issues/150",
+            state: "open",
+            author_association: "OWNER",
+          }),
+          stderr: "",
+        };
+      }
+      if (
+        argv[0] === "api" &&
+        argv[2] === "POST" &&
+        argv[3] === "repos/owner/repo/issues/10/sub_issues"
+      ) {
+        attachAttempts += 1;
+        if (attachAttempts === 1) {
+          return {
+            exitCode: 1,
+            stdout: "",
+            stderr:
+              "gh: Validation Failed (HTTP 422): Parent issue has reached the sub-issue limit",
+          };
+        }
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      }
+      if (argv[0] === "api" && argv[1]?.startsWith("repos/owner/repo/issues/10/sub_issues")) {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify([
+            {
+              id: 5002,
+              number: 22,
+              title: "Daily check (2026-12-02)",
+              body: "<!-- ghostrail:cycle key=20261202-0000 -->",
+              state: "closed",
+              repository_url: "https://api.github.com/repos/owner/repo",
+              author_association: "OWNER",
+            },
+            {
+              id: 5001,
+              number: 21,
+              title: "Daily check (2026-12-01)",
+              body: "<!-- ghostrail:cycle key=initial -->",
+              state: "closed",
+              repository_url: "https://api.github.com/repos/owner/repo",
+              author_association: "OWNER",
+            },
+          ]),
+          stderr: "",
+        };
+      }
+      if (
+        argv[0] === "api" &&
+        argv[2] === "DELETE" &&
+        argv[3] === "repos/owner/repo/issues/10/sub_issue"
+      ) {
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"] },
+    });
+
+    const created = await source.createSubIssue(
+      { id: "GH-10", title: "Daily check #daily" },
+      {
+        title: "Daily check (2026-12-27)",
+        description: "<!-- ghostrail:cycle key=20261227-0000 -->",
+      },
+    );
+
+    expect(created.id).toBe("GH-150");
+    expect(attachAttempts).toBe(2);
+    const deleteCall = calls.find(
+      (c) => c[0] === "api" && c[2] === "DELETE" && c[3] === "repos/owner/repo/issues/10/sub_issue",
+    );
+    expect(deleteCall).toContain("sub_issue_id=5001");
+  });
 });

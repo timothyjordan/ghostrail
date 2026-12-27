@@ -569,6 +569,7 @@ input IssueCollectionFilter {
 
 type IssueConnection {
   nodes: [Issue!]!
+  pageInfo: PageInfo!
 }
 
 input IssueCreateInput {
@@ -1326,6 +1327,11 @@ input NumberComparator {
   lte: Float
   gt: Float
   gte: Float
+}
+
+type PageInfo {
+  hasNextPage: Boolean!
+  endCursor: String
 }
 
 enum PaginationNulls {

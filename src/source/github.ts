@@ -440,6 +440,11 @@ function isDuplicateDependencyError(error: unknown): boolean {
   return /already exists|duplicate|already blocked by/i.test(message);
 }
 
+function isSubIssueLimitError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /\bHTTP\s*422\b|limit|maximum|cannot add|sub[_ -]?issue/i.test(message);
+}
+
 function resolveGitHubAssigneeForFilter(
   assignees: readonly string[],
   assigneeFilter: string | undefined,
@@ -949,14 +954,7 @@ export class GitHubIssuesSource implements Source, TriageSource {
     }
 
     try {
-      await this.execRaw([
-        "api",
-        "--method",
-        "POST",
-        `repos/${repoPath}/issues/${parentNumber}/sub_issues`,
-        "-F",
-        `sub_issue_id=${created.databaseId}`,
-      ]);
+      await this.attachSubIssueWithCapRecovery(repoPath, parentNumber, created.databaseId, parent);
     } catch (attachError) {
       // Best-effort cleanup so retries never accumulate open orphan issues.
       try {
@@ -983,6 +981,71 @@ export class GitHubIssuesSource implements Source, TriageSource {
       title: created.title,
       ...(created.url === undefined ? {} : { url: created.url }),
     };
+  }
+
+  private async attachSubIssueWithCapRecovery(
+    repoPath: string,
+    parentNumber: number,
+    subIssueDatabaseId: number,
+    parent: WorkItem,
+  ): Promise<void> {
+    const attachArgs = [
+      "api",
+      "--method",
+      "POST",
+      `repos/${repoPath}/issues/${parentNumber}/sub_issues`,
+      "-F",
+      `sub_issue_id=${subIssueDatabaseId}`,
+    ];
+    try {
+      await this.execRaw(attachArgs);
+      return;
+    } catch (attachError) {
+      if (!isSubIssueLimitError(attachError)) throw attachError;
+      // GitHub caps sub-issues per parent (including closed ones). Try
+      // detaching the oldest closed factory cycle child to keep recurring
+      // parents below the cap without losing closed issue/PR history.
+      const detached = await this.detachOldestClosedCycleChild(repoPath, parentNumber, parent);
+      if (!detached) throw attachError;
+      await this.execRaw(attachArgs);
+    }
+  }
+
+  private async detachOldestClosedCycleChild(
+    repoPath: string,
+    parentNumber: number,
+    parent: WorkItem,
+  ): Promise<boolean> {
+    try {
+      const parentRepoMatch =
+        parent.url === undefined
+          ? null
+          : /\/([^/]+\/[^/]+)\/issues\/\d+(?:[/?#]|$)/.exec(parent.url);
+      const subNodes = await this.fetchSubIssues(
+        parentNumber,
+        this.opts.repo ?? parentRepoMatch?.[1],
+      );
+      const closedCycle = subNodes
+        .filter(
+          (node) =>
+            node.state === "closed" &&
+            node.databaseId !== undefined &&
+            isCycleChild({ title: node.title, description: node.body }),
+        )
+        .sort((a, b) => a.number - b.number)[0];
+      if (closedCycle?.databaseId === undefined) return false;
+      await this.execRaw([
+        "api",
+        "--method",
+        "DELETE",
+        `repos/${repoPath}/issues/${parentNumber}/sub_issue`,
+        "-F",
+        `sub_issue_id=${closedCycle.databaseId}`,
+      ]);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async linkBlockedBy(blocked: WorkItem, blocker: WorkItem): Promise<void> {
