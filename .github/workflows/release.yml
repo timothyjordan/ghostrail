@@ -1,25 +1,72 @@
 name: Release
 
-# Publishes to npm when a v* tag is pushed, so main and npm cannot drift.
-# Cut a release by bumping package.json, updating CHANGELOG.md, merging, then:
-#   git tag v0.1.0 && git push origin v0.1.0
+# Manages CLI releases with release-please on push to main, and publishes to npm
+# in the same workflow (with workflow_dispatch as a manual tag-publish fallback).
 #
-# Auth is npm Trusted Publishing (OIDC) — no long-lived secret. It needs a
-# one-time setup on npmjs.com: the ghostrail package's Trusted Publisher must
-# point at this repo and this workflow filename (release.yml).
+# Normal flow:
+#   1. CLI merges to main (outside exclude-paths in release-please-config.json)
+#      open or update a Release PR bumping package.json, .release-please-manifest.json,
+#      and CHANGELOG.md.
+#   2. Merging that Release PR creates the vX.Y.Z tag and GitHub Release, then
+#      runs the publish job in this workflow.
+#
+# Note: this workflow intentionally does NOT trigger on `push: tags: ["v*"]`,
+# because pushing a tag with a PAT (RELEASE_PLEASE_TOKEN) would fire a second
+# duplicate workflow run alongside the chained `publish` job. Use
+# `gh workflow run release.yml -f tag=vX.Y.Z` for manual fallback publishes.
+#
+# Configure repository Actions secret RELEASE_PLEASE_TOKEN (a fine-grained PAT
+# scoped to this repo with Contents: Read and write and Pull requests: Read and
+# write) so CI and roborev run automatically on Release PRs. Falls back to
+# github.token when unset.
+#
+# Auth for npm is Trusted Publishing (OIDC) with no long-lived secret. The
+# ghostrail package's Trusted Publisher on npmjs.com points at this repo and
+# this workflow filename (release.yml).
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing vX.Y.Z tag to publish manually (fallback)"
+        required: true
+        type: string
 
-permissions:
-  contents: read
-  id-token: write # OIDC: both the publish auth and the provenance attestation
+concurrency:
+  group: release-${{ github.event_name }}-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
 
 jobs:
-  publish:
+  release-please:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - name: Run release-please
+        id: release
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+
+  publish:
+    needs: [release-please]
+    if: ${{ !failure() && !cancelled() && (github.event_name == 'workflow_dispatch' || (needs.release-please.result == 'success' && needs.release-please.outputs.release_created == 'true')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC: both the publish auth and the provenance attestation
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name || inputs.tag }}
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
@@ -43,11 +90,12 @@ jobs:
 
       # The tag must match the version being published, or the release is a lie.
       - name: Verify tag matches package.json version
+        env:
+          TAG_NAME: ${{ needs.release-please.outputs.tag_name || inputs.tag }}
         run: |
-          tag="${GITHUB_REF_NAME#v}"
           pkg="$(node -p "require('./package.json').version")"
-          if [ "$tag" != "$pkg" ]; then
-            echo "tag v$tag does not match package.json $pkg" >&2
+          if [ "$TAG_NAME" != "v$pkg" ]; then
+            echo "tag $TAG_NAME does not match package.json v$pkg" >&2
             exit 1
           fi
           echo "publishing $pkg"
