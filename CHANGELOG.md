@@ -4,6 +4,13 @@ All notable changes to ghostrail are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.31.0](https://github.com/timothyjordan/ghostrail/compare/v0.30.0...v0.31.0) (2026-12-29)
+
+
+### Features
+
+* spawn per-cycle child sub-issues for recurring items (TJ-2373) ([#205](https://github.com/timothyjordan/ghostrail/issues/205)) ([5461737](https://github.com/timothyjordan/ghostrail/commit/54617379950726900307293c33ed0472d7b6e485))
+
 ## [0.30.0] - 2026-12-24
 
 ### Added
