@@ -1819,4 +1819,298 @@ describe("GitHubIssuesSource epic and dependency resolution", () => {
 
     expect(await source.listEligible()).toEqual([]);
   });
+
+  it("returns a recurring parent issue directly even when it has open cycle sub-issues", async () => {
+    const { runner, calls } = makeFakeGh({
+      viewer: "factory-bot",
+      issues: [
+        {
+          id: 1000,
+          number: 10,
+          title: "Weekly provider freshness check #weekly",
+          body: "Check all providers",
+          state: "open",
+          assignees: [],
+          labels: [{ name: "factory" }],
+          repository_url: "https://api.github.com/repos/owner/repo",
+          author_association: "OWNER",
+          sub_issues_summary: { total: 1 },
+        },
+      ],
+      subIssuesByParent: {
+        10: [
+          {
+            id: 1001,
+            number: 11,
+            title: "Weekly provider freshness check (2026-12-20)",
+            body: "Check all providers\n\n<!-- ghostrail:cycle key=initial -->",
+            state: "open",
+            assignees: [],
+            labels: [],
+            repository_url: "https://api.github.com/repos/owner/repo",
+            author_association: "OWNER",
+          },
+        ],
+      },
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"] },
+    });
+
+    const items = await source.listEligible();
+    expect(items.map((i) => i.id)).toEqual(["GH-10"]);
+    expect(calls.some((c) => c[0] === "api" && c[1]?.includes("/issues/10/sub_issues"))).toBe(
+      false,
+    );
+  });
+
+  it("skips top-level open cycle child sub-issues even when eligible.labels is empty", async () => {
+    const { runner } = makeFakeGh({
+      viewer: "factory-bot",
+      issues: [
+        {
+          id: 1001,
+          number: 11,
+          title: "Weekly provider freshness check (2026-12-27)",
+          body: "Check all providers\n\n<!-- ghostrail:cycle key=20261227-1430 -->",
+          state: "open",
+          assignees: [],
+          labels: [],
+          repository_url: "https://api.github.com/repos/owner/repo",
+          author_association: "OWNER",
+        },
+        {
+          id: 1002,
+          number: 12,
+          title: "Normal task",
+          state: "open",
+          assignees: [],
+          labels: [],
+          repository_url: "https://api.github.com/repos/owner/repo",
+          author_association: "OWNER",
+        },
+      ],
+    });
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: [] },
+    });
+
+    const items = await source.listEligible();
+    expect(items.map((i) => i.id)).toEqual(["GH-12"]);
+  });
+
+  it("detaches the oldest closed cycle sub-issue and retries attach when GitHub returns a 422 sub-issue cap error", async () => {
+    const calls: string[][] = [];
+    let attachAttempts = 0;
+    const runner: GhRunner = async (args) => {
+      const argv = [...args];
+      calls.push(argv);
+      if (argv[0] === "api" && argv[2] === "POST" && argv[3] === "repos/owner/repo/issues") {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            id: 9999,
+            number: 150,
+            title: "Daily check (2026-12-27)",
+            html_url: "https://github.com/owner/repo/issues/150",
+            state: "open",
+            author_association: "OWNER",
+          }),
+          stderr: "",
+        };
+      }
+      if (
+        argv[0] === "api" &&
+        argv[2] === "POST" &&
+        argv[3] === "repos/owner/repo/issues/10/sub_issues"
+      ) {
+        attachAttempts += 1;
+        if (attachAttempts === 1) {
+          return {
+            exitCode: 1,
+            stdout: "",
+            stderr:
+              "gh: Validation Failed (HTTP 422): Parent issue has reached the sub-issue limit",
+          };
+        }
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      }
+      if (argv[0] === "api" && argv[1]?.startsWith("repos/owner/repo/issues/10/sub_issues")) {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify([
+            {
+              id: 5002,
+              number: 22,
+              title: "Daily check (2026-12-02)",
+              body: "<!-- ghostrail:cycle key=20261202-0000 -->",
+              state: "closed",
+              repository_url: "https://api.github.com/repos/owner/repo",
+              author_association: "OWNER",
+            },
+            {
+              id: 5001,
+              number: 21,
+              title: "Daily check (2026-12-01)",
+              body: "<!-- ghostrail:cycle key=initial -->",
+              state: "closed",
+              repository_url: "https://api.github.com/repos/owner/repo",
+              author_association: "OWNER",
+            },
+          ]),
+          stderr: "",
+        };
+      }
+      if (
+        argv[0] === "api" &&
+        argv[2] === "DELETE" &&
+        argv[3] === "repos/owner/repo/issues/10/sub_issue"
+      ) {
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"] },
+    });
+
+    const created = await source.createSubIssue(
+      { id: "GH-10", title: "Daily check #daily" },
+      {
+        title: "Daily check (2026-12-27)",
+        description: "<!-- ghostrail:cycle key=20261227-0000 -->",
+      },
+    );
+
+    expect(created.id).toBe("GH-150");
+    expect(attachAttempts).toBe(2);
+    const deleteCall = calls.find(
+      (c) => c[0] === "api" && c[2] === "DELETE" && c[3] === "repos/owner/repo/issues/10/sub_issue",
+    );
+    expect(deleteCall).toContain("sub_issue_id=5001");
+  });
+
+  it("does not detach closed sub-issues or throw SubIssueLimitError when attach fails with HTTP 502", async () => {
+    const calls: string[][] = [];
+    const runner: GhRunner = async (args) => {
+      const argv = [...args];
+      calls.push(argv);
+      if (argv[0] === "api" && argv[2] === "POST" && argv[3] === "repos/owner/repo/issues") {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            id: 9999,
+            number: 151,
+            title: "Daily check (2026-12-27)",
+            html_url: "https://github.com/owner/repo/issues/151",
+            state: "open",
+            author_association: "OWNER",
+          }),
+          stderr: "",
+        };
+      }
+      if (
+        argv[0] === "api" &&
+        argv[2] === "POST" &&
+        argv[3] === "repos/owner/repo/issues/10/sub_issues"
+      ) {
+        return {
+          exitCode: 1,
+          stdout: "",
+          stderr: "gh: Bad Gateway (HTTP 502)",
+        };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"] },
+    });
+
+    await expect(
+      source.createSubIssue(
+        { id: "GH-10", title: "Daily check #daily" },
+        { title: "Daily check (2026-12-27)" },
+      ),
+    ).rejects.toMatchObject({ name: "Error" });
+
+    expect(calls.some((c) => c[2] === "DELETE")).toBe(false);
+  });
+
+  it("throws SubIssueLimitError when HTTP 422 sub-issue cap is hit and no closed cycle sub-issue exists to detach", async () => {
+    const calls: string[][] = [];
+    const runner: GhRunner = async (args) => {
+      const argv = [...args];
+      calls.push(argv);
+      if (argv[0] === "api" && argv[2] === "POST" && argv[3] === "repos/owner/repo/issues") {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            id: 9999,
+            number: 152,
+            title: "Daily check (2026-12-27)",
+            html_url: "https://github.com/owner/repo/issues/152",
+            state: "open",
+            author_association: "OWNER",
+          }),
+          stderr: "",
+        };
+      }
+      if (
+        argv[0] === "api" &&
+        argv[2] === "POST" &&
+        argv[3] === "repos/owner/repo/issues/10/sub_issues"
+      ) {
+        return {
+          exitCode: 1,
+          stdout: "",
+          stderr: "gh: Validation Failed (HTTP 422): Parent issue has reached the sub-issue limit",
+        };
+      }
+      if (argv[0] === "api" && argv[1]?.startsWith("repos/owner/repo/issues/10/sub_issues")) {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify([
+            {
+              id: 5001,
+              number: 21,
+              title: "Daily check (2026-12-01)",
+              body: "<!-- ghostrail:cycle key=initial -->",
+              state: "open",
+              repository_url: "https://api.github.com/repos/owner/repo",
+              author_association: "OWNER",
+            },
+          ]),
+          stderr: "",
+        };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const source = new GitHubIssuesSource(runner, {
+      repo: "owner/repo",
+      eligible: { state: "open", labels: ["factory"] },
+    });
+
+    await expect(
+      source.createSubIssue(
+        { id: "GH-10", title: "Daily check #daily" },
+        { title: "Daily check (2026-12-27)" },
+      ),
+    ).rejects.toMatchObject({ name: "SubIssueLimitError" });
+
+    // Orphan issue was still closed as not_planned.
+    expect(
+      calls.some(
+        (c) => c[0] === "api" && c[2] === "PATCH" && c[3] === "repos/owner/repo/issues/152",
+      ),
+    ).toBe(true);
+  });
 });

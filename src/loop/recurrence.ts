@@ -80,6 +80,87 @@ export function cycleTag(scheduledAt: Date): string {
   return `${iso.slice(0, 10).replace(/-/g, "")}-${iso.slice(11, 16).replace(":", "")}`;
 }
 
+/** Deterministic cycle key for a recurring item's first cycle before any recur marker exists. */
+export const INITIAL_CYCLE_KEY = "initial";
+
+/**
+ * Stable identifier for the cycle a recurring item is currently executing.
+ * Uses `INITIAL_CYCLE_KEY` on Cycle 1 and `cycleTag(scheduledAt)` on Cycle 2+,
+ * so retries and crash recoveries within one cycle always resolve the same key.
+ */
+export function cycleKey(scheduledAt: Date | undefined): string {
+  return scheduledAt === undefined ? INITIAL_CYCLE_KEY : cycleTag(scheduledAt);
+}
+
+const CYCLE_MARKER_RE = /<!-- ghostrail:cycle key=([^ >]+) -->/;
+
+/** Hidden marker embedded in a cycle child sub-issue's description for idempotent lookup. */
+export function cycleMarker(key: string): string {
+  return `<!-- ghostrail:cycle key=${key} -->`;
+}
+
+/** Recover the cycle key from a child sub-issue's description, or undefined when absent. */
+export function parseCycleKey(text: string | undefined): string | undefined {
+  if (text === undefined) return undefined;
+  return CYCLE_MARKER_RE.exec(text)?.[1];
+}
+
+/** True when `item` is a factory-spawned recurring cycle child sub-issue. */
+export function isCycleChild(item: Pick<WorkItem, "title" | "description">): boolean {
+  return parseCycleKey(item.description) !== undefined;
+}
+
+const RECURRENCE_TAG_GLOBAL = /#(daily|weekly|monthly|every-(\d+)(h|d|w))\b/gi;
+
+/**
+ * Remove every valid recurrence hashtag (`#daily`, `#weekly`, `#monthly`,
+ * `#every-<n><h|d|w>`) from `text`, leaving invalid or longer tokens untouched.
+ * Collapses redundant horizontal whitespace only on lines that had a tag
+ * removed so markdown indentation on untouched lines stays intact.
+ */
+export function stripRecurrenceTags(text: string): string {
+  const lines = text.split("\n");
+  let changed = false;
+  const cleaned = lines.map((line) => {
+    let lineChanged = false;
+    const replaced = line.replace(RECURRENCE_TAG_GLOBAL, (match) => {
+      if (parseRecurrence(match) === undefined) return match;
+      lineChanged = true;
+      changed = true;
+      return "";
+    });
+    if (!lineChanged) return line;
+    return replaced.replace(/[ \t]{2,}/g, " ").trim();
+  });
+  if (!changed) return text.trim();
+  return cleaned
+    .join("\n")
+    .replace(/^\n+|\n+$/g, "")
+    .replace(/\n{3,}/g, "\n\n");
+}
+
+const FALLBACK_CHILD_TITLE = "Recurring task";
+
+/** Build the child sub-issue title: recurrence tags stripped, plus UTC date suffix. */
+export function formatCycleChildTitle(parentTitle: string, now: Date): string {
+  const stripped = stripRecurrenceTags(parentTitle);
+  const base = stripped.length > 0 ? stripped : FALLBACK_CHILD_TITLE;
+  return `${base} (${now.toISOString().slice(0, 10)})`;
+}
+
+/**
+ * Build the child sub-issue description: parent's recurrence-stripped
+ * description (when non-empty) followed by the hidden cycle marker.
+ */
+export function formatCycleChildDescription(
+  parentDescription: string | undefined,
+  key: string,
+): string {
+  const stripped = parentDescription === undefined ? "" : stripRecurrenceTags(parentDescription);
+  const marker = cycleMarker(key);
+  return stripped.length > 0 ? `${stripped}\n\n${marker}` : marker;
+}
+
 /** The timestamp a recurring item next becomes eligible, `interval` after `from`, clamped to valid Date bounds. */
 export function nextDueAt(recurrence: Recurrence, from: Date): Date {
   const raw = from.getTime() + recurrence.intervalMs;
@@ -102,8 +183,13 @@ export function recurrenceMarker(scheduledAt: Date): string {
 }
 
 /** The tracker comment body recording that a recurring item ran and when it is next due. */
-export function recurrenceComment(recurrence: Recurrence, scheduledAt: Date): string {
-  return `Recurring item (${recurrence.label}): done for now, next eligible around ${scheduledAt.toISOString()}.\n\n${recurrenceMarker(scheduledAt)}`;
+export function recurrenceComment(
+  recurrence: Recurrence,
+  scheduledAt: Date,
+  childId?: string,
+): string {
+  const cycleNote = childId === undefined ? "" : ` (cycle issue ${childId})`;
+  return `Recurring item (${recurrence.label}): done for now${cycleNote}, next eligible around ${scheduledAt.toISOString()}.\n\n${recurrenceMarker(scheduledAt)}`;
 }
 
 /**

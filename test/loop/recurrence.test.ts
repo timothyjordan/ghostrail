@@ -1,13 +1,22 @@
 import { describe, expect, it } from "vitest";
 import type { Comment } from "../../src/loop/ports.js";
 import {
+  INITIAL_CYCLE_KEY,
+  cycleKey,
+  cycleMarker,
+  cycleTag,
+  formatCycleChildDescription,
+  formatCycleChildTitle,
+  isCycleChild,
   isDue,
   issueText,
   lastScheduledAt,
   nextDueAt,
+  parseCycleKey,
   parseRecurrence,
   recurrenceComment,
   recurrenceMarker,
+  stripRecurrenceTags,
 } from "../../src/loop/recurrence.js";
 
 function comment(body: string, createdAt = "2026-01-01T00:00:00.000Z"): Comment {
@@ -197,5 +206,102 @@ describe("recurrenceMarker / lastScheduledAt", () => {
       new Set(["ghostrail-bot@example.com", "Ghostrail Bot"]),
     );
     expect(found?.toISOString()).toBe(trustedDate.toISOString());
+  });
+
+  it("recurrenceComment includes optional cycle child id while keeping the marker recoverable", () => {
+    const recurrence = { label: "weekly", intervalMs: 7 * 24 * 3_600_000 };
+    const scheduledAt = new Date("2026-03-01T00:00:00.000Z");
+    const body = recurrenceComment(recurrence, scheduledAt, "TJ-2315");
+    expect(body).toContain("TJ-2315");
+    expect(lastScheduledAt([comment(body)])?.toISOString()).toBe(scheduledAt.toISOString());
+  });
+});
+
+describe("stripRecurrenceTags", () => {
+  it("strips canned and custom recurrence tags and collapses leftover horizontal whitespace", () => {
+    expect(stripRecurrenceTags("Weekly provider freshness check #weekly")).toBe(
+      "Weekly provider freshness check",
+    );
+    expect(stripRecurrenceTags("#daily Daily pull")).toBe("Daily pull");
+    expect(stripRecurrenceTags("Check #every-3d providers")).toBe("Check providers");
+    expect(stripRecurrenceTags("Check #DAILY and #Every-2W now")).toBe("Check and now");
+  });
+
+  it("leaves non-matching and invalid recurrence tags untouched", () => {
+    expect(stripRecurrenceTags("#dailymeeting notes")).toBe("#dailymeeting notes");
+    expect(stripRecurrenceTags("#every-0d invalid")).toBe("#every-0d invalid");
+    expect(stripRecurrenceTags("#every-999999999999999w overflow")).toBe(
+      "#every-999999999999999w overflow",
+    );
+  });
+
+  it("preserves multiline paragraphs and indentation on untouched lines", () => {
+    const input = "#weekly\n\nCheck providers:\n\n    npm run check\n";
+    expect(stripRecurrenceTags(input)).toBe("Check providers:\n\n    npm run check");
+  });
+
+  it("returns empty string when only recurrence tags are present", () => {
+    expect(stripRecurrenceTags("#weekly")).toBe("");
+    expect(stripRecurrenceTags("  #monthly  #every-2d  ")).toBe("");
+  });
+});
+
+describe("cycleKey / cycleMarker / parseCycleKey / isCycleChild", () => {
+  it("uses INITIAL_CYCLE_KEY when never scheduled and cycleTag(date) afterwards", () => {
+    expect(cycleKey(undefined)).toBe(INITIAL_CYCLE_KEY);
+    const scheduledAt = new Date("2026-12-27T14:30:00.000Z");
+    expect(cycleKey(scheduledAt)).toBe(cycleTag(scheduledAt));
+  });
+
+  it("round-trips a cycle key through cycleMarker and parseCycleKey", () => {
+    const marker = cycleMarker("20261227-1430");
+    expect(marker).toBe("<!-- ghostrail:cycle key=20261227-1430 -->");
+    expect(parseCycleKey(`Body text\n\n${marker}`)).toBe("20261227-1430");
+    expect(parseCycleKey(undefined)).toBeUndefined();
+    expect(parseCycleKey("no marker here")).toBeUndefined();
+  });
+
+  it("detects cycle child items from their description marker", () => {
+    expect(
+      isCycleChild({
+        title: "Weekly report (2026-12-27)",
+        description: `Instructions\n\n${cycleMarker("initial")}`,
+      }),
+    ).toBe(true);
+    expect(isCycleChild({ title: "Normal issue", description: "Regular body" })).toBe(false);
+    expect(isCycleChild({ title: "No description" })).toBe(false);
+  });
+});
+
+describe("formatCycleChildTitle / formatCycleChildDescription", () => {
+  it("strips recurrence tags from title and appends UTC date suffix", () => {
+    const now = new Date("2026-12-27T22:51:00.000Z");
+    const title = formatCycleChildTitle("Weekly provider freshness check #weekly", now);
+    expect(title).toBe("Weekly provider freshness check (2026-12-27)");
+    expect(parseRecurrence(title)).toBeUndefined();
+  });
+
+  it("falls back to Recurring task when stripping empties the title", () => {
+    const now = new Date("2026-12-27T22:51:00.000Z");
+    expect(formatCycleChildTitle("#weekly", now)).toBe("Recurring task (2026-12-27)");
+  });
+
+  it("strips recurrence tags from description and appends the cycle marker", () => {
+    const desc = formatCycleChildDescription(
+      "Run freshness checks #every-7d\n\nDetails",
+      "initial",
+    );
+    expect(desc).toBe("Run freshness checks\n\nDetails\n\n<!-- ghostrail:cycle key=initial -->");
+    expect(parseRecurrence(desc)).toBeUndefined();
+    expect(parseCycleKey(desc)).toBe("initial");
+  });
+
+  it("emits just the cycle marker when parent description is absent or only tags", () => {
+    expect(formatCycleChildDescription(undefined, "20261227-1430")).toBe(
+      "<!-- ghostrail:cycle key=20261227-1430 -->",
+    );
+    expect(formatCycleChildDescription("#weekly", "initial")).toBe(
+      "<!-- ghostrail:cycle key=initial -->",
+    );
   });
 });

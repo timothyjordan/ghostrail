@@ -22,6 +22,7 @@ interface IssueNode {
   identifier: string;
   title: string;
   url?: string;
+  project?: { id: string };
 }
 
 interface FakeOptions {
@@ -182,6 +183,29 @@ describe("LinearSource.createSubIssue", () => {
     const input = rel?.variables.input as Record<string, unknown>;
     expect(input.issueId).toBe("uuid-child");
     expect(input.relatedIssueId).toBe("uuid-blocked");
+  });
+
+  it("forwards parent projectId into IssueCreate when the parent root has a project", async () => {
+    const fake = makeFakeRequester({
+      eligibleNodes: [
+        {
+          id: "uuid-parent",
+          identifier: "TJ-1",
+          title: "Weekly check #weekly",
+          url: "https://x/TJ-1",
+          project: { id: "proj-42" },
+        },
+      ],
+      createdIssue: { id: "uuid-child", identifier: "TJ-2", title: "Child", url: "https://x/TJ-2" },
+    });
+    const source = newSource(fake.requester);
+
+    const parent = (await seed(source))[0] as WorkItem;
+    await source.createSubIssue(parent, { title: "Child" });
+
+    const create = fake.callFor("IssueCreate");
+    const input = create?.variables.input as Record<string, unknown>;
+    expect(input.projectId).toBe("proj-42");
   });
 });
 

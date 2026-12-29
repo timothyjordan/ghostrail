@@ -146,6 +146,7 @@ query EligibleIssues($filter: IssueFilter!, $first: Int!) {
   issues(filter: $filter, first: $first, orderBy: updatedAt) {
     nodes {
       id identifier title url description
+      project { id }
       labels { nodes { name } }
       inverseRelations(first: 50) {
         nodes {
@@ -283,13 +284,16 @@ mutation IssueCreate($input: IssueCreateInput!) {
 }`;
 
 const ISSUE_CHILDREN_QUERY = `
-query IssueChildren($id: String!) {
+query IssueChildren($id: String!, $after: String) {
   issue(id: $id) {
-    children(first: 100) {
+    children(first: 100, after: $after) {
       nodes { id identifier title url description }
+      pageInfo { hasNextPage endCursor }
     }
   }
 }`;
+
+const MAX_CHILD_ISSUE_PAGES = 20;
 
 /** Extract child issues from an `issue.children` payload, skipping malformed nodes. */
 export function parseChildIssues(data: Record<string, unknown>): IssueNode[] {
@@ -297,6 +301,18 @@ export function parseChildIssues(data: Record<string, unknown>): IssueNode[] {
   const issue = data.issue as { children?: { nodes?: unknown } } | undefined;
   const nodes = Array.isArray(issue?.children?.nodes) ? issue.children.nodes : [];
   return parseIssueNodes({ issues: { nodes } });
+}
+
+function nextChildrenCursor(data: Record<string, unknown>): string | undefined {
+  if (data === null || typeof data !== "object") return undefined;
+  const issue = data.issue as
+    | { children?: { pageInfo?: { hasNextPage?: unknown; endCursor?: unknown } } }
+    | undefined;
+  const pageInfo = issue?.children?.pageInfo;
+  if (pageInfo?.hasNextPage !== true) return undefined;
+  return typeof pageInfo.endCursor === "string" && pageInfo.endCursor.length > 0
+    ? pageInfo.endCursor
+    : undefined;
 }
 
 const ISSUE_RELATION_CREATE = `
@@ -509,6 +525,7 @@ export class LinearSource implements TriageSource {
   private readonly opts: ResolvedOptions;
   private bootstrap?: Bootstrap;
   private readonly uuidByIdentifier = new Map<string, string>();
+  private readonly projectIdByIdentifier = new Map<string, string>();
 
   constructor(request: LinearRequester, opts: LinearSourceOptions) {
     this.request = request;
@@ -552,6 +569,9 @@ export class LinearSource implements TriageSource {
     const roots = parseDependencyRoots(data, this.opts.eligible.labels);
     for (const root of roots) {
       this.uuidByIdentifier.set(root.identifier, root.id);
+      if (root.projectId !== undefined) {
+        this.projectIdByIdentifier.set(root.identifier, root.projectId);
+      }
       for (const child of root.children) this.uuidByIdentifier.set(child.identifier, child.id);
     }
     const discovery = resolveEpicDependencies(roots, this.opts.eligible, viewerId);
@@ -713,26 +733,44 @@ export class LinearSource implements TriageSource {
   }
 
   async listSubIssues(parent: WorkItem): Promise<WorkItem[]> {
-    // Resolves the human identifier directly, so triage can check for existing
-    // children on a retry without a prior listEligible.
-    const data = await this.request(ISSUE_CHILDREN_QUERY, { id: parent.id });
-    const nodes = parseChildIssues(data);
-    for (const node of nodes) this.uuidByIdentifier.set(node.identifier, node.id);
-    return nodes.map((node) => ({
-      id: node.identifier,
-      title: node.title,
-      ...(node.url === undefined ? {} : { url: node.url }),
-      ...(node.description === undefined ? {} : { description: node.description }),
-    }));
+    // Resolves the human identifier directly, so triage and recurring cycles can
+    // check for existing children on a retry without a prior listEligible.
+    const items: WorkItem[] = [];
+    const seen = new Set<string>();
+    let after: string | undefined;
+    for (let page = 0; page < MAX_CHILD_ISSUE_PAGES; page += 1) {
+      const data = await this.request(ISSUE_CHILDREN_QUERY, {
+        id: parent.id,
+        ...(after === undefined ? {} : { after }),
+      });
+      const nodes = parseChildIssues(data);
+      for (const node of nodes) {
+        this.uuidByIdentifier.set(node.identifier, node.id);
+        if (seen.has(node.identifier)) continue;
+        seen.add(node.identifier);
+        items.push({
+          id: node.identifier,
+          title: node.title,
+          ...(node.url === undefined ? {} : { url: node.url }),
+          ...(node.description === undefined ? {} : { description: node.description }),
+        });
+      }
+      const next = nextChildrenCursor(data);
+      if (next === undefined || next === after) break;
+      after = next;
+    }
+    return items;
   }
 
   async createSubIssue(parent: WorkItem, spec: SubIssueSpec): Promise<WorkItem> {
     const { teamId } = await this.ensureBootstrap();
     const parentId = await this.uuidFor(parent);
+    const projectId = this.projectIdByIdentifier.get(parent.id);
     const input = {
       teamId,
       title: spec.title,
       parentId,
+      ...(projectId === undefined ? {} : { projectId }),
       ...(spec.description === undefined ? {} : { description: spec.description }),
     };
     const data = await this.request(ISSUE_CREATE, { input });

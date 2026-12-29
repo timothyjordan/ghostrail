@@ -67,12 +67,34 @@ export interface Source {
    * account whose recurrence markers on tracker comments are trusted.
    */
   getTrustedAuthors?(): Promise<readonly string[]>;
+  /**
+   * Optional sub-issue listing under `parent`. When both `listSubIssues` and
+   * `createSubIssue` are present, recurring items spawn an idempotent per-cycle
+   * child sub-issue instead of linking PRs directly to the standing parent.
+   */
+  listSubIssues?(parent: WorkItem): Promise<WorkItem[]>;
+  /** Optional sub-issue creation under `parent`. See {@link listSubIssues}. */
+  createSubIssue?(parent: WorkItem, spec: SubIssueSpec): Promise<WorkItem>;
 }
 
 /** A sub-issue to create under a parent during triage. */
 export interface SubIssueSpec {
   title: string;
   description?: string;
+}
+
+/**
+ * Thrown by `Source.createSubIssue` when a tracker permanently refuses to
+ * attach another sub-issue because the parent reached a hard sub-issue cap
+ * (for example, GitHub's 100-sub-issue limit when no closed cycle child can be
+ * detached). Transient errors (5xx, timeouts, rate limits) must never throw
+ * this error so the engine retries instead of falling back to the parent.
+ */
+export class SubIssueLimitError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "SubIssueLimitError";
+  }
 }
 
 /**

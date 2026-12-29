@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { GhostrailConfig } from "../../src/config/index.js";
 import { type LoopDeps, runTick } from "../../src/loop/index.js";
-import type { Comment } from "../../src/loop/ports.js";
+import { type Comment, SubIssueLimitError } from "../../src/loop/ports.js";
 import { recurrenceComment } from "../../src/loop/recurrence.js";
 
 // ---------------------------------------------------------------------------
@@ -12,7 +12,7 @@ import { recurrenceComment } from "../../src/loop/recurrence.js";
 // untouched.
 // ---------------------------------------------------------------------------
 
-type WorkItem = { id: string; title: string; description?: string };
+type WorkItem = { id: string; title: string; url?: string; description?: string };
 type Workspace = { id: string; backend: string; ref: string; branch: string; dir: string };
 type AgentOutcome =
   | { status: "done"; summary: string }
@@ -416,5 +416,440 @@ describe("runTick — a recurring item gets a branch per cycle", () => {
     await runTick(deps, makeConfig());
 
     expect(provisionedBranch(spies.provision)).toBe("gr/a-fix-the-bug");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Per-cycle child sub-issues for recurring items (specs/recurring-child-sub-issues.spec.md)
+// ---------------------------------------------------------------------------
+
+interface SubIssueDepsOptions extends DepsOptions {
+  existingSubIssues?: Record<string, WorkItem[]>;
+  createdChild?: WorkItem;
+  gate?: () => Promise<{
+    passed: boolean;
+    steps: { name: string; exitCode: number; durationMs: number }[];
+  }>;
+}
+
+function makeSubIssueDeps(opts: SubIssueDepsOptions = {}) {
+  const base = makeDeps(opts);
+  const subIssuesByParent = opts.existingSubIssues ?? {};
+  const listSubIssues = vi.fn(async (parent: WorkItem) => subIssuesByParent[parent.id] ?? []);
+  let createdSeq = 1;
+  const createSubIssue = vi.fn(
+    async (parent: WorkItem, spec: { title: string; description?: string }): Promise<WorkItem> => {
+      if (opts.createdChild !== undefined) return opts.createdChild;
+      const prefix = parent.id.startsWith("GH-") ? "GH" : "TJ";
+      const num = 500 + createdSeq++;
+      // Intentionally omit `description` on return, matching LinearSource and GitHubIssuesSource.
+      return {
+        id: `${prefix}-${num}`,
+        title: spec.title,
+        url: `https://tracker.test/${prefix}-${num}`,
+      };
+    },
+  );
+  const openPullRequest = vi.fn(async (_item: WorkItem) => ({
+    number: 7,
+    url: "https://example.test/pr/7",
+  }));
+  base.deps.source.listSubIssues = listSubIssues;
+  base.deps.source.createSubIssue = createSubIssue;
+  base.deps.publisher.openPullRequest = openPullRequest;
+  if (opts.gate !== undefined) {
+    base.deps.gate.run = vi.fn(opts.gate);
+  }
+  const writtenFiles: string[] = [];
+  base.deps.backend.exec = vi.fn(async (_ws, args) => {
+    const script = args[2] ?? "";
+    const match = /printf %s '([^']+)' \| base64 -d/.exec(script);
+    writtenFiles.push(
+      match?.[1] === undefined ? args.join(" ") : Buffer.from(match[1], "base64").toString("utf8"),
+    );
+    return dummyExec;
+  });
+  const events: { type: string; itemId?: string; branch?: string }[] = [];
+  base.deps.events = {
+    emit: vi.fn(async (event: { type: string; itemId?: string; branch?: string }) => {
+      events.push(event);
+    }),
+  } as unknown as LoopDeps["events"];
+  return {
+    deps: base.deps,
+    spies: {
+      ...base.spies,
+      listSubIssues,
+      createSubIssue,
+      openPullRequest,
+    },
+    writtenFiles,
+    events,
+  };
+}
+
+describe("runTick — recurring child sub-issues", () => {
+  it("spawns a stripped Linear child sub-issue, opens PR against the child, and resets the parent", async () => {
+    const parent = item(
+      "TJ-2312",
+      "Weekly provider freshness check #weekly",
+      "Check all providers #every-7d\n\nRecord updates.",
+    );
+    const { deps, spies, events } = makeSubIssueDeps({
+      eligible: [parent],
+      commentsByItem: {
+        "TJ-2312": [
+          {
+            author: "timothy",
+            body: "Nominate provider-acme for this week",
+            createdAt: "2026-12-26T10:00:00.000Z",
+          },
+        ],
+      },
+    });
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(out.results).toHaveLength(1);
+    expect(out.results[0]?.state).toBe("done");
+    expect(out.results[0]?.itemId).toBe("TJ-2312");
+
+    // Child sub-issue was created under parent with recurrence tags stripped and cycle marker embedded.
+    expect(spies.createSubIssue).toHaveBeenCalledTimes(1);
+    const [createdParent, spec] = spies.createSubIssue.mock.calls[0] as [
+      WorkItem,
+      { title: string; description?: string },
+    ];
+    expect(createdParent.id).toBe("TJ-2312");
+    expect(spec.title).toMatch(/^Weekly provider freshness check \(\d{4}-\d{2}-\d{2}\)$/);
+    expect(spec.title).not.toMatch(/#weekly/i);
+    expect(spec.description).toContain("Check all providers");
+    expect(spec.description).not.toMatch(/#every-7d/i);
+    expect(spec.description).toContain("<!-- ghostrail:cycle key=initial -->");
+
+    // Branch uses standard <prefix>/<child-id>-<slug> without a duplicate cycle suffix and never mentions the parent ID.
+    const branch = provisionedBranch(spies.provision);
+    expect(branch).toMatch(/^gr\/tj-501-weekly-provider-freshness-check-/);
+    expect(branch).not.toMatch(/-\d{8}-\d{4}$/);
+    expect(branch).not.toContain("2312");
+
+    // Agent receives child identity plus parent's stripped description (without internal cycle marker).
+    const agentItem = (spies.run.mock.calls[0]?.[0] as { item: WorkItem }).item;
+    expect(agentItem.id).toBe("TJ-501");
+    expect(agentItem.description).toBe("Check all providers\n\nRecord updates.");
+
+    // Publisher opens PR against child, never parent.
+    const publishedItem = spies.openPullRequest.mock.calls[0]?.[0] as WorkItem;
+    expect(publishedItem.id).toBe("TJ-501");
+
+    // Parent gets the recurrence comment and is reset; child is NOT reset.
+    expect(spies.comment).toHaveBeenCalledTimes(1);
+    expect((spies.comment.mock.calls[0]?.[0] as WorkItem).id).toBe("TJ-2312");
+    expect(spies.comment.mock.calls[0]?.[1]).toContain("TJ-501");
+    expect(spies.comment.mock.calls[0]?.[1]).toMatch(/ghostrail:recur next=/);
+    expect(spies.reset).toHaveBeenCalledTimes(1);
+    expect((spies.reset.mock.calls[0]?.[0] as WorkItem).id).toBe("TJ-2312");
+
+    // Run store claimed event stays keyed on parent ID for retry/backoff continuity.
+    const claimedEvent = events.find((e) => e.type === "claimed");
+    expect(claimedEvent?.itemId).toBe("TJ-2312");
+  });
+
+  it("spawns a stripped GitHub child sub-issue (GH-*) and forwards parent comments to workspace", async () => {
+    const parent = item("GH-10", "Monthly audit #monthly", "Audit dependencies.");
+    const { deps, spies, writtenFiles } = makeSubIssueDeps({
+      eligible: [parent],
+      commentsByItem: {
+        "GH-10": [
+          {
+            author: "alice",
+            body: "Include transitive packages",
+            createdAt: "2026-12-20T00:00:00.000Z",
+          },
+        ],
+      },
+    });
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(out.results[0]?.state).toBe("done");
+    expect(spies.createSubIssue).toHaveBeenCalledTimes(1);
+    expect(provisionedBranch(spies.provision)).toMatch(
+      /^gr\/gh-501-monthly-audit-\d{4}-\d{2}-\d{2}$/,
+    );
+    const publishedItem = spies.openPullRequest.mock.calls[0]?.[0] as WorkItem;
+    expect(publishedItem.id).toBe("GH-501");
+    expect(writtenFiles.some((cmd) => cmd.includes("Include transitive packages"))).toBe(true);
+  });
+
+  it("reuses an existing Cycle 1 child matching key=initial even on a later date", async () => {
+    const parent = item("TJ-2312", "Weekly check #weekly", "Standing instructions");
+    const existingInitialChild: WorkItem = {
+      id: "TJ-2350",
+      title: "Weekly check (2026-12-20)",
+      description: "Standing instructions\n\n<!-- ghostrail:cycle key=initial -->",
+      url: "https://tracker.test/TJ-2350",
+    };
+    const { deps, spies } = makeSubIssueDeps({
+      eligible: [parent],
+      existingSubIssues: { "TJ-2312": [existingInitialChild] },
+    });
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(out.results[0]?.state).toBe("done");
+    expect(spies.createSubIssue).not.toHaveBeenCalled();
+    expect(provisionedBranch(spies.provision)).toBe("gr/tj-2350-weekly-check-2026-12-20");
+    expect((spies.openPullRequest.mock.calls[0]?.[0] as WorkItem).id).toBe("TJ-2350");
+  });
+
+  it("reuses an existing child sub-issue matching the current cycle key on retry (idempotent)", async () => {
+    const past = new Date(Date.now() - 3 * 24 * 3_600_000);
+    const key = expectedTag(past);
+    const parent = item("TJ-2312", "Weekly check #weekly", "Standing instructions");
+    const existingChild: WorkItem = {
+      id: "TJ-2399",
+      title: "Weekly check (2026-12-24)",
+      description: `Standing instructions\n\n<!-- ghostrail:cycle key=${key} -->`,
+      url: "https://tracker.test/TJ-2399",
+    };
+
+    const { deps, spies, writtenFiles } = makeSubIssueDeps({
+      eligible: [parent],
+      existingSubIssues: { "TJ-2312": [existingChild] },
+      commentsByItem: {
+        "TJ-2312": [
+          dueMarker(past),
+          {
+            author: "timothy",
+            body: "Parent nomination",
+            createdAt: "2026-12-24T01:00:00.000Z",
+          },
+        ],
+        "TJ-2399": [
+          {
+            author: "bot",
+            body: "Previous attempt failed",
+            createdAt: "2026-12-24T02:00:00.000Z",
+          },
+        ],
+      },
+    });
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(out.results[0]?.state).toBe("done");
+    expect(spies.createSubIssue).not.toHaveBeenCalled();
+    expect(provisionedBranch(spies.provision)).toBe("gr/tj-2399-weekly-check-2026-12-24");
+    expect((spies.openPullRequest.mock.calls[0]?.[0] as WorkItem).id).toBe("TJ-2399");
+    // Both parent comments and reused child comments are staged into .ghostrail/comments.md.
+    expect(
+      writtenFiles.some(
+        (cmd) => cmd.includes("Parent nomination") && cmd.includes("Previous attempt failed"),
+      ),
+    ).toBe(true);
+  });
+
+  it("comments errors on the child and resets the parent on failed outcomes without rescheduling", async () => {
+    const parent = item("TJ-2312", "Weekly check #weekly");
+    const { deps, spies } = makeSubIssueDeps({
+      eligible: [parent],
+      agent: () => ({ status: "failed", error: "provider API down" }),
+    });
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(out.results[0]?.state).toBe("failed");
+    expect(out.results[0]?.itemId).toBe("TJ-2312");
+    expect(spies.comment).toHaveBeenCalledTimes(1);
+    expect((spies.comment.mock.calls[0]?.[0] as WorkItem).id).toBe("TJ-501");
+    expect(spies.comment.mock.calls[0]?.[1]).toContain("provider API down");
+    expect(spies.comment.mock.calls[0]?.[1]).not.toMatch(/ghostrail:recur/);
+    expect(spies.reset).toHaveBeenCalledTimes(1);
+    expect((spies.reset.mock.calls[0]?.[0] as WorkItem).id).toBe("TJ-2312");
+  });
+
+  it("comments gate failure on the child and resets the parent when the gate fails", async () => {
+    const parent = item("TJ-2312", "Weekly check #weekly");
+    const { deps, spies } = makeSubIssueDeps({
+      eligible: [parent],
+      gate: async () => ({
+        passed: false,
+        steps: [{ name: "test", exitCode: 1, durationMs: 10 }],
+      }),
+    });
+    const config = makeConfig();
+    config.gate.commands = ["pnpm test"];
+
+    const out = await runTick(deps, config);
+
+    expect(out.results[0]?.state).toBe("failed");
+    expect(spies.comment).toHaveBeenCalledTimes(1);
+    expect((spies.comment.mock.calls[0]?.[0] as WorkItem).id).toBe("TJ-501");
+    expect(spies.reset).toHaveBeenCalledTimes(1);
+    expect((spies.reset.mock.calls[0]?.[0] as WorkItem).id).toBe("TJ-2312");
+    expect(spies.openPullRequest).not.toHaveBeenCalled();
+  });
+
+  it("hands both child and parent back to a human on blocked outcomes without resetting", async () => {
+    const parent = item("TJ-2312", "Weekly check #weekly");
+    const { deps, spies } = makeSubIssueDeps({
+      eligible: [parent],
+      agent: () => ({ status: "blocked", questions: "Which provider tier should I use?" }),
+    });
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(out.results[0]?.state).toBe("blocked");
+    expect(spies.reset).not.toHaveBeenCalled();
+    expect(spies.comment).toHaveBeenCalledTimes(2);
+    expect((spies.comment.mock.calls[0]?.[0] as WorkItem).id).toBe("TJ-501");
+    expect(spies.comment.mock.calls[0]?.[1]).toContain("Which provider tier");
+    expect((spies.comment.mock.calls[1]?.[0] as WorkItem).id).toBe("TJ-2312");
+    expect(spies.comment.mock.calls[1]?.[1]).toContain("TJ-501");
+    expect(spies.comment.mock.calls[1]?.[1]).not.toMatch(/ghostrail:recur/);
+    expect(spies.reassignToHuman.mock.calls.map((c) => (c[0] as WorkItem).id)).toEqual([
+      "TJ-501",
+      "TJ-2312",
+    ]);
+  });
+
+  it("hands both child and parent back to a human on noop outcomes without resetting", async () => {
+    const parent = item("TJ-2312", "Weekly check #weekly");
+    const { deps, spies } = makeSubIssueDeps({
+      eligible: [parent],
+      agent: () => ({ status: "noop" }),
+    });
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(out.results[0]?.state).toBe("noop");
+    expect(spies.reset).not.toHaveBeenCalled();
+    expect(spies.comment).toHaveBeenCalledTimes(2);
+    expect((spies.comment.mock.calls[0]?.[0] as WorkItem).id).toBe("TJ-501");
+    expect((spies.comment.mock.calls[1]?.[0] as WorkItem).id).toBe("TJ-2312");
+    expect(spies.comment.mock.calls[1]?.[1]).toContain("TJ-501");
+    expect(spies.comment.mock.calls[1]?.[1]).not.toMatch(/ghostrail:recur/);
+    expect(spies.reassignToHuman.mock.calls.map((c) => (c[0] as WorkItem).id)).toEqual([
+      "TJ-501",
+      "TJ-2312",
+    ]);
+  });
+
+  it("skips any cycle child returned directly by listEligible as defense-in-depth", async () => {
+    const cycleChild = item(
+      "TJ-501",
+      "Weekly check (2026-12-27)",
+      "Standing instructions\n\n<!-- ghostrail:cycle key=initial -->",
+    );
+    const { deps, spies } = makeSubIssueDeps({
+      eligible: [cycleChild],
+    });
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(out.results).toEqual([]);
+    expect(spies.claim).not.toHaveBeenCalled();
+  });
+
+  it("falls back to single-issue recurrence when the source does not support sub-issues", async () => {
+    const past = new Date(Date.now() - 3 * 24 * 3_600_000);
+    const { deps, spies } = makeDeps({
+      eligible: [item("TJ-2312", "Weekly check #weekly")],
+      commentsByItem: { "TJ-2312": [dueMarker(past)] },
+    });
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(out.results[0]?.state).toBe("done");
+    expect(provisionedBranch(spies.provision)).toBe(
+      `gr/tj-2312-weekly-check-weekly-${expectedTag(past)}`,
+    );
+    expect(spies.reset).toHaveBeenCalledTimes(1);
+    expect(spies.comment.mock.calls[0]?.[1]).toMatch(/ghostrail:recur next=/);
+  });
+
+  it("falls back to single-issue cycle-tagged branch when createSubIssue throws SubIssueLimitError", async () => {
+    const past = new Date(Date.now() - 3 * 24 * 3_600_000);
+    const parent = item("GH-10", "Daily check #daily", "Check freshness.");
+    const hundredOldChildren: WorkItem[] = Array.from({ length: 100 }, (_, i) => ({
+      id: `GH-${100 + i}`,
+      title: `Daily check (2026-01-${String((i % 28) + 1).padStart(2, "0")})`,
+      description: `Check freshness.\n\n<!-- ghostrail:cycle key=20260101-${String(i).padStart(4, "0")} -->`,
+    }));
+    const { deps, spies } = makeSubIssueDeps({
+      eligible: [parent],
+      existingSubIssues: { "GH-10": hundredOldChildren },
+      commentsByItem: { "GH-10": [dueMarker(past)] },
+    });
+    const warnings: string[] = [];
+    deps.logger = { info: () => {}, warn: (m) => warnings.push(m) };
+    deps.source.createSubIssue = vi.fn(async () => {
+      throw new SubIssueLimitError("HTTP 422: Parent issue has reached the sub-issue limit");
+    });
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(out.results[0]?.state).toBe("done");
+    expect(provisionedBranch(spies.provision)).toBe(
+      `gr/gh-10-daily-check-daily-${expectedTag(past)}`,
+    );
+    expect((spies.openPullRequest.mock.calls[0]?.[0] as WorkItem).id).toBe("GH-10");
+    expect(spies.reset).toHaveBeenCalledTimes(1);
+    expect(warnings.some((w) => w.includes("falling back to single-issue cycle branch"))).toBe(
+      true,
+    );
+  });
+
+  it("retries transiently instead of falling back on 502 or API rate limit errors even with 100+ existing children", async () => {
+    const parent = item("TJ-2312", "Daily check #daily", "Capture provider capabilities");
+    const hundredChildren: WorkItem[] = Array.from({ length: 105 }, (_, i) => ({
+      id: `TJ-${3000 + i}`,
+      title: "Daily check (2026-01-01)",
+      description: `<!-- ghostrail:cycle key=20260101-${String(i).padStart(4, "0")} -->`,
+    }));
+
+    for (const errorMessage of [
+      "gh api --method POST repos/o/r/issues/10/sub_issues failed: HTTP 502 Bad Gateway",
+      "API rate limit exceeded",
+      "Linear HTTP 503: Service Unavailable",
+    ]) {
+      const { deps, spies } = makeSubIssueDeps({
+        eligible: [parent],
+        existingSubIssues: { "TJ-2312": hundredChildren },
+      });
+      deps.source.createSubIssue = vi.fn(async () => {
+        throw new Error(errorMessage);
+      });
+
+      const out = await runTick(deps, makeConfig());
+
+      expect(out.results[0]?.state).toBe("failed");
+      expect(out.results[0]?.failureKind).toBe("transient");
+      expect(spies.openPullRequest).not.toHaveBeenCalled();
+      expect(spies.reset).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("posts a redacted error comment on the cycle child and resets the parent on unexpected error after child resolution", async () => {
+    const parent = item("TJ-2312", "Weekly check #weekly");
+    const { deps, spies } = makeSubIssueDeps({
+      eligible: [parent],
+    });
+    deps.secrets = ["super-secret-token"];
+    deps.backend.provision = vi.fn(async () => {
+      throw new Error("worktree failed with super-secret-token");
+    });
+
+    const out = await runTick(deps, makeConfig());
+
+    expect(out.results[0]?.state).toBe("failed");
+    expect(out.results[0]?.failureKind).toBe("transient");
+    expect(spies.comment).toHaveBeenCalledTimes(1);
+    expect((spies.comment.mock.calls[0]?.[0] as WorkItem).id).toBe("TJ-501");
+    expect(spies.comment.mock.calls[0]?.[1]).toContain("worktree failed");
+    expect(spies.comment.mock.calls[0]?.[1]).not.toContain("super-secret-token");
+    expect(spies.reset).toHaveBeenCalledTimes(1);
+    expect((spies.reset.mock.calls[0]?.[0] as WorkItem).id).toBe("TJ-2312");
   });
 });

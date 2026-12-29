@@ -1,4 +1,5 @@
 import type { AssigneeFilter, EligibleFilter } from "../config/schema.js";
+import { isCycleChild, issueText, parseRecurrence } from "../loop/recurrence.js";
 
 /**
  * Epics and dependencies (TJ-1638): once an epic (an issue with children)
@@ -44,6 +45,7 @@ export interface DependencyRoot {
   title: string;
   url?: string;
   description?: string;
+  projectId?: string;
   labels?: string[];
   blockers: BlockerRef[];
   children: DependencyChild[];
@@ -192,6 +194,11 @@ function parseDependencyRoot(raw: unknown, required: string[]): DependencyRoot |
     }
   }
   const labels = raw.labels === undefined ? undefined : parseLabelNames(raw.labels);
+  const project = raw.project;
+  const projectId =
+    isRecord(project) && typeof project.id === "string" && project.id.length > 0
+      ? project.id
+      : undefined;
   return {
     id,
     identifier,
@@ -200,6 +207,7 @@ function parseDependencyRoot(raw: unknown, required: string[]): DependencyRoot |
     ...(typeof description === "string" && description.trim().length > 0
       ? { description: description.trim() }
       : {}),
+    ...(projectId === undefined ? {} : { projectId }),
     ...(labels === undefined ? {} : { labels }),
     blockers: parseBlockerRefs(raw.inverseRelations, required),
     children,
@@ -322,11 +330,14 @@ export function resolveEpicDependencies(
 
   for (const root of roots) {
     if (hasExcludedLabel(root.labels, eligible.excludeLabels)) continue;
-    if (root.children.length === 0) {
+    if (isCycleChild(root)) continue;
+    const isRecurringParent = parseRecurrence(issueText(root)) !== undefined;
+    if (root.children.length === 0 || isRecurringParent) {
       place(toDependencyItem(root), root.blockers);
       continue;
     }
     for (const child of root.children) {
+      if (isCycleChild(child)) continue;
       if (!childMatchesEligibility(child, eligible, viewerId)) continue;
       place(toDependencyItem(child), child.blockers);
     }

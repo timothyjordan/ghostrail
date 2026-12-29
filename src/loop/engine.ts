@@ -12,28 +12,35 @@ import { branchName } from "./branch.js";
 import { type RunBudget, createRunBudget } from "./budget.js";
 import { writeCommentThread } from "./comments.js";
 import { mapWithConcurrency } from "./concurrency.js";
-import type {
-  Agent,
-  AgentOutcome,
-  Gate,
-  GateResult,
-  Lock,
-  Logger,
-  Publisher,
-  PullRequestContent,
-  RetryContext,
-  Source,
-  WorkItem,
+import {
+  type Agent,
+  type AgentOutcome,
+  type Gate,
+  type GateResult,
+  type Lock,
+  type Logger,
+  type Publisher,
+  type PullRequestContent,
+  type RetryContext,
+  type Source,
+  SubIssueLimitError,
+  type WorkItem,
 } from "./ports.js";
 import type { RunResult, TickResult } from "./record.js";
 import {
+  cycleKey,
   cycleTag,
+  formatCycleChildDescription,
+  formatCycleChildTitle,
+  isCycleChild,
   isDue,
   issueText,
   lastScheduledAt,
   nextDueAt,
+  parseCycleKey,
   parseRecurrence,
   recurrenceComment,
+  stripRecurrenceTags,
 } from "./recurrence.js";
 import { buildRetryContext, writeRetryContext } from "./retry-context.js";
 import { type RetryDecision, decideRetry, giveUpReason, resolveRetryGuardrails } from "./retry.js";
@@ -135,26 +142,98 @@ async function recordResult(
   });
 }
 
-/** The eligible items that are due to run, and the branch tag for each one's cycle. */
+/** The eligible items that are due to run, and cycle metadata for recurring items. */
 interface DueItems {
   items: WorkItem[];
   /**
    * Branch tag per item id, carried only for a recurring item that has already
-   * completed a cycle. A non-recurring item, and a recurring item's first
-   * cycle, are absent here and so keep the branch name they have always had.
+   * completed a cycle. Used on the fallback single-issue path when the source
+   * does not support sub-issues.
    */
   cycleTags: Map<string, string>;
+  /**
+   * Stable cycle key per due recurring item id (`"initial"` on Cycle 1,
+   * `YYYYMMDD-HHMM` on Cycle 2+). Absent for non-recurring items.
+   */
+  recurringCycleKeys: Map<string, string>;
+  /** Count of recurring items skipped because their next-eligible time is in the future. */
+  notYetDueCount: number;
+}
+
+type SubIssueCapableSource = Source & Required<Pick<Source, "listSubIssues" | "createSubIssue">>;
+
+function supportsSubIssues(source: Source): source is SubIssueCapableSource {
+  return typeof source.listSubIssues === "function" && typeof source.createSubIssue === "function";
+}
+
+interface ResolvedCycleChild {
+  /** The child sub-issue tracked on the issue tracker and used for PR publication. */
+  child: WorkItem;
+  /** Agent-facing work item: child identity paired with the parent's stripped description. */
+  agentItem: WorkItem;
+  /** True when an existing child for this cycle was found and reused (retry/crash recovery). */
+  reused: boolean;
 }
 
 /**
- * Drop eligible items that carry a recurrence tag (`#weekly`, `#every-3d`, ...)
- * but already ran within their interval. An item with no recurrence tag always
- * passes through unchanged, and pays no `listComments` call: only tagged items
- * need one to find their last "next eligible" marker.
- *
- * The marker that made a recurring item due also names its cycle, so the same
- * read yields the branch tag that keeps this cycle off the previous cycle's
- * branch (TJ-1689).
+ * Find an existing cycle child sub-issue under `parent` matching `key`, or
+ * create a fresh one with recurrence tags stripped and `<!-- ghostrail:cycle key=... -->`
+ * embedded in its description. Returns `undefined` (falling back to the
+ * single-issue cycle-tagged branch) only when `createSubIssue` throws a typed
+ * {@link SubIssueLimitError}.
+ */
+async function resolveOrCreateCycleChild(
+  source: SubIssueCapableSource,
+  parent: WorkItem,
+  key: string,
+  now: Date,
+  logger: Logger,
+  secrets?: readonly string[],
+): Promise<ResolvedCycleChild | undefined> {
+  const existing = await source.listSubIssues(parent);
+  const match = existing.find((sub) => parseCycleKey(sub.description) === key);
+  let child: WorkItem;
+  let reused: boolean;
+  if (match !== undefined) {
+    child = match;
+    reused = true;
+    logger.info(`${parent.id}: reusing cycle child ${child.id} (cycle ${key})`);
+  } else {
+    const title = formatCycleChildTitle(parent.title, now);
+    const description = formatCycleChildDescription(parent.description, key);
+    try {
+      child = await source.createSubIssue(parent, { title, description });
+    } catch (error) {
+      if (!(error instanceof SubIssueLimitError)) throw error;
+      const message = redact(error.message, secrets);
+      logger.warn(
+        `${parent.id}: could not spawn cycle child (${message}); falling back to single-issue cycle branch`,
+      );
+      return undefined;
+    }
+    reused = false;
+    logger.info(`${parent.id}: spawned cycle child ${child.id} (cycle ${key})`);
+  }
+
+  const strippedDescription =
+    parent.description === undefined ? undefined : stripRecurrenceTags(parent.description);
+  const agentItem: WorkItem = {
+    id: child.id,
+    title: child.title,
+    ...(child.url === undefined ? {} : { url: child.url }),
+    ...(strippedDescription !== undefined && strippedDescription.length > 0
+      ? { description: strippedDescription }
+      : {}),
+  };
+
+  return { child, agentItem, reused };
+}
+
+/**
+ * Drop factory-spawned cycle child sub-issues (defense-in-depth) and eligible
+ * items that carry a recurrence tag (`#weekly`, `#every-3d`, ...) but already
+ * ran within their interval. An item with no recurrence tag always passes
+ * through unchanged and pays no `listComments` call.
  */
 async function filterDue(
   source: Source,
@@ -162,39 +241,57 @@ async function filterDue(
   trustedAuthors?: ReadonlySet<string>,
 ): Promise<DueItems> {
   const now = new Date();
+  const candidates = items.filter((item) => !isCycleChild(item));
   const checked = await Promise.all(
-    items.map(async (item) => {
+    candidates.map(async (item) => {
       const recurrence = parseRecurrence(issueText(item));
-      if (recurrence === undefined) return { item, due: true, scheduledAt: undefined };
+      if (recurrence === undefined) {
+        return { item, due: true, scheduledAt: undefined, recurring: false };
+      }
       const scheduledAt = lastScheduledAt(await source.listComments(item), trustedAuthors);
-      return { item, due: isDue(scheduledAt, now), scheduledAt };
+      return { item, due: isDue(scheduledAt, now), scheduledAt, recurring: true };
     }),
   );
 
   const cycleTags = new Map<string, string>();
+  const recurringCycleKeys = new Map<string, string>();
+  let notYetDueCount = 0;
   for (const row of checked) {
-    if (row.due && row.scheduledAt !== undefined) {
-      cycleTags.set(row.item.id, cycleTag(row.scheduledAt));
+    if (!row.due) {
+      notYetDueCount += 1;
+      continue;
+    }
+    if (row.recurring) {
+      recurringCycleKeys.set(row.item.id, cycleKey(row.scheduledAt));
+      if (row.scheduledAt !== undefined) {
+        cycleTags.set(row.item.id, cycleTag(row.scheduledAt));
+      }
     }
   }
-  return { items: checked.filter((row) => row.due).map((row) => row.item), cycleTags };
+  return {
+    items: checked.filter((row) => row.due).map((row) => row.item),
+    cycleTags,
+    recurringCycleKeys,
+    notYetDueCount,
+  };
 }
 
 /**
- * After a recurring item's `done` outcome, release it back to the eligible
- * pool (the same `reset` call a failure uses) with a comment recording when it
- * is next due, so `filterDue` skips it until that interval has elapsed. A
- * non-recurring item is untouched: it stays claimed, exactly as before.
+ * After a recurring item's `done` outcome, release the standing parent back to
+ * the eligible pool (the same `reset` call a failure uses) with a comment
+ * recording when it is next due, so `filterDue` skips it until that interval
+ * has elapsed. A non-recurring item is untouched: it stays claimed as before.
  */
 async function rescheduleIfRecurring(
   deps: LoopDeps,
   item: WorkItem,
   logger: Logger,
+  child?: WorkItem,
 ): Promise<void> {
   const recurrence = parseRecurrence(issueText(item));
   if (recurrence === undefined) return;
   const scheduledAt = nextDueAt(recurrence, new Date());
-  await deps.source.comment(item, recurrenceComment(recurrence, scheduledAt));
+  await deps.source.comment(item, recurrenceComment(recurrence, scheduledAt, child?.id));
   await deps.source.reset(item);
   logger.info(
     `${item.id}: recurring (${recurrence.label}), next eligible ${scheduledAt.toISOString()}`,
@@ -267,13 +364,14 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
     }
     const trustedRecurrenceAuthors =
       resolvedAuthors.length > 0 ? new Set(resolvedAuthors) : undefined;
-    const { items: due, cycleTags } = await filterDue(
-      deps.source,
-      eligible,
-      trustedRecurrenceAuthors,
-    );
-    if (due.length < eligible.length) {
-      logger.info(`${eligible.length - due.length} recurring item(s) not yet due, skipping`);
+    const {
+      items: due,
+      cycleTags,
+      recurringCycleKeys,
+      notYetDueCount,
+    } = await filterDue(deps.source, eligible, trustedRecurrenceAuthors);
+    if (notYetDueCount > 0) {
+      logger.info(`${notYetDueCount} recurring item(s) not yet due, skipping`);
     }
 
     // Backoff and give-up are read from the run history the store already
@@ -341,6 +439,7 @@ export async function runTick(deps: LoopDeps, config: GhostrailConfig): Promise<
           budget,
           cycleTags.get(item.id),
           retryContexts.get(item.id),
+          recurringCycleKeys.get(item.id),
         ),
       )),
     ];
@@ -424,12 +523,15 @@ async function runItem(
   item: WorkItem,
   logger: Logger,
   budget: RunBudget,
-  /** The branch tag for a recurring item's current cycle; absent for every other item. */
+  /** The branch tag for a recurring item's current cycle on the fallback path; absent otherwise. */
   cycle?: string,
   /** Prior-attempt failure context for retries; absent on the first attempt. */
   retryContext?: RetryContext,
+  /** Stable cycle key for a due recurring item; absent for non-recurring items. */
+  recurringKey?: string,
 ): Promise<RunResult> {
   let workspace: Workspace | undefined;
+  let cycleChild: ResolvedCycleChild | undefined;
   const runId = randomUUID();
   try {
     // Before the claim, deliberately. An item left in Todo needs no rollback,
@@ -458,11 +560,28 @@ async function runItem(
       ...(item.url === undefined ? {} : { url: item.url }),
     });
 
+    cycleChild =
+      recurringKey !== undefined && supportsSubIssues(deps.source)
+        ? await resolveOrCreateCycleChild(
+            deps.source,
+            item,
+            recurringKey,
+            new Date(),
+            logger,
+            deps.secrets,
+          )
+        : undefined;
+    const workItem = cycleChild?.agentItem ?? item;
+    const branch =
+      cycleChild !== undefined
+        ? branchName(config.output.branchPrefix, cycleChild.child.id, cycleChild.child.title)
+        : branchName(config.output.branchPrefix, item.id, item.title, cycle);
+
     const source = config.factory.source;
     workspace = await deps.backend.provision({
       repoPath: source ?? deps.repoPath,
       baseBranch: config.factory.baseBranch,
-      branch: branchName(config.output.branchPrefix, item.id, item.title, cycle),
+      branch,
       ...(source === undefined ? {} : { clone: true }),
       ...(config.backend.image === undefined ? {} : { image: config.backend.image }),
       ...(deps.claudeProfileDir === undefined ? {} : { profileDir: deps.claudeProfileDir }),
@@ -479,7 +598,18 @@ async function runItem(
       await stageArtifacts(deps.backend, workspace, deps.globalStore, config.artifacts, logger);
     }
 
-    await writeCommentThread(deps.source, deps.backend, workspace, item, logger);
+    if (cycleChild !== undefined) {
+      await writeCommentThread(
+        deps.source,
+        deps.backend,
+        workspace,
+        item,
+        logger,
+        cycleChild.reused ? [cycleChild.child] : undefined,
+      );
+    } else {
+      await writeCommentThread(deps.source, deps.backend, workspace, item, logger);
+    }
     await writeRetryContext(deps.backend, workspace, retryContext, deps.secrets);
 
     const preAgentHead = await capturePreAgentHead(deps.backend, workspace, {
@@ -494,7 +624,7 @@ async function runItem(
     const outcome = await deps.agent.run({
       backend: deps.backend,
       workspace,
-      item,
+      item: workItem,
       agent: config.agent,
       guardrails: config.guardrails,
       ...(retryContext === undefined ? {} : { retryContext }),
@@ -508,11 +638,20 @@ async function runItem(
       ...(outcome.costUsd === undefined ? {} : { costUsd: outcome.costUsd }),
     });
 
-    const result = await route(deps, config, item, workspace, outcome, logger, preAgentHead);
+    const result = await route(
+      deps,
+      config,
+      item,
+      cycleChild?.child,
+      workspace,
+      outcome,
+      logger,
+      preAgentHead,
+    );
     await recordResult(deps.events, runId, result, deps.secrets);
     if (result.state === "done") {
       try {
-        await rescheduleIfRecurring(deps, item, logger);
+        await rescheduleIfRecurring(deps, item, logger, cycleChild?.child);
       } catch (error) {
         const rawMessage = error instanceof Error ? error.message : String(error);
         const message = redact(rawMessage, deps.secrets);
@@ -524,6 +663,10 @@ async function runItem(
     const rawMessage = error instanceof Error ? error.message : String(error);
     const message = redact(rawMessage, deps.secrets);
     logger.warn(`${item.id}: errored, resetting: ${message}`);
+    if (cycleChild !== undefined) {
+      const resolvedChild = cycleChild.child;
+      await ignoreErrors(() => deps.source.comment(resolvedChild, message));
+    }
     await ignoreErrors(() => deps.source.reset(item));
     // Everything that lands here happened outside the agent's own work
     // (provisioning, staging, an unexpected port throw), so it counts against
@@ -560,17 +703,19 @@ async function route(
   deps: LoopDeps,
   config: GhostrailConfig,
   item: WorkItem,
+  child: WorkItem | undefined,
   workspace: Workspace,
   outcome: AgentOutcome,
   logger: Logger,
   preAgentHead?: string,
 ): Promise<RunResult> {
+  const target = child ?? item;
   switch (outcome.status) {
     case "noop": {
       const reason =
         outcome.reason === undefined ? undefined : redact(outcome.reason, deps.secrets);
       logger.info(
-        reason === undefined ? `${item.id}: no change` : `${item.id}: no change, ${reason}`,
+        reason === undefined ? `${target.id}: no change` : `${target.id}: no change, ${reason}`,
       );
       // A noop is not a failure, so it does not reset: putting the item back in
       // the eligible pool would have the next tick claim it, run the agent, and
@@ -578,8 +723,15 @@ async function route(
       // either, so it must not stay claimed by the bot, which is what silently
       // stranded items In Progress with nothing on the tracker to explain it.
       // Say what happened and give it to a person, exactly like "blocked".
-      await deps.source.comment(item, noopComment(reason));
-      await deps.source.reassignToHuman(item);
+      await deps.source.comment(target, noopComment(reason));
+      await deps.source.reassignToHuman(target);
+      if (child !== undefined) {
+        await deps.source.comment(
+          item,
+          `Cycle issue ${child.id} made no change and was handed back to a human.`,
+        );
+        await deps.source.reassignToHuman(item);
+      }
       return {
         itemId: item.id,
         state: "noop",
@@ -589,20 +741,27 @@ async function route(
 
     case "blocked": {
       const questions = redact(outcome.questions, deps.secrets);
-      logger.info(`${item.id}: blocked, handing back to a human`);
-      await deps.source.comment(item, questions);
+      logger.info(`${target.id}: blocked, handing back to a human`);
+      await deps.source.comment(target, questions);
       // Hand back to the last human and leave it there. We do NOT reset/unassign:
       // that would either re-queue it or drop the assignment, and the point of
       // "blocked" is that a specific person now owns the open question.
-      await deps.source.reassignToHuman(item);
+      await deps.source.reassignToHuman(target);
+      if (child !== undefined) {
+        await deps.source.comment(
+          item,
+          `Cycle issue ${child.id} is blocked and was handed back to a human.`,
+        );
+        await deps.source.reassignToHuman(item);
+      }
       return { itemId: item.id, state: "blocked", summary: questions };
     }
 
     case "failed": {
       const failureKind = outcome.transient === true ? "transient" : "persistent";
       const error = redact(outcome.error, deps.secrets);
-      logger.info(`${item.id}: agent failed, resetting`);
-      await deps.source.comment(item, error);
+      logger.info(`${target.id}: agent failed, resetting`);
+      await deps.source.comment(target, error);
       await deps.source.reset(item);
       return { itemId: item.id, state: "failed", error, failureKind };
     }
@@ -612,6 +771,7 @@ async function route(
         deps,
         config,
         item,
+        child,
         workspace,
         outcome.summary,
         prContent(outcome, preAgentHead),
@@ -636,11 +796,13 @@ async function routeDone(
   deps: LoopDeps,
   config: GhostrailConfig,
   item: WorkItem,
+  child: WorkItem | undefined,
   workspace: Workspace,
   rawSummary: string,
   rawContent: PullRequestContent,
   logger: Logger,
 ): Promise<RunResult> {
+  const target = child ?? item;
   const summary = redact(rawSummary, deps.secrets);
   const content: PullRequestContent = {
     ...(rawContent.commitType === undefined ? {} : { commitType: rawContent.commitType }),
@@ -666,8 +828,8 @@ async function routeDone(
       const rawOutput = failed === undefined ? undefined : formatGateStepOutput(failed);
       const output = rawOutput === undefined ? undefined : redact(rawOutput, deps.secrets);
       const comment = output === undefined ? reason : `${reason}\n\n\`\`\`\n${output}\n\`\`\``;
-      logger.info(`${item.id}: ${reason}, resetting`);
-      await deps.source.comment(item, comment);
+      logger.info(`${target.id}: ${reason}, resetting`);
+      await deps.source.comment(target, comment);
       await deps.source.reset(item);
       // A red gate means the agent's own change was wrong, not that anything
       // around it misbehaved: it counts against the persistent allowance.
@@ -677,27 +839,38 @@ async function routeDone(
     if (!config.output.openPr) {
       return { itemId: item.id, state: "done", summary, gate };
     }
-    return publishWithPathGuardHandling(deps, item, workspace, summary, content, logger, gate);
+    return publishWithPathGuardHandling(
+      deps,
+      item,
+      child,
+      workspace,
+      summary,
+      content,
+      logger,
+      gate,
+    );
   }
 
   if (!config.output.openPr) {
     return { itemId: item.id, state: "done", summary };
   }
-  return publishWithPathGuardHandling(deps, item, workspace, summary, content, logger);
+  return publishWithPathGuardHandling(deps, item, child, workspace, summary, content, logger);
 }
 
 async function publishWithPathGuardHandling(
   deps: LoopDeps,
   item: WorkItem,
+  child: WorkItem | undefined,
   workspace: Workspace,
   summary: string,
   content: PullRequestContent,
   logger: Logger,
   gate?: GateResult,
 ): Promise<RunResult> {
+  const target = child ?? item;
   try {
-    const pr = await deps.publisher.openPullRequest(item, workspace, summary, content);
-    logger.info(`${item.id}: opened ${pr.url}`);
+    const pr = await deps.publisher.openPullRequest(target, workspace, summary, content);
+    logger.info(`${target.id}: opened ${pr.url}`);
     return {
       itemId: item.id,
       state: "done",
@@ -708,8 +881,8 @@ async function publishWithPathGuardHandling(
   } catch (error) {
     if (error instanceof PathGuardrailError) {
       const reason = redact(error.message, deps.secrets);
-      logger.info(`${item.id}: ${reason}, resetting`);
-      await deps.source.comment(item, reason);
+      logger.info(`${target.id}: ${reason}, resetting`);
+      await deps.source.comment(target, reason);
       await deps.source.reset(item);
       return {
         itemId: item.id,
